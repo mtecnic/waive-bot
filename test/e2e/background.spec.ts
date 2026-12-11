@@ -118,8 +118,8 @@ test('on Windows the real notification area takes the icon, and closing the wind
   expect((await page.evaluate('window.waivebot.background.status()')) as object).toMatchObject({ trayAvailable: true, keepRunning: true, closeAction: 'hide', startWithSystem: { available: false } });
   await closeWindow(h);
   await expect.poll(() => windowVisible(h)).toBe(false);
-  // Still there and still answering.
-  expect(await page.evaluate('window.waivebot.settings.get().then((s) => s.background.explainedTray)')).toBe(true);
+  // Still there and still answering. The note that the explanation was shown is saved a moment after the window goes.
+  await expect.poll(() => page.evaluate('window.waivebot.settings.get().then((s) => s.background.explainedTray)')).toBe(true);
 });
 
 test('on a Linux desktop that says it has a notification area, the real icon and its menu are made without error (it cannot be seen here)', async () => {
