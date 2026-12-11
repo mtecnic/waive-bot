@@ -12,7 +12,8 @@
 // The source is written to the language level of that compiler (C# 5). A construct from a later C# fails here,
 // which is the point: the build on Windows is the check.
 //
-// Never run on Windows by its author: there it has only been read. It is first run by the CI jobs.
+// On Windows it runs in every CI run, on the hosted Windows runner (the `windows-test` and `windows-installer`
+// jobs of .github/workflows/ci.yml).
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';

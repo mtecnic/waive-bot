@@ -2,8 +2,7 @@ import { FONT_PDF_TEXT, makeFontPdf } from '../../fixtures/docs/fontPdf';
 import { makeDoc, makePpt, makeXls } from '../../fixtures/docs/legacyOffice';
 import { fork } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PARSER_LIMITS } from '../../../src/shared/attachments';
@@ -12,6 +11,7 @@ import type { ForkLike, ParserChildLike, ParserForkOptions } from '../../../src/
 import { MAX_PARSERS, PARSER_ENV, ParserSupervisor, electronHeapArgs } from '../../../src/main/parser/parserSupervisor';
 import { encodePng } from '../../../src/parser-child/png';
 import { testImage } from '../../fixtures/docs/make';
+import { makeTempDir, removeTempDirAsync } from '../../fixtures/platform';
 import { fixture, text } from './helpers';
 
 const log = (): void => undefined;
@@ -51,8 +51,8 @@ let children: FakeChild[];
 let forks: { path: string; args: string[]; options: ParserForkOptions }[];
 let fakeFork: ForkLike;
 
-beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'wb-parser-'));
+beforeEach(() => {
+  dir = makeTempDir('wb-parser-');
   children = [];
   forks = [];
   fakeFork = (path, args, options) => {
@@ -63,7 +63,8 @@ beforeEach(async () => {
   };
 });
 afterEach(async () => {
-  await rm(dir, { recursive: true, force: true });
+  // Tried again for a moment: on Windows a reader process that has only just ended can still hold the folder.
+  await removeTempDirAsync(dir);
 });
 
 async function stored(supervisor: ParserSupervisor, bytes: Uint8Array = text('hello'), name = 'a.pdf', mode: ParserJob['mode'] = 'extract'): Promise<ParserJob> {
@@ -281,16 +282,40 @@ describe('ParserSupervisor', () => {
 // ---------------------------------------------------------------------------------------------------------
 // The built parser, forked by plain Node. This is the real child code in a real separate process; what it is
 // not is an Electron utility process (that was tried by hand, see the report). Needs `npm run build` first.
+//
+// Without out/ the group is skipped on a developer's machine, and the one test before it says so in its name.
+// Where CI is set that test fails instead: the CI jobs build before the unit tests, so a missing file there
+// means the build broke or the order of the steps changed, and these tests must not quietly stop running.
 
 const BUILT = resolve(__dirname, '../../../out/main/parserChild.js');
 const built = existsSync(BUILT);
+const ON_CI = process.env['CI'] !== undefined && process.env['CI'] !== '';
 if (!built) console.warn(`[parser] ${BUILT} does not exist: the tests that fork the built parser are skipped. Run "npm run build" to include them.`);
+
+describe('the built parser on this machine', () => {
+  it(built ? 'out/main/parserChild.js is there' : 'SKIPPING the tests of the built parser: out/main/parserChild.js is not there. Run `npm run build` first.', () => {
+    // A developer's machine without the build still passes; a CI job must have built it.
+    if (ON_CI) expect(built, `the document reader was not built at ${BUILT}; in CI the build step comes before the unit tests`).toBe(true);
+  });
+});
+
+/** How each reader process started below ended, so a failure on a machine nobody can log in to explains itself. */
+let exits: string[] = [];
+beforeEach(() => {
+  exits = [];
+});
+const ended = (): string => `\nhow the reader processes ended: ${exits.length === 0 ? '(none has ended yet)' : exits.join('; ')}`;
 
 /** child_process.fork behind the supervisor's fork interface. */
 const nodeFork: ForkLike = (modulePath, args, options) => {
   const child = fork(modulePath, args, { execArgv: options.execArgv, env: options.env, serialization: 'advanced', stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  // A process that is ended while its file is still on the way to it (the wall-clock test) can fail that
+  // write, on Windows above all. That is the job's failure, which the supervisor reports from the exit; left
+  // unheard it would be an error of the test run itself.
+  child.on('error', (err) => exits.push(`error ${err.message}`));
+  child.once('exit', (code, signal) => exits.push(`code ${String(code)} signal ${String(signal)}`));
   return {
-    postMessage: (message) => void child.send(message as object),
+    postMessage: (message) => void child.send(message as object, () => undefined),
     on: (_event, listener) => child.on('message', listener),
     once: (_event, listener) => child.once('exit', (code, signal) => listener(code ?? (signal === 'SIGABRT' ? 134 : 1))),
     kill: () => child.kill('SIGKILL'),
@@ -352,14 +377,18 @@ describe.skipIf(!built)('the built parser in its own process (plain Node fork of
 
   it('E14: a wall clock shorter than the process needs to start kills it: "timeout", and the next job (with time) works', async () => {
     const hasty = real({ wallMs: 1 });
-    expect(await hasty.run(await stored(hasty, fixture('text.pdf'), 'text.pdf'))).toMatchObject({ ok: false, reason: 'timeout' });
+    expect(await hasty.run(await stored(hasty, fixture('text.pdf'), 'text.pdf')), ended()).toMatchObject({ ok: false, reason: 'timeout' });
     const patient = real();
     expect(await patient.run(await stored(patient, fixture('text.pdf'), 'text.pdf'))).toMatchObject({ ok: true });
   }, 30_000);
 
   it('E14: with a heap too small for the job the file fails with "memory" (by the parser\'s own check or by the process dying), and the next job works', async () => {
     const starved = real({ heapMb: 16 });
-    expect(await starved.run(await stored(starved, fixture('text.pdf'), 'text.pdf'))).toMatchObject({ ok: false, reason: 'memory' });
+    const reply = await starved.run(await stored(starved, fixture('text.pdf'), 'text.pdf'));
+    // A process that dies of its heap is recognised by its exit code, which differs between systems (see
+    // OUT_OF_MEMORY_EXITS in the supervisor): when this fails, the message says which code it was here.
+    await settle();
+    expect(reply, ended()).toMatchObject({ ok: false, reason: 'memory' });
     const fed = real();
     expect(await fed.run(await stored(fed, fixture('text.pdf'), 'text.pdf'))).toMatchObject({ ok: true });
   }, 30_000);

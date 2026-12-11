@@ -255,8 +255,10 @@ export function restrictedProcessRunner(log: Log, platform: NodeJS.Platform = pr
       fsReadDenied: false,
       networkOff: false,
       networkAllowlist: false,
-      // Tested on Linux in this build. On Windows the tree is listed, ended with taskkill and checked (winTree.ts);
-      // that logic is tested with a made-up process list, the real calls have not been seen to work.
+      // Tested on Linux. On Windows the tree is listed, ended with taskkill and checked (winTree.ts): that logic
+      // is tested with a made-up process list, and the real calls only by the stop tests of the Windows CI job
+      // (test/unit/winContainerReal.test.ts, test/e2e/commands.spec.ts), never on a desktop PC. `verifiedHere`
+      // below is left saying so.
       processTreeKill: available,
       verifiedHere: available && platform === 'linux',
       note: available
@@ -898,9 +900,20 @@ let serviceProbe: Promise<RunnerCapabilities> | undefined;
  *   to its own working folder, protected folders are hidden, and it has no
  *   network unless the policy says otherwise. Once that is the choice, a
  *   failed set-up is a refusal, never an uncontained start.
- * - Everywhere else it is an ordinary program with a built-up environment,
- *   and `contained` is false so the page can say so. NOT VERIFIED on
- *   Windows or macOS: nothing here has run there.
+ * - On Windows, when the command container's own check passed on this
+ *   computer, the program starts inside that container, through the same
+ *   helper commands use: its rights to folders and its network follow the
+ *   policy, and the folders of scripts named by their full path in its
+ *   arguments are made readable to it. Here too a start that cannot be
+ *   prepared is a refusal, never an uncontained start.
+ * - The owner can switch the container off for one program ("Run without
+ *   the container", `uncontained`), on any system. It is then started as
+ *   in the next point.
+ * - Everywhere else (macOS, a Linux without namespaces, a Windows without
+ *   the helper or where its check failed) it is an ordinary program with a
+ *   built-up environment, and `contained` is false so the page can say so.
+ *   NOT VERIFIED on macOS: nothing here has run there. The Windows
+ *   container has run on the hosted Windows CI runner only.
  *
  * The environment is the command one: built from the policy's list, never
  * inherited, and never a name that looks like a credential (P-355).

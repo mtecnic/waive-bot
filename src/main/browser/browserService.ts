@@ -191,9 +191,12 @@ function statusUrl(raw: string): string {
  * - A page is read by a fixed script; what comes back is data.
  * - The owner can put the window on screen, watch, and take over.
  *
- * Verified in this repository against a fake Electron (unit tests) and, on
- * Linux only, against the real one with pages served from this computer.
- * Never run on Windows, and never against a real website.
+ * Verified in this repository against a fake Electron (unit tests) and
+ * against the real one with pages served from this computer: by
+ * test/unit/browser/realWindow.test.ts on Linux only, and by the end-to-end
+ * tests (test/e2e/web.spec.ts) on Linux and on the hosted Windows CI
+ * runner. Never run on a Windows desktop PC or on macOS, and never against
+ * a real website.
  */
 export class BrowserService {
   private readonly pages = new Map<string, Page>();

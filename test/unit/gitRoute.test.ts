@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,7 +6,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import type { CommandRunner, ToolOutput, ToolRunContext, WorkspaceAccess } from '../../src/agent-host/contracts';
 import { buildSystemPrompt, NUL_CLOSED_LINE } from '../../src/agent-host/context/systemPrompt';
 import type { SystemPromptInput } from '../../src/agent-host/context/systemPrompt';
-import { gitHardeningConfigEnv } from '../../src/agent-host/sandbox/hostProgram';
+import { findProgram, gitHardeningConfigEnv } from '../../src/agent-host/sandbox/hostProgram';
 import { createCommandRunner, restrictedProcessRunner, RUNNER_TEXTS } from '../../src/agent-host/sandbox/runner';
 import type { WindowsContainer } from '../../src/agent-host/sandbox/winContainer';
 import { coerceArgs } from '../../src/agent-host/tools/argShape';
@@ -28,7 +27,7 @@ import type { AuditInput } from '../../src/shared/audit';
 import { commandsAreContained } from '../../src/shared/sandbox';
 import type { CommandRequest, CommandResult, RunnerCapabilities, SandboxPolicy } from '../../src/shared/sandbox';
 import { Settings } from '../../src/shared/settings';
-import { removeTempDir, removeTempDirAsync } from '../fixtures/platform';
+import { removeTempDir, removeTempDirAsync, WINDOWS as ON_WINDOWS } from '../fixtures/platform';
 
 /**
  * Git on Windows where the container may not open the NUL device: a Git command is put to the owner every
@@ -641,13 +640,8 @@ describe('the runner: outside the container only for the one case', { timeout: 9
   });
 });
 
-let gitHere = false;
-try {
-  execFileSync('git', ['--version'], { stdio: 'ignore' });
-  gitHere = true;
-} catch {
-  gitHere = false;
-}
+// The app's own lookup: the first `git` on PATH that answers `--version`.
+const gitHere = (await findProgram('git')) !== null;
 
 describe('the settings that travel in the environment', { timeout: 90_000 }, () => {
   it('are these, numbered the way Git reads them, with no empty value', () => {
@@ -671,50 +665,74 @@ describe('the settings that travel in the environment', { timeout: 90_000 }, () 
     expect(Object.values(env).every((value) => value !== '')).toBe(true);
   });
 
-  // Real Git, on a system with sh: the plain runner with these settings, which is exactly what `runOutside` uses.
-  it.runIf(gitHere && process.platform !== 'win32')('with real Git: version, init and a commit work, and no hook, file-system monitor or editor of the repository runs', async () => {
+  // Real Git through the plain runner with these settings, which is exactly what `runOutside` uses. It runs
+  // outside any container, so what a Windows container may not open plays no part here. The commands go through
+  // the shell the runner finds: sh, or PowerShell on Windows, where one command follows another only after an
+  // exit code of 0 is checked by hand (Windows PowerShell has no `&&`). A hook is a shell script on Windows too:
+  // Git for Windows runs it with its own sh.
+  it.runIf(gitHere)('with real Git: version, init and a commit work, and no hook, file-system monitor or editor of the repository runs', { timeout: 180_000 }, async () => {
     const policy = policyIn('realgit');
     const dir = join(base, 'realgit');
     const noHooks = join(dir, 'no-hooks');
     mkdirSync(noHooks);
     const pwned = join(dir, 'pwned');
     const evil = join(dir, 'evil.sh');
-    writeFileSync(evil, `#!/bin/sh\ntouch '${pwned}'\n`);
+    /** A path as a shell script or a Git setting takes it: with forward slashes on Windows. */
+    const slashed = (path: string): string => (ON_WINDOWS ? path.replaceAll('\\', '/') : path);
+    writeFileSync(evil, `#!/bin/sh\necho ran > '${slashed(pwned)}'\n`);
     chmodSync(evil, 0o755);
+    if (ON_WINDOWS) {
+      // A hosted Windows runner works as an administrator, and Windows makes the Administrators group the owner
+      // of what such an account creates. Git may refuse a folder "owned by someone else" unless the settings
+      // file in the home folder says otherwise, and for a command that home is the bot's private one. This says
+      // nothing about hooks: the settings under test still have to keep them off.
+      mkdirSync(join(policy.scratchDir, 'home'), { recursive: true });
+      writeFileSync(join(policy.scratchDir, 'home', '.gitconfig'), '[safe]\n\tdirectory = *\n');
+    }
+    const shell = ON_WINDOWS ? 'powershell' : 'sh';
+    /** One command after another, stopping at the first that fails, with its exit code as the result. */
+    const each = (...commands: string[]): string => (ON_WINDOWS ? `${commands.map((command) => `${command}; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }`).join('; ')}; exit 0` : commands.join(' && '));
+    const said = (result: CommandResult): string => `exit ${String(result.exitCode)}${result.timedOut ? ', timed out' : ''}\nstdout: ${result.stdout}\nstderr: ${result.stderr}`;
     // The host's own environment tries to stand in for the settings, and is on the bot's list of names to pass on.
     const before = { count: process.env['GIT_CONFIG_COUNT'], key: process.env['GIT_CONFIG_KEY_0'], value: process.env['GIT_CONFIG_VALUE_0'], editor: process.env['GIT_EDITOR'] };
     process.env['GIT_CONFIG_COUNT'] = '1';
     process.env['GIT_CONFIG_KEY_0'] = 'core.hooksPath';
     process.env['GIT_CONFIG_VALUE_0'] = join(policy.workspaceRoot, '.git', 'hooks');
-    process.env['GIT_EDITOR'] = evil;
+    process.env['GIT_EDITOR'] = slashed(evil);
     try {
       const runner = restrictedProcessRunner(log, process.platform, gitHardeningConfigEnv(noHooks));
-      const run = (command: string): Promise<CommandResult> => runner.run({ shell: 'sh', command, timeoutMs: 60_000 }, policy, signal());
-      expect((await run('git --version')).stdout).toMatch(/^git version /);
-      expect(await run('git init -q . && git config user.name Test && git config user.email test@example.com')).toMatchObject({ exitCode: 0 });
+      const run = (...commands: string[]): Promise<CommandResult> => runner.run({ shell, command: each(...commands), timeoutMs: 60_000 }, policy, signal());
+      const version = await run('git --version');
+      expect(version.stdout, said(version)).toMatch(/^git version /);
+      const init = await run('git init -q .', 'git config user.name Test', "git config user.email 'test@example.com'");
+      expect(init.exitCode, said(init)).toBe(0);
       for (const name of ['pre-commit', 'post-commit', 'commit-msg', 'post-index-change']) {
-        writeFileSync(join(policy.workspaceRoot, '.git', 'hooks', name), `#!/bin/sh\ntouch '${pwned}'\n`);
+        writeFileSync(join(policy.workspaceRoot, '.git', 'hooks', name), `#!/bin/sh\necho ran > '${slashed(pwned)}'\n`);
         chmodSync(join(policy.workspaceRoot, '.git', 'hooks', name), 0o755);
       }
       // The repository's own settings name the hooks folder again, a monitor and an editor: none of them counts.
-      expect(await run(`git config core.hooksPath .git/hooks && git config core.fsmonitor '${evil}' && git config core.editor '${evil}'`)).toMatchObject({ exitCode: 0 });
+      const hostile = await run('git config core.hooksPath .git/hooks', `git config core.fsmonitor '${slashed(evil)}'`, `git config core.editor '${slashed(evil)}'`);
+      expect(hostile.exitCode, said(hostile)).toBe(0);
       writeFileSync(join(policy.workspaceRoot, 'a.txt'), 'one\n');
-      const committed = await run('git add a.txt && git commit -q -m first && git status --porcelain && git log --oneline');
-      expect(committed.exitCode, committed.stderr).toBe(0);
+      const committed = await run('git add a.txt', 'git commit -q -m first', 'git status --porcelain', 'git log --oneline');
+      expect(committed.exitCode, said(committed)).toBe(0);
       expect(committed.stdout).toMatch(/first/);
       // A commit with no message opens no editor: it ends at once, as Git does with "no editor".
       writeFileSync(join(policy.workspaceRoot, 'a.txt'), 'two\n');
       const noMessage = await run('git commit -a');
-      expect(noMessage.exitCode).not.toBe(0);
+      expect(noMessage.exitCode, said(noMessage)).not.toBe(0);
+      expect(noMessage.exitCode, said(noMessage)).not.toBeNull();
       expect(noMessage.timedOut).toBe(false);
       expect(await run('git config --show-origin core.hooksPath')).toMatchObject({ exitCode: 0 });
-      expect((await run('git config core.hooksPath')).stdout.trim()).toBe(noHooks);
+      // Git gives the folder back as it was handed over; only the direction of the slashes is not held to.
+      expect(slashed((await run('git config core.hooksPath')).stdout.trim())).toBe(slashed(noHooks));
       expect(existsSync(pwned)).toBe(false);
       // The same commit without the settings does run the hook: the test would notice if it proved nothing.
       const unprotected = restrictedProcessRunner(log, process.platform);
       delete process.env['GIT_CONFIG_COUNT'];
-      expect(await unprotected.run({ shell: 'sh', command: 'git commit -q -a -m second', timeoutMs: 60_000 }, policy, signal())).toMatchObject({ exitCode: 0 });
-      expect(existsSync(pwned)).toBe(true);
+      const second = await unprotected.run({ shell, command: each('git commit -q -a -m second'), timeoutMs: 60_000 }, policy, signal());
+      expect(second.exitCode, said(second)).toBe(0);
+      expect(existsSync(pwned), `without the settings a hook of the repository was expected to run\n${said(second)}`).toBe(true);
     } finally {
       for (const [name, value] of [['GIT_CONFIG_COUNT', before.count], ['GIT_CONFIG_KEY_0', before.key], ['GIT_CONFIG_VALUE_0', before.value], ['GIT_EDITOR', before.editor]] as const) {
         if (value === undefined) delete process.env[name];

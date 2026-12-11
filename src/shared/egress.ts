@@ -180,7 +180,7 @@ export function egressNotes(settings: Settings): string[] {
   const programs = settings.mcp.servers.filter((server) => server.enabled && server.transport.kind !== 'http').map((server) => `"${server.label}"`);
   if (programs.length > 0) {
     notes.push(
-      `Add-on programs that run on this computer (${programs.join(', ')}) are started as they are. Only on Linux with the protective container can the app keep such a program off the internet; on Windows, on macOS and on other Linux systems it can connect by itself, to places this list cannot show.`,
+      `Add-on programs that run on this computer (${programs.join(', ')}) are started as they are. Only where the protective container is in force (Linux, or Windows once its check has passed) can the app keep such a program off the internet; anywhere else, and for a program you chose to run without the container, it can connect by itself, to places this list cannot show.`,
     );
   }
   if (Object.values(settings.engines.entries).some((entry) => entry?.enabled === true)) {
