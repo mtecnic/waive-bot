@@ -30,8 +30,9 @@
 // packaged build, by design, and this script does not use them. The temporary profile is given with Electron's
 // standard --user-data-dir switch.
 //
-// Never run on Windows by its author: on Windows it has only been read, not executed. On Linux it was run
-// against release/linux-unpacked.
+// WHERE IT HAS RUN. On Windows in every CI run, on the hosted Windows runner (the `windows-installer` job of
+// .github/workflows/ci.yml), against the unpacked app under release/. On Linux by hand, against
+// release/linux-unpacked. Not on a Windows desktop PC, and not against an installed copy.
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

@@ -30,7 +30,7 @@ Checked in this repository on Linux, on the day the packages were added:
 - `unpdf` 2.2.3 loaded under plain Node and extracted the text of a one-page PDF built in the test (`extractText` returned the page's text and a page count of 1).
 - `ssh2` 1.17.0 loaded under plain Node with no native helper present (`require('ssh2')` exposes `Client`, `Server` and `utils`).
 
-- The bundling: `npm run build` produces the PDF.js chunk, the bundle contains no `require("unpdf")`, and the built `parserChild.js` extracts text under plain Node (`test/unit/parser/supervisor.test.ts` forks the built file when it exists).
+- The bundling: `npm run build` produces the PDF.js chunk, the bundle contains no `require("unpdf")`, and the built `parserChild.js` extracts text under plain Node (`test/unit/parser/supervisor.test.ts` forks the built file when it exists, and in CI fails when it does not).
 
 Checked since, at the phase 1c integration (2026-12-05), on Linux:
 

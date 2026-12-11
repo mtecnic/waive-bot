@@ -586,7 +586,7 @@ npm run smoke:packaged # start the packaged app under release/ once and check th
 
 Notes:
 
-- The end-to-end tests launch the bundle in `out/`, so run `npm run build` first. Six unit tests start the built document reader as a process of its own and skip when `out/` is not there, so build before `npm test` too. (The CI jobs run the unit tests before the build, so those six tests skip there.) On a machine without a display use `xvfb-run -a npm run test:e2e`.
+- The end-to-end tests launch the bundle in `out/`, so run `npm run build` first. Eight unit tests start the built document reader as a process of its own and skip when `out/` is not there, so build before `npm test` too. (The CI jobs build before the unit tests, and with `CI` set a missing `out/` is a failure, not a skip.) On a machine without a display use `xvfb-run -a npm run test:e2e`.
 - The screenshots in this file are made on request with `WAIVEBOT_SCREENSHOTS=1 xvfb-run -a -s "-screen 0 2560x1800x24" npx playwright test test/e2e/screenshots.spec.ts --trace off`. They need the large screen.
 - Development mode is weaker than a built app: the strict content policy and request filter are not installed under the dev server. Do not use it with real data.
 - What ran where, and when, is in [What was proven, and where](#what-was-proven-and-where). `npm run dist:win` and `npm run smoke:packaged` on Windows have only ever been run by the `windows-installer` CI job.

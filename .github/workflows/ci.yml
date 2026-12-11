@@ -3,10 +3,10 @@ name: CI
 # What this workflow shows, and what it does not.
 #
 # Three jobs test the app on every pull request and on every push to main:
-#   check              a hosted Linux runner: types, lint, unit tests (with real MySQL, MariaDB and SQL Server
-#                      servers started for the run, and a PostgreSQL the tests start themselves), the build, and
+#   check              a hosted Linux runner: types, lint, the build, unit tests (with real MySQL, MariaDB and
+#                      SQL Server servers started for the run, and a PostgreSQL the tests start themselves), and
 #                      the end-to-end tests, which drive the built app.
-#   windows-test       a hosted Windows runner: types, the command container's helper, unit tests, the build,
+#   windows-test       a hosted Windows runner: types, the command container's helper, the build, unit tests,
 #                      and the same end-to-end tests.
 #   windows-installer  a hosted Windows runner: builds the unsigned installer and starts the packaged app once.
 # (test-db-passwords only makes throwaway passwords for the servers of `check`.)
@@ -15,8 +15,9 @@ name: CI
 # not a Windows 11 desktop: a pass here does not show the app on an owner's PC, an ordinary account, the real
 # notification area, or an installed copy (the installer is built and uploaded, never run). Mail providers,
 # sign-in services, messaging platforms and every model answer are stand-ins in every job; only the four
-# database engines are real servers. In `check` and `windows-test` the unit tests run before the build, so the
-# few unit tests that need the built document reader in out/ skip in both.
+# database engines are real servers. In `check` and `windows-test` the build comes before the unit tests,
+# because a few unit tests start the built document reader from out/ as a process of its own. With CI set, as
+# it is here, those tests fail when out/ is missing; they do not skip.
 #
 # A pull request runs once, for the pull request. A push runs only on main: a push to a branch that has a pull
 # request open would otherwise run everything a second time.
@@ -53,7 +54,7 @@ jobs:
           # SQL Server refuses a password without upper and lower case, a digit and a sign.
           echo "mssql=Aa1!$(openssl rand -hex 16)" >> "$GITHUB_OUTPUT"
 
-  # Everything, on Linux: types, lint, unit tests, build, end-to-end tests.
+  # Everything, on Linux: types, lint, build, unit tests, end-to-end tests.
   check:
     runs-on: ubuntu-latest
     needs: test-db-passwords
@@ -103,11 +104,16 @@ jobs:
       - run: npm ci
         id: install
       # From here on a step runs even when an earlier one failed (but not when the run was cancelled or nothing
-      # was installed), so one run shows every list of failures: types, lint, unit tests, build, end-to-end. A
+      # was installed), so one run shows every list of failures: types, lint, build, unit tests, end-to-end. A
       # step that failed still fails the job.
       - run: npm run typecheck
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
       - run: npm run lint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      # Before the unit tests: some of them start the built document reader (out/main/parserChild.js). When the
+      # build fails the unit tests still run, and those few say that the built file is missing.
+      - run: npm run build
+        id: build
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
       # One unit file starts real Electron windows under xvfb-run (test/unit/browser/realWindow.test.ts). The
       # runner is not root and the sandbox helper `npm ci` unpacks is not set up for Chromium's sandbox, so that
@@ -132,9 +138,6 @@ jobs:
           WAIVEBOT_TEST_MSSQL_PORT: 1433
           WAIVEBOT_TEST_MSSQL_SA_PASSWORD: ${{ needs.test-db-passwords.outputs.mssql }}
           WAIVEBOT_REQUIRE_REAL_DB: postgresql,mysql,mariadb,mssql
-      - run: npm run build
-        id: build
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
       # Electron needs a display even for tests nobody watches. The screen size is given because the default
       # (640x480, 8-bit) is smaller than the app's window.
       - name: End-to-end tests
@@ -164,7 +167,8 @@ jobs:
           cache: npm
       - run: npm ci
         id: install
-      # As in the Linux job: the unit tests failing does not hide what the build and the end-to-end tests say.
+      # As in the Linux job: a step runs even when an earlier one failed, so the unit tests failing does not
+      # hide what the end-to-end tests say, and a failed build does not hide the unit tests.
       - run: npm run typecheck
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
       # The command container's helper (native/waivebot-run), compiled with the C# compiler that is part of
@@ -173,10 +177,12 @@ jobs:
       - name: Build the command container helper
         run: npm run build:helper
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-      - run: npm test
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      # Before the unit tests, as in the Linux job: some of them start the built document reader.
       - run: npm run build
         id: build
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      # The git tests among these use the Git for Windows that is on the runner, found on PATH.
+      - run: npm test
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
       - name: End-to-end tests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

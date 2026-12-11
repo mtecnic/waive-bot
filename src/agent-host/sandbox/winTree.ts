@@ -20,8 +20,10 @@ import { win32 } from 'node:path';
  *
  * The deciding parts are pure (parseProcessTable, planTreeKill) and the rest
  * takes its system calls as `ops`, so the logic is exercised by the unit
- * tests on any system. NOT VERIFIED HERE: the real calls (PowerShell,
- * taskkill) run only on Windows.
+ * tests on any system. NOT VERIFIED ON A DESKTOP: the real calls
+ * (PowerShell, taskkill) run only on Windows, and have run there only on
+ * the hosted Windows CI runner (the stop tests of
+ * test/unit/winContainerReal.test.ts and test/e2e/commands.spec.ts).
  */
 
 export interface ProcessRow {
@@ -229,7 +231,7 @@ const execText = (file: string, args: string[], timeout: number): Promise<{ ok: 
     }
   });
 
-/** The real calls. NOT VERIFIED HERE: Windows only. */
+/** The real calls. Windows only. NOT VERIFIED ON A DESKTOP: they have run on the hosted Windows CI runner only. */
 export const REAL_WIN_TREE_OPS: WinTreeOps = {
   async listProcesses() {
     const out = await execText(systemProgram('WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', PROCESS_TABLE_SCRIPT], 10_000);

@@ -26,9 +26,9 @@ import { makeTempDir, removeTempDir, WINDOWS } from '../fixtures/platform';
  * built every test below is skipped, and the one test outside the group says why. On CI a missing helper is a
  * failure, not a skip: there the build step is part of the job.
  *
- * WHAT IT HAS BEEN RUN ON. Never by its author, who has no Windows. Its first run is the CI job. Each test
- * therefore puts what the app and the helper reported into its failure message: a failure on a machine nobody
- * can log in to must explain itself.
+ * WHAT IT HAS BEEN RUN ON. The hosted Windows runner, in every CI run, and nowhere else: not on a Windows
+ * desktop PC. Each test therefore puts what the app and the helper reported into its failure message: a failure
+ * on a machine nobody can log in to must explain itself.
  */
 const HELPER = resolve(__dirname, '..', '..', 'build', 'win', 'waivebot-run.exe');
 const HAVE_HELPER = WINDOWS && existsSync(HELPER);

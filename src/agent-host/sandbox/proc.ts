@@ -60,7 +60,8 @@ function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
 
 /**
  * Windows: the tree is listed first, then ended, then checked (see winTree.ts). The host and its parent are never
- * touched. NOT VERIFIED HERE: runs only on Windows; the logic is tested with a made-up process list.
+ * touched. Runs only on Windows. The logic is tested with a made-up process list on any system; the real calls
+ * have run on the hosted Windows CI runner only (see winTree.ts).
  */
 function killTreeOnWindows(pid: number, startedAtMs: number | undefined): Promise<TreeKillReport> {
   return killWindowsTree({ pid, ...(startedAtMs !== undefined ? { startedAtMs } : {}) }, REAL_WIN_TREE_OPS, new Set([process.pid, process.ppid]));

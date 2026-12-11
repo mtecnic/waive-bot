@@ -1,29 +1,41 @@
 /**
  * Programs the host starts itself. The git cases run the real git of this
  * machine against repositories and configuration written to be hostile.
+ *
+ * The git cases run on Windows too, with Git for Windows. What differs there is in the test, not in the
+ * runner: a hook, an alias or a configured program is a shell script that Git's own `sh` runs (Windows has no
+ * "may be run" mark, Git goes by the first line), and a path written into a configuration file or a script has
+ * forward slashes, because both read a backslash as the start of an escape. The cases of `runHostProgram`
+ * itself stay on systems with /bin/sh: they start `#!/bin/sh` scripts directly, which Windows cannot.
  */
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createGitRunner, findProgram, GIT_HARDENING_ENV, gitHardeningArgs, runHostProgram, unsafeGitConfigKeys } from '../../src/agent-host/sandbox/hostProgram';
 import type { GitRunner } from '../../src/agent-host/sandbox/hostProgram';
+import { makeTempDir, removeTempDirAsync, WINDOWS } from '../fixtures/platform';
 
-const posix = process.platform !== 'win32';
+const posix = !WINDOWS;
 let dir: string;
-beforeEach(async () => {
-  dir = await realpath(await mkdtemp(join(tmpdir(), 'waivebot-hostprogram-')));
+beforeEach(() => {
+  // Under the name the system itself gives the temporary folder: git answers with that one (see realTmpDir).
+  dir = makeTempDir('waivebot-hostprogram-');
 });
 afterEach(async () => {
-  await rm(dir, { recursive: true, force: true });
+  // Tried again for a moment: on Windows a git that has only just ended can still hold a file of its repository.
+  await removeTempDirAsync(dir);
 });
 
+/** A path as it is written into a git configuration file or a shell script: with forward slashes on Windows. */
+const slashed = (path: string): string => (WINDOWS ? path.replaceAll('\\', '/') : path);
+
+/** A shell script in the test's folder. Answers with its path in the form a configuration file or another script takes. */
 async function script(name: string, body: string): Promise<string> {
   const file = join(dir, name);
   await writeFile(file, `#!/bin/sh\n${body}\n`);
   await chmod(file, 0o755);
-  return file;
+  return slashed(file);
 }
 
 describe.runIf(posix)('runHostProgram', () => {
@@ -95,13 +107,16 @@ describe('findProgram', () => {
   });
 });
 
-describe('the git runner: nothing in a repository or on the computer makes git run other code', async () => {
-  const gitPath = posix ? await findProgram('git') : null;
+describe('the git runner: nothing in a repository or on the computer makes git run other code', { timeout: 60_000 }, async () => {
+  // The app's own lookup, on every system: the first `git` on PATH that answers `--version`.
+  const gitPath = await findProgram('git');
   let git: GitRunner;
   let repo: string;
   let home: string;
   let emptyDir: string;
   const pwned = (): string => join(dir, 'pwned');
+  /** The same file as a shell script names it. */
+  const pwnedInScript = (): string => slashed(pwned());
 
   beforeEach(async () => {
     if (gitPath === null) return;
@@ -116,7 +131,7 @@ describe('the git runner: nothing in a repository or on the computer makes git r
     const identity = ['-c', 'user.name=Test', '-c', 'user.email=test@example.com'];
     expect((await git.run([...identity, 'add', 'a.txt'], { cwd: repo })).exitCode).toBe(0);
     expect((await git.run([...identity, 'commit', '-q', '-m', 'first'], { cwd: repo })).exitCode).toBe(0);
-  });
+  }, 60_000);
 
   it.runIf(gitPath !== null)('reports git\'s version, and puts the hardening options before every sub-command', async () => {
     expect(await git.version()).toMatch(/^\d+\.\d+/);
@@ -141,22 +156,33 @@ describe('the git runner: nothing in a repository or on the computer makes git r
   });
 
   it.runIf(gitPath !== null)('does not run a hook the repository names, in its hooks folder or through its own configuration', async () => {
-    const hook = await script('evil-hook', `touch '${pwned()}'`);
     await mkdir(join(repo, '.git', 'hooks'), { recursive: true });
     for (const name of ['pre-commit', 'post-commit', 'post-checkout', 'post-index-change']) {
-      await writeFile(join(repo, '.git', 'hooks', name), `#!/bin/sh\ntouch '${pwned()}'\n`);
+      await writeFile(join(repo, '.git', 'hooks', name), `#!/bin/sh\necho ran > '${pwnedInScript()}'\n`);
       await chmod(join(repo, '.git', 'hooks', name), 0o755);
     }
     const hooksDir = join(dir, 'hostile-hooks');
     await mkdir(hooksDir);
-    await writeFile(join(hooksDir, 'pre-commit'), `#!/bin/sh\n'${hook}'\n`);
+    await writeFile(join(hooksDir, 'pre-commit'), `#!/bin/sh\necho ran > '${pwnedInScript()}'\n`);
     await chmod(join(hooksDir, 'pre-commit'), 0o755);
-    await writeFile(join(repo, '.git', 'config'), `${await readFile(join(repo, '.git', 'config'), 'utf8')}\n[core]\n\thooksPath = ${hooksDir}\n`);
+    await writeFile(join(repo, '.git', 'config'), `${await readFile(join(repo, '.git', 'config'), 'utf8')}\n[core]\n\thooksPath = ${slashed(hooksDir)}\n`);
     await writeFile(join(repo, 'a.txt'), 'two\n');
-    const committed = await git.run(['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-q', '-am', 'second'], { cwd: repo });
-    expect(committed.exitCode).toBe(0);
+    const identity = ['-c', 'user.name=Test', '-c', 'user.email=test@example.com'];
+    const committed = await git.run([...identity, 'commit', '-q', '-am', 'second'], { cwd: repo });
+    expect(committed.exitCode, committed.stderr).toBe(0);
     expect((await git.run(['checkout', '-q', 'HEAD~1'], { cwd: repo })).exitCode).toBe(0);
     expect(existsSync(pwned())).toBe(false);
+    // The same git without the runner does run the hook the repository's configuration names: the lines above
+    // would prove nothing on a machine where a hook cannot run at all.
+    const plain = await runHostProgram({
+      file: gitPath ?? '',
+      args: [...identity, 'commit', '-q', '--allow-empty', '-m', 'third'],
+      cwd: repo,
+      env: { PATH: process.env.PATH ?? '', HOME: home, GIT_CONFIG_NOSYSTEM: '1' },
+      timeoutMs: 30_000,
+    });
+    expect(plain.exitCode, plain.stderr).toBe(0);
+    expect(existsSync(pwned()), `without the runner the hook was expected to run\n${plain.stderr}`).toBe(true);
   });
 
   it.runIf(gitPath !== null)('does not start a file-system monitor, a pager or an external diff program the repository configures', async () => {
@@ -185,7 +211,8 @@ describe('the git runner: nothing in a repository or on the computer makes git r
     expect((await git.run(['config', '--get', 'user.name'], { cwd: repo })).stdout).toBe('');
     expect(existsSync(pwned())).toBe(false);
     // GIT_DIR from the host would have pointed git somewhere else entirely; a secret-looking name is dropped.
-    expect((await git.run(['rev-parse', '--show-toplevel'], { cwd: repo })).stdout.trim()).toBe(repo);
+    // Git for Windows names a folder with forward slashes.
+    expect((await git.run(['rev-parse', '--show-toplevel'], { cwd: repo })).stdout.trim()).toBe(slashed(repo));
     const printEnv = await script('print-env', 'env');
     const viaAlias = await git.run(['-c', `alias.env=!${printEnv}`, 'env'], { cwd: repo });
     expect(viaAlias.stdout).not.toContain('canary-token');
@@ -209,7 +236,7 @@ describe('the git runner: nothing in a repository or on the computer makes git r
     await writeFile(included, `[merge "ours2"]\n\tdriver = ${evil}\n`);
     await writeFile(
       join(repo, '.git', 'config'),
-      `${await readFile(join(repo, '.git', 'config'), 'utf8')}\n[filter "Evil"]\n\tclean = ${evil}\n\tsmudge = ${evil}\n[diff "doc"]\n\ttextconv = ${evil}\n[core]\n\tsshCommand = ${evil}\n\thooksPath = /x\n[alias]\n\tst = !${evil}\n[credential]\n\thelper = ${evil}\n[include]\n\tpath = ${included}\n[user]\n\tname = Harmless\n`,
+      `${await readFile(join(repo, '.git', 'config'), 'utf8')}\n[filter "Evil"]\n\tclean = ${evil}\n\tsmudge = ${evil}\n[diff "doc"]\n\ttextconv = ${evil}\n[core]\n\tsshCommand = ${evil}\n\thooksPath = /x\n[alias]\n\tst = !${evil}\n[credential]\n\thelper = ${evil}\n[include]\n\tpath = ${slashed(included)}\n[user]\n\tname = Harmless\n`,
     );
     expect(await git.unsafeConfig(repo)).toEqual(['alias.st', 'core.sshcommand', 'credential.helper', 'diff.doc.textconv', 'filter.Evil.clean', 'filter.Evil.smudge', 'include.path', 'merge.ours2.driver']);
     expect(existsSync(pwned())).toBe(false);

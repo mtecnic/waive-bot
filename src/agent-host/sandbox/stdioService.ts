@@ -42,17 +42,20 @@ const STOP_GRACE_MS = 2000;
  * (an add-on server), under a sandbox policy (SEC1, SEC13, P-355).
  *
  * - Where it runs and what it can touch is `prepareServiceLaunch`'s answer:
- *   inside the command container on Linux, as a plain program elsewhere,
- *   and `contained` says which. A contained start is only reported once the
- *   set-up inside the container said it finished; a set-up that failed is a
- *   refusal, and nothing is started in its place.
+ *   inside the command container where one works on this computer (Linux
+ *   namespaces, or the Windows container), and as a plain program where
+ *   none does or where the owner chose "Run without the container" for
+ *   this one program (`uncontained`). `contained` says which. A contained
+ *   start is only reported once the set-up inside the container said it
+ *   finished; a set-up that failed is a refusal, and nothing is started in
+ *   its place.
  * - Its environment is built from the policy's list. Nothing is inherited,
  *   so a key set for the app, or for the shell the app was started from,
  *   never reaches it.
  * - One line is one message. A line longer than `maxLineBytes` ends the
- *   service: in the earlier project an over-long line killed the reader
- *   while the connection went on looking healthy, and every later call sat
- *   out its whole time limit.
+ *   service: a reader that dies of an over-long line while the connection
+ *   goes on looking healthy leaves every later call to sit out its whole
+ *   time limit.
  * - Its error output is read to the end (so it never blocks on a full
  *   pipe) and only the last `maxLogBytes` are kept.
  * - `stop` closes its input, waits a moment, then ends the whole process
