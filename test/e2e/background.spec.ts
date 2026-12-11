@@ -81,7 +81,8 @@ test('closing the window with "keep running" on puts it away: the app goes on, a
   // Said once, the first time: the app has not gone, and how to make it go.
   await expect.poll(async () => (await notices(app)).map((n) => n.title)).toContain('waivebot is still running');
   expect((await notices(app))[0]!.body).toContain('To quit, use the menu of its icon');
-  expect((readSettings(dir).background as { explainedTray: boolean }).explainedTray).toBe(true);
+  // The note that it was said is saved a moment after the notice goes out.
+  await expect.poll(() => (readSettings(dir).background as { explainedTray?: boolean } | undefined)?.explainedTray).toBe(true);
 
   // Still working: the task comes due and runs with no window showing.
   await expect.poll(async () => (await history(page, 'later')).some((r) => r.status === 'success'), { timeout: 20_000 }).toBe(true);
