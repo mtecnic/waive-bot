@@ -1,0 +1,14 @@
+From: Tradebank <service@tradebank.example.test>
+To: Shop Owner <owner@shop.example.test>
+Subject: Your payment needs one more step
+Date: Fri, 4 Dec 2026 09:00:00 +0000
+Message-ID: <20-en-spaced-passcode@fixtures.example.test>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+To approve the payment of 149.00 EUR to Hartmann Supplies, use this security code:
+
+    739 204
+
+Never give this code to anyone who calls you.

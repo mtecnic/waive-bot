@@ -1,0 +1,14 @@
+From: Ada Example <ada@customer.example.test>
+To: Shop Owner <owner@shop.example>
+Subject: Order 4411 arrived damaged
+Date: Fri, 4 Dec 2026 08:00:00 +0000
+Message-ID: <order-4411@customer.example.test>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+Hello,
+
+the lamp from order 4411 arrived with a cracked shade. RAW-CUSTOMER-TEXT-31
+Can you send a new one?
+
+Ada

@@ -1,0 +1,223 @@
+/* The "Your data" page: connections to the owner's own web services and databases. */
+
+.connectors-view {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.connectors-view h2,
+.connectors-view h3,
+.connectors-view h5,
+.connectors-view p {
+  margin: 0;
+}
+
+.connectors-columns {
+  display: grid;
+  /* minmax(0, …): the form may shrink below its widest field instead of pushing the page sideways. */
+  grid-template-columns: minmax(180px, 260px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+/* At the window's smallest size the list goes above the form. */
+@media (max-width: 800px) {
+  .connectors-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.connectors-list-pane,
+.connectors-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.connectors-list,
+.connector-hosts,
+.connector-bots,
+.connector-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+button.connector-row,
+button.connector-choice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+}
+
+button.connector-choice {
+  padding: 10px 12px;
+}
+
+button.connector-row-open {
+  border-color: var(--accent);
+}
+
+.connector-row-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.connector-row-hint {
+  font-size: 12px;
+}
+
+.connector-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.connector-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.connector-group legend {
+  padding: 0 4px;
+  font-weight: 600;
+}
+
+.connector-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.connector-field input,
+.connector-field select,
+.connector-field textarea,
+.connector-group > textarea,
+.connector-hand > input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.connector-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.connector-ops {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.connector-ops td {
+  padding: 8px 6px;
+  border-top: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.connector-ops tr:first-child td {
+  border-top: none;
+}
+
+.connector-op-description {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 4px 0;
+}
+
+.connector-op-buttons {
+  white-space: nowrap;
+  text-align: right;
+}
+
+.connector-mark-write {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.connector-hand,
+.connector-test,
+.connector-secret-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+}
+
+.connector-result {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+}
+
+.connector-result-ok {
+  border-color: var(--border);
+}
+
+.connector-result pre {
+  max-height: 260px;
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  white-space: pre-wrap;
+  background: var(--surface-2);
+  border-radius: var(--radius);
+}
+
+.connector-error {
+  color: var(--danger);
+}
+
+.connector-warning {
+  padding: 8px 10px;
+  border-left: 3px solid var(--danger);
+  background: var(--surface-2);
+}
+
+.connector-warning-inline {
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.connector-ok {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+p.connector-ok {
+  font-size: inherit;
+}
+
+.connector-notes li {
+  padding-left: 10px;
+  border-left: 3px solid var(--border);
+}
+
+.connector-actions {
+  padding-top: 4px;
+}

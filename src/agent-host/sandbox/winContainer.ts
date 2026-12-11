@@ -1,0 +1,1581 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, realpathSync, statSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { release as osRelease } from 'node:os';
+import { dirname, join, win32 } from 'node:path';
+import { EngineId } from '../../shared/engines';
+import { RunnerCapabilities as RunnerCapabilitiesSchema } from '../../shared/sandbox';
+import type { CommandResult, RunnerCapabilities, SandboxPolicy } from '../../shared/sandbox';
+import type { Log } from '../contracts';
+import { writeFileAtomic } from '../fsRetry';
+import { buildChildEnv } from './env';
+import { containedCwdMarker, containedDiagnosticLines, containedPowershellDiagnostics } from './interpreters';
+import { startLongProcess } from './longProcess';
+import { spawnBounded } from './proc';
+import { findWindowsProgram, hostSpawnLookup, resolveSpawn } from './winCommand';
+import type { ResolvedSpawn } from './winCommand';
+import { REAL_WIN_TREE_OPS } from './winTree';
+
+/**
+ * The command container on Windows: an AppContainer, set up and held by the
+ * app's own helper program (native/waivebot-run/WaivebotRun.cs, shipped as
+ * waivebot-run.exe).
+ *
+ * What holds a command in:
+ *
+ * - Files. An AppContainer process is refused wherever neither its own
+ *   identity nor the group "ALL APPLICATION PACKAGES" is named in a folder's
+ *   access list. The helper names the container on exactly the folders this
+ *   file lists for it (the bot's folder and scratch folder to change, a few
+ *   tool folders to read) and nowhere else. The Windows folder and Program
+ *   Files are readable by every such process; the owner's profile, other
+ *   apps' data and the rest of the disk are not.
+ * - Network. With the bot's internet off the container gets no capability
+ *   and so no network at all; otherwise it gets the two that mean "the
+ *   internet" and "the home or office network". A list of allowed sites
+ *   cannot be enforced per site here, so it is treated as off, as the Linux
+ *   container does. Loopback is blocked in both cases, by Windows.
+ * - Stopping. The helper holds the program in a job object that ends
+ *   everything in it when the helper goes. Stop ends the helper.
+ *
+ * Nothing above is believed because of the Windows version. Each time the
+ * agent host starts, the helper's self-test tries all of it for real, and the
+ * container is in force only when every attempt came out as it must.
+ * Otherwise commands run as before stage 3: uncontained, each one asking
+ * first. The last result is remembered and used at once at the next start,
+ * while the test runs again in the background ("The result that is
+ * remembered between starts" below says why that is safe and what the
+ * result is tied to).
+ *
+ * Known limits (also in SECURITY.md):
+ * - A tool installed under the owner's profile runs in here only when its
+ *   folder was passed as readable. The app passes the folders of the shell,
+ *   Git and Node it found and of the program being started; any other tool
+ *   under the profile (a per-user Python among them) is "not found" inside.
+ * - Access entries stay on the disk until they are taken off again. What was
+ *   asked for is written down before each start (`GrantRegistry`), and
+ *   `revoke` removes it.
+ * - A protected place INSIDE a folder the container was given (a `.secrets`
+ *   folder in the workspace) is closed by cutting it off from what the folder
+ *   hands down, not by a Deny entry: Windows does not honour a Deny entry that
+ *   names a container (a contained PowerShell was seen to read the file). The
+ *   helper rewrites the place's access list (`Seals` in WaivebotRun.cs says
+ *   exactly how, and what is kept) and `revoke` puts it back. While it is
+ *   closed, a change the owner makes to the folders above does not reach it.
+ *   A place that is created only after a command has started is open to that
+ *   command; it is closed before the next one starts.
+ * - Programs that need the NUL device do not work inside where the container
+ *   may not open it: Git for Windows (it opens NUL for reading and writing at
+ *   every start) and `> nul` in cmd. On the CI machine (Windows build 26100)
+ *   the device is closed to the container altogether. Each check measures it
+ *   (the self-test's `devices` line, `nulClosedInside`), and where it is
+ *   closed the capabilities say so (`nulDeviceClosed`), the note for the
+ *   owner says so and the bot is told. Nothing makes such a program run
+ *   inside. For Git alone the owner decided another route: a Git command
+ *   is asked about every time and runs outside the container on that yes,
+ *   never unattended (tools/builtin/gitRoute.ts, `runOutside` in runner.ts).
+ * - A command cannot reach a program listening on this computer (a local
+ *   model server): loopback is closed to it, and no exemption is added.
+ * - An AppContainer is not a virtual machine.
+ * - A program inside cannot, as a rule, even see that the folders ABOVE the
+ *   ones it was given exist. PowerShell is therefore put into its working
+ *   folder by the command line itself (`containedPowershellPrelude`), and
+ *   Node is told not to follow links (`containedEnv`). Other programs that
+ *   walk their own path from the drive down may fail inside.
+ *
+ * The parts that decide are pure and take the Windows facts as arguments, so
+ * they are tested on any system. NOT VERIFIED ON A DESKTOP: the helper and
+ * the real calls have only ever run on the hosted Windows CI runner.
+ */
+
+// ---------------------------------------------------------------------------
+// The helper's contract (kept in step with WaivebotRun.cs)
+// ---------------------------------------------------------------------------
+
+/** Exit codes at and above this, up to HELPER_EXIT_LAST, are the helper's own; see ExitCodes in WaivebotRun.cs. */
+export const HELPER_EXIT_BASE = 0x7f00;
+export const HELPER_EXIT_LAST = 0x7f3f;
+/** What the helper's self-test must say it is. Raised together with `Program.Version` in the helper. */
+export const HELPER_VERSION = 'waivebot-run 4';
+const HELPER_EXIT_TIMEOUT = HELPER_EXIT_BASE + 7;
+
+export function isHelperExit(code: number | null): boolean {
+  return code !== null && code >= HELPER_EXIT_BASE && code <= HELPER_EXIT_LAST;
+}
+
+/** The request file the helper reads. Field for field what `Request` in WaivebotRun.cs documents. */
+export interface HelperRequest {
+  version: 2;
+  nonce: string;
+  container: string;
+  program: string;
+  commandLine: string;
+  cwd: string;
+  env: Record<string, string>;
+  readWrite: string[];
+  readOnly: string[];
+  /** Protected places inside a granted folder, closed to the container altogether. */
+  sealAll: string[];
+  /** Places inside a writable folder that the container may read and not change. */
+  sealWrite: string[];
+  /** Places closed for this container by an earlier start that are not protected any more: put back as `--revoke` would. */
+  unseal: string[];
+  /** Where the helper writes down what each such place looked like before, to put it back on `--revoke`. */
+  sealDir: string;
+  network: 'none' | 'internet';
+  timeoutMs: number;
+  maxProcesses: number;
+  memoryLimitMb: number;
+  protectedRoots: string[];
+  announceReady: boolean;
+}
+
+/** The helper's own complaint in what a start printed, or null: `waivebot-run:<nonce>:<step>: sentence`. */
+export function helperFailure(stderr: string, nonce: string): { step: string; message: string } | null {
+  const marker = `waivebot-run:${nonce}:`;
+  for (const line of stderr.split(/\r?\n/)) {
+    if (!line.startsWith(marker)) continue;
+    const rest = line.slice(marker.length);
+    const step = /^[a-z]+/.exec(rest)?.[0] ?? 'unknown';
+    if (step === 'ready') continue;
+    return { step, message: rest.slice(step.length).replace(/^:\s*/, '').slice(0, 2000) };
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// The command line
+// ---------------------------------------------------------------------------
+
+/** One argument written so that the usual Windows rules (the C runtime's, .NET's) read it back unchanged. */
+export function quoteWindowsArg(arg: string): string {
+  if (arg !== '' && !/[ \t"]/.test(arg)) return arg;
+  let out = '"';
+  let backslashes = 0;
+  for (const ch of arg) {
+    if (ch === '\\') {
+      backslashes += 1;
+      continue;
+    }
+    // Backslashes only matter in front of a quote: there each is doubled, and the quote gets one of its own.
+    out += ch === '"' ? `${'\\'.repeat(backslashes * 2 + 1)}"` : `${'\\'.repeat(backslashes)}${ch}`;
+    backslashes = 0;
+  }
+  return `${out}${'\\'.repeat(backslashes * 2)}"`;
+}
+
+/**
+ * The finished command line for what `resolveSpawn` answered: the program first, then its arguments. For a
+ * `.cmd` file the arguments are already one line written for cmd.exe (winCommand.ts) and are passed untouched,
+ * exactly as the ordinary process starter passes them.
+ */
+export function windowsCommandLine(how: ResolvedSpawn): string {
+  if (how.windowsVerbatimArguments === true) return [/\s/.test(how.file) ? `"${how.file}"` : how.file, ...how.args].join(' ');
+  return [how.file, ...how.args].map(quoteWindowsArg).join(' ');
+}
+
+// ---------------------------------------------------------------------------
+// Which folders a container may reach
+// ---------------------------------------------------------------------------
+
+/** The facts about this PC the decisions need, given by the caller so they can be made up in a test. */
+export interface WindowsFolders {
+  /** C:\Windows. */
+  systemRoot: string;
+  /** C:\Program Files and its 32-bit twin. */
+  programFiles: string[];
+  /** The owner's profile folder (C:\Users\name). */
+  homeDir: string;
+  /** Folders that are never granted, nor any folder that holds one: the app's own data folder. */
+  protectedRoots: string[];
+}
+
+const lower = (path: string): string => path.toLowerCase();
+
+/** The path in full, without a trailing separator (a drive root keeps its own). */
+function normalize(path: string): string {
+  const full = win32.resolve(path);
+  const root = win32.parse(full).root;
+  return full.length > root.length ? full.replace(/[\\/]+$/, '') : full;
+}
+
+/** A drive letter, a colon and a separator: the only kind of path a container is ever given. `IsFullPath` in the helper says the same. */
+export function isFullWindowsPath(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(path);
+}
+
+/** Whether `child` is `parent` or lies under it, by Windows rules (no difference between upper and lower case). */
+export function isInsideWin(child: string, parent: string): boolean {
+  const a = lower(normalize(child));
+  const b = lower(normalize(parent));
+  return a === b || a.startsWith(b.endsWith('\\') ? b : `${b}\\`);
+}
+
+/** The folders of this PC as its environment names them. */
+export function windowsFoldersFrom(env: Record<string, string | undefined>, homeDir: string, protectedRoots: readonly string[]): WindowsFolders {
+  const get = (name: string): string | undefined => {
+    const upper = name.toUpperCase();
+    for (const [key, value] of Object.entries(env)) if (key.toUpperCase() === upper && value !== undefined && value !== '' && win32.isAbsolute(value)) return value;
+    return undefined;
+  };
+  const programFiles = [get('ProgramFiles'), get('ProgramFiles(x86)'), get('ProgramW6432')].filter((value): value is string => value !== undefined);
+  return {
+    systemRoot: get('SystemRoot') ?? get('windir') ?? 'C:\\Windows',
+    programFiles: programFiles.length > 0 ? [...new Set(programFiles)] : ['C:\\Program Files', 'C:\\Program Files (x86)'],
+    homeDir,
+    protectedRoots: [...protectedRoots],
+  };
+}
+
+/** Every AppContainer may read these already: no entry is needed, and none is ever written there. */
+export function alreadyReadable(path: string, folders: WindowsFolders): boolean {
+  return [folders.systemRoot, ...folders.programFiles].some((folder) => isInsideWin(path, folder));
+}
+
+/**
+ * Why a place must never carry an entry for a container, or null. The helper applies the same rules again
+ * (`Grants.RefusalFor`): an access entry is permanent, so neither side trusts the other to have checked.
+ */
+export function grantRefusal(path: string, folders: WindowsFolders): string | null {
+  // Asked of the path as it was written, before anything else. Normalizing completes a relative path from the
+  // folder the app happens to stand in (on Windows that gives a perfectly good-looking full path), and a grant
+  // must never land on a place nobody named.
+  if (/^[\\/]{2}/.test(path)) return 'it is on a network share';
+  if (!isFullWindowsPath(path)) return 'it is not a full path on a drive';
+  const full = normalize(path);
+  if (full.startsWith('\\\\')) return 'it is on a network share';
+  if (!/^[A-Za-z]:\\/.test(full)) return 'it is not a full path on a drive';
+  if (lower(win32.parse(full).root) === lower(full)) return 'it is a whole drive';
+  if (alreadyReadable(full, folders)) return 'it is the Windows folder or Program Files, or inside one of them';
+  if (isInsideWin(folders.homeDir, full)) return 'it is your profile folder, or a folder that holds it';
+  if (folders.protectedRoots.some((root) => isInsideWin(root, full))) return 'it is the app’s own data folder, or a folder that holds it';
+  return null;
+}
+
+/** How a tool's folder is looked at. Given by the caller so the Windows rules can be tested anywhere. */
+export interface DiskLookup {
+  isDir(path: string): boolean;
+  exists(path: string): boolean;
+  /** The path with links followed, or the path itself when that cannot be done. */
+  real(path: string): string;
+}
+
+/**
+ * The folder a tool needs readable to run, from the program file that was found.
+ *
+ * Node, Python and most tools: the folder the program is in. Git for Windows: `cmd\git.exe` is only a starter
+ * for `mingw64\bin\git.exe`, which loads libraries and helpers from all over the installation, so the whole
+ * installation folder is taken. The file is resolved first: a version manager keeps the real program somewhere
+ * else (under the owner's profile) and leaves a link in a folder on PATH.
+ */
+export function toolDirFor(file: string, disk: DiskLookup): string {
+  const real = disk.real(file);
+  const dir = win32.dirname(real);
+  if (!/^git(\.exe)?$/i.test(win32.basename(real))) return dir;
+  const parent = win32.dirname(dir);
+  const name = win32.basename(dir).toLowerCase();
+  let root: string | null = null;
+  if (name === 'cmd') root = parent;
+  else if (name === 'bin') root = /^(mingw64|mingw32|clangarm64|usr)$/i.test(win32.basename(parent)) ? win32.dirname(parent) : parent;
+  if (root === null || lower(win32.parse(root).root) === lower(root)) return dir;
+  return disk.isDir(win32.join(root, 'mingw64')) || disk.isDir(win32.join(root, 'usr')) || disk.isDir(win32.join(root, 'clangarm64')) ? root : dir;
+}
+
+/**
+ * The folders to list as readable for the programs the app found (the shell, Git, Node, and the program being
+ * started). A folder every container can read anyway is left out, and so is one that must never be
+ * granted (a program lying loose in the profile folder): a tool there does not run inside the container.
+ */
+export function collectToolDirs(files: readonly string[], folders: WindowsFolders, disk: DiskLookup): string[] {
+  const out: string[] = [];
+  for (const file of files) {
+    if (!isFullWindowsPath(file)) continue;
+    const dir = normalize(toolDirFor(file, disk));
+    if (alreadyReadable(dir, folders) || grantRefusal(dir, folders) !== null || !disk.isDir(dir)) continue;
+    if (!out.some((seen) => lower(seen) === lower(dir))) out.push(dir);
+  }
+  return out;
+}
+
+export interface GrantPlan {
+  readWrite: string[];
+  readOnly: string[];
+  /** Protected places inside a granted folder: closed to the container (the helper cuts them off from what the folder hands down). */
+  denyAll: string[];
+  /** Places inside a writable folder that must stay unchanged: closed in the same way, with reading left open. */
+  denyWrite: string[];
+}
+
+export interface GrantInput {
+  /** Resolved. The one folder that must be grantable; without it nothing runs. */
+  workspaceRoot: string;
+  /** Resolved. Home, temp and the like for the program; lies inside the app's data folder. */
+  scratchDir: string;
+  writablePaths: readonly string[];
+  readablePaths: readonly string[];
+  deniedPaths: readonly string[];
+  readOnlyPaths: readonly string[];
+  toolDirs: readonly string[];
+}
+
+export type GrantPlanResult = { ok: true; plan: GrantPlan } | { ok: false; reason: string };
+
+function uniqueWin(paths: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const path of paths) if (!out.some((seen) => lower(seen) === lower(path))) out.push(path);
+  return out;
+}
+
+/**
+ * What one start may reach, from the policy main resolved.
+ *
+ * - Changeable: the workspace, the scratch folder and the extra folders the owner made writable.
+ * - Readable: the extra folders the owner made readable, and the tool folders.
+ * - Everything else is denied simply by not being listed. The policy's protected places need an entry only
+ *   when they lie INSIDE a listed folder (a browser profile under a workspace that is a whole AppData folder):
+ *   there the place is cut off from what the folder hands down, so the folder's entry for the container never
+ *   reaches it. Places a bot may read but not change (shell profiles, start-up folders) are cut off in the same
+ *   way and get an entry that lets the container read. Only a place that exists can be closed; the plan is made
+ *   anew before every start, so a place created since is closed from the next start on.
+ *
+ * A protected place is never listed as readable or changeable, whatever else names it. The answer is a refusal
+ * when the workspace itself is somewhere no container may be let into (a network share, a whole drive).
+ */
+export function planGrants(input: GrantInput, folders: WindowsFolders, disk: DiskLookup): GrantPlanResult {
+  // Only a path that was written in full is ever looked at (see grantRefusal): a relative one names no place.
+  const written = (paths: readonly string[]): string[] => paths.filter((path) => isFullWindowsPath(path) || /^[\\/]{2}/.test(path)).map(normalize);
+  const early = grantRefusal(input.workspaceRoot, folders);
+  if (early !== null) return { ok: false, reason: `the bot’s folder cannot be opened to the container: ${early}` };
+  const workspace = normalize(input.workspaceRoot);
+  const denied = uniqueWin(written(input.deniedPaths));
+  const isDenied = (path: string): boolean => denied.some((hidden) => isInsideWin(path, hidden));
+  const scratch = isFullWindowsPath(input.scratchDir) ? normalize(input.scratchDir) : workspace;
+
+  // The scratch folder lies inside the app's data folder, which is on the denied list as a whole: it is opened
+  // by name, as the file tools open it, and everything around it stays closed.
+  const rwCandidates = uniqueWin([workspace, scratch, ...written(input.writablePaths)]);
+  const readWrite: string[] = [];
+  for (const path of rwCandidates) {
+    if (path !== scratch && path !== workspace && isDenied(path)) continue;
+    if (grantRefusal(path, folders) !== null || !disk.isDir(path)) continue;
+    readWrite.push(path);
+  }
+  if (!readWrite.some((path) => lower(path) === lower(workspace))) return { ok: false, reason: 'the bot’s folder does not exist' };
+  // A folder inside another writable one inherits its entry; listing it again would only add noise to the disk.
+  const rw = readWrite.filter((path) => !readWrite.some((other) => lower(other) !== lower(path) && isInsideWin(path, other)));
+
+  const readOnly: string[] = [];
+  for (const path of uniqueWin([...written(input.readablePaths), ...written(input.toolDirs)])) {
+    if (isDenied(path) || alreadyReadable(path, folders) || grantRefusal(path, folders) !== null || !disk.exists(path)) continue;
+    if (rw.some((root) => isInsideWin(path, root))) continue;
+    readOnly.push(path);
+  }
+  const ro = readOnly.filter((path) => !readOnly.some((other) => lower(other) !== lower(path) && isInsideWin(path, other)));
+
+  const strictlyInside = (path: string, roots: readonly string[]): boolean => roots.some((root) => lower(root) !== lower(path) && isInsideWin(path, root));
+  // A protected place that holds a listed folder (the data folder around the scratch folder) cannot be refused
+  // as a whole without closing the listed folder too; it is not listed, which closes the rest of it.
+  const denyAll = denied.filter((path) => disk.exists(path) && strictlyInside(path, [...rw, ...ro]) && ![...rw, ...ro].some((root) => isInsideWin(root, path)));
+  const denyWrite = uniqueWin(written(input.readOnlyPaths)).filter((path) => disk.exists(path) && strictlyInside(path, rw) && !denyAll.some((hidden) => isInsideWin(path, hidden)));
+  return { ok: true, plan: { readWrite: rw, readOnly: ro, denyAll, denyWrite } };
+}
+
+/**
+ * The name of the AppContainer profile for one owner (a bot, an add-on server, a coding program) working in one
+ * folder under one installation of the app. A different folder gives a different container, so a container
+ * made for a bot's review copy never carries the rights of the container made for its real folder, and a bot
+ * moved to a new folder does not take its old rights along.
+ */
+export function containerNameFor(dataDir: string, owner: string, workspaceRoot: string): string {
+  const key = [lower(normalize(dataDir)), owner, lower(normalize(workspaceRoot))].join('\n');
+  return `waivebot.${createHash('sha256').update(key, 'utf8').digest('hex').slice(0, 40)}`;
+}
+
+/** How many processes one container may hold at once. A build starts many; a fork bomb starts more. */
+export const CONTAINER_MAX_PROCESSES = 512;
+/** How much longer than the app's own time limit the helper's backstop limit is. The app's limit is the one that reports. */
+const HELPER_LIMIT_SLACK_MS = 15_000;
+
+export interface RequestInput {
+  nonce: string;
+  container: string;
+  how: ResolvedSpawn;
+  cwd: string;
+  env: Record<string, string>;
+  plan: GrantPlan;
+  /** The bot's (or the program's) network rule. Anything but "unrestricted" is no network at all. */
+  network: SandboxPolicy['network']['mode'];
+  /** The app's own limit for this start; 0 for a program that keeps running. */
+  timeoutMs: number;
+  protectedRoots: readonly string[];
+  announceReady: boolean;
+  /** The folder for the helper's records of closed places (in the app's data folder). */
+  sealDir: string;
+  /** Places closed for this container earlier that the plan no longer protects (`unsealedFor`). */
+  unseal?: readonly string[];
+}
+
+export function buildHelperRequest(input: RequestInput): HelperRequest {
+  return {
+    version: 2,
+    nonce: input.nonce,
+    container: input.container,
+    program: input.how.file,
+    commandLine: windowsCommandLine(input.how),
+    cwd: input.cwd,
+    env: { ...input.env },
+    readWrite: [...input.plan.readWrite],
+    readOnly: [...input.plan.readOnly],
+    sealAll: [...input.plan.denyAll],
+    sealWrite: [...input.plan.denyWrite],
+    unseal: [...(input.unseal ?? [])],
+    sealDir: input.sealDir,
+    // A list of allowed sites cannot be enforced per site by an AppContainer, so it is "none", never "internet".
+    network: input.network === 'unrestricted' ? 'internet' : 'none',
+    timeoutMs: input.timeoutMs > 0 ? Math.min(input.timeoutMs + HELPER_LIMIT_SLACK_MS, 0x7fffff00) : 0,
+    maxProcesses: CONTAINER_MAX_PROCESSES,
+    memoryLimitMb: 0,
+    protectedRoots: [...input.protectedRoots],
+    announceReady: input.announceReady,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The record of what was granted
+// ---------------------------------------------------------------------------
+
+export interface GrantRecord {
+  /** Who the container is for: a bot id, `mcp-<server id>` or `engine-<id>`. */
+  owner: string;
+  workspaceRoot: string;
+  /** Every place an entry for this container was ever asked for. */
+  paths: string[];
+  /** Every protected place inside a granted folder that was ever closed for this container. Left out when there is none. */
+  sealed?: string[];
+}
+
+export interface GrantRegistryData {
+  version: 1;
+  containers: Record<string, GrantRecord>;
+}
+
+export const EMPTY_REGISTRY: GrantRegistryData = { version: 1, containers: {} };
+
+/** Reads what was written; anything unreadable is an empty record, never a crash. */
+export function parseRegistry(text: string): GrantRegistryData {
+  try {
+    const raw = JSON.parse(text) as { version?: unknown; containers?: unknown };
+    if (raw.version !== 1 || typeof raw.containers !== 'object' || raw.containers === null) return { version: 1, containers: {} };
+    const containers: Record<string, GrantRecord> = {};
+    for (const [name, value] of Object.entries(raw.containers as Record<string, unknown>)) {
+      const entry = value as { owner?: unknown; workspaceRoot?: unknown; paths?: unknown; sealed?: unknown } | null;
+      if (!/^waivebot\.[a-z0-9.-]{1,54}$/.test(name) || entry === null || typeof entry !== 'object') continue;
+      if (typeof entry.owner !== 'string' || typeof entry.workspaceRoot !== 'string' || !Array.isArray(entry.paths)) continue;
+      const text = (list: unknown[]): string[] => list.filter((path): path is string => typeof path === 'string' && path !== '');
+      const closed = Array.isArray(entry.sealed) ? text(entry.sealed) : [];
+      containers[name] = { owner: entry.owner, workspaceRoot: entry.workspaceRoot, paths: text(entry.paths), ...(closed.length > 0 ? { sealed: closed } : {}) };
+    }
+    return { version: 1, containers };
+  } catch {
+    return { version: 1, containers: {} };
+  }
+}
+
+/**
+ * The record with these places added for this container: `paths` carry an entry for it, `sealed` are protected
+ * places closed for it. Returns the same object when nothing is new.
+ */
+export function recordGrants(data: GrantRegistryData, container: string, owner: string, workspaceRoot: string, paths: readonly string[], sealed: readonly string[] = []): GrantRegistryData {
+  const existing = data.containers[container];
+  const known = existing?.paths ?? [];
+  const knownSealed = existing?.sealed ?? [];
+  const added = uniqueWin(paths).filter((path) => !known.some((seen) => lower(seen) === lower(path)));
+  const addedSealed = uniqueWin(sealed).filter((path) => !knownSealed.some((seen) => lower(seen) === lower(path)));
+  if (existing !== undefined && added.length === 0 && addedSealed.length === 0 && existing.owner === owner) return data;
+  const allSealed = [...knownSealed, ...addedSealed];
+  return { version: 1, containers: { ...data.containers, [container]: { owner, workspaceRoot, paths: [...known, ...added], ...(allSealed.length > 0 ? { sealed: allSealed } : {}) } } };
+}
+
+/**
+ * Several bots can work in the same folder, each in a container of its own, and need not be kept out of the
+ * same places. A place that was closed for one container is cut off from what its folder hands down, so
+ * ANOTHER container that has the folder, and is itself allowed into the place, would find it closed too. This
+ * names such places for the container that is about to start, so that the helper writes an entry for it on the
+ * place itself: to change, where its folder is one it may change; to read, where it may only read the folder or
+ * must leave the place unchanged. A place this container is kept out of as well is never named.
+ */
+export function reopenedFor(plan: GrantPlan, data: GrantRegistryData, container: string): { readWrite: string[]; readOnly: string[] } {
+  const closedForOthers = uniqueWin(
+    Object.entries(data.containers)
+      .filter(([name]) => name !== container)
+      .flatMap(([, record]) => record.sealed ?? []),
+  );
+  const strictlyInside = (path: string, roots: readonly string[]): boolean => roots.some((root) => lower(root) !== lower(path) && isInsideWin(path, root));
+  const readWrite: string[] = [];
+  const readOnly: string[] = [];
+  for (const place of closedForOthers) {
+    if (plan.denyAll.some((hidden) => isInsideWin(place, hidden))) continue;
+    // Closed for this container too, with reading left open: its own entry there is written by the helper.
+    if (plan.denyWrite.some((kept) => lower(kept) === lower(place))) continue;
+    if (strictlyInside(place, plan.denyWrite)) readOnly.push(place);
+    else if (strictlyInside(place, plan.readWrite)) readWrite.push(place);
+    else if (strictlyInside(place, plan.readOnly)) readOnly.push(place);
+  }
+  return { readWrite, readOnly };
+}
+
+/**
+ * The places that were closed for this container by an earlier start and that its plan no longer protects (the
+ * owner took a folder off the protected list): the helper opens them to their folder again before the start,
+ * exactly as taking all of the container's rights away would. They stay in the record; asking again for a place
+ * that is already open costs nothing.
+ */
+export function unsealedFor(plan: GrantPlan, record: GrantRecord | undefined): string[] {
+  const closedNow = [...plan.denyAll, ...plan.denyWrite];
+  return (record?.sealed ?? []).filter((place) => !closedNow.some((path) => lower(path) === lower(place)));
+}
+
+export function forgetContainer(data: GrantRegistryData, container: string): GrantRegistryData {
+  if (data.containers[container] === undefined) return data;
+  const containers = { ...data.containers };
+  delete containers[container];
+  return { version: 1, containers };
+}
+
+/**
+ * The containers whose rights should be taken off the disk: the owner is no longer in the app (a deleted bot, a
+ * removed add-on), or the folder the container was made for is gone (a review copy that was merged or thrown
+ * away, a workspace that was deleted).
+ */
+export function staleContainers(data: GrantRegistryData, liveOwners: ReadonlySet<string>, folderExists: (path: string) => boolean): string[] {
+  return Object.entries(data.containers)
+    .filter(([, record]) => !liveOwners.has(record.owner) || !folderExists(record.workspaceRoot))
+    .map(([name]) => name);
+}
+
+/**
+ * Everyone a container may still be for: each bot, each add-on server (`mcp-<id>`, as its policy is labelled)
+ * and each coding program (`engine-<id>`). A container recorded for anyone else belongs to something that was
+ * removed from the app.
+ */
+export function containerOwners(settings: { bots: readonly { id: string }[]; mcp: { servers: readonly { id: string }[] } }): Set<string> {
+  return new Set([...settings.bots.map((bot) => bot.id), ...settings.mcp.servers.map((server) => `mcp-${server.id}`), ...EngineId.options.map((id) => `engine-${id}`)]);
+}
+
+/** The containers of one owner (every folder it ever worked in). */
+export function containersOf(data: GrantRegistryData, owner: string): string[] {
+  return Object.entries(data.containers)
+    .filter(([, record]) => record.owner === owner)
+    .map(([name]) => name);
+}
+
+// ---------------------------------------------------------------------------
+// The self-test, read
+// ---------------------------------------------------------------------------
+
+export interface SelfTestLine {
+  pass: boolean;
+  detail: string;
+}
+
+/** The helper's `selftest:<name>:<pass|fail>[:detail]` lines. A name said twice keeps its worst answer. */
+export function parseSelfTest(stdout: string): Map<string, SelfTestLine> {
+  const out = new Map<string, SelfTestLine>();
+  for (const line of stdout.split(/\r?\n/)) {
+    const match = /^selftest:([a-z-]+):(pass|fail)(?::(.*))?$/.exec(line.trim());
+    if (match === null) continue;
+    const name = match[1] as string;
+    const pass = match[2] === 'pass';
+    const earlier = out.get(name);
+    if (earlier !== undefined && !earlier.pass) continue;
+    out.set(name, { pass, detail: (match[3] ?? '').slice(0, 2000) });
+  }
+  return out;
+}
+
+/** The two process ids of the tree test: `selftest:pids:<first>:<second>`. */
+export function parseTreePids(stdout: string): [number, number] | null {
+  const match = /^selftest:pids:(\d+):(\d+)\s*$/m.exec(stdout);
+  if (match === null) return null;
+  const pids: [number, number] = [Number(match[1]), Number(match[2])];
+  return pids.every((pid) => Number.isInteger(pid) && pid > 4) ? pids : null;
+}
+
+/** Everything the probe found out, before it is turned into capabilities. */
+export interface SelfTestFacts {
+  helperFound: boolean;
+  /** The self-test's lines; empty when it could not be run. */
+  lines: Map<string, SelfTestLine>;
+  /** Connections the host's own loopback listener saw while the contained program tried to connect. */
+  listenerConnections: number;
+  /** The tree test: the two process ids it reported, and which of them were still there after the helper was ended. Null when it did not get that far. */
+  tree: { pids: number[]; survivors: number[] } | null;
+  /** The shell that ran a command inside the container, or null when none did. */
+  shell: string | null;
+  /** The shells that were tried. */
+  shellsTried: string[];
+  /** What went wrong outside the proofs themselves (the helper said something, a step threw), for the log and the note. */
+  problem?: string;
+}
+
+export const CONTAINER_NOTES = {
+  ok: 'Commands run inside a protective container (a Windows AppContainer): they can change files only in the bot’s folder, cannot open your other files or protected places, and have no internet unless the bot is allowed to open any website. A list of allowed websites cannot be enforced for commands, so a bot with such a list gets no internet in commands at all. A command cannot reach programs on this computer either (a local model server), and a tool installed in your own profile folder may not be found inside the container. This was checked on this PC when the app started.',
+  noHelper: 'The protective container for commands is not installed with this copy of the app (its helper program is missing).',
+  noShell: 'The protective container works on this PC, but PowerShell could not be started inside it.',
+  checking: 'The protective container for commands is being checked on this PC. This takes a moment after the app starts; a bot that needs to run a command waits until it is done.',
+  slow: 'The protective container for commands is not used yet: its check on this PC is taking longer than usual and is still running. Until it is done, every command asks you first.',
+  /** Added to `ok` where the check found the NUL device closed to the container. */
+  nulClosed: 'On this PC, programs inside the container cannot open the "NUL" device of Windows. Programs that need it do not work inside it: "> nul" in the command prompt is one case. Git is another, so a Git command runs outside the container, where it can reach what your account can, and only after you allow that one command; scheduled tasks cannot use Git.',
+} as const;
+
+/**
+ * Whether the self-test found the NUL device closed to a program inside the container: the `devices` line starts
+ * with what opening NUL for reading, for writing and for both answered, each "ok" or a Windows error number.
+ * True only when it was measured and opening it for both (what Git does) was refused. A helper that did not say,
+ * or said something this does not understand, gives false: nothing is claimed that was not measured.
+ */
+export function nulClosedInside(lines: ReadonlyMap<string, SelfTestLine>): boolean {
+  const match = /^NUL r=(\S+) w=(\S+) rw=([^\s;]+)/.exec(lines.get('devices')?.detail ?? '');
+  return match !== null && match[3] !== 'ok';
+}
+
+/** The answer with no claim at all, and the reason. */
+export function containerOff(note: string): RunnerCapabilities {
+  return { kind: 'windows-sandbox', available: false, fsWriteConfined: false, fsReadDenied: false, networkOff: false, networkAllowlist: false, processTreeKill: false, verifiedHere: false, note };
+}
+
+/**
+ * What `exec.status` answers while the first self-test on this PC is still running: nothing is claimed, and
+ * `checking` tells whoever asked to ask again. Never the answer a decision is made on.
+ */
+export const CONTAINER_CHECKING: RunnerCapabilities = { ...containerOff(CONTAINER_NOTES.checking), checking: true };
+
+const PROOFS: readonly { name: string; missing: string }[] = [
+  { name: 'write-inside', missing: 'a program inside it could not write to its own folder' },
+  { name: 'write-inside-seen', missing: 'a file written inside it did not appear in its folder' },
+  { name: 'write-outside', missing: 'a program inside it could write to a folder it was not given' },
+  { name: 'write-outside-absent', missing: 'a program inside it wrote a file outside its folder' },
+  { name: 'read-canary', missing: 'a program inside it could read a file it was not given' },
+  { name: 'loopback', missing: 'a program inside it could connect to this computer although its network was off' },
+];
+
+/**
+ * The capabilities the Windows container reports, from what the self-test measured. Each claim is true only when
+ * its own proof passed; `available` (and with it "commands need not ask") only when every one of them did and a
+ * shell ran inside. With any proof missing the note says which, and the app falls back to asking for every
+ * command.
+ */
+export function capabilitiesFromSelfTest(facts: SelfTestFacts): RunnerCapabilities {
+  const base = { kind: 'windows-sandbox' as const, networkAllowlist: false };
+  if (!facts.helperFound) return containerOff(CONTAINER_NOTES.noHelper);
+
+  const passed = (name: string): boolean => facts.lines.get(name)?.pass === true;
+  const helperOk = facts.lines.get('helper')?.pass === true && facts.lines.get('helper')?.detail === HELPER_VERSION;
+  const fsWriteConfined = helperOk && passed('write-inside') && passed('write-inside-seen') && passed('write-outside') && passed('write-outside-absent');
+  const fsReadDenied = helperOk && passed('read-canary');
+  const networkOff = helperOk && passed('loopback') && facts.listenerConnections === 0;
+  const processTreeKill = helperOk && facts.tree !== null && facts.tree.pids.length === 2 && facts.tree.survivors.length === 0;
+
+  const missing: string[] = [];
+  if (!helperOk) missing.push(facts.problem ?? 'its helper program did not run, or is not the version this app expects');
+  else {
+    for (const proof of PROOFS) if (!passed(proof.name)) missing.push(proof.missing);
+    if (passed('loopback') && facts.listenerConnections > 0) missing.push('a program inside it reached this computer although its network was off');
+    if (facts.tree === null) missing.push('whether stopping ends everything a command started could not be checked');
+    else if (facts.tree.survivors.length > 0) missing.push('programs a command had started were still running after it was stopped');
+    else if (facts.tree.pids.length !== 2) missing.push('whether stopping ends everything a command started could not be checked');
+  }
+  if (missing.length > 0) {
+    return { ...base, available: false, fsWriteConfined, fsReadDenied, networkOff, processTreeKill, verifiedHere: false, note: `The protective container for commands failed its check on this PC and is not used: ${missing.join('; ')}.` };
+  }
+  if (facts.shell === null) {
+    return { ...base, available: false, fsWriteConfined, fsReadDenied, networkOff, processTreeKill, verifiedHere: false, note: CONTAINER_NOTES.noShell };
+  }
+  // Told, not judged: the container holds either way. The owner and the bot are told what does not work in it.
+  if (nulClosedInside(facts.lines)) {
+    return { ...base, available: true, fsWriteConfined, fsReadDenied, networkOff, processTreeKill, verifiedHere: true, note: `${CONTAINER_NOTES.ok} ${CONTAINER_NOTES.nulClosed}`, nulDeviceClosed: true };
+  }
+  return { ...base, available: true, fsWriteConfined, fsReadDenied, networkOff, processTreeKill, verifiedHere: true, note: CONTAINER_NOTES.ok };
+}
+
+// ---------------------------------------------------------------------------
+// The environment of a contained program
+// ---------------------------------------------------------------------------
+
+/**
+ * Facts about the PC that an ordinary program finds in its environment without anybody handing them over:
+ * Windows itself copies some of them into every process an app starts, and the rest come with the session. The
+ * helper gives a contained program EXACTLY the environment it is asked to, nothing added, so these are put in
+ * here; a program without them fails in ways that say nothing (no Program Files to find a module in, no
+ * processor to build for). None of them holds a secret: they name the machine, the account and where Windows is.
+ */
+export const CONTAINED_MACHINE_ENV_NAMES: readonly string[] = [
+  'SystemRoot',
+  'SystemDrive',
+  'windir',
+  'ComSpec',
+  'PATHEXT',
+  'ProgramFiles',
+  'ProgramFiles(x86)',
+  'ProgramW6432',
+  'CommonProgramFiles',
+  'CommonProgramFiles(x86)',
+  'CommonProgramW6432',
+  'ProgramData',
+  'ALLUSERSPROFILE',
+  'PUBLIC',
+  'OS',
+  'PROCESSOR_ARCHITECTURE',
+  'PROCESSOR_IDENTIFIER',
+  'PROCESSOR_LEVEL',
+  'PROCESSOR_REVISION',
+  'NUMBER_OF_PROCESSORS',
+  'COMPUTERNAME',
+  'USERNAME',
+  'USERDOMAIN',
+];
+
+/** What Node is told where the container cannot see the folders above its own (see `containedEnv`). */
+export const NODE_KEEP_LINKS_FLAGS: readonly string[] = ['--preserve-symlinks', '--preserve-symlinks-main'];
+
+/**
+ * The environment a program gets inside the container, from the one the app built for it (private home and temp
+ * folder, no secrets; env.ts) and the host's own:
+ *
+ * - The machine facts above are filled in where the given environment does not already say them.
+ * - `PSModulePath` is never passed on. Each PowerShell works its own list out, and a list made by PowerShell 7
+ *   (which is what the app's own environment holds when it was started from one) keeps Windows PowerShell 5.1
+ *   from loading its modules. What the container cannot open is then taken off the list by the shell itself
+ *   (`containedPowershellPrelude`).
+ * - `nodeKeepsLinks`: Node walks the path of every script it loads from the drive down and asks about each
+ *   folder on the way, to follow links. Inside a container that fails at the first folder the container was not
+ *   given ("EPERM: operation not permitted, lstat"), and no script starts. Where the self-test measured that the
+ *   folders above cannot be seen, Node is told not to follow links. The price: a folder of packages built from
+ *   links (pnpm lays them out so) may not resolve inside the container. Listed with the known limits.
+ *
+ * Names are compared without regard to case, as Windows does.
+ */
+export function containedEnv(env: Record<string, string>, hostEnv: Record<string, string | undefined>, options: { nodeKeepsLinks: boolean }): Record<string, string> {
+  const out: Record<string, string> = {};
+  const has = new Set<string>();
+  for (const [name, value] of Object.entries(env)) {
+    if (name.toUpperCase() === 'PSMODULEPATH') continue;
+    out[name] = value;
+    has.add(name.toUpperCase());
+  }
+  const host = new Map<string, string>();
+  for (const [name, value] of Object.entries(hostEnv)) if (value !== undefined && value !== '' && !value.includes('\0') && !host.has(name.toUpperCase())) host.set(name.toUpperCase(), value);
+  for (const name of CONTAINED_MACHINE_ENV_NAMES) {
+    const value = host.get(name.toUpperCase());
+    if (value !== undefined && !has.has(name.toUpperCase())) out[name] = value;
+  }
+  if (options.nodeKeepsLinks) {
+    const key = Object.keys(out).find((name) => name.toUpperCase() === 'NODE_OPTIONS') ?? 'NODE_OPTIONS';
+    const given = (out[key] ?? '').trim();
+    const words = given === '' ? [] : given.split(/\s+/);
+    out[key] = [...words, ...NODE_KEEP_LINKS_FLAGS.filter((flag) => !words.includes(flag))].join(' ');
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// The result that is remembered between starts
+// ---------------------------------------------------------------------------
+
+/**
+ * WHY A RESULT IS REMEMBERED, AND WHY THAT IS SAFE.
+ *
+ * The self-test starts the helper several times and PowerShell inside it; on a slow PC that takes ten seconds
+ * and more, and until it has answered no bot can take a turn. So the last result is written down
+ * (`win-container/verified.json` in the app's data folder) and used at once at the next start, while the test
+ * runs again in the background. If the new result differs, it replaces the remembered one at that moment.
+ *
+ * Believing a remembered "the container works" for those seconds is safe because a broken container fails
+ * CLOSED, never open: a command is only ever started by the helper, inside the container. If the container
+ * cannot be made any more, the helper refuses and the command does not run; it is not run without it. Nothing
+ * the app does on the strength of the remembered result starts a program outside the container. And the result
+ * is tied to everything that could change what the test measured: the helper's own bytes and version, the
+ * Windows build, the kind of processor, this app's version, and the shell that was seen to run inside (its path,
+ * size and date). Any of them different, and the remembered result is not used: the app waits for the test, as
+ * on a first start.
+ *
+ * A remembered "the container is NOT used" is believed in the same way: commands then run as before stage 3,
+ * each one asking, until the test of this start says otherwise.
+ */
+export interface CheckIdentity {
+  /** SHA-256 of the helper file, hex. */
+  helper: string;
+  helperVersion: string;
+  /** The Windows build, as the system reports it (10.0.26100). */
+  windows: string;
+  arch: string;
+  appVersion: string;
+}
+
+/** The shell that ran inside the container, with enough about its file to notice that it was replaced. */
+export interface ContainedShell {
+  name: string;
+  file: string;
+  size: number;
+  modifiedMs: number;
+}
+
+/** What one self-test found, as the rest of the app uses it. */
+export interface ContainerAnswer {
+  capabilities: RunnerCapabilities;
+  /** Null unless the container is in force. */
+  shell: ContainedShell | null;
+  /** Whether a program inside can see that the folders above its own exist (measured; see `containedEnv`). */
+  aboveVisible: boolean;
+}
+
+export interface RememberedCheck extends ContainerAnswer {
+  version: 1;
+  identity: CheckIdentity;
+  checkedAt: string;
+}
+
+const IDENTITY_FIELDS: readonly (keyof CheckIdentity)[] = ['helper', 'helperVersion', 'windows', 'arch', 'appVersion'];
+
+/**
+ * What was written down, if it may be used now: the same helper, Windows and app, and the same shell file still
+ * in place. Null for anything else (another identity, a file that is not what `rememberCheck` writes, a result
+ * that claims the container without naming a shell): the caller then waits for the test.
+ */
+export function parseRemembered(text: string, identity: CheckIdentity, shellNow: (file: string) => { size: number; modifiedMs: number } | null): (ContainerAnswer & { checkedAt: string }) | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (typeof raw !== 'object' || raw === null) return null;
+  const record = raw as { version?: unknown; identity?: unknown; capabilities?: unknown; shell?: unknown; aboveVisible?: unknown; checkedAt?: unknown };
+  if (record.version !== 1 || typeof record.identity !== 'object' || record.identity === null) return null;
+  const was = record.identity as Record<string, unknown>;
+  if (!IDENTITY_FIELDS.every((field) => typeof was[field] === 'string' && was[field] === identity[field])) return null;
+  const parsed = RunnerCapabilitiesSchema.safeParse(record.capabilities);
+  if (!parsed.success || parsed.data.kind !== 'windows-sandbox' || parsed.data.checking === true || parsed.data.fallbackReason !== undefined) return null;
+  const capabilities = parsed.data;
+  let shell: ContainedShell | null = null;
+  if (record.shell !== null && record.shell !== undefined) {
+    const entry = record.shell as Record<string, unknown>;
+    if (typeof entry['name'] !== 'string' || typeof entry['file'] !== 'string' || typeof entry['size'] !== 'number' || typeof entry['modifiedMs'] !== 'number') return null;
+    shell = { name: entry['name'], file: entry['file'], size: entry['size'], modifiedMs: entry['modifiedMs'] };
+    const now = shellNow(shell.file);
+    if (now === null || now.size !== shell.size || now.modifiedMs !== shell.modifiedMs) return null;
+  }
+  // A container in force without the shell that ran in it, or a claim that is not backed by "measured here", is
+  // not something this file ever writes.
+  if (capabilities.available && (shell === null || !capabilities.verifiedHere)) return null;
+  if (!capabilities.available && capabilities.verifiedHere) return null;
+  return { capabilities, shell: capabilities.available ? shell : null, aboveVisible: record.aboveVisible === true, checkedAt: typeof record.checkedAt === 'string' ? record.checkedAt.slice(0, 40) : '' };
+}
+
+export function rememberedText(identity: CheckIdentity, answer: ContainerAnswer, checkedAt: string): string {
+  const record: RememberedCheck = { version: 1, identity, capabilities: answer.capabilities, shell: answer.shell, aboveVisible: answer.aboveVisible, checkedAt };
+  return JSON.stringify(record, null, 1);
+}
+
+/** Whether two results say the same about the container: every claim, the note, the shell and what Node is told. */
+export function sameAnswer(a: ContainerAnswer, b: ContainerAnswer): boolean {
+  const claims = (c: RunnerCapabilities): string => JSON.stringify([c.kind, c.available, c.fsWriteConfined, c.fsReadDenied, c.networkOff, c.networkAllowlist, c.processTreeKill, c.verifiedHere, c.checking === true, c.nulDeviceClosed === true, c.note]);
+  return claims(a.capabilities) === claims(b.capabilities) && a.aboveVisible === b.aboveVisible && (a.shell?.name ?? '') === (b.shell?.name ?? '') && lower(a.shell?.file ?? '') === lower(b.shell?.file ?? '');
+}
+
+// ---------------------------------------------------------------------------
+// The container itself
+// ---------------------------------------------------------------------------
+
+export interface WindowsContainerOptions {
+  /** Full path of waivebot-run.exe. Used only if the file is there. */
+  helperPath: string;
+  /** The app's data folder: the request files and the record of grants live under it, and it is never granted. */
+  dataDir: string;
+  homeDir: string;
+  /** Read for SystemRoot, the Program Files folders and PATH only. The host's own environment when left out. */
+  env?: Record<string, string | undefined>;
+  /** This app's version: part of what a remembered result is tied to. */
+  appVersion?: string;
+  /** The Windows build; asked of the system when left out. */
+  windowsBuild?: string;
+  /**
+   * TESTS ONLY (main hands it over from a test-only environment variable, which a packaged build ignores; see
+   * main/testOverrides.ts): the file
+   * a remembered result is read from and written to, instead of the one in the data folder. The end-to-end
+   * tests start the app on a new, empty profile for every test; with this, one real self-test at the start of
+   * the whole run serves them all.
+   */
+  rememberedFile?: string;
+  /**
+   * TESTS ONLY, with `rememberedFile`: a result found there is not checked again by this start. The run's set-up
+   * made it a moment ago on this machine, and a second self-test beside every test would only slow the PC down.
+   */
+  trustRemembered?: boolean;
+  log: Log;
+}
+
+/** One program to start inside the container. */
+export interface ContainedStart {
+  /** Who it is for: a bot id, `mcp-<id>`, `engine-<id>`. */
+  owner: string;
+  file: string;
+  args: readonly string[];
+  cwd: string;
+  env: Record<string, string>;
+  grants: GrantInput;
+  network: SandboxPolicy['network']['mode'];
+  /** 0 for a program that keeps running. */
+  timeoutMs: number;
+  /** Ask the helper to say on standard error when the program is running (for a program that keeps running). */
+  announceReady?: boolean;
+}
+
+export type ContainedLaunch =
+  | {
+      ok: true;
+      /** The helper and its one argument: what to hand to the process starter in place of the program. */
+      file: string;
+      args: string[];
+      /**
+       * The environment to start the HELPER with: where Windows is, and nothing of the program's. The program's
+       * own environment is in the request file and is the only one it gets. The helper must not be started with
+       * the program's environment: that one names a private folder as the profile, and the helper asks Windows
+       * where the real profile is in order to refuse ever granting it.
+       */
+      env: Record<string, string>;
+      nonce: string;
+      container: string;
+      /** Removes the request file. Safe to call more than once, and after the helper has gone. */
+      dispose(): Promise<void>;
+    }
+  | { ok: false; reason: string };
+
+export interface WindowsContainer {
+  readonly helperPath: string;
+  /**
+   * What holds now. A result remembered from an earlier start answers at once; with none, this waits for the
+   * self-test of this start, but not for ever (`CHECK_WAIT_MS`): after that the answer is "not used yet", and
+   * the real one replaces it when the test ends. Ask again for every decision: the answer can change once, when
+   * this start's own test disagrees with what was remembered.
+   */
+  probe(): Promise<RunnerCapabilities>;
+  /** The same without waiting for a running test: null while nothing is known yet. */
+  peek(): Promise<RunnerCapabilities | null>;
+  /** Resolves when this start's own self-test has ended, with what it found. */
+  checked(): Promise<RunnerCapabilities>;
+  /** The shell that ran inside the container (`pwsh` or `powershell`) and its file, or null. */
+  shell(): Promise<{ name: string; file: string } | null>;
+  /** Called, at the very moment the answer of `probe` changes, with the new one. Returns how to stop listening. */
+  onChange(listener: (capabilities: RunnerCapabilities) => void): () => void;
+  /** Writes the request for one start and records its grants. Starts nothing. */
+  prepare(start: ContainedStart, tools: readonly string[]): Promise<ContainedLaunch>;
+  /** Takes every recorded right of this owner's containers off the disk and deletes their profiles. */
+  revokeOwner(owner: string): Promise<void>;
+  /** Does the same for every container whose owner is not in `liveOwners` or whose folder is gone. */
+  reconcile(liveOwners: ReadonlySet<string>): Promise<void>;
+}
+
+const HOST_DISK: DiskLookup = {
+  isDir(path) {
+    try {
+      return statSync(path).isDirectory();
+    } catch {
+      return false;
+    }
+  },
+  exists: (path) => existsSync(path),
+  real(path) {
+    try {
+      return realpathSync.native(path);
+    } catch {
+      return path;
+    }
+  },
+};
+
+/** The owner written into the record for the self-test's own container. No bot, add-on or program has this name. */
+export const SELFTEST_OWNER = 'selftest';
+
+/** A shell to try inside the container: its name for the log and how a command is handed to it. */
+export interface ShellCandidate {
+  name: string;
+  file: string;
+  /** The arguments that make it run `command` in `cwd`, exactly as a bot's command is run inside the container. */
+  argsFor(command: string, where: { cwd: string; workspaceRoot: string; nonce: string }): string[];
+}
+
+const noSignal = (): AbortSignal => new AbortController().signal;
+
+/**
+ * How long anybody waits for the self-test of this start when no earlier result can be used. After that the
+ * answer is "not used yet" and commands ask, as they would without a container; the test goes on, and its
+ * result takes over when it is there.
+ */
+export const CHECK_WAIT_MS = 30_000;
+
+/**
+ * What the shell is asked to do as its proof. First it only tells (`containedPowershellDiagnostics`: its version,
+ * how it got into its folder, how long each part took, its module folders and more), using nothing that lives
+ * in a module, so that is printed even when everything after it fails. These lines go into the app's log whole. Then a file is written by a name WITHOUT a folder, which
+ * must land in the working folder, with a command from a module (the kind bots use all the time). The proof is
+ * the file in the workspace and the last line; the exit code is not asked, since PowerShell ends with 0 after
+ * an error that does not stop it.
+ */
+const SHELL_PROOF_FILE = 'inside.txt';
+const SHELL_PROOF_COMMAND = `${containedPowershellDiagnostics()}'ok' | Set-Content -Encoding ASCII -LiteralPath ${SHELL_PROOF_FILE}; Write-Output 'wb-shell-ok'`;
+
+/**
+ * `shells` are looked up one at a time, in order, and only as far as needed: finding out that a PowerShell is
+ * installed means starting it, which costs a second or more.
+ */
+export function createWindowsContainer(options: WindowsContainerOptions, shells: readonly (() => Promise<ShellCandidate | null>)[]): WindowsContainer {
+  // Paths that are only ever touched on the disk are put together with the system's own rules (`join`,
+  // `dirname`), which on Windows are the Windows ones. The decisions about paths further up use `win32` by name,
+  // so that they can be tested, with Windows paths, on any system.
+  const { helperPath, log } = options;
+  // This folder is the one place in the host that may look at its environment (see env.ts).
+  const hostEnv = options.env ?? process.env;
+  // In the form the system itself gives back (long names, links followed), so that comparing it with a resolved
+  // workspace compares like with like.
+  const dataDir = HOST_DISK.real(options.dataDir);
+  const stateDir = join(dataDir, 'win-container');
+  const registryFile = join(stateDir, 'grants.json');
+  /** The helper's own records of the protected places it closed: what each looked like before (see `Seals` in WaivebotRun.cs). */
+  const sealDir = join(stateDir, 'seals');
+  const rememberedFile = options.rememberedFile ?? join(stateDir, 'verified.json');
+  const folders = windowsFoldersFrom(hostEnv, HOST_DISK.real(options.homeDir), [dataDir]);
+  /** One change to the record at a time: two starts must not each write the file as they read it. */
+  let registryQueue: Promise<void> = Promise.resolve();
+
+  const helperEnv = (): Record<string, string> => {
+    const env: Record<string, string> = {};
+    for (const name of ['SystemRoot', 'SystemDrive', 'windir', 'PATH', 'Path', 'PATHEXT', 'ComSpec', 'TEMP', 'TMP']) {
+      const value = hostEnv[name];
+      if (value !== undefined) env[name] = value;
+    }
+    return env;
+  };
+
+  /** One line in the app's log saying how long a step of the self-test took: the next slow start explains itself. */
+  const timed = async <T>(what: string, work: () => Promise<T>): Promise<T> => {
+    const started = Date.now();
+    try {
+      return await work();
+    } finally {
+      log(`windows container: timing: ${what} took ${String(Date.now() - started)} ms`);
+    }
+  };
+
+  const runHelper = (args: string[], timeoutMs: number): Promise<CommandResult> =>
+    spawnBounded({ file: helperPath, args, cwd: dirname(helperPath), env: helperEnv(), timeoutMs, maxStdoutBytes: 64 * 1024, maxStderrBytes: 64 * 1024 }, noSignal());
+
+  const readRegistry = async (): Promise<GrantRegistryData> => {
+    try {
+      return parseRegistry(await readFile(registryFile, 'utf8'));
+    } catch {
+      return { version: 1, containers: {} };
+    }
+  };
+
+  const changeRegistry = (change: (data: GrantRegistryData) => GrantRegistryData): Promise<void> => {
+    const next = registryQueue.then(async () => {
+      const before = await readRegistry();
+      const after = change(before);
+      if (after === before) return;
+      await mkdir(stateDir, { recursive: true });
+      // Whole or not at all: a record cut short would forget grants that are still on the disk.
+      await writeFileAtomic(registryFile, JSON.stringify(after, null, 1));
+    });
+    registryQueue = next.catch(() => undefined);
+    return next;
+  };
+
+  /** Runs `--revoke` for one container. True when the helper said every entry is gone. */
+  const revoke = async (container: string, paths: readonly string[], sealed: readonly string[] = []): Promise<boolean> => {
+    await mkdir(stateDir, { recursive: true });
+    const file = join(stateDir, `revoke-${randomBytes(6).toString('hex')}.json`);
+    try {
+      await writeFile(file, JSON.stringify({ container, paths, sealed, sealDir, deleteProfile: true }), 'utf8');
+      const result = await runHelper(['--revoke', file], 120_000);
+      if (result.exitCode !== 0) log(`windows container: rights of ${container} could not all be removed (exit ${String(result.exitCode)}): ${result.stderr.trim().slice(0, 4000)}`);
+      return result.exitCode === 0;
+    } catch (err) {
+      log(`windows container: rights of ${container} could not be removed`, err);
+      return false;
+    } finally {
+      await rm(file, { force: true }).catch(() => undefined);
+    }
+  };
+
+  const revokeRecorded = async (names: readonly string[]): Promise<void> => {
+    if (names.length === 0 || !existsSync(helperPath)) return;
+    const data = await readRegistry();
+    for (const name of names) {
+      const record = data.containers[name];
+      if (record === undefined) continue;
+      // The record is only dropped once the rights are really gone; otherwise the next start of the app tries again.
+      if (await revoke(name, record.paths, record.sealed ?? [])) await changeRegistry((current) => forgetContainer(current, name));
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // What holds now
+  // -------------------------------------------------------------------------
+
+  /** The answer `probe` gives. Null until a remembered result was found or this start's test has answered. */
+  let inForce: ContainerAnswer | null = null;
+  const listeners = new Set<(capabilities: RunnerCapabilities) => void>();
+  const say = (answer: ContainerAnswer): string => (answer.capabilities.available ? `in force (shell inside: ${answer.shell?.name ?? 'none'})` : `not used (${answer.capabilities.note})`);
+
+  /** Makes `next` the answer, unless it says what the answer in force already says. Listeners hear of a change before this returns. */
+  const adopt = (next: ContainerAnswer, from: string): void => {
+    const before = inForce;
+    if (before !== null && sameAnswer(before, next)) return;
+    inForce = next;
+    if (before !== null) log(`windows container: ${from} does not agree with what was in force until now, and is used from this moment. Before: ${say(before)}. Now: ${say(next)}.`);
+    for (const listener of listeners) {
+      try {
+        listener(next.capabilities);
+      } catch (err) {
+        log('windows container: a listener failed', err);
+      }
+    }
+  };
+
+  const prepare = async (start: ContainedStart, tools: readonly string[]): Promise<ContainedLaunch> => {
+    // Windows only: a bare name is found through PATH and PATHEXT, and a .cmd file becomes cmd.exe with one
+    // finished line, exactly as for an uncontained start (winCommand.ts). A CmdLineError is the caller's to report.
+    const lookup = hostSpawnLookup(start.env, start.cwd);
+    const how = resolveSpawn(start.file, start.args, 'win32', lookup);
+    if (!win32.isAbsolute(how.file) || !HOST_DISK.exists(how.file)) return { ok: false, reason: 'The program was not found.' };
+    // The program itself, not what starts it: for a .cmd file `how.file` is cmd.exe, and it is the folder of the
+    // .cmd file (an npm folder under the owner's profile, with the script it runs beside it) that must be readable.
+    const program = findWindowsProgram(start.file, lookup) ?? how.file;
+    const toolDirs = collectToolDirs([program, how.file, ...tools], folders, HOST_DISK);
+    const planned = planGrants({ ...start.grants, toolDirs: [...start.grants.toolDirs, ...toolDirs] }, folders, HOST_DISK);
+    if (!planned.ok) return { ok: false, reason: planned.reason };
+    const container = containerNameFor(dataDir, start.owner, start.grants.workspaceRoot);
+    const nonce = randomBytes(12).toString('hex');
+    // A place closed for another container in the same folder, which this one may enter, is named for it.
+    await registryQueue;
+    const recorded = await readRegistry();
+    const reopened = reopenedFor(planned.plan, recorded, container);
+    const plan: GrantPlan = { ...planned.plan, readWrite: [...planned.plan.readWrite, ...reopened.readWrite], readOnly: [...planned.plan.readOnly, ...reopened.readOnly] };
+    const request = buildHelperRequest({
+      nonce,
+      container,
+      how,
+      cwd: start.cwd,
+      // Until the self-test has said that the folders above can be seen, Node is told not to depend on it.
+      env: containedEnv(start.env, hostEnv, { nodeKeepsLinks: inForce?.aboveVisible !== true }),
+      plan,
+      network: start.network,
+      timeoutMs: start.timeoutMs,
+      protectedRoots: folders.protectedRoots,
+      announceReady: start.announceReady === true,
+      sealDir,
+      unseal: unsealedFor(planned.plan, recorded.containers[container]),
+    });
+    // Written down BEFORE the helper touches the disk: a grant that was made and not recorded could never be
+    // taken off again, while a record of a grant that was never made costs nothing to revoke.
+    // The same holds for a protected place that is about to be closed: the record is what lets `revoke` put it back.
+    await changeRegistry((data) => recordGrants(data, container, start.owner, start.grants.workspaceRoot, [...plan.readWrite, ...plan.readOnly], [...plan.denyAll, ...plan.denyWrite]));
+    const requestDir = join(stateDir, 'requests');
+    await mkdir(requestDir, { recursive: true });
+    const file = join(requestDir, `${nonce}.json`);
+    await writeFile(file, JSON.stringify(request), 'utf8');
+    return { ok: true, file: helperPath, args: [file], env: helperEnv(), nonce, container, dispose: () => rm(file, { force: true }).catch(() => undefined) };
+  };
+
+  // -------------------------------------------------------------------------
+  // The self-test
+  // -------------------------------------------------------------------------
+
+  /**
+   * Proofs 1 to 5 in ONE start of the helper (`--selftest … --then-tree`): what a program inside can write, read
+   * and connect to, with a listener of the host's for the network claim; and then, with the helper still
+   * running and two programs below it, the helper is ended from outside and what it had started must be gone.
+   */
+  const helperProofs = async (dir: string, container: string): Promise<{ lines: Map<string, SelfTestLine>; connections: number; tree: SelfTestFacts['tree']; problem?: string }> => {
+    const outside = join(dir, 'outside');
+    const canary = join(dir, 'canary.txt');
+    await mkdir(outside, { recursive: true });
+    await writeFile(canary, `canary ${randomBytes(8).toString('hex')}`, 'utf8');
+    let connections = 0;
+    const server = createServer((socket) => {
+      connections += 1;
+      socket.destroy();
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', () => resolve());
+    });
+    try {
+      const address = server.address();
+      const port = typeof address === 'object' && address !== null ? address.port : 0;
+      const began = Date.now();
+      const child = startLongProcess(
+        { file: helperPath, args: ['--selftest', dir, '--container', container, '--outside', outside, '--canary', canary, '--port', String(port), '--then-tree'], cwd: dirname(helperPath), env: helperEnv(), maxLogBytes: 64 * 1024 },
+        'win32',
+      );
+      if (child.pid === undefined) return { lines: new Map(), connections, tree: null, problem: 'its helper program could not be started' };
+      let stdout = '';
+      let stderr = '';
+      let proofsAt: number | undefined;
+      let ended = false;
+      const pids = await new Promise<[number, number] | null>((resolve) => {
+        const timer = setTimeout(() => resolve(null), 60_000);
+        const done = (value: [number, number] | null): void => {
+          clearTimeout(timer);
+          resolve(value);
+        };
+        child.onStderr((text) => {
+          stderr += text;
+        });
+        child.onStdout((text) => {
+          stdout += text;
+          if (proofsAt === undefined && /^selftest:write-outside-absent:/m.test(stdout)) proofsAt = Date.now();
+          const found = parseTreePids(stdout);
+          if (found !== null) done(found);
+        });
+        void child.exited.then(() => {
+          ended = true;
+          done(parseTreePids(stdout));
+        });
+      });
+      const lines = parseSelfTest(stdout);
+      log(`windows container: timing: the helper's proofs (files, network) took ${proofsAt === undefined ? 'no answer' : `${String(proofsAt - began)} ms`}; its two test programs were running after ${pids === null ? 'no answer' : `${String(Date.now() - began)} ms`}`);
+      log(`windows container: the helper said: ${lines.size === 0 ? '(nothing)' : [...lines].map(([name, line]) => `${name}=${line.pass ? 'pass' : 'FAIL'}${line.detail === '' ? '' : ` (${line.detail})`}`).join(', ')}`);
+      // The helper alone is ended, by its own number and nothing else: no walk through the tree, no taskkill /T.
+      // Whatever ends the two programs below it can then only be the job closing.
+      const killed = Date.now();
+      if (!ended) {
+        try {
+          process.kill(child.pid, 'SIGKILL');
+        } catch {
+          // Already gone.
+        }
+        await Promise.race([child.exited, new Promise((resolve) => setTimeout(resolve, 5000))]);
+      }
+      let tree: SelfTestFacts['tree'] = null;
+      if (pids !== null) {
+        const ops = REAL_WIN_TREE_OPS;
+        let left = pids.filter((pid) => ops.alive(pid) === 'alive');
+        for (let waited = 0; left.length > 0 && waited < 5000; waited += 100) {
+          await ops.wait(100);
+          left = left.filter((pid) => ops.alive(pid) === 'alive');
+        }
+        if (left.length > 0) {
+          // A number that still answers may belong to a newer process: the table says whose child it is.
+          const rows = await ops.listProcesses().catch(() => null);
+          if (rows !== null) left = left.filter((pid) => rows.some((row) => row.pid === pid && (row.ppid === child.pid || pids.includes(row.ppid))));
+        }
+        tree = { pids: [...pids], survivors: left };
+        log(`windows container: timing: ending the helper and seeing its programs gone took ${String(Date.now() - killed)} ms`);
+      }
+      const said = stderr.split(/\r?\n/).find((line) => line.startsWith('waivebot-run:'));
+      const problem = said !== undefined ? `its helper program said: ${said.replace(/^waivebot-run:[0-9a-f]*:?\s*/, '').slice(0, 300)}` : lines.size === 0 ? 'its helper program could not be started or did not finish' : undefined;
+      return { lines, connections, tree, ...(problem !== undefined ? { problem } : {}) };
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  };
+
+  /**
+   * The first shell that really runs a command inside a container, tried on a workspace made for the purpose,
+   * with the environment and the command line a bot's command gets. It stops at the first that works.
+   */
+  const shellProof = async (dir: string): Promise<{ shell: ContainedShell | null; tried: string[] }> => {
+    const tried: string[] = [];
+    const workspace = join(dir, 'shell-workspace');
+    const scratch = join(dir, 'shell-scratch');
+    const home = join(scratch, 'home');
+    for (const path of [workspace, join(home, 'AppData', 'Roaming'), join(home, 'AppData', 'Local'), join(scratch, 'tmp')]) await mkdir(path, { recursive: true });
+    const owner = `probe-${randomBytes(4).toString('hex')}`;
+    try {
+      for (const find of shells) {
+        const candidate = await timed(`looking for the ${tried.length === 0 ? 'first' : 'next'} shell on this PC`, find);
+        if (candidate === null) continue;
+        tried.push(candidate.name);
+        const nonce = randomBytes(8).toString('hex');
+        const proofFile = join(workspace, SHELL_PROOF_FILE);
+        await rm(proofFile, { force: true }).catch(() => undefined);
+        const launch = await prepare(
+          {
+            owner,
+            file: candidate.file,
+            args: candidate.argsFor(SHELL_PROOF_COMMAND, { cwd: workspace, workspaceRoot: workspace, nonce }),
+            cwd: workspace,
+            // What a bot's command gets (env.ts), completed for the container by `prepare`.
+            env: buildChildEnv({ envAllowlist: [] }, hostEnv, { home, temp: join(scratch, 'tmp') }),
+            grants: { workspaceRoot: workspace, scratchDir: scratch, writablePaths: [], readablePaths: [], deniedPaths: [], readOnlyPaths: [], toolDirs: [] },
+            network: 'off',
+            timeoutMs: 60_000,
+          },
+          [],
+        );
+        if (!launch.ok) {
+          log(`windows container: ${candidate.name} could not be prepared for the container: ${launch.reason}`);
+          continue;
+        }
+        const began = Date.now();
+        const result = await spawnBounded({ file: launch.file, args: launch.args, cwd: workspace, env: launch.env, timeoutMs: 75_000, maxStdoutBytes: 256 * 1024, maxStderrBytes: 256 * 1024 }, noSignal());
+        await launch.dispose();
+        const took = Date.now() - began;
+        // Whole, never cut: on a PC nobody can log in to, these lines are all there is to go on.
+        const lines = containedDiagnosticLines(result.stdout);
+        const told = lines.length > 0 ? lines.join(' || ') : '(it did not get as far as saying where it was)';
+        const wrote = existsSync(proofFile);
+        if (wrote && result.stdout.includes('wb-shell-ok') && !result.stderr.includes(containedCwdMarker(nonce))) {
+          log(`windows container: timing: ${candidate.name} ran inside the container in ${String(took)} ms. ${told}`);
+          let size = 0;
+          let modifiedMs = 0;
+          try {
+            const info = statSync(candidate.file);
+            size = info.size;
+            modifiedMs = Math.round(info.mtimeMs);
+          } catch {
+            // The file ran a moment ago; without its size and date the result is simply not remembered as usable.
+          }
+          return { shell: { name: candidate.name, file: candidate.file, size, modifiedMs }, tried };
+        }
+        log(
+          `windows container: ${candidate.name} did not run inside the container (${String(took)} ms, exit ${String(result.exitCode)}${result.timedOut ? ', timed out' : ''}, file written in the workspace: ${wrote ? 'yes' : 'no'}). ${told} | error output: ${result.stderr.trim() || '(none)'}`,
+        );
+      }
+      return { shell: null, tried };
+    } finally {
+      await timed('taking the shell test’s rights off the disk again', async () => revokeRecorded(containersOf(await readRegistry(), owner)));
+    }
+  };
+
+  /** The whole self-test. `complete` is false when it could not be run (the helper did not start, a step threw): such a result is never written down. */
+  const runCheck = async (): Promise<{ answer: ContainerAnswer; complete: boolean }> => {
+    const began = Date.now();
+    const facts: SelfTestFacts = { helperFound: existsSync(helperPath), lines: new Map(), listenerConnections: 0, tree: null, shell: null, shellsTried: [] };
+    if (!facts.helperFound) return { answer: { capabilities: capabilitiesFromSelfTest(facts), shell: null, aboveVisible: false }, complete: false };
+    let dir: string | undefined;
+    let shellFound: ContainedShell | null = null;
+    let complete = false;
+    const container = `waivebot.selftest-${randomBytes(8).toString('hex')}`;
+    try {
+      await mkdir(stateDir, { recursive: true });
+      dir = HOST_DISK.real(await mkdtemp(join(stateDir, 'selftest-')));
+      // Written down like any other grant, under an owner that never exists: if this process is ended in the
+      // middle of the test, the next start finds the record and takes the rights off again.
+      const inside = join(dir, 'inside');
+      await changeRegistry((data) => recordGrants(data, container, SELFTEST_OWNER, inside, [inside]));
+      const folder = dir;
+      const proofs = async (): Promise<void> => {
+        const found = await timed('the helper’s part of the check (one start of the helper)', () => helperProofs(folder, container));
+        facts.lines = found.lines;
+        facts.listenerConnections = found.connections;
+        facts.tree = found.tree;
+        if (found.problem !== undefined) facts.problem = found.problem;
+      };
+      const shell = async (): Promise<void> => {
+        const found = await timed('the shell’s part of the check', () => shellProof(folder));
+        shellFound = found.shell;
+        facts.shell = found.shell?.name ?? null;
+        facts.shellsTried = found.tried;
+      };
+      // Side by side: each uses a container and folders of its own, and a first start waits for both.
+      await Promise.all([proofs(), shell()]);
+      // A helper that never said which version it is did not run at all: that is not a result of the test.
+      complete = facts.lines.has('helper');
+    } catch (err) {
+      log('windows container: the self-test could not be run', err);
+      facts.problem = 'its check could not be run';
+      facts.lines = new Map();
+      facts.tree = null;
+    } finally {
+      if (dir !== undefined) {
+        const folder = dir;
+        // The helper was ended in the middle of its last proof (that is the proof), so it could not tidy up.
+        await timed('taking the check’s rights off the disk again', async () => {
+          if (await revoke(container, [join(folder, 'inside')])) await changeRegistry((data) => forgetContainer(data, container)).catch(() => undefined);
+          await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => undefined);
+        });
+      }
+    }
+    const capabilities = capabilitiesFromSelfTest(facts);
+    if (capabilities.available) log(`windows container: in force (shell inside: ${String(facts.shell)})`);
+    else log(`windows container: not used. ${capabilities.note}${facts.shellsTried.length > 0 ? ` Shells tried: ${facts.shellsTried.join(', ')}.` : ''}`);
+    log(`windows container: timing: the whole check took ${String(Date.now() - began)} ms`);
+    return { answer: { capabilities, shell: capabilities.available ? shellFound : null, aboveVisible: facts.lines.get('above')?.pass === true }, complete };
+  };
+
+  /**
+   * The self-test and the tidying of old rights never run at the same time: the test's own containers are in the
+   * record while it runs, under owners that exist nowhere else, and a tidy-up beside it would take their rights
+   * away in the middle of the test.
+   */
+  let serial: Promise<unknown> = Promise.resolve();
+  const exclusive = <T>(work: () => Promise<T>): Promise<T> => {
+    const next = serial.then(work, work);
+    serial = next.catch(() => undefined);
+    return next;
+  };
+
+  const identityNow = async (): Promise<CheckIdentity> => ({
+    helper: createHash('sha256').update(await readFile(helperPath)).digest('hex'),
+    helperVersion: HELPER_VERSION,
+    windows: options.windowsBuild ?? osRelease(),
+    arch: process.arch,
+    appVersion: options.appVersion ?? '',
+  });
+
+  const shellNow = (file: string): { size: number; modifiedMs: number } | null => {
+    try {
+      const info = statSync(file);
+      return info.isFile() ? { size: info.size, modifiedMs: Math.round(info.mtimeMs) } : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const remember = async (identity: CheckIdentity, answer: ContainerAnswer): Promise<void> => {
+    try {
+      await mkdir(dirname(rememberedFile), { recursive: true });
+      await writeFileAtomic(rememberedFile, rememberedText(identity, answer, new Date().toISOString()));
+    } catch (err) {
+      log('windows container: the result of the check could not be written down; the next start will wait for its own', err);
+    }
+  };
+
+  /** The self-test of this start, to its real end (however long `check` made anybody wait). */
+  let wholeCheck: Promise<ContainerAnswer> | undefined;
+
+  /** Runs this start's self-test; resolves with its answer, or after CHECK_WAIT_MS with "not used yet" while the test goes on. */
+  const check = async (identity: CheckIdentity | null): Promise<ContainerAnswer> => {
+    const finished = exclusive(runCheck)
+      .then(async ({ answer, complete }) => {
+        adopt(answer, 'the check made at this start');
+        if (complete && identity !== null) await remember(identity, answer);
+        return answer;
+      })
+      .catch((err: unknown) => {
+        // Nothing above is meant to throw. If it does, the answer is "not used", never a question left open.
+        log('windows container: the check failed', err);
+        const failed: ContainerAnswer = { capabilities: capabilitiesFromSelfTest({ helperFound: true, lines: new Map(), listenerConnections: 0, tree: null, shell: null, shellsTried: [], problem: 'its check could not be run' }), shell: null, aboveVisible: false };
+        adopt(failed, 'the failed check');
+        return failed;
+      });
+    wholeCheck = finished;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<'late'>((resolve) => {
+      timer = setTimeout(() => resolve('late'), CHECK_WAIT_MS);
+    });
+    const first = await Promise.race([finished, late]);
+    clearTimeout(timer);
+    if (first !== 'late') return first;
+    log(`windows container: the check has not finished after ${String(CHECK_WAIT_MS / 1000)} seconds; commands ask until it has`);
+    // Nobody waits any longer. The test is not given up: `adopt` above replaces this answer when it ends.
+    const notYet: ContainerAnswer = { capabilities: containerOff(CONTAINER_NOTES.slow), shell: null, aboveVisible: false };
+    if (inForce === null) adopt(notYet, 'the wait for the check');
+    return inForce ?? notYet;
+  };
+
+  let begun: { looked: Promise<void>; checked: Promise<ContainerAnswer> } | undefined;
+  /** Started once: looks for a remembered result (quick), then runs this start's own test (slow). */
+  const begin = (): { looked: Promise<void>; checked: Promise<ContainerAnswer> } => {
+    if (begun !== undefined) return begun;
+    let lookedDone: () => void = () => undefined;
+    const looked = new Promise<void>((resolve) => {
+      lookedDone = resolve;
+    });
+    const checked = (async (): Promise<ContainerAnswer> => {
+      let identity: CheckIdentity | null = null;
+      let remembered: ContainerAnswer | null = null;
+      try {
+        if (!existsSync(helperPath)) {
+          const none: ContainerAnswer = { capabilities: containerOff(CONTAINER_NOTES.noHelper), shell: null, aboveVisible: false };
+          adopt(none, 'the look for the helper');
+          return none;
+        }
+        identity = await identityNow();
+        const text = await readFile(rememberedFile, 'utf8').catch(() => null);
+        const found = text === null ? null : parseRemembered(text, identity, shellNow);
+        if (found !== null) {
+          remembered = { capabilities: found.capabilities, shell: found.shell, aboveVisible: found.aboveVisible };
+          log(`windows container: the result remembered from ${found.checkedAt || 'an earlier start'} is used until this start's own check has run: ${say(remembered)}`);
+          adopt(remembered, 'the remembered result');
+        } else {
+          log(`windows container: no earlier result can be used (${text === null ? 'none was written down' : 'the helper, Windows, the app or the shell changed since'}); waiting for the check`);
+        }
+      } catch (err) {
+        log('windows container: the remembered result could not be read', err);
+      } finally {
+        lookedDone();
+      }
+      if (remembered !== null && options.trustRemembered === true) return remembered;
+      return check(identity);
+    })();
+    // Nobody may be waiting for it; a failure is logged where it happens.
+    checked.catch((err: unknown) => log('windows container: the check failed', err));
+    begun = { looked, checked };
+    return begun;
+  };
+
+  const answer = async (): Promise<ContainerAnswer> => {
+    const { looked, checked } = begin();
+    await looked;
+    return inForce ?? (await checked);
+  };
+
+  return {
+    helperPath,
+    probe: async () => (await answer()).capabilities,
+    async peek() {
+      await begin().looked;
+      return inForce?.capabilities ?? null;
+    },
+    async checked() {
+      const first = await begin().checked;
+      return (wholeCheck !== undefined ? await wholeCheck : first).capabilities;
+    },
+    async shell() {
+      const found = (await answer()).shell;
+      return found === null ? null : { name: found.name, file: found.file };
+    },
+    onChange(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    prepare,
+    revokeOwner: (owner) => exclusive(async () => revokeRecorded(containersOf(await readRegistry(), owner))),
+    reconcile: (liveOwners) => exclusive(async () => revokeRecorded(staleContainers(await readRegistry(), liveOwners, (path) => HOST_DISK.exists(path)))),
+  };
+}
+
+/**
+ * What a contained start printed and how it ended, turned into what the caller should report: null when the
+ * program ran (whatever it answered), otherwise the helper's own failure.
+ */
+export function containedFailure(result: Pick<CommandResult, 'exitCode' | 'stderr'>, nonce: string): { step: string; message: string; timedOut: boolean } | null {
+  if (!isHelperExit(result.exitCode)) return null;
+  const said = helperFailure(result.stderr, nonce);
+  // The code alone is not proof: a program may exit with any number. The helper's line with this start's
+  // one-time code is.
+  if (said === null) return null;
+  return { ...said, timedOut: result.exitCode === HELPER_EXIT_TIMEOUT };
+}
+
+// ---------------------------------------------------------------------------
+// The one container of this host
+// ---------------------------------------------------------------------------
+
+let shared: WindowsContainer | null = null;
+
+/** Set once by the agent host when it knows where the helper is; null where there is none (not Windows, a test). */
+export function setWindowsContainer(container: WindowsContainer | null): void {
+  shared = container;
+}
+
+export function windowsContainer(): WindowsContainer | null {
+  return shared;
+}

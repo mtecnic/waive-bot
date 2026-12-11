@@ -1,0 +1,71 @@
+/* Styles for the files feature: Recently deleted, and the undo control for one task. */
+.files-deleted {
+  margin-top: 24px;
+}
+
+.files-deleted h3 {
+  margin: 0 0 4px;
+  font-size: 1rem;
+}
+
+.files-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.files-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+}
+
+.files-row:first-child {
+  border-top: none;
+}
+
+.files-path {
+  font-family: var(--mono);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.files-row .files-path {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.files-meta {
+  flex: 0 0 auto;
+  font-size: 0.8125rem;
+}
+
+.files-notice {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font-size: 0.875rem;
+}
+
+.files-notice-bad {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.files-undo {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.files-undo-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}

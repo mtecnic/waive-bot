@@ -1,0 +1,16 @@
+From: Boutiquier <bonjour@boutiquier.example.test>
+To: Shop Owner <owner@shop.example.test>
+Subject: Votre code de vérification
+Date: Fri, 4 Dec 2026 09:00:00 +0000
+Message-ID: <11-fr-code-verification@fixtures.example.test>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Bonjour,
+
+Votre code de vérification est : 905172
+
+Ce code est valable 10 minutes. Ne le partagez avec personne.
+
+L'équipe Boutiquier

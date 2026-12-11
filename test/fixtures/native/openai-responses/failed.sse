@@ -1,0 +1,9 @@
+event: response.created
+data: {"type":"response.created","response":{"id":"resp_test_0001","object":"response","created_at":1767225600,"status":"in_progress","model":"test-model","output":[],"store":false,"usage":null},"sequence_number":0}
+
+event: response.in_progress
+data: {"type":"response.in_progress","response":{"id":"resp_test_0001","object":"response","created_at":1767225600,"status":"in_progress","model":"test-model","output":[],"store":false,"usage":null},"sequence_number":1}
+
+event: response.failed
+data: {"type":"response.failed","response":{"id":"resp_test_0001","object":"response","created_at":1767225600,"status":"failed","model":"test-model","output":[],"store":false,"usage":null,"error":{"code":"server_error","message":"The model failed to generate a response."}},"sequence_number":2}
+

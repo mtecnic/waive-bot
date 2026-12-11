@@ -1,0 +1,16 @@
+From: Cloudbox <notifications@cloudbox.example.test>
+To: Shop Owner <owner@shop.example.test>
+Subject: New sign-in to your Cloudbox account
+Date: Fri, 4 Dec 2026 09:00:00 +0000
+Message-ID: <05-en-new-sign-in@fixtures.example.test>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+We noticed a new sign-in to your account.
+
+Device: Windows PC, Firefox
+Place: Lisbon, Portugal
+Time: 4 December, 08:52
+
+If this was you, you do not need to do anything. If this wasn't you, change your password now.

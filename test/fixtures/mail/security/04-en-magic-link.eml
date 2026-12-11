@@ -1,0 +1,26 @@
+From: Deskhub <team@deskhub.example.test>
+To: Shop Owner <owner@shop.example.test>
+Subject: Your link to get into Deskhub
+Date: Fri, 4 Dec 2026 09:00:00 +0000
+Message-ID: <04-en-magic-link@fixtures.example.test>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="b1"
+
+--b1
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Hi there,
+
+Click the button below to sign in to Deskhub. No password needed.
+
+https://deskhub.example.test/auth/magic/9f8e7d6c5b4a
+
+This magic link can be used once.
+--b1
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<html><body><p>Hi there,</p><p>Click the button below to sign in to Deskhub. No password needed.</p>
+<p><a href="https://deskhub.example.test/auth/magic/9f8e7d6c5b4a">Sign in</a></p></body></html>
+--b1--

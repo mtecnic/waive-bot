@@ -1,0 +1,1152 @@
+:root {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-2: #eef0f4;
+  --border: #d5d9e0;
+  --text: #1b1f27;
+  --muted: #5d6675;
+  --accent: #1f5fd1;
+  --accent-text: #ffffff;
+  --user-bubble: #dce8fb;
+  --danger: #b3261e;
+  --danger-bg: #fbe9e7;
+  --warn-bg: #fff4d6;
+  --warn-text: #5c4400;
+  --ok: #1a7f37;
+  --radius: 8px;
+  --font: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --mono: ui-monospace, 'Cascadia Mono', Consolas, Menlo, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15171c;
+    --surface: #1e2128;
+    --surface-2: #272b34;
+    --border: #383d49;
+    --text: #e7e9ee;
+    --muted: #9aa3b2;
+    --accent: #6ea0ff;
+    --accent-text: #0d1320;
+    --user-bubble: #27406b;
+    --danger: #ff8a80;
+    --danger-bg: #3a1d1b;
+    --warn-bg: #3d3212;
+    --warn-text: #f3dc9a;
+    --ok: #5fd07c;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.5 var(--font);
+}
+
+h2,
+h3,
+h4 {
+  margin: 0 0 8px;
+  line-height: 1.25;
+}
+
+h2 {
+  font-size: 18px;
+}
+
+h3 {
+  font-size: 15px;
+}
+
+h4 {
+  font-size: 14px;
+}
+
+p {
+  margin: 0 0 8px;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+button.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+button.primary:hover:not(:disabled) {
+  background: var(--accent);
+  filter: brightness(1.08);
+}
+
+button.danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+button.ghost {
+  border-color: transparent;
+  background: transparent;
+}
+
+input:not([type='checkbox']):not([type='radio']),
+select,
+textarea {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.mono {
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.app,
+.app-loading {
+  height: 100%;
+}
+
+.app {
+  position: relative;
+  display: flex;
+}
+
+.app-loading {
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+}
+
+.chat {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.chat-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.brand {
+  font-weight: 600;
+  margin-right: 4px;
+}
+
+/* In a narrow window the model picker gives way; the buttons keep their words on one line. */
+.chat-header > button {
+  flex: none;
+  white-space: nowrap;
+}
+
+.model-picker {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.model-picker select {
+  max-width: 360px;
+  min-width: 0;
+  flex: 0 1 auto;
+  text-overflow: ellipsis;
+}
+
+.banner {
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  margin: 8px 0;
+}
+
+.chat > .banner {
+  margin: 8px 12px 0;
+}
+
+.banner-warn {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.banner-error,
+.inline-error {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.inline-error {
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  margin-top: 6px;
+}
+
+.error-detail {
+  font-size: 12px;
+  opacity: 0.85;
+  overflow-wrap: anywhere;
+}
+
+.empty-state {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+}
+
+.empty-state p {
+  max-width: 440px;
+}
+
+.empty-state .row {
+  justify-content: center;
+  margin-top: 8px;
+}
+
+.empty-state .empty-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.message-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.message {
+  max-width: min(760px, 88%);
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.message-user {
+  align-self: flex-end;
+  background: var(--user-bubble);
+  border-color: transparent;
+}
+
+.message-assistant {
+  align-self: flex-start;
+}
+
+.message-text,
+.reasoning-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* A reply drawn with its formatting: the line breaks are elements now, not characters. */
+.message-markdown {
+  white-space: normal;
+}
+
+.md-root > :first-child {
+  margin-top: 0;
+}
+
+.md-root > :last-child {
+  margin-bottom: 0;
+}
+
+.message-markdown p,
+.message-markdown ul,
+.message-markdown ol,
+.message-markdown blockquote,
+.message-markdown .md-pre,
+.message-markdown .md-table-wrap {
+  margin: 0 0 8px;
+}
+
+.message-markdown ul,
+.message-markdown ol {
+  padding-left: 22px;
+}
+
+.message-markdown li + li {
+  margin-top: 2px;
+}
+
+.message-markdown li > ul,
+.message-markdown li > ol {
+  margin: 2px 0 0;
+}
+
+.md-heading {
+  margin: 12px 0 6px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.md-heading-1 {
+  font-size: 18px;
+}
+
+.md-heading-2 {
+  font-size: 16px;
+}
+
+.md-heading-3,
+.md-heading-4 {
+  font-size: 14px;
+}
+
+.md-code,
+.md-pre {
+  font-family: var(--mono);
+  font-size: 13px;
+  border-radius: 4px;
+  background: var(--surface-2);
+}
+
+.md-code {
+  padding: 1px 4px;
+}
+
+.md-pre {
+  padding: 8px 10px;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.message-markdown blockquote {
+  padding-left: 10px;
+  border-left: 3px solid var(--border);
+  color: var(--muted);
+}
+
+.message-markdown hr {
+  margin: 10px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+.md-table-wrap {
+  overflow-x: auto;
+}
+
+.md-table {
+  border-collapse: collapse;
+}
+
+.md-table th,
+.md-table td {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+button.ob-link.md-link {
+  display: inline;
+  padding: 0;
+}
+
+.md-address {
+  overflow-wrap: anywhere;
+}
+
+.reasoning {
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.reasoning summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.tool-card {
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font-size: 13px;
+}
+
+.tool-card-head {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+
+.tool-name {
+  font-family: var(--mono);
+  font-weight: 600;
+}
+
+.tool-args {
+  margin: 6px 0 0;
+  max-height: 180px;
+  overflow: auto;
+  font: 12px/1.4 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.usage {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.composer {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.composer textarea {
+  flex: 1;
+  resize: vertical;
+  min-height: 44px;
+  max-height: 40vh;
+}
+
+.composer button {
+  min-width: 72px;
+}
+
+.settings-panel {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: min(520px, 100%);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+  box-shadow: -8px 0 24px rgb(0 0 0 / 15%);
+  /* Above the file pane beside a chat (canvas.css, 5): with a file open, Settings was drawn underneath it and could not be clicked. */
+  z-index: 10;
+}
+
+.settings-header {
+  display: flex;
+  align-items: center;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-header h2 {
+  margin: 0;
+}
+
+.settings-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px;
+}
+
+.settings-body section {
+  margin-bottom: 24px;
+}
+
+.card-list {
+  list-style: none;
+  margin: 10px 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.card {
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.key-row {
+  margin-top: 8px;
+}
+
+.key-row input {
+  flex: 1;
+  min-width: 140px;
+}
+
+.key-status {
+  color: var(--muted);
+}
+
+.key-saved {
+  color: var(--ok);
+}
+
+.add-provider {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.add-provider label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.add-provider label > * {
+  color: var(--text);
+}
+
+.add-provider button {
+  align-self: flex-start;
+}
+
+fieldset {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin: 0 0 10px;
+  padding: 8px 10px;
+}
+
+fieldset p {
+  margin: 4px 0 0;
+}
+
+/* First-run guide: fills the chat area and lays out its steps and the real conversation in one column. */
+.guide {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* First-run guide. Everything below is prefixed ob- (onboarding). */
+.ob-guide {
+  position: relative;
+}
+
+.ob-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 12px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Inside the guide the conversation is part of the guide's own scrolling column. */
+.message-list.ob-embedded {
+  flex: none;
+  min-height: auto;
+  overflow: visible;
+  padding: 0;
+}
+
+/* Marks where the current step begins, for scrolling; takes no room of its own. */
+.ob-step-start {
+  height: 0;
+  margin-bottom: -12px;
+}
+
+.ob-message {
+  align-self: flex-start;
+  width: min(560px, 94%);
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  border: 1px dashed var(--accent);
+  background: var(--surface-2);
+}
+
+.ob-message p:last-child {
+  margin-bottom: 0;
+}
+
+.ob-from {
+  margin-bottom: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.ob-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 8px;
+}
+
+.ob-choices-row {
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+
+.ob-choices-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+button.ob-choice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-height: 48px;
+  padding: 10px 14px;
+  text-align: left;
+  justify-content: center;
+}
+
+.ob-choice-label {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.ob-choice-hint {
+  font-size: 12px;
+  opacity: 0.85;
+}
+
+button.ob-link {
+  padding: 2px 4px;
+  border: none;
+  background: none;
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+button.ob-link:hover:not(:disabled) {
+  background: none;
+  filter: brightness(1.15);
+}
+
+.ob-links {
+  gap: 14px;
+}
+
+.ob-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding: 2px 12px 6px;
+}
+
+.ob-scan {
+  margin: 8px 0;
+}
+
+.ob-scan-bar {
+  width: 100%;
+  height: 10px;
+  accent-color: var(--accent);
+}
+
+.ob-scan-text {
+  margin-top: 4px;
+  font-size: 13px;
+}
+
+.ob-scan-where {
+  margin-top: 2px;
+  font-size: 13px;
+}
+
+.ob-key {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.ob-key .ob-key-input {
+  flex: 1;
+  min-width: 180px;
+}
+
+.ob-key p {
+  margin: 0;
+}
+
+.ob-health {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.ob-health-title {
+  margin-bottom: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.ob-health-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ob-health-row {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 2px 0;
+}
+
+.ob-health-mark {
+  display: inline-block;
+  width: 1.2em;
+  text-align: center;
+  font-weight: 700;
+}
+
+.ob-health-ok .ob-health-mark {
+  color: var(--ok);
+}
+
+.ob-health-warn .ob-health-mark {
+  color: var(--warn-text);
+}
+
+.ob-health-fail .ob-health-mark {
+  color: var(--danger);
+}
+
+.ob-health-pending {
+  color: var(--muted);
+}
+
+.ob-health .ob-problem {
+  margin: 6px 0 0;
+}
+
+.ob-pill {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  white-space: nowrap;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.ob-pill button {
+  border: none;
+  border-radius: 0;
+  background: none;
+  color: var(--accent);
+}
+
+.ob-pill .ob-pill-main {
+  padding: 4px 6px 4px 12px;
+  font-weight: 600;
+}
+
+.ob-pill .ob-pill-dismiss {
+  padding: 4px 10px 4px 6px;
+}
+
+/* Attachments waiting in the composer. */
+.composer:has(.ob-attachments) {
+  flex-wrap: wrap;
+}
+
+.ob-attachments {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ob-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 260px;
+  padding: 2px 4px 2px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  font-size: 13px;
+}
+
+.ob-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ob-chip button.ob-chip-remove {
+  min-width: 0;
+  padding: 0 6px;
+  border: none;
+  background: none;
+}
+
+.ob-attach-note {
+  font-size: 13px;
+  color: var(--warn-text);
+  background: var(--warn-bg);
+  padding: 2px 8px;
+  border-radius: var(--radius);
+}
+
+.chat.ob-dragging {
+  position: relative;
+  outline: 2px dashed var(--accent);
+  outline-offset: -6px;
+}
+
+.ob-drop-hint {
+  position: absolute;
+  z-index: 5;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  padding: 10px 18px;
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.ob-attached summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.ob-attached-text {
+  max-height: 240px;
+  overflow-y: auto;
+  margin-top: 6px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.ob-tool-details summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.ob-replay {
+  margin-top: 10px;
+}
+
+/* ---- Shell: left rail, header strip and the area a view fills ---- */
+
+.nav-rail {
+  flex: none;
+  width: 184px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 10px 8px;
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+  overflow-y: auto;
+}
+
+.nav-rail-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nav-rail-item {
+  /* "Scheduled tasks" with its count stays on one line. */
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+
+.nav-rail-current {
+  border-color: var(--border);
+  background: var(--bg);
+  font-weight: 600;
+}
+
+.nav-badge {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+}
+
+.shell-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.shell-header {
+  display: flex;
+  align-items: center;
+  /* A running task's line and the meters do not fit side by side in a narrow window: the meters move below. */
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+/* Nothing running and nothing spent: the strip takes no room. */
+.shell-header:empty {
+  display: none;
+}
+
+.shell-notice {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.shell-notice p {
+  margin: 0;
+}
+
+.shell-notice {
+  margin: 8px 12px 0;
+}
+
+.shell-notice p + p {
+  margin-top: 4px;
+}
+
+.shell-notice p {
+  overflow-wrap: anywhere;
+}
+
+.shell-notice-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+}
+
+.banner-ok {
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.review-waiting {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.review-waiting > span {
+  flex: 1;
+  min-width: 220px;
+}
+
+
+.shell-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.shell-view[hidden] {
+  display: none;
+}
+
+.shell-page {
+  flex-direction: column;
+  gap: 16px;
+  padding: 16px 20px;
+  overflow-y: auto;
+}
+
+.feature-view h2 {
+  margin-top: 0;
+}
+
+/* A page made of several sections (Web and add-ons): each section stands apart from the one before it, with a
+   line and room above its heading, so the last button of one does not sit on the title of the next. */
+.feature-view > .feature-view {
+  margin-top: 28px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+}
+
+.feature-view > .feature-view > h3:first-child {
+  margin-top: 0;
+}
+
+/* The Power tools page is made of panels in the same way: a line and room above each one after the first. */
+.feature-view > .power-panel + .power-panel {
+  margin-top: 28px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+}
+
+.feature-view > .power-panel h3:first-child {
+  margin-top: 0;
+}
+
+/* Parts inside one section (web search, the browser; publishers under add-on packages): room above, no line. */
+[data-testid='web-view'] > div,
+[data-testid='plugin-publishers'] {
+  margin-top: 22px;
+}
+
+[data-testid='web-view'] > div > h4:first-child,
+[data-testid='plugin-publishers'] > h4:first-child {
+  margin-top: 0;
+}
+
+/* In a group chat: the name of the bot a block of the conversation belongs to. */
+.speaker-chip {
+  display: inline-block;
+  margin-bottom: 4px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Settings: where the app connects. */
+.egress-list {
+  margin: 4px 0;
+  padding-left: 18px;
+}
+
+.egress-list li {
+  margin: 2px 0;
+  overflow-wrap: anywhere;
+}
+
+/* The spans of one task, in Settings: one line each, indented under what started them. */
+.trace-spans {
+  margin: 6px 0 0;
+  padding-left: 20px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.trace-spans li {
+  padding: 2px 0;
+}
+
+/* A task in that list: a row to press, read from the left like every other list in Settings. */
+[data-testid='traces-list'] .card > button {
+  display: block;
+  width: 100%;
+  text-align: left;
+}
+
+[data-testid='settings-insights'] h4,
+[data-testid='settings-insights'] h3 {
+  margin-top: 18px;
+}

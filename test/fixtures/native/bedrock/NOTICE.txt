@@ -1,0 +1,48 @@
+Recorded Amazon Bedrock Converse API traffic: four response bodies (*.bin, the binary
+AWS event stream, byte-for-byte, checksums included) and, beside each, the request body
+the service accepted (*.request.json).
+
+  streams-text             a plain text reply
+  streams-a-tool-call      a reply that is one tool call
+  drives-a-tool-loop--0    the first leg of a tool loop: inline thinking, then a tool call
+  drives-a-tool-loop--1    the second leg: the answer after the tool result
+
+Origin: the opencode project (github.com/anomalyco/opencode), directory
+packages/llm/test/fixtures/recordings/bedrock-converse/, recorded by that project on
+2026-04-28 against the real API (the event streams are base64 inside its cassette files
+and are decoded here).
+
+Checked before copying, frame by frame: the streams hold the answer's text, the
+tool-call ids the service issued for these calls, token counts, a latency figure and
+padding. None of the files holds a key, a signature, a host name, an address, an account
+id or a resource name.
+
+Changed from the recordings:
+  - "modelId" in every *.request.json is "test-model" (it named the model the recording
+    was made with; nothing asserts on it).
+The response bodies are unchanged: changing one byte of a frame would break its checksums,
+and proving the checksum code against real frames is what they are here for.
+
+Used under the origin's licence:
+
+MIT License
+
+Copyright (c) 2025 opencode
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

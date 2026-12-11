@@ -1,0 +1,203 @@
+/* Connecting and managing mailboxes. Everything here is prefixed mb-. */
+.mb-panel,
+.mb-connect,
+.mb-imap,
+.mb-client,
+.mb-row,
+.mb-add {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mb-panel p,
+.mb-panel h3 {
+  margin: 0;
+}
+
+.mb-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mb-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.mb-grid {
+  display: grid;
+  grid-template-columns: minmax(160px, 2fr) 80px minmax(160px, 2fr);
+  gap: 8px;
+}
+
+.mb-narrow input {
+  width: 100%;
+}
+
+.mb-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.mb-check input {
+  margin-top: 3px;
+}
+
+.mb-features,
+.mb-grants,
+.mb-cert,
+.mb-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.mb-features legend,
+.mb-grants legend {
+  padding: 0 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.mb-grant-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.mb-grant-bot {
+  min-width: 120px;
+  font-weight: 600;
+}
+
+.mb-note,
+.mb-waiting {
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font-size: 13px;
+}
+
+.mb-waiting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mb-result {
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  font-size: 13px;
+}
+
+.mb-ok {
+  background: var(--surface-2);
+  color: var(--ok);
+}
+
+.mb-problem {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.mb-cert,
+.mb-confirm {
+  border-color: var(--danger);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.mb-cert dl {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mb-cert dt {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.mb-cert dd {
+  margin: 0;
+}
+
+.mb-steps {
+  margin: 0;
+  padding-left: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.mb-status {
+  font-size: 13px;
+}
+
+.mb-tone-ok {
+  color: var(--ok);
+}
+
+.mb-tone-warn {
+  color: var(--danger);
+}
+
+.mb-tone-busy,
+.mb-tone-off {
+  color: var(--muted);
+}
+
+.mb-number {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.mb-number input {
+  width: 64px;
+}
+
+.mb-untested {
+  font-size: 12px;
+}
+
+/* A setting most owners never need, folded away on the mailbox card. */
+.mb-advanced {
+  margin: 8px 0;
+}
+
+.mb-advanced > summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.mb-advanced > .mb-field {
+  margin-top: 8px;
+  max-width: 420px;
+}
+
+.mb-folder-list {
+  list-style: none;
+  margin: 0.25rem 0;
+  padding: 0;
+  display: grid;
+  gap: 0.2rem;
+}

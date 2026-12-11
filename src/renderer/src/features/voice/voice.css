@@ -1,0 +1,66 @@
+.voice-settings .voice-caveat {
+  padding: 8px 12px;
+  border-left: 4px solid var(--warn-text, #b7791f);
+  background: var(--warn-bg, rgba(183, 121, 31, 0.08));
+}
+
+.voice-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.voice-half {
+  margin: 14px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border, #d0d4da);
+  border-radius: 8px;
+}
+
+.voice-half:disabled {
+  opacity: 0.6;
+}
+
+.voice-half label:not(.voice-switch) {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 8px 0;
+}
+
+.voice-row,
+.voice-talk-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0;
+}
+
+.voice-talk {
+  min-width: 110px;
+  /* Holding must not select text or open a menu. */
+  user-select: none;
+  touch-action: none;
+}
+
+.voice-talk[data-state='recording'],
+.voice-talk[data-state='starting'] {
+  outline: 2px solid var(--danger-text, #c53030);
+  outline-offset: 1px;
+}
+
+.voice-ok {
+  color: var(--ok-text, #2f855a);
+}
+
+.voice-problem {
+  color: var(--danger-text, #c53030);
+}
+
+.voice-read {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}

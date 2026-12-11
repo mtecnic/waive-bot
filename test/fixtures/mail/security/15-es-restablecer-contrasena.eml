@@ -1,0 +1,16 @@
+From: Facturalia <ayuda@facturalia.example.test>
+To: Shop Owner <owner@shop.example.test>
+Subject: Restablecer tu contraseña
+Date: Fri, 4 Dec 2026 09:00:00 +0000
+Message-ID: <15-es-restablecer-contrasena@fixtures.example.test>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Hola:
+
+Hemos recibido una solicitud para restablecer tu contraseña. Pulsa en el enlace para crear una nueva:
+
+https://facturalia.example.test/clave/nueva?t=0a1b2c3d
+
+Si no has sido tú, ignora este mensaje.

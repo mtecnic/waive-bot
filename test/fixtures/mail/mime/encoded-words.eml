@@ -1,0 +1,10 @@
+From: =?ISO-8859-1?Q?J=F6rg_M=FCller=2C_GmbH?= <joerg@mueller.example.test>
+To: =?UTF-8?B?5bGx55SwIOWkqumDjg==?= <yamada@example.test>,
+ =?koi8-r?B?6dfBzg==?= <ivan@example.test>
+Subject: =?iso-8859-1?Q?Caf=E9?= plain =?UTF-8?B?4oI=?=
+ =?UTF-8?B?rHVybyDigJMgR3LDtsOfZQ==?= =?Shift_JIS?B?jKmQz4+RgsyCqIrogqI=?= =?ISO-2022-JP?B?GyRCQEE1YT1xGyhC?=
+ =?KOI8-R?B?896j1CDOwSDP0MzB1NU=?= =?x-no-such-charset?Q?fallb=E4ck?= =?utf-8*en?q?lang_tag?=
+Date: Thu, 03 Dec 26 23:59:59 GMT
+Message-ID: <enc-1@mueller.example.test>
+
+body

@@ -1,0 +1,21 @@
+/* The SEC5 notice on a bot's page: the app's warning colours, so it is not read past. */
+.trifecta-card {
+  border-color: var(--warn-text);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.trifecta-card[data-held='no'] {
+  background: transparent;
+  color: inherit;
+}
+
+.trifecta-card ol,
+.trifecta-card ul {
+  margin: 4px 0 8px;
+  padding-left: 20px;
+}
+
+.trifecta-legs > li {
+  margin-bottom: 4px;
+}

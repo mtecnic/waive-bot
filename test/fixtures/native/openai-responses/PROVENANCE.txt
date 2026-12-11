@@ -1,0 +1,22 @@
+HAND-WRITTEN, NOT RECORDED. These six streams were typed out from OpenAI's public API
+reference for the Responses API and its streaming events. No request was made to the
+service to produce them, and nothing in them came from a real answer: every id
+("resp_test_0001", "call_test_paris"), every number and the "encrypted_content" value
+(base64 of a made-up sentence) is invented.
+
+  streams-text.sse                    response.created, .in_progress, output_item.added (message),
+                                      content_part.added, output_text.delta x4, output_text.done,
+                                      content_part.done, output_item.done, response.completed with usage
+  streams-tool-call.sse               two function calls: output_item.added (function_call),
+                                      function_call_arguments.delta, .done, output_item.done; completed
+  reasoning-then-text.sse             a reasoning item with a two-part summary
+                                      (reasoning_summary_part.added, reasoning_summary_text.delta, .done),
+                                      its encrypted content on output_item.done, then a message
+  incomplete-max-output-tokens.sse    response.incomplete with incomplete_details.reason
+                                      "max_output_tokens", inside a function call
+  failed.sse                          response.failed with response.error
+  error-event.sse                     an "error" event after some text
+
+What they can and cannot show: that the adapter reads the event shapes the reference
+describes. They cannot show that the service really sends them this way; that needs a
+run against the service, which has not been made (the preset says so to the owner).

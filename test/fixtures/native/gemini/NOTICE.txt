@@ -1,0 +1,44 @@
+Recorded Generative Language API traffic: three response bodies (*.sse) and, beside
+each, the request body the service accepted (*.request.json).
+
+  streams-text        a plain text reply
+  streams-tool-call   a reply that is one function call
+  image-input         a reply to a request carrying an inline picture
+
+Origin: the opencode project (github.com/anomalyco/opencode), directory
+packages/llm/test/fixtures/recordings/gemini/, recorded by that project on 2026-04-28
+against the real API.
+
+Changed from the recordings, so that nothing that identifies a model, a response or an
+account travels with this repository:
+  - "modelVersion" is "test-model" and "responseId" is "resp-test" in every stream;
+  - the "thoughtSignature" in streams-tool-call.sse (an opaque value issued by the
+    service) is replaced by a made-up base64 string;
+  - the picture in image-input.request.json keeps its pixels and loses its metadata
+    chunks (XMP, EXIF, colour profile).
+Everything else is as recorded. None of the files holds a key, a host name, an address
+or an account id.
+
+Used under the origin's licence:
+
+MIT License
+
+Copyright (c) 2025 opencode
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

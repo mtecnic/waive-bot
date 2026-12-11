@@ -1,0 +1,25 @@
+From: Hartmann Supplies <office@hartmann-supplies.example.test>
+To: Shop Owner <owner@shop.example.test>
+Subject: Price list 2027
+Date: Fri, 4 Dec 2026 10:00:00 +0000
+Message-ID: <14-supplier-change@ordinary.example.test>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="mix1"
+
+--mix1
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Dear customer,
+
+our prices change on 1 January. The new list is attached. Oak rises by 4%, pine stays the same.
+
+Kind regards
+Hartmann Supplies
+--mix1
+Content-Type: text/csv; name="prices-2027.csv"
+Content-Disposition: attachment; filename="prices-2027.csv"
+Content-Transfer-Encoding: base64
+
+aXRlbSxwcmljZQpvYWsgYm9hcmQsNDEuNjAKcGluZSBib2FyZCwyMi4wMAo=
+--mix1--

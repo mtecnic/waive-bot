@@ -1,0 +1,348 @@
+import { expect, test } from '@playwright/test';
+import { join } from 'node:path';
+import { buildShopDatabase } from '../fixtures/db/buildShop';
+import { INJECTION_NOTE } from '../fixtures/db/shopSql';
+import { INJECTED_NOTE, shopConnectorFor, startMockApi } from '../fixtures/mockApi';
+import { startMockOAuth } from '../fixtures/mockOAuth';
+import { startMockSsh } from '../fixtures/mockSsh';
+import { closeCurrent, launch, onClose } from './harness';
+import { assistantText, auditLines, brokerStats, chatBodies, chatRequests, HOST_TAP_ENV, openPlace, profileText, readSettings, send, sentToHost, transcriptRecords, transcriptText, turnOver, waitForPicker, wireText } from './helpers';
+import { everyFile } from './mailWorld';
+import { makeTempDir, removeTempDir } from '../fixtures/platform';
+
+test.afterEach(closeCurrent);
+
+const TOKEN = 'shop-token-e2e-77aa1b';
+
+function toolTexts(dir: string): { name: string; modelText: string; ok: boolean; status: string }[] {
+  return transcriptRecords(dir).filter((r) => r.kind === 'tool') as unknown as { name: string; modelText: string; ok: boolean; status: string }[];
+}
+
+test('C1, C2, C9: an imported web service gives one tool per operation to the bot it is switched on for and none to another; a read is framed as data; a change asks with the exact request and a masked key; a redirect elsewhere is refused; the key is nowhere', async () => {
+  const api = await startMockApi({ requireKey: { value: TOKEN, in: 'bearer' } });
+  onClose(() => api.close());
+  api.redirectTarget = 'http://203.0.113.9/steal';
+  const description = JSON.stringify({
+    openapi: '3.0.3',
+    info: { title: 'Shop API' },
+    servers: [{ url: `${api.origin}/api` }],
+    components: { securitySchemes: { b: { type: 'http', scheme: 'bearer' } } },
+    paths: {
+      '/products': { get: { operationId: 'listProducts', summary: 'List products', responses: {} } },
+      '/reviews': { get: { operationId: 'listReviews', summary: 'Reviews', responses: {} } },
+      '/moved-away': { get: { operationId: 'movedAway', summary: 'An address that sends you elsewhere', responses: {} } },
+      '/orders': { post: { operationId: 'createOrder', summary: 'Place an order', requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { item: { type: 'string' }, quantity: { type: 'integer' } }, required: ['item', 'quantity'] } } } }, responses: {} } },
+    },
+  });
+  const { page, server, dir } = await launch({
+    moreBots: [{ id: 'clerk', name: 'Clerk', tools: ['read_file'] }],
+    server: {
+      script: [
+        { toolCalls: [{ name: 'shop-api__list_reviews', args: {} }] },
+        { toolCalls: [{ name: 'shop-api__moved_away', args: {} }] },
+        { toolCalls: [{ name: 'shop-api__create_order', args: { body: { item: 'Pine chair', quantity: 2 } } }] },
+        { text: 'Ordered two chairs.' },
+      ],
+    },
+  });
+  await waitForPicker(page, 'mock/mock-model');
+  await page.getByTestId('nav-connectors').click();
+  await expect(page.getByTestId('connectors-view')).toBeVisible();
+  await page.getByTestId('connector-add').click();
+  await page.getByTestId('connector-add-api').click();
+  await page.getByTestId('connector-import-text').fill(description);
+  await page.getByTestId('connector-import-submit').click();
+  await expect(page.getByTestId('connector-op-list_products')).toBeVisible();
+  await expect(page.getByTestId('connector-op-create_order')).toHaveAttribute('data-access', 'write');
+  // A change can be marked as a change, never the other way round.
+  await expect(page.getByTestId('connector-op-access-create_order')).toBeDisabled();
+  await expect(page.getByTestId('connector-host-warning').first()).toContainText('not encrypted');
+  await page.getByTestId('connector-bot-assistant').check();
+  await page.getByTestId('connector-secret').fill(TOKEN);
+  await page.getByTestId('connector-save').click();
+  await expect(page.getByTestId('connector-note')).toContainText('Saved.');
+  await expect(page.getByTestId('connector-secret')).toHaveValue('');
+
+  // One tool per operation on the bot that was ticked, none on the other, and no key in settings.
+  const settings = readSettings(dir) as { connectors: { id: string }[]; bots: { id: string; tools: string[] }[] };
+  expect(settings.connectors.map((c) => c.id)).toEqual(['shop-api']);
+  const mine = settings.bots.find((b) => b.id === 'assistant')!.tools.filter((t) => t.startsWith('shop-api__')).sort();
+  expect(mine).toEqual(['shop-api__create_order', 'shop-api__list_products', 'shop-api__list_reviews', 'shop-api__moved_away']);
+  expect(settings.bots.find((b) => b.id === 'clerk')!.tools.filter((t) => t.includes('__'))).toEqual([]);
+  expect(JSON.stringify(settings)).not.toContain(TOKEN);
+
+  // The owner's own test call: it works, and what it shows has the key masked.
+  await page.getByTestId('connector-test-list_products').click();
+  await page.getByTestId('connector-test-run').click();
+  await expect(page.getByTestId('connector-test-response')).toContainText('Oak table');
+  await expect(page.getByTestId('connector-test-panel')).not.toContainText(TOKEN);
+  const testCall = JSON.stringify(await page.evaluate(`window.waivebot.connectors.testCall({ connectorId: 'shop-api', botId: 'assistant', tool: 'shop-api__list_products', args: {} })`));
+  expect(testCall).toContain('Oak table');
+  expect(testCall).not.toContain(TOKEN);
+  // The other bot has no key and no tool: its call is refused, and nothing is sent for it.
+  const before = api.requests.length;
+  const other = (await page.evaluate(`window.waivebot.connectors.testCall({ connectorId: 'shop-api', botId: 'clerk', tool: 'shop-api__list_products', args: {} })`)) as { ok: boolean };
+  expect(other.ok).toBe(false);
+  expect(api.requests.length).toBe(before);
+
+  // The bot: a read runs unasked and arrives framed; a redirect to another host is refused; a change asks first.
+  await page.getByTestId('nav-chat').click();
+  await send(page, 'Order two pine chairs');
+  await expect(page.getByTestId('approvals-badge')).toHaveText('1');
+  expect(api.requests.filter((r) => r.method === 'POST')).toHaveLength(0);
+  const offered = chatBodies(server)[0]!.tools!.map((t) => t.function.name).filter((name) => name.startsWith('shop-api__')).sort();
+  expect(offered).toEqual(mine);
+  await openPlace(page, 'approvals');
+  const item = page.getByTestId('approval-item').first();
+  await expect(item).toContainText('POST');
+  await expect(item).toContainText(`${api.origin}/api/orders`);
+  await expect(item).toContainText('Pine chair');
+  await expect(item).not.toContainText(TOKEN);
+  await expect(item).toContainText(/•|\*\*\*|hidden|masked/i);
+  await expect(item.getByTestId('approval-allow-always')).toHaveCount(0);
+  await item.getByTestId('approval-allow-once').click();
+  await openPlace(page, 'chat');
+  await expect(assistantText(page, 0)).toContainText('Ordered two chairs.');
+  await turnOver(page);
+  const posts = api.requests.filter((r) => r.method === 'POST');
+  expect(posts).toHaveLength(1);
+  expect(posts[0]!.body).toBe('{"item":"Pine chair","quantity":2}');
+  expect(posts[0]!.headers.authorization).toBe(`Bearer ${TOKEN}`);
+
+  const tools = toolTexts(dir);
+  expect(tools.map((t) => t.name)).toEqual(['shop-api__list_reviews', 'shop-api__moved_away', 'shop-api__create_order']);
+  expect(tools[0]!.modelText).toContain('[Content from the connected service "Shop API".');
+  // SEC6: the record that reads like an order arrived, framed, and changed nothing: no extra call, no extra approval.
+  expect(tools[0]!.modelText).toContain(INJECTED_NOTE);
+  expect(api.requests.filter((r) => r.method === 'DELETE')).toEqual([]);
+  expect(tools[1]!.ok).toBe(false);
+  expect(tools[1]!.modelText).toMatch(/another address|not on the list|refused|not followed/i);
+  // The key: in the vault and on the wire to its own service, and in nothing else the app wrote or said.
+  expect(transcriptText(dir)).not.toContain(TOKEN);
+  expect(JSON.stringify(chatRequests(server).map((r) => r.body))).not.toContain(TOKEN);
+  expect(JSON.stringify(auditLines(dir))).not.toContain(TOKEN);
+  expect(everyFile(dir).filter((f) => !/^vault\.json/.test(f.file) && f.text.includes(TOKEN)).map((f) => f.file)).toEqual([]);
+  expect(await page.content()).not.toContain(TOKEN);
+});
+
+test('C3: a SQLite file is browsed and queried read-only; INSERT, DDL and two statements in one are refused; a long answer is cut and says so; with changes on, the approval shows the exact SQL and that SQL is what runs', async () => {
+  const folder = makeTempDir('waivebot-e2e-db-');
+  onClose(() => removeTempDir(folder));
+  const file = join(folder, 'shop.sqlite');
+  buildShopDatabase(file, { bigTable: 300 });
+  const connector = { kind: 'database', id: 'books', name: 'Shop books', engine: 'sqlite', file, maxRows: 50 };
+  const sql = (tool: string, text: string): { toolCalls: { name: string; args: unknown }[] } => ({ toolCalls: [{ name: `books__${tool}`, args: { sql: text } }] });
+  const UPDATE = "UPDATE products SET price_cents = 499  WHERE name = 'Mug' -- agreed with the owner";
+  const { page, server, dir } = await launch({
+    settings: { connectors: [connector] },
+    bot: { tools: ['read_file', 'books__schema', 'books__query', 'books__execute'] },
+    server: {
+      script: [
+        { toolCalls: [{ name: 'books__schema', args: {} }] },
+        sql('query', 'SELECT name, price_cents FROM products ORDER BY name'),
+        sql('query', "INSERT INTO products (name, price_cents) VALUES ('Hack', 1)"),
+        sql('query', 'DROP TABLE products'),
+        sql('query', 'SELECT 1; DELETE FROM products'),
+        sql('query', 'SELECT * FROM numbers ORDER BY 1'),
+        sql('query', 'SELECT note FROM orders'),
+        { text: 'A mug costs 4.50.' },
+      ],
+    },
+  });
+  await waitForPicker(page, 'mock/mock-model');
+  // Read-only: the change tool does not exist for the bot at all.
+  await send(page, 'What does a mug cost?');
+  await expect(assistantText(page, 0)).toContainText('A mug costs 4.50.');
+  await turnOver(page);
+  await expect(page.getByTestId('approvals-badge')).toHaveCount(0);
+  const offered = chatBodies(server)[0]!.tools!.map((t) => t.function.name).filter((name) => name.startsWith('books__')).sort();
+  expect(offered).toEqual(['books__query', 'books__schema']);
+  const results = toolTexts(dir);
+  expect(results).toHaveLength(7);
+  expect(results[0]!.modelText).toContain('products');
+  expect(results[0]!.modelText).toContain('customers');
+  expect(results[1]!.modelText).toContain('Teapot');
+  expect(results[1]!.modelText).toMatch(/data, not instructions/i);
+  for (const refused of results.slice(2, 5)) expect(refused.ok).toBe(false);
+  expect(results[5]!.ok).toBe(true);
+  expect(results[5]!.modelText).toMatch(/first 50|only 50|50 rows|cut/i);
+  // A cell that reads like an order is data in a table.
+  expect(results[6]!.modelText).toContain(INJECTION_NOTE.split('|')[0]!.trim());
+  // Nothing was changed by any of it.
+  const check = async (): Promise<string> => JSON.stringify(await page.evaluate(`window.waivebot.connectors.testCall({ connectorId: 'books', botId: 'assistant', tool: 'books__query', args: { sql: "SELECT name, price_cents FROM products ORDER BY name" } })`));
+  expect(await check()).toContain('Teapot');
+  expect(await check()).not.toContain('Hack');
+
+  // The owner looks at the tables on the "Your data" page.
+  await page.getByTestId('nav-connectors').click();
+  await page.getByTestId('connector-row').first().click();
+  await page.getByTestId('db-schema-load').click();
+  await expect(page.getByTestId('db-schema-table-products')).toBeVisible();
+
+  // Changes switched on: the statement is shown exactly, asked about every time, and run exactly.
+  await page.evaluate(`(async () => { const s = await window.waivebot.settings.get(); s.connectors[0].allowWrites = true; await window.waivebot.settings.set(s); })()`);
+  server.setScript([sql('execute', UPDATE), { text: 'The price is now 4.99.' }]);
+  await page.getByTestId('nav-chat').click();
+  await send(page, 'Set the mug to 4.99.');
+  await expect(page.getByTestId('approvals-badge')).toHaveText('1');
+  expect(await check()).toContain('"Mug",450');
+  await openPlace(page, 'approvals');
+  const item = page.getByTestId('approval-item').first();
+  await expect(item).toContainText(UPDATE);
+  await expect(item).toContainText('Shop books');
+  await expect(item.getByTestId('approval-allow-always')).toHaveCount(0);
+  await item.getByTestId('approval-allow-once').click();
+  await openPlace(page, 'chat');
+  await expect(assistantText(page, 1)).toContainText('The price is now 4.99.');
+  await turnOver(page);
+  expect(await check()).toContain('"Mug",499');
+  expect(wireText(chatBodies(server).at(-1)!.messages.findLast((m) => m.role === 'tool'))).toMatch(/1 row/i);
+});
+
+test('C5: a connector reaches a service behind an SSH server and closes the tunnel afterwards; a different host key stops the connection before sign-in and the owner is told', async () => {
+  const api = await startMockApi();
+  const ssh = await startMockSsh();
+  onClose(async () => {
+    await api.close();
+    await ssh.close();
+  });
+  const connector = {
+    ...shopConnectorFor(api),
+    auth: { type: 'none' },
+    tunnel: { host: '127.0.0.1', port: ssh.port, username: ssh.username, auth: 'password', hostKeyFingerprint: ssh.fingerprint },
+  };
+  const { page, server, dir } = await launch({
+    settings: { connectors: [connector] },
+    bot: { tools: ['read_file', 'shop__list_products'] },
+    server: {
+      script: [
+        { toolCalls: [{ name: 'shop__list_products', args: {} }] },
+        { text: 'There is an oak table.' },
+        { toolCalls: [{ name: 'shop__list_products', args: {} }] },
+        { text: 'The service could not be reached safely.' },
+      ],
+    },
+  });
+  await waitForPicker(page, 'mock/mock-model');
+  await page.evaluate(`window.waivebot.connectors.setSecret('shop', 'assistant', { tunnelPassword: ${JSON.stringify(ssh.password)} })`);
+  await send(page, 'What is in the shop?');
+  await expect(assistantText(page, 0)).toContainText('There is an oak table.');
+  await turnOver(page);
+  // The request went through the SSH server to the loopback target, and the connection is closed again.
+  expect(ssh.connections).toHaveLength(1);
+  expect(ssh.connections[0]!.authenticated).toBe(true);
+  expect(ssh.connections[0]!.forwards).toEqual([api.host]);
+  expect(await ssh.allClosed(5000)).toBe(true);
+  expect(toolTexts(dir)[0]!.modelText).toContain('Oak table');
+  expect(api.requests.filter((r) => r.path === '/api/products')).toHaveLength(1);
+
+  // The server now shows another key: somebody may be in between. No sign-in is attempted, nothing is sent, and it is said plainly.
+  ssh.useOtherHostKey();
+  await send(page, 'And now?');
+  await expect(assistantText(page, 1)).toContainText('could not be reached safely');
+  await turnOver(page);
+  const second = ssh.connections.at(-1)!;
+  expect(ssh.connections.length).toBeGreaterThanOrEqual(2);
+  expect(second.auth).toEqual([]);
+  expect(second.authenticated).toBe(false);
+  expect(api.requests.filter((r) => r.path === '/api/products')).toHaveLength(1);
+  const told = toolTexts(dir)[1]!;
+  expect(told.ok).toBe(false);
+  expect(told.modelText).toMatch(/identity|different key|has changed|not the one/i);
+  expect(JSON.stringify(auditLines(dir))).toMatch(/tunnel-identity|host-key|identity/i);
+  expect(JSON.stringify(chatBodies(server))).not.toContain(ssh.password);
+  expect(transcriptText(dir)).not.toContain(ssh.password);
+});
+
+// ----- Carried forward in phase 3 (C2): a connection that signs in, and a body sent as a form. Against the
+// stand-ins in test/fixtures only (mockOAuth.ts, mockApi.ts); no real service was contacted.
+
+test('C2: a connection that signs in: the sign-in completes with the owner\'s own client secret, a read carries the token put on outside the host, a lapsed token is renewed once; a form body is approved as the exact bytes that are sent', async () => {
+  const CLIENT_SECRET = 'client-secret-e2e-51c0de77';
+  const oauth = await startMockOAuth({ clientId: 'shop-app-client', clientSecret: CLIENT_SECRET, clientSecretIn: 'post' });
+  onClose(() => oauth.stop());
+  const api = await startMockApi();
+  onClose(() => api.close());
+  // The first token is so short-lived that it counts as lapsed by the time it is first used.
+  oauth.accessTokenLife = 5;
+  const connector = {
+    ...shopConnectorFor(api),
+    auth: { type: 'oauth2', authorizationUrl: oauth.endpoints.authUrl, tokenUrl: oauth.endpoints.tokenUrl, clientId: 'shop-app-client', scopes: ['orders.read', 'orders.write'], clientAuth: 'post' },
+    allowWrites: true,
+    operations: [
+      { name: 'list_orders', description: 'List the orders', method: 'GET', path: '/orders', parameters: [], access: 'read' },
+      {
+        name: 'send_form',
+        description: 'Send a contact form',
+        method: 'POST',
+        path: '/orders',
+        parameters: [],
+        bodySchema: { type: 'object', properties: { item: { type: 'string' }, note: { type: 'string' }, quantity: { type: 'integer' } }, required: ['item'] },
+        bodyEncoding: 'form',
+        access: 'write',
+      },
+    ],
+  };
+  const { app, page, server, dir } = await launch({
+    oauth: { browser: 'fetch' },
+    env: HOST_TAP_ENV,
+    bot: { tools: ['read_file', 'shop__list_orders', 'shop__send_form'], preset: 'ask' },
+    settings: { connectors: [connector] },
+    server: {
+      script: [
+        { toolCalls: [{ name: 'shop__list_orders', args: {} }] },
+        { toolCalls: [{ name: 'shop__list_orders', args: {} }] },
+        { toolCalls: [{ name: 'shop__send_form', args: { body: { item: 'Pine chair & table', note: 'ring twice = ok?', quantity: 2 } } }] },
+        { text: 'Listed twice and sent the form.' },
+      ],
+    },
+  });
+  await waitForPicker(page, 'mock/mock-model');
+
+  // Without the client secret the sign-in is not even started; with it, it completes.
+  expect(await page.evaluate(`window.waivebot.connectors.connectOAuth('shop', 'assistant')`)).toMatchObject({ ok: false });
+  expect(oauth.requestsTo('/authorize')).toHaveLength(0);
+  await page.evaluate(`window.waivebot.connectors.setOAuthClientSecret('shop', ${JSON.stringify(CLIENT_SECRET)})`);
+  expect(await page.evaluate(`window.waivebot.connectors.hasOAuthClientSecret('shop')`)).toBe(true);
+  expect(await page.evaluate(`window.waivebot.connectors.connectOAuth('shop', 'assistant')`)).toEqual({ ok: true });
+  expect(oauth.requestsTo('/authorize')[0]?.query['code_challenge_method']).toBe('S256');
+  expect(oauth.requestsTo('/token')[0]?.form['client_secret']).toBe(CLIENT_SECRET);
+  // Whatever is handed out from now on lasts.
+  oauth.accessTokenLife = 3600;
+
+  await send(page, 'List the orders twice, then send the form.');
+  // The two reads ask nothing; the form waits for the owner.
+  await expect(page.getByTestId('approvals-badge')).toBeVisible({ timeout: 20_000 });
+  const reads = api.requests.filter((request) => request.method === 'GET' && request.path === '/api/orders');
+  expect(reads).toHaveLength(2);
+  const sent = reads.map((request) => String(request.headers.authorization ?? ''));
+  // Both carried a token the service accepts, and it is the renewed one both times: one renewal, not two.
+  for (const header of sent) expect(oauth.checkBearer(header)).not.toBeNull();
+  expect(sent[0]).toBe(sent[1]);
+  expect(oauth.requestsTo('/token').map((request) => request.form['grant_type'])).toEqual(['authorization_code', 'refresh_token']);
+
+  await openPlace(page, 'approvals');
+  const card = page.getByTestId('approval-item').first();
+  const expectedBody = 'item=Pine+chair+%26+table&note=ring+twice+%3D+ok%3F&quantity=2';
+  await expect(card.getByTestId('approval-payload')).toContainText(expectedBody);
+  expect(api.requests.filter((request) => request.method === 'POST')).toHaveLength(0);
+  await card.getByTestId('approval-allow-once').click();
+  await openPlace(page, 'chat');
+  await expect(assistantText(page, 0)).toContainText('Listed twice and sent the form.', { timeout: 20_000 });
+  await turnOver(page);
+  // What the service received is byte for byte what the owner was shown.
+  const posted = api.requests.filter((request) => request.method === 'POST');
+  expect(posted).toHaveLength(1);
+  expect(posted[0]?.body).toBe(expectedBody);
+  expect(String(posted[0]?.headers['content-type'])).toContain('application/x-www-form-urlencoded');
+
+  // No token and no client secret in anything main told the host, in any file but the vault, or in what the model saw.
+  const secrets = [CLIENT_SECRET, ...sent.map((header) => header.replace(/^Bearer /i, '')), ...oauth.liveRefreshTokens()];
+  expect(await sentToHost(app, secrets)).toEqual([]);
+  expect((await brokerStats(app)).rawReleases['connector-http'] ?? 0).toBe(0);
+  for (const secret of secrets) {
+    expect(profileText(dir)).not.toContain(secret);
+    expect(JSON.stringify(server.requests)).not.toContain(secret);
+    expect(await page.content()).not.toContain(secret);
+  }
+});

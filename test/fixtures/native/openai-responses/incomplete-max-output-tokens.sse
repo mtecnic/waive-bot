@@ -1,0 +1,12 @@
+event: response.created
+data: {"type":"response.created","response":{"id":"resp_test_0001","object":"response","created_at":1767225600,"status":"in_progress","model":"test-model","output":[],"store":false,"usage":null},"sequence_number":0}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":0,"item":{"id":"fc_test_0001","type":"function_call","status":"in_progress","call_id":"call_test_write","name":"write_file","arguments":""},"sequence_number":1}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_test_0001","output_index":0,"delta":"{\"path\":\"a.txt\",\"content\":\"x","sequence_number":2}
+
+event: response.incomplete
+data: {"type":"response.incomplete","response":{"id":"resp_test_0001","object":"response","created_at":1767225600,"status":"incomplete","model":"test-model","output":[],"store":false,"usage":{"input_tokens":40,"input_tokens_details":{"cached_tokens":0},"output_tokens":16,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":56},"incomplete_details":{"reason":"max_output_tokens"}},"sequence_number":3}
+

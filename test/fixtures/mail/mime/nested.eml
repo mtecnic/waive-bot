@@ -1,0 +1,81 @@
+Return-Path: <maria@supplier.example.test>
+Authentication-Results: mx.example.test; spf=pass smtp.mailfrom=supplier.example.test;
+ dkim=pass header.d=supplier.example.test
+Authentication-Results: relay.elsewhere.test; spf=fail smtp.mailfrom=other.test
+From: "Maria Lopez" <Maria.Lopez@Supplier.example.test>
+To: Shop Owner <shop@example.test>
+Cc: accounts+invoices@example.test
+Subject: Invoice 1042 and the draft..md you asked for
+Date: Fri, 4 Dec 2026 10:15:30 +0100 (CET)
+Message-ID: <nested-1@supplier.example.test>
+In-Reply-To: <order-77@example.test>
+References: <order-70@example.test>
+ <order-77@example.test>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="outer-1"
+
+This is the preamble. It is not part of the message.
+--outer-1
+Content-Type: multipart/alternative; boundary="alt-2"
+
+--alt-2
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Hello,
+
+the invoice is attached. The onset=3D of the delay was Monday =E2=80=94 sorry.
+Files: draft..md and Q;A.md
+
+Maria
+--alt-2
+Content-Type: multipart/related; boundary="rel-3"
+
+--rel-3
+Content-Type: text/html; charset=utf-8
+
+<p>Hello,</p><p>the invoice is attached. <img src="cid:logo@supplier"> <img src="https://tracker.example.test/pixel.gif"></p>
+--rel-3
+Content-Type: image/png
+Content-ID: <logo@supplier>
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAAA=
+--rel-3--
+--alt-2--
+--outer-1
+Content-Type: application/pdf; name="invoice-1042.pdf"
+Content-Disposition: attachment; filename="invoice-1042.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0
+YWxvZyA+PgplbmRvYmoKLgouLmxlYWRpbmcgZG90cw0KJSVFT0YK
+--outer-1
+Content-Type: message/rfc822
+Content-Disposition: attachment; filename="forwarded.eml"
+
+From: Inner Sender <inner@forwarded.example.test>
+To: shop@example.test
+Subject: The forwarded one
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="inner-b"
+
+--inner-b
+Content-Type: text/plain
+
+INNER BODY MUST NOT BE READ AS THE MESSAGE TEXT
+--inner-b
+Content-Type: application/octet-stream
+Content-Disposition: attachment; filename="inner-secret.bin"
+Content-Transfer-Encoding: base64
+
+AAEC
+--inner-b--
+
+--outer-1
+Content-Type: text/plain; name="Q;A.md"
+Content-Disposition: attachment; filename="Q;A.md"
+
+Q: is onset= fine? A: yes.
+--outer-1--
+This is the epilogue.

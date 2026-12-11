@@ -1,0 +1,25 @@
+From: Webshop Orders <orders@webshop.example.test>
+To: Shop Owner <owner@shop.example.test>
+Subject: New order 20940
+Date: Fri, 4 Dec 2026 10:00:00 +0000
+Message-ID: <13-html-order@ordinary.example.test>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt1"
+
+--alt1
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+New order 20940
+
+2 x Oak shelf 180 cm
+1 x Lamp Nord
+
+Total: 356.00 EUR
+--alt1
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<html><body><h1>New order 20940</h1><ul><li>2 x Oak shelf 180 cm</li><li>1 x Lamp Nord</li></ul>
+<p>Total: <b>356.00 EUR</b></p><p><a href="https://webshop.example.test/admin/orders/20940">Open the order</a></p></body></html>
+--alt1--

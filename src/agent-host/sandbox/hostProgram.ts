@@ -1,0 +1,318 @@
+import { mkdir, readdir } from 'node:fs/promises';
+import { isAbsolute } from 'node:path';
+import type { CommandResult } from '../../shared/sandbox';
+import { isSecretName } from './env';
+import { createProbe } from './interpreters';
+import { DEFAULT_MAX_STDERR_BYTES, DEFAULT_MAX_STDOUT_BYTES, spawnBounded } from './proc';
+
+/**
+ * Programs the app itself starts on the owner's computer: git for review
+ * worktrees, docker for the container backend, one of the owner's coding
+ * programs. None of them is a bot's command and none is handed to a shell as
+ * a command string: the program file and every argument are named one by
+ * one, the environment is exactly what the caller built, and time, output
+ * and the process tree are bounded like any other child of the host.
+ *
+ * One exception in form, not in substance, on Windows: a program that is a
+ * `.cmd` or `.bat` file (what npm installs) can only be run by cmd.exe. The
+ * process starter puts cmd.exe in front of it and writes the same file and
+ * the same arguments into one line that cmd cannot read as anything else
+ * (winCommand.ts). Callers here still name a file and its arguments.
+ *
+ * What such a program prints is untrusted: it is text from a repository, a
+ * container or another vendor's agent.
+ */
+export interface HostProgramSpec {
+  /** Absolute path of the program. A bare name is refused: PATH is looked at once, by `findProgram`, never by the spawn. */
+  file: string;
+  args: readonly string[];
+  /** Absolute path of an existing folder. */
+  cwd: string;
+  /** The complete environment. Nothing is inherited beyond it. */
+  env: Record<string, string>;
+  /** Written to the program's standard input, which is then closed. */
+  stdin?: string;
+  timeoutMs: number;
+  /** Default 2 MB. */
+  maxStdoutBytes?: number;
+  /** Default 512 KB. */
+  maxStderrBytes?: number;
+  /** Stops the program and everything it started. */
+  signal?: AbortSignal;
+  /** Receives standard output as it arrives (what was kept under the cap), for progress. */
+  onStdout?(text: string): void;
+}
+
+/** `exitCode` is null when the program did not start, was stopped or ran out of time; `stderr` then says which. */
+export type HostProgramResult = CommandResult;
+
+const refused = (stderr: string): HostProgramResult => ({ exitCode: null, stdout: '', stderr, truncated: false, timedOut: false, cancelled: false, durationMs: 0 });
+
+/** Runs one program to its end. Never rejects. */
+export function runHostProgram(spec: HostProgramSpec): Promise<HostProgramResult> {
+  if (!isAbsolute(spec.file)) return Promise.resolve(refused('The program was not started: it was not named by its full path.'));
+  if (!isAbsolute(spec.cwd)) return Promise.resolve(refused('The program was not started: its folder was not named by its full path.'));
+  if (spec.file.includes('\0') || spec.cwd.includes('\0') || spec.args.some((arg) => arg.includes('\0'))) return Promise.resolve(refused('The program was not started: one of its arguments cannot be passed on.'));
+  const env: Record<string, string> = {};
+  for (const [name, value] of Object.entries(spec.env)) if (!value.includes('\0') && !name.includes('=') && name !== '') env[name] = value;
+  const onStdout = spec.onStdout;
+  return spawnBounded(
+    {
+      file: spec.file,
+      args: [...spec.args],
+      cwd: spec.cwd,
+      env,
+      ...(spec.stdin !== undefined ? { stdin: spec.stdin } : {}),
+      timeoutMs: spec.timeoutMs,
+      maxStdoutBytes: spec.maxStdoutBytes ?? DEFAULT_MAX_STDOUT_BYTES,
+      maxStderrBytes: spec.maxStderrBytes ?? DEFAULT_MAX_STDERR_BYTES,
+    },
+    spec.signal ?? new AbortController().signal,
+    onStdout === undefined
+      ? undefined
+      : (chunk) => {
+          if (chunk.stream === 'stdout') onStdout(chunk.text);
+        },
+  );
+}
+
+/**
+ * The absolute path of a program on the host's own PATH, or null. Looked up
+ * here, once, so that what is started is a file somebody can be shown, not
+ * whatever a name resolves to at the moment of the spawn.
+ */
+export function findProgram(name: string, options: { platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv } = {}): Promise<string | null> {
+  // One file name, never a path: a caller that has a path does not need a lookup.
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) return Promise.resolve(null);
+  return createProbe({ platform: options.platform ?? process.platform, env: options.env ?? process.env })(name);
+}
+
+// ---------------------------------------------------------------------------
+// git
+// ---------------------------------------------------------------------------
+
+export interface GitRunOptions {
+  /** The folder git works in: the owner's repository or one of its worktrees. */
+  cwd: string;
+  stdin?: string;
+  /** Default 60 s. */
+  timeoutMs?: number;
+  maxStdoutBytes?: number;
+  signal?: AbortSignal;
+  /** Extra variables for this one call (for example GIT_INDEX_FILE). They cannot replace the hardening ones. */
+  env?: Record<string, string>;
+}
+
+/**
+ * git, started so that nothing in a repository or on the computer can make
+ * it run other code. The folder a bot works in is untrusted: its
+ * `.git/config` can name a hook folder, a file-system monitor, a pager or an
+ * external diff program, and each of those is a program git would start.
+ */
+export interface GitRunner {
+  readonly gitPath: string;
+  /**
+   * Runs `git <hardening options> <args>`. Never rejects.
+   *
+   * A command that shows differences (`diff`, `show`, `log -p`) must also pass `--no-ext-diff` and
+   * `--no-textconv`: with the external diff program set to nothing, git stops with an error rather than
+   * falling back, so a caller that forgets the flag gets a failure, never somebody else's program.
+   */
+  run(args: readonly string[], options: GitRunOptions): Promise<HostProgramResult>;
+  /** "2.43.0", or null when the program does not answer like git. */
+  version(): Promise<string | null>;
+  /**
+   * The settings in this repository's own configuration that would make git start a program which the
+   * options above do not already switch off (a filter, a text converter, a merge driver, a credential
+   * helper, an alias, an include of another file). Empty means none were found. A caller that is about to
+   * add, check out or merge in a folder a bot can write to asks this first and does not go on when
+   * anything is listed. Reading the configuration starts nothing. Null when it could not be read.
+   */
+  unsafeConfig(cwd: string): Promise<string[] | null>;
+}
+
+/**
+ * Names of configuration keys (as git lists them: section and key in lower case, a subsection as written)
+ * that name a program for git to run, or pull in configuration from somewhere else. The four that the
+ * command-line options already override are left out.
+ */
+const PROGRAM_CONFIG_KEYS: readonly RegExp[] = [
+  /^filter\..*\.(clean|smudge|process)$/,
+  /^diff\..*\.(textconv|command)$/,
+  /^merge\..*\.driver$/,
+  /^mergetool\..*\.cmd$/,
+  /^difftool\..*\.cmd$/,
+  /^core\.(sshcommand|editor|gitproxy|askpass|alternaterefscommand)$/,
+  /^sequence\.editor$/,
+  /^credential\.(.*\.)?helper$/,
+  /^gpg\.(.*\.)?program$/,
+  /^alias\./,
+  /^include\.path$/,
+  /^includeif\..*\.path$/,
+  /^uploadpack\.packobjectshook$/,
+  /^submodule\..*\.update$/,
+  /^protocol\.ext\.allow$/,
+  /^remote\..*\.(receivepack|uploadpack|vcs)$/,
+  /^browser\..*\.cmd$/,
+  /^man\..*\.cmd$/,
+  /^pager\./,
+  /^interactive\.difffilter$/,
+  /^sendemail\./,
+  /^instaweb\./,
+];
+
+/** Which of the listed key names would start a program. Exported for the table test. */
+export function unsafeGitConfigKeys(names: readonly string[]): string[] {
+  const out = new Set<string>();
+  for (const raw of names) {
+    const name = raw.trim();
+    if (name === '') continue;
+    // The section and the key are case-insensitive; a subsection (between the dots) is not, and is kept as written.
+    const first = name.indexOf('.');
+    const last = name.lastIndexOf('.');
+    const folded = first === -1 ? name.toLowerCase() : `${name.slice(0, first).toLowerCase()}${name.slice(first, last)}${name.slice(last).toLowerCase()}`;
+    if (PROGRAM_CONFIG_KEYS.some((pattern) => pattern.test(folded))) out.add(folded);
+  }
+  return [...out].sort();
+}
+
+export const GIT_DEFAULT_TIMEOUT_MS = 60_000;
+
+/** Set on every call, after anything the caller passed, so none of them can be replaced. */
+export const GIT_HARDENING_ENV: Readonly<Record<string, string>> = {
+  // No /etc/gitconfig and no ~/.gitconfig: aliases, helpers and include paths there are not this app's to run.
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: '',
+  // Nobody is at a terminal: a question about a password would wait until the timeout.
+  GIT_TERMINAL_PROMPT: '0',
+  // No system-wide attributes file either (it can name filters).
+  GIT_ATTR_NOSYSTEM: '1',
+  // Reading a repository must not write to it behind the owner's back.
+  GIT_OPTIONAL_LOCKS: '0',
+};
+
+/**
+ * The options that go before every sub-command. Given on the command line
+ * they outrank the repository's own configuration, which is where a hostile
+ * folder would set them.
+ */
+export function gitHardeningArgs(emptyDir: string): string[] {
+  return [
+    '-c',
+    `core.hooksPath=${emptyDir}`,
+    '-c',
+    'core.fsmonitor=false',
+    '-c',
+    'core.pager=cat',
+    '-c',
+    'diff.external=',
+    // The two below are not about hostile folders but about Windows, and are harmless elsewhere. A review copy
+    // lives several folders deep inside `.git`, and without long paths git on Windows stops at 260 characters
+    // ("Filename too long"). And a copy must hold the owner's files byte for byte: with autocrlf on (the
+    // default of Git for Windows) every line ending would be rewritten on the way in or out, and each file
+    // would show as changed from top to bottom.
+    '-c',
+    'core.longpaths=true',
+    '-c',
+    'core.autocrlf=false',
+  ];
+}
+
+/**
+ * The same protection for a Git the app does not start itself: a bot's own command line, run outside the
+ * Windows container on the owner's yes (tools/builtin/gitRoute.ts). The app must not rewrite that command, so
+ * the settings travel in the environment, where Git reads them as if they had been given with `-c`
+ * (GIT_CONFIG_COUNT and its numbered pairs). They outrank the configuration of the repository and of the
+ * private home folder, which are files the bot can write.
+ *
+ * - `core.hooksPath` names a folder that is and stays empty: no hook of the repository runs.
+ * - `core.fsmonitor=false`: Git does not start the "file system monitor" program a repository may name.
+ * - `core.pager=cat`, with GIT_PAGER and PAGER: no pager program is started.
+ * - GIT_TERMINAL_PROMPT=0: no waiting for a password nobody can type.
+ * - GIT_EDITOR and GIT_SEQUENCE_EDITOR are ":" (Git's own word for "no editor"), and GIT_ASKPASS is `echo`:
+ *   the editor and the password program a repository's settings may name are not started.
+ *
+ * What this does NOT cover, and cannot from outside the command: a command line that sets these itself
+ * (`git -c core.hooksPath=…`, which the owner sees on the card), and the other settings through which a
+ * repository can make Git start a program (aliases, filters, external diff and merge tools, an ssh command).
+ * No value here is empty: Windows drops a variable with an empty value, and Git ends when a numbered value is
+ * missing.
+ */
+export function gitHardeningConfigEnv(emptyDir: string): Record<string, string> {
+  const settings: [string, string][] = [
+    ['core.hooksPath', emptyDir],
+    ['core.fsmonitor', 'false'],
+    ['core.pager', 'cat'],
+  ];
+  const env: Record<string, string> = { GIT_CONFIG_COUNT: String(settings.length) };
+  settings.forEach(([key, value], index) => {
+    env[`GIT_CONFIG_KEY_${index}`] = key;
+    env[`GIT_CONFIG_VALUE_${index}`] = value;
+  });
+  return { ...env, GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', PAGER: 'cat', GIT_EDITOR: ':', GIT_SEQUENCE_EDITOR: ':', GIT_ASKPASS: 'echo' };
+}
+
+export interface GitRunnerOptions {
+  /** Absolute path of git, from `findProgram('git')` or a test's stand-in. */
+  gitPath: string;
+  /** PATH and the like (`baseHostEnv()`); anything in it that looks like a credential is dropped. */
+  baseEnv: Record<string, string | undefined>;
+  /**
+   * A folder that is, and stays, empty: git is told its hooks live there. It
+   * belongs inside the app's own data, where no bot can write. Created when
+   * missing; a call is refused while anything is in it.
+   */
+  emptyDir: string;
+}
+
+export function createGitRunner(options: GitRunnerOptions): GitRunner {
+  const { gitPath, emptyDir } = options;
+  const base: Record<string, string> = {};
+  for (const [name, value] of Object.entries(options.baseEnv)) {
+    // A variable that steers git (GIT_DIR, GIT_SSH_COMMAND, GIT_EXTERNAL_DIFF…) is the caller's to set per call, never the host's to leak in.
+    if (value === undefined || isSecretName(name) || /^GIT_/i.test(name)) continue;
+    base[name] = value;
+  }
+
+  const hooksDirEmpty = async (): Promise<boolean> => {
+    try {
+      await mkdir(emptyDir, { recursive: true, mode: 0o700 });
+      return (await readdir(emptyDir)).length === 0;
+    } catch {
+      return false;
+    }
+  };
+
+  const run = async (args: readonly string[], opts: GitRunOptions): Promise<HostProgramResult> => {
+    if (!isAbsolute(emptyDir) || !(await hooksDirEmpty())) return refused('git was not started: the folder that keeps its hooks switched off is not empty.');
+    const extra: Record<string, string> = {};
+    for (const [name, value] of Object.entries(opts.env ?? {})) if (!isSecretName(name)) extra[name] = value;
+    return runHostProgram({
+      file: gitPath,
+      args: [...gitHardeningArgs(emptyDir), ...args],
+      cwd: opts.cwd,
+      env: { ...base, ...extra, ...GIT_HARDENING_ENV, GIT_PAGER: 'cat', PAGER: 'cat', TERM: 'dumb' },
+      ...(opts.stdin !== undefined ? { stdin: opts.stdin } : {}),
+      timeoutMs: opts.timeoutMs ?? GIT_DEFAULT_TIMEOUT_MS,
+      ...(opts.maxStdoutBytes !== undefined ? { maxStdoutBytes: opts.maxStdoutBytes } : {}),
+      ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
+    });
+  };
+
+  return {
+    gitPath,
+    run,
+    async version() {
+      const result = await run(['--version'], { cwd: emptyDir, timeoutMs: 10_000 });
+      if (result.exitCode !== 0) return null;
+      return /^git version (\d+\.\d+(?:\.\d+)?)/.exec(result.stdout.trim())?.[1] ?? null;
+    },
+    async unsafeConfig(cwd) {
+      // Only the repository's own file, with its includes followed so that what an include brings in is seen too.
+      const listed = await run(['config', '--local', '--includes', '--list', '--name-only', '-z'], { cwd, timeoutMs: 15_000 });
+      // A list that could not be read, or was cut short, vouches for nothing.
+      if (listed.exitCode !== 0 || listed.truncated) return null;
+      return unsafeGitConfigKeys(listed.stdout.split('\0'));
+    },
+  };
+}

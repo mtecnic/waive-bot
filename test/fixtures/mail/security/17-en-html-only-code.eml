@@ -1,0 +1,15 @@
+From: Bankline <alerts@bankline.example.test>
+To: Shop Owner <owner@shop.example.test>
+Subject: Finish signing in
+Date: Fri, 4 Dec 2026 09:00:00 +0000
+Message-ID: <17-en-html-only-code@fixtures.example.test>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<html><head><style>.c{font-size:28px}</style></head><body>
+<table><tr><td><p>To finish signing in, enter this one-time passcode:</p></td></tr>
+<tr><td class="c"><b>204&nbsp;771</b></td></tr>
+<tr><td><p>We will never ask you for this code by phone.</p></td></tr></table>
+<img src="https://track.bankline.example.test/o.gif?u=owner" width="1" height="1">
+</body></html>

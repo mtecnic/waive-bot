@@ -1,0 +1,112 @@
+import { z } from 'zod';
+import { BudgetLimitsPatch } from './budgets';
+import { BotId, ID_PATTERN, ModelRef } from './ids';
+import { NetworkPolicy, PermissionPreset } from './sandbox';
+import { SkillName } from './skills';
+import type { BuiltinToolName } from './tools';
+
+export { BotId } from './ids';
+
+export const DEFAULT_BOT_ID = 'assistant';
+
+/** A secret a bot may use: its name and where it may be sent. The value lives only in the vault. */
+export const BotCredentialRef = z.object({
+  name: z.string().regex(ID_PATTERN),
+  origin: z
+    .string()
+    .url()
+    .max(2048)
+    .refine((value) => /^https:\/\//i.test(value), 'Only https origins can receive a secret.'),
+});
+export type BotCredentialRef = z.infer<typeof BotCredentialRef>;
+
+export const MemoryScopeKind = z.enum(['none', 'bot', 'shared']);
+export type MemoryScopeKind = z.infer<typeof MemoryScopeKind>;
+
+/** A named bot is a role definition, not a process: prompt, model, tools, memory, credentials, limits. */
+export const BotDefinition = z.object({
+  id: BotId,
+  name: z.string().min(1).max(80),
+  /** The bot's standing instructions. Empty means the built-in default. */
+  prompt: z.string().max(20_000).default(''),
+  /** Unset means the main model. */
+  model: ModelRef.optional(),
+  /** True for bots that only talk: no tool is offered whatever the allowlist says. */
+  chatOnly: z.boolean().default(false),
+  /** Allowlist of tool names. A tool not named here is never offered to this bot. */
+  tools: z.array(z.string().min(1).max(64)).max(200).default([]),
+  memoryScope: MemoryScopeKind.default('bot'),
+  /** Absolute path. Unset means <Documents>/waivebot/<botId>, resolved by the main process. */
+  workspaceRoot: z.string().min(1).max(4096).optional(),
+  extraFolders: z
+    .array(z.object({ path: z.string().min(1).max(4096), write: z.boolean() }))
+    .max(32)
+    .default([]),
+  credentials: z.array(BotCredentialRef).max(64).default([]),
+  limits: BudgetLimitsPatch.optional(),
+  preset: PermissionPreset.default('ask'),
+  network: NetworkPolicy.default({ mode: 'off' }),
+  /** Bots this one may hand work to. Empty means it cannot delegate. */
+  delegateTo: z.array(BotId).max(32).default([]),
+  /** Skills switched on for this bot. A skill is offered only while it is also reviewed (see shared/skills.ts). */
+  skills: z.array(SkillName).max(100).default([]),
+  /**
+   * 'worktree': what this bot writes goes to a separate copy of its folder (which must be a git folder) and
+   * lands only when the owner accepts it, file by file. 'off': it writes into the folder directly.
+   */
+  review: z.enum(['off', 'worktree']).default('off'),
+  /**
+   * The owner's explicit yes to this bot reading strangers' content, holding private data and having a way
+   * out, all at once (SEC5). While false, such a bot's unasked outbound channels go back to asking.
+   */
+  allowRiskyCombination: z.boolean().default(false),
+  /**
+   * The lead bot: given a goal, it splits the work into tasks, hands them to the bots in `delegateTo` (or to
+   * copies of itself) and writes the final answer (shared/goals.ts). Optional, so a file written before goals
+   * existed is read unchanged; absent means false. Only one bot is the lead: the first one marked counts.
+   */
+  lead: z.boolean().optional(),
+});
+export type BotDefinition = z.infer<typeof BotDefinition>;
+
+/**
+ * What the default bot starts with: files, commands, the web, its notes and
+ * memory. Written out rather than derived from the list of built-ins, so a
+ * tool added later (mail, calendar, documents, connectors) is never switched
+ * on for anyone by an update: the owner turns those on.
+ */
+export const DEFAULT_BOT_TOOLS: readonly BuiltinToolName[] = [
+  'read_file',
+  'list_files',
+  'search_files',
+  'write_file',
+  'edit_file',
+  'delete_file',
+  'run_command',
+  'web_fetch',
+  'manage_todos',
+  'notes',
+  'memory_search',
+  'remember',
+  'daily_note',
+];
+
+/** The bot every profile has. It can be edited but not removed. */
+export function defaultBot(): BotDefinition {
+  return {
+    id: DEFAULT_BOT_ID,
+    name: 'Assistant',
+    prompt: '',
+    chatOnly: false,
+    tools: [...DEFAULT_BOT_TOOLS],
+    memoryScope: 'bot',
+    extraFolders: [],
+    credentials: [],
+    preset: 'ask',
+    network: { mode: 'off' },
+    delegateTo: [],
+    skills: [],
+    review: 'off',
+    allowRiskyCombination: false,
+  };
+}

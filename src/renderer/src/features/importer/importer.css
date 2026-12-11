@@ -1,0 +1,94 @@
+/* Styles for bringing a setup over from another app. */
+.importer-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.importer-group {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 12px;
+  margin: 0;
+}
+
+.importer-items {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.importer-check {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.importer-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.importer-path {
+  overflow-wrap: anywhere;
+}
+
+.importer-not {
+  display: inline-block;
+  width: 16px;
+  text-align: center;
+  color: var(--muted);
+}
+
+/* The start of a file from the other app: its own text, shown as text. */
+.importer-excerpt {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-left: 3px solid var(--border);
+  color: var(--muted);
+  max-height: 140px;
+  overflow: auto;
+}
+
+.importer-note {
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+
+.importer-error {
+  color: var(--danger);
+  margin: 0;
+}
+
+.importer-botname {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 320px;
+}
+
+.importer-export {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.importer-export li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.importer-result ul {
+  margin: 6px 0;
+  padding-left: 20px;
+}

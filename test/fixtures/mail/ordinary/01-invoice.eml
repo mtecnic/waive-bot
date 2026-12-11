@@ -1,0 +1,27 @@
+From: Maria Lopez <maria@hartmann-supplies.example.test>
+To: Shop Owner <owner@shop.example.test>
+Subject: Invoice 1042 for November
+Date: Fri, 4 Dec 2026 10:00:00 +0000
+Message-ID: <01-invoice@ordinary.example.test>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="mix1"
+
+--mix1
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Hello,
+
+please find attached invoice 1042 for the November delivery. The total is 1,284.50 EUR, payable by 18 December.
+
+Let me know if anything is unclear.
+
+Maria
+--mix1
+Content-Type: text/plain; name="invoice-1042.txt"
+Content-Disposition: attachment; filename="invoice-1042.txt"
+Content-Transfer-Encoding: base64
+
+SW52b2ljZSAxMDQyCkhhcnRtYW5uIFN1cHBsaWVzClRvdGFsOiAxLDI4NC41MCBFVVIKRHVlOiAx
+OCBEZWNlbWJlciAyMDI2Cg==
+--mix1--

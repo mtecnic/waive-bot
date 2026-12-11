@@ -1,0 +1,63 @@
+.signin-view {
+  margin-top: 24px;
+}
+
+.signin-status {
+  margin: 12px 0;
+  padding: 10px 14px;
+  border: 1px solid var(--border, #d0d4da);
+  border-radius: 8px;
+}
+
+.signin-status[data-signed-in='true'] {
+  border-left: 4px solid var(--ok-text, #2f855a);
+}
+
+.signin-untested {
+  margin: 12px 0;
+  padding: 10px 14px;
+  border-left: 4px solid var(--warn-text, #b7791f);
+  background: var(--warn-bg, rgba(183, 121, 31, 0.08));
+}
+
+.signin-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+  margin: 12px 0;
+}
+
+.signin-fields label,
+.signin-more label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.signin-more {
+  margin: 8px 0 12px;
+}
+
+.signin-more[open] > summary {
+  margin-bottom: 8px;
+}
+
+.signin-switch {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.signin-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.signin-message {
+  margin: 8px 0 0;
+}

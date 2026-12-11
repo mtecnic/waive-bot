@@ -1,0 +1,182 @@
+/* Styles for the memory feature. */
+
+.memory-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.memory-view h2,
+.memory-view h3,
+.memory-view p {
+  margin: 0;
+}
+
+.memory-scope-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.memory-reset-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+  background: var(--danger-bg);
+}
+
+.memory-message {
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+.memory-message-error,
+.memory-message-conflict {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.memory-message-ok {
+  color: var(--ok);
+}
+
+.memory-proposals {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.memory-proposal-list,
+.memory-hits,
+.memory-files {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.memory-proposal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.memory-proposal {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.memory-proposal-diff {
+  max-height: 220px;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  overflow-wrap: anywhere;
+}
+
+.memory-proposal-diff ul {
+  margin: 2px 0 6px;
+  padding-left: 20px;
+}
+
+.memory-proposal-diff p {
+  margin: 0;
+}
+
+.memory-proposal-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.memory-proposal-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.memory-proposal-edit textarea {
+  width: 100%;
+  resize: vertical;
+}
+
+.memory-search-form input {
+  flex: 1 1 260px;
+}
+
+.memory-hits {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.memory-hit {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.memory-hit-text {
+  overflow-wrap: anywhere;
+}
+
+.memory-columns {
+  display: grid;
+  grid-template-columns: minmax(220px, 300px) 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.memory-files {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+button.memory-file {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+}
+
+button.memory-file-open {
+  border-color: var(--accent);
+}
+
+.memory-file-title {
+  font-weight: 600;
+}
+
+.memory-file-hint,
+.memory-file-size {
+  font-size: 12px;
+}
+
+.memory-editor-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.memory-editor {
+  width: 100%;
+  min-height: 320px;
+  resize: vertical;
+  font-family: var(--mono);
+  font-size: 13px;
+}

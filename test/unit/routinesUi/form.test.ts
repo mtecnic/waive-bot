@@ -1,0 +1,97 @@
+/**
+ * The scheduled-task form's two new choices: "When another app calls in"
+ * and "When a new file arrives in a shared folder". The decisions are
+ * tested as functions; the fields are rendered to markup. Clicking through
+ * the form in the running app is an e2e job.
+ */
+import { join } from 'node:path';
+import { createElement } from 'react';
+import type { FunctionComponent } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import { describeTrigger, EMPTY_WHEN, fromTrigger, isTimed, parseSuffixes, toFolderTrigger, toTrigger, toWebhookTrigger } from '../../../src/renderer/src/features/routines/schedule';
+import { RoutineTrigger } from '../../../src/shared/routines';
+
+const now = new Date('2026-12-05T12:00:00Z');
+const FEATURES = join(__dirname, '..', '..', '..', 'src', 'renderer', 'src', 'features');
+type Props = Record<string, unknown>;
+async function component(file: string, name: string): Promise<FunctionComponent<Props>> {
+  const loaded = (await import(join(FEATURES, file))) as Record<string, FunctionComponent<Props>>;
+  const found = loaded[name];
+  if (found === undefined) throw new Error(`${file} does not export ${name}`);
+  return found;
+}
+
+describe('routine form: "When another app calls in"', () => {
+  it('needs an address, always writes the tools out, and never lists one twice', () => {
+    expect(toTrigger({ ...EMPTY_WHEN, kind: 'webhook' }, 'UTC', now)).toMatchObject({ ok: false });
+    expect(toWebhookTrigger({ hookId: 'not a hook id', tools: [] })).toMatchObject({ ok: false });
+    const made = toWebhookTrigger({ hookId: 'hook-1', tools: ['read_file', 'read_file', 'notes'] });
+    expect(made).toEqual({ ok: true, trigger: { kind: 'webhook', hookId: 'hook-1', tools: ['read_file', 'notes'] } });
+    if (made.ok) expect(RoutineTrigger.safeParse(made.trigger).success).toBe(true);
+    // No tools ticked is said as "none", not left unsaid.
+    expect(toWebhookTrigger({ hookId: 'hook-1', tools: [] })).toEqual({ ok: true, trigger: { kind: 'webhook', hookId: 'hook-1', tools: [] } });
+  });
+
+  it('opens a saved task with its address and tools, and saving it again gives the same trigger', () => {
+    const trigger = RoutineTrigger.parse({ kind: 'webhook', hookId: 'hook-abc', tools: ['notes'] });
+    const form = fromTrigger(trigger);
+    expect(form).toMatchObject({ kind: 'webhook', webhook: { hookId: 'hook-abc', tools: ['notes'] } });
+    expect(toTrigger(form, 'UTC', now)).toEqual({ ok: true, trigger });
+    expect(describeTrigger(trigger, 'UTC')).toBe('When another app calls in');
+    expect(isTimed(trigger)).toBe(false);
+  });
+});
+
+describe('routine form: "When a new file arrives in a shared folder"', () => {
+  it('needs shared folders, and tidies the file endings', () => {
+    expect(toTrigger({ ...EMPTY_WHEN, kind: 'folder' }, 'UTC', now)).toEqual({ ok: false, error: 'Choose which shared folders this task watches. You add them under “Your data”.' });
+    expect(parseSuffixes('csv, .XLSX; *.pdf  .csv')).toEqual({ suffixes: ['.csv', '.xlsx', '.pdf'], bad: [] });
+    expect(parseSuffixes('.tar.gz, a/b')).toEqual({ suffixes: [], bad: ['.tar.gz', 'a/b'] });
+    expect(toFolderTrigger({ connectorId: 'files-orders', suffixes: '' })).toEqual({ ok: true, trigger: { kind: 'folder', connectorId: 'files-orders' } });
+    const some = toFolderTrigger({ connectorId: 'files-orders', suffixes: 'csv, .xlsx' });
+    expect(some).toEqual({ ok: true, trigger: { kind: 'folder', connectorId: 'files-orders', suffixes: ['.csv', '.xlsx'] } });
+    if (some.ok) expect(RoutineTrigger.safeParse(some.trigger).success).toBe(true);
+    expect(toFolderTrigger({ connectorId: 'files-orders', suffixes: 'not/an/ending' })).toMatchObject({ ok: false, error: expect.stringContaining('not a file ending') as string });
+    expect(toFolderTrigger({ connectorId: 'files-orders', suffixes: 'a b c d e f g h i' })).toMatchObject({ ok: false, error: expect.stringContaining('At most 8') as string });
+  });
+
+  it('opens a saved task with its fields, and names the folders in the list', () => {
+    const trigger = RoutineTrigger.parse({ kind: 'folder', connectorId: 'files-orders', suffixes: ['.csv'] });
+    const form = fromTrigger(trigger);
+    expect(form).toMatchObject({ kind: 'folder', folder: { connectorId: 'files-orders', suffixes: '.csv' } });
+    expect(toTrigger(form, 'UTC', now)).toEqual({ ok: true, trigger });
+    expect(describeTrigger(trigger, 'UTC')).toBe('When a new .csv file arrives in a shared folder');
+    expect(describeTrigger(trigger, 'UTC', undefined, (id) => (id === 'files-orders' ? 'Orders' : undefined))).toBe('When a new .csv file arrives in the shared folders “Orders”');
+    expect(describeTrigger({ kind: 'folder', connectorId: 'x' }, 'UTC')).toBe('When a new file arrives in a shared folder');
+    expect(isTimed(trigger)).toBe(false);
+  });
+
+  it('shows the folder picker, the endings field and what the bot is told; says when nothing is shared or the bot cannot read', async () => {
+    const FolderFields = await component('routines/FolderFields.tsx', 'FolderFields');
+    const base = { onChange: () => undefined, botName: 'Assistant', onOpenData: () => undefined };
+    const none = renderToStaticMarkup(createElement(FolderFields, { ...base, folder: { connectorId: '', suffixes: '' }, connectors: [{ id: 'old', name: 'Old', enabled: false, folders: 1 }], botTools: [] }));
+    expect(none).toContain('data-testid="routine-folder-none"');
+    expect(none).toContain('No folders are shared yet');
+    const some = renderToStaticMarkup(createElement(FolderFields, { ...base, folder: { connectorId: 'files-orders', suffixes: '.csv' }, connectors: [{ id: 'files-orders', name: 'Orders', enabled: true, folders: 2 }], botTools: ['read_file'] }));
+    for (const id of ['routine-folder-fields', 'routine-folder-connector', 'routine-folder-suffixes', 'routine-folder-safety', 'routine-folder-cannot-read']) expect(some).toContain(`data-testid="${id}"`);
+    expect(some).toContain('Orders (2 folders)');
+    expect(some).toContain('can never approve anything');
+    const can = renderToStaticMarkup(createElement(FolderFields, { ...base, folder: { connectorId: 'files-orders', suffixes: '' }, connectors: [{ id: 'files-orders', name: 'Orders', enabled: true, folders: 1 }], botTools: ['files-orders__read'] }));
+    expect(can).not.toContain('routine-folder-cannot-read');
+    const gone = renderToStaticMarkup(createElement(FolderFields, { ...base, folder: { connectorId: 'removed', suffixes: '' }, connectors: [{ id: 'files-orders', name: 'Orders', enabled: true, folders: 1 }], botTools: [] }));
+    expect(gone).toContain('Folders that are no longer shared');
+  });
+});
+
+describe('the form offers both choices', () => {
+  it('has the two options with their test ids, in the owner’s words', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const source = await readFile(join(FEATURES, 'routines', 'RoutinesView.tsx'), 'utf8');
+    expect(source).toMatch(/data-testid="routine-trigger-webhook">\s*When another app calls in/);
+    expect(source).toMatch(/data-testid="routine-trigger-folder">\s*When a new file arrives in a shared folder/);
+    // A task that another app starts is not saved, and not switched on, without its signing secret (X-32).
+    expect(source).toContain('WEBHOOK_COPY.needsSecret');
+    expect(source).toContain('WEBHOOK_COPY.needsSecretToEnable');
+  });
+});

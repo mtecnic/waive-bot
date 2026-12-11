@@ -1,0 +1,10 @@
+From: news@list.example.test
+To: shop@example.test
+Subject: Newsletter
+Precedence: bulk
+List-Id: <news.list.example.test>
+Auto-Submitted: no
+Date: 4 Dec 2026 09:00 +0000
+Message-ID: <list-1@list.example.test>
+
+news

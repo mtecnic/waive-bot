@@ -1,0 +1,76 @@
+/* The built-in model runner panel. Everything here is prefixed rt-. */
+.rt-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rt-panel p {
+  margin: 0;
+}
+
+.rt-status {
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+.rt-status[data-state='ready'] {
+  border-left: 3px solid var(--accent);
+}
+
+.rt-note {
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  font-size: 13px;
+}
+
+.rt-error {
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  border: 1px solid var(--danger);
+  color: var(--danger);
+}
+
+.rt-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rt-field > label,
+.rt-field > .rt-label {
+  font-weight: 600;
+}
+
+.rt-file {
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.rt-help {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.rt-progress progress {
+  width: 100%;
+}
+
+.rt-models {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rt-models li {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}

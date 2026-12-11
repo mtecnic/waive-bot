@@ -1,0 +1,3 @@
+data: {"id": "chatcmpl-adversarial", "object": "chat.completion.chunk", "created": 1786861800, "model": "recorded-model", "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "logprobs": null, "finish_reason": null}]}
+
+data: {"error": {"message": "engine died", "type": "internal_error"}}

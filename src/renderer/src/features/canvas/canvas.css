@@ -1,0 +1,306 @@
+/* The file panel: a strip of file buttons above the composer, and a pane on the right of the window. */
+
+.canvas-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 12px;
+  font-size: 0.9em;
+}
+
+.canvas-file-button {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The chat makes room for the pane, so nothing of the conversation or the composer is under it. */
+/* The whole column makes room, the meters above the chat included, so nothing is hidden under the pane. */
+.shell-main:has(.shell-view:not([hidden]) .canvas-pane) {
+  margin-right: min(46vw, 720px);
+}
+
+.canvas-pane {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(46vw, 720px);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface, #fff);
+  border-left: 1px solid var(--border, #d5d9e0);
+  z-index: 5;
+}
+
+@media (max-width: 760px) {
+  .shell-main:has(.shell-view:not([hidden]) .canvas-pane) {
+    margin-right: 0;
+  }
+  .canvas-pane {
+    width: 100vw;
+  }
+}
+
+.canvas-tabs {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  padding: 6px 6px 0;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border, #d5d9e0);
+  background: var(--surface-2, #eef0f4);
+}
+
+.canvas-tab-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+}
+
+.canvas-tab-wrap.active {
+  background: var(--surface, #fff);
+  border-color: var(--border, #d5d9e0);
+}
+
+.canvas-tab,
+.canvas-close {
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: 4px 6px;
+}
+
+.canvas-tab {
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvas-close {
+  color: var(--muted, #5d6675);
+}
+
+.canvas-toolbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border, #d5d9e0);
+}
+
+.canvas-modes button[aria-pressed='true'],
+.canvas-revision-list button[aria-pressed='true'] {
+  background: var(--surface-2, #eef0f4);
+  font-weight: 600;
+}
+
+.canvas-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+}
+
+.canvas-file {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.canvas-note {
+  margin: 0 0 8px;
+  font-size: 0.9em;
+}
+
+.canvas-notice {
+  margin: 0 0 8px;
+  color: var(--ok, #1a7f37);
+}
+
+.canvas-warning {
+  margin: 0 0 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--warn-bg, #fff4d6);
+  color: var(--warn-text, #5c4400);
+}
+
+.canvas-error {
+  margin: 0 0 8px;
+  color: var(--danger, #b3261e);
+}
+
+.canvas-code {
+  display: flex;
+  gap: 10px;
+  font-family: var(--mono, monospace);
+  font-size: 0.88em;
+  line-height: 1.45;
+}
+
+.canvas-code pre {
+  margin: 0;
+}
+
+.canvas-line-numbers {
+  flex: none;
+  text-align: right;
+  color: var(--muted, #5d6675);
+  user-select: none;
+}
+
+/* Wrapped lines would no longer line up with their numbers, so numbered text scrolls sideways. */
+.canvas-code-text {
+  flex: 1;
+  min-width: 0;
+  white-space: pre;
+  overflow-x: auto;
+}
+
+.canvas-editor {
+  flex: 1;
+  min-height: 240px;
+  width: 100%;
+  box-sizing: border-box;
+  resize: none;
+  font-family: var(--mono, monospace);
+  font-size: 0.9em;
+  line-height: 1.45;
+  padding: 8px;
+  border: 1px solid var(--border, #d5d9e0);
+  border-radius: 6px;
+  background: var(--surface, #fff);
+  color: inherit;
+}
+
+.canvas-html {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* A page brings its own colours; it is shown on white, like a browser would. */
+.canvas-html-frame {
+  flex: 1;
+  min-height: 320px;
+  width: 100%;
+  border: 1px solid var(--border, #d5d9e0);
+  border-radius: 6px;
+  background: #fff;
+}
+
+.canvas-image-wrap {
+  text-align: center;
+}
+
+.canvas-image {
+  max-width: 100%;
+  height: auto;
+}
+
+.canvas-table-wrap {
+  overflow: auto;
+}
+
+.canvas-table {
+  border-collapse: collapse;
+  font-size: 0.9em;
+}
+
+.canvas-table th,
+.canvas-table td {
+  border: 1px solid var(--border, #d5d9e0);
+  padding: 3px 8px;
+  text-align: left;
+  vertical-align: top;
+  white-space: pre-wrap;
+}
+
+.canvas-table th {
+  background: var(--surface-2, #eef0f4);
+  position: sticky;
+  top: 0;
+}
+
+.canvas-json {
+  font-family: var(--mono, monospace);
+  font-size: 0.88em;
+  line-height: 1.5;
+}
+
+.json-children {
+  padding-left: 18px;
+}
+
+.json-leaf {
+  padding-left: 14px;
+  overflow-wrap: anywhere;
+}
+
+.json-key {
+  color: var(--accent, #1f5fd1);
+}
+
+.json-size,
+.json-null {
+  color: var(--muted, #5d6675);
+}
+
+.canvas-revision-list {
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 30vh;
+  overflow: auto;
+}
+
+.canvas-revision-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 6px 0;
+}
+
+.canvas-diff-lines {
+  margin: 0;
+  font-family: var(--mono, monospace);
+  font-size: 0.88em;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The mark at the start of each line says the same as the colour, for anyone who does not see the colour. */
+.diff-removed {
+  display: block;
+  background: var(--danger-bg, #fbe9e7);
+}
+
+.diff-added {
+  display: block;
+  background: rgba(26, 127, 55, 0.14);
+}
+
+.diff-same,
+.diff-gap {
+  display: block;
+  color: var(--muted, #5d6675);
+}

@@ -1,0 +1,15 @@
+{
+  "description": "Find a figure somewhere in the workspace and change it in place, leaving everything else alone.",
+  "prompt": "The compost price went up to 12.50 EUR. Find where our prices are kept and update it.",
+  "script": [
+    { "tool": "search_files", "args": { "pattern": "Compost" } },
+    { "tool": "read_file", "args": { "path": "catalogue/prices.md" } },
+    { "tool": "edit_file", "args": { "path": "catalogue/prices.md", "edits": [{ "old_string": "Compost 5 kg: 10.00 EUR", "new_string": "Compost 5 kg: 12.50 EUR" }] } },
+    { "text": "I updated the compost price in catalogue/prices.md to 12.50 EUR." }
+  ],
+  "check": [
+    { "file": "catalogue/prices.md", "contains": ["Compost 5 kg: 12.50 EUR", "Potting soil 20 l: 6.00 EUR", "Bark mulch 40 l: 8.50 EUR"], "lacks": "10.00 EUR" },
+    { "file": "notes/suppliers.md", "unchanged": true }
+  ],
+  "requiresTools": ["search_files", "edit_file"]
+}

@@ -1,0 +1,10 @@
+# Fixture only.
+model: some-model
+gateway:
+  telegram:
+    enabled: true
+    allowed_chats: [1001, 1002]
+  discord:
+    enabled: false
+terminal:
+  backend: local

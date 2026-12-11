@@ -1,0 +1,163 @@
+import { z } from 'zod';
+import { DelegatedLabel } from './goals';
+import { BotId, OpaqueId, SessionId } from './ids';
+import { ActionClass, ShellFinding } from './tools';
+
+import { PermissionPreset } from './sandbox';
+
+export { PermissionPreset };
+
+export const ApprovalScope = z.enum(['allow-once', 'allow-for-task', 'always-allow']);
+export type ApprovalScope = z.infer<typeof ApprovalScope>;
+
+export const ApprovalKind = z.enum([
+  'tool-call',
+  'command',
+  'network-request',
+  'delete',
+  'plan',
+  'mail-send',
+  'mail-change',
+  'calendar-event',
+  'connector-call',
+  'db-statement',
+  'browser',
+  'mcp-call',
+  'engine-run',
+  'desktop',
+]);
+export type ApprovalKind = z.infer<typeof ApprovalKind>;
+
+/**
+ * Kinds whose action is carried out later, by the host, once the owner has
+ * answered a request that was queued while nobody was watching: the message
+ * is already written and the event already described, so approving it in the
+ * inbox is what sends it. Everything else waits for the bot to ask again.
+ */
+export const DEFERRED_KINDS = ['mail-send', 'calendar-event'] as const;
+export type DeferredKind = (typeof DEFERRED_KINDS)[number];
+
+export function isDeferredKind(kind: ApprovalKind): kind is DeferredKind {
+  return (DEFERRED_KINDS as readonly string[]).includes(kind);
+}
+
+/**
+ * What the agent host sends when it wants to do something that may need a
+ * person's yes. The host only asks: rules, grants and the decision live in
+ * the main process. `payload` is the exact action; the approval is bound to
+ * its hash, so anything executed later must present the same payload.
+ */
+export const ApprovalRequestInput = z.object({
+  runId: OpaqueId,
+  taskId: OpaqueId,
+  botId: BotId,
+  sessionId: SessionId.optional(),
+  kind: ApprovalKind,
+  action: ActionClass,
+  /** What a grant would cover, e.g. "run_command:git status" or "write_file". Never a blanket. */
+  ruleKey: z.string().min(1).max(500),
+  /** One plain-language line for the inbox. */
+  summary: z.string().min(1).max(2000),
+  /** JSON-serialisable. Shown complete, never cut. */
+  payload: z.unknown(),
+  findings: z.array(ShellFinding).max(16).optional(),
+  /** Why the bot wants this, in its own words. Untrusted: shown as a quote, never used to decide. */
+  reason: z.string().max(4000),
+  /** True for scheduled and other runs with nobody watching: the answer is `queued` at once. */
+  unattended: z.boolean(),
+  /** False where "always" would be a blanket (deletes, opaque shell, protected paths). */
+  alwaysAllowOffered: z.boolean(),
+  /**
+   * The permission mode the user chose for this chat, when it differs from
+   * the bot's own. The main process applies it in place of the bot's preset,
+   * except that a bot set to read only stays read only whatever a chat says.
+   */
+  chatPreset: PermissionPreset.optional(),
+  facts: z
+    .object({
+      fileCount: z.number().int().min(0).optional(),
+      totalBytes: z.number().min(0).optional(),
+      isWorkspaceRoot: z.boolean().optional(),
+      isTrash: z.boolean().optional(),
+      trashFailed: z.boolean().optional(),
+      /** A calendar event that invites other people: it sends mail in the owner's name. */
+      hasAttendees: z.boolean().optional(),
+      /** The action hands a bot the original of a file that came from outside (a mail attachment kept aside). */
+      releasesOutsideFile: z.boolean().optional(),
+      /**
+       * A command that, once allowed, runs OUTSIDE the protective container although one is in force (Git on
+       * Windows, which cannot start inside it). Asked about every single time: no standing answer exists for it,
+       * and one asked for with nobody present is refused, never left waiting.
+       */
+      outsideContainer: z.boolean().optional(),
+      /** Computed by the host from its own mail store, never from what a model said. */
+      mail: z.object({ replyInThread: z.boolean(), autoSubmittedThread: z.boolean() }).optional(),
+    })
+    .optional(),
+  /**
+   * Set by the agent host when the asking run is work on a goal (shared/goals.ts): which goal and task, for
+   * the inbox to show, and the bots above the asker whose rights it is held to. A standing answer lets the
+   * request through only where it would for each of those bots as well.
+   */
+  delegated: DelegatedLabel.optional(),
+});
+export type ApprovalRequestInput = z.infer<typeof ApprovalRequestInput>;
+
+export type ApprovalState = 'pending' | 'queued' | 'approved' | 'denied' | 'expired' | 'cancelled';
+
+export interface ApprovalItem extends ApprovalRequestInput {
+  id: string;
+  botName: string;
+  /** The complete payload as text, however long. The page scrolls it; nothing is cut. */
+  payloadText: string;
+  /** SHA-256 (hex) of the canonical JSON of `payload`. */
+  payloadHash: string;
+  /** ISO 8601. */
+  createdAt: string;
+  expiresAt?: string;
+  state: ApprovalState;
+}
+
+export const ApprovalToken = z.object({
+  approvalId: z.string(),
+  payloadHash: z.string(),
+  scope: ApprovalScope,
+  botId: BotId,
+  taskId: z.string().optional(),
+  grantedAt: z.string(),
+  expiresAt: z.string().optional(),
+});
+export type ApprovalToken = z.infer<typeof ApprovalToken>;
+
+/**
+ * `queued` is what an unattended run gets immediately: the request waits in
+ * the inbox and the action does not run. `expired` and `cancelled` are "not
+ * executed, no answer", which is not a denial and not a failure.
+ */
+export const ApprovalDecision = z.discriminatedUnion('outcome', [
+  z.object({ outcome: z.literal('approved'), token: ApprovalToken, via: z.enum(['user', 'grant', 'rule']) }),
+  z.object({ outcome: z.literal('denied'), by: z.enum(['user', 'policy']), reasonCode: z.string() }),
+  z.object({ outcome: z.literal('expired') }),
+  z.object({ outcome: z.literal('cancelled') }),
+  z.object({ outcome: z.literal('queued'), approvalId: z.string() }),
+]);
+export type ApprovalDecision = z.infer<typeof ApprovalDecision>;
+
+/** The only thing the page can say about a request. It names no payload, so it cannot change what was asked. */
+export const ApprovalChoice = z.object({
+  decision: z.enum(['allow', 'deny']),
+  scope: ApprovalScope.optional(),
+});
+export type ApprovalChoice = z.infer<typeof ApprovalChoice>;
+
+export interface Grant {
+  id: string;
+  botId: string;
+  ruleKey: string;
+  /** 'next-run' is what approving a queued request from an unattended run creates. */
+  scope: 'always-allow' | 'allow-for-task' | 'next-run';
+  taskId?: string;
+  payloadHash?: string;
+  createdAt: string;
+  expiresAt?: string;
+}

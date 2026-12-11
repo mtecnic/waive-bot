@@ -1,0 +1,218 @@
+.flows-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.flows-new {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.flows-new-blurb {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.flows-layout {
+  display: grid;
+  grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  margin-top: 12px;
+}
+
+.flows-list,
+.flows-runs,
+.flows-steps,
+.flows-run-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.flows-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  text-align: left;
+}
+
+.flows-item[aria-current='true'] {
+  border-color: var(--accent);
+}
+
+.flows-item-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.flows-main {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.flows-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.flows-form,
+.flows-json,
+.flows-run-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.flows-form label,
+.flows-json label,
+.flows-run-panel label,
+.flows-new label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.flows-form label.flows-check {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.flows-json textarea {
+  width: 100%;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 12px;
+  white-space: pre;
+}
+
+.flows-limits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+}
+
+.flows-limits p {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.flows-number input {
+  width: 7em;
+}
+
+.flows-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.flows-step,
+.flows-run-step {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.flows-step p,
+.flows-run-step p,
+.flows-run p {
+  margin: 0;
+}
+
+.flows-step-head,
+.flows-run-step-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.flows-step-buttons,
+.flows-add,
+.flows-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.flows-problem {
+  margin: 0;
+  color: var(--danger);
+}
+
+.flows-estimate {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.flows-estimate p {
+  margin: 0 0 4px;
+}
+
+.flows-run {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.flows-run-step[data-status='failed'] {
+  border-color: var(--danger);
+}
+
+.flows-preview,
+.flows-report pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.flows-preview {
+  color: var(--muted, inherit);
+  font-size: 0.92em;
+}
+
+.flows-report pre {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-family: inherit;
+}
+
+@media (max-width: 1100px) {
+  .flows-editor,
+  .flows-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

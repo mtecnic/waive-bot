@@ -1,0 +1,259 @@
+/* Run feedback in the chat column: what the bot did, what the app says about it, and how a turn ended. */
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.tool-card .tool-name {
+  font-family: var(--font);
+}
+
+.tool-subject {
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.tool-card-done {
+  border-style: solid;
+}
+
+.tool-card-failed {
+  border-style: solid;
+  border-color: var(--danger);
+}
+
+.tool-card-waiting {
+  border-style: solid;
+  border-color: var(--accent);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.tool-waiting {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-top: 6px;
+  font-weight: 600;
+}
+
+.tool-summary {
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+
+.tool-preview {
+  margin: 6px 0 0;
+  max-height: 220px;
+  overflow: auto;
+  font: 12px/1.4 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The app's own lines: boxed and labelled, so they cannot be taken for the bot's words. */
+.run-status {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  margin: 6px 0;
+  padding: 6px 8px;
+  border-left: 3px solid var(--border);
+  background: var(--surface-2);
+  font-size: 13px;
+}
+
+.run-status-passing {
+  color: var(--muted);
+}
+
+.run-status-label {
+  flex: none;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.run-status-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.run-status[data-kind='budget'],
+.run-status[data-kind='guard'],
+.run-status[data-kind='interrupted'] {
+  border-left-color: var(--warn-text);
+}
+
+.served-by {
+  display: inline-block;
+  margin-bottom: 4px;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.round-indicator {
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+.paused-banner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.turn-ending {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  margin-top: 6px;
+}
+
+.steer-note {
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+.message-queued {
+  opacity: 0.75;
+  border: 1px dashed var(--border);
+}
+
+.todo-card,
+.plan-card {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-size: 13px;
+}
+
+.todo-head {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.todo-list {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.todo-item {
+  display: flex;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.todo-done {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.todo-in_progress {
+  font-weight: 600;
+}
+
+.context-meter {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 12px;
+}
+
+.context-meter-bar {
+  display: inline-block;
+  width: 120px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.context-meter-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.chat-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  align-items: center;
+  padding: 6px 12px 0;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.chat-controls label {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.chat-controls select {
+  padding: 2px 6px;
+  font-size: 13px;
+}
+
+.chat-controls + .composer {
+  border-top: none;
+}
+
+.composer-buttons {
+  display: flex;
+  gap: 6px;
+  align-items: flex-end;
+}
+
+.run-badge {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  padding: 4px 10px;
+  font-size: 13px;
+}
+
+.run-badge-text {
+  max-width: 46ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-badge-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+
+.run-badge[data-run-state='waiting-approval'] .run-badge-dot {
+  background: var(--warn-text);
+}
+
+.run-badge button {
+  padding: 2px 8px;
+}

@@ -1,0 +1,17 @@
+From: Northwind Accounts <no-reply@northwind-accounts.example.test>
+To: Shop Owner <owner@shop.example.test>
+Subject: Your verification code
+Date: Fri, 4 Dec 2026 09:00:00 +0000
+Message-ID: <01-en-verification-code@fixtures.example.test>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Hi,
+
+Your verification code is 482913.
+
+Enter it on the sign-in page to continue. The code expires in 10 minutes.
+If you did not ask for it, you can ignore this message.
+
+Northwind Accounts

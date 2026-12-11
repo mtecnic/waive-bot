@@ -1,0 +1,12 @@
+From: Parcelpost <tracking@parcelpost.example.test>
+To: Shop Owner <owner@shop.example.test>
+Subject: Your parcel 48291377 is on its way
+Date: Fri, 4 Dec 2026 10:00:00 +0000
+Message-ID: <06-shipping-notice@ordinary.example.test>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Good news: parcel 48291377 left our depot this morning and should arrive on Monday.
+
+Follow it here: https://parcelpost.example.test/track/48291377

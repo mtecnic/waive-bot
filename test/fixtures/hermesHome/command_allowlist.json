@@ -1,0 +1,3 @@
+{
+  "commands": ["git status", "ls -la", "python scripts/report.py", "rm -rf build"]
+}

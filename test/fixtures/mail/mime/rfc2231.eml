@@ -1,0 +1,43 @@
+From: a@example.test
+To: shop@example.test
+Subject: three ways to name a file
+Date: Fri, 4 Dec 2026 09:00:00 +0000
+Message-ID: <rfc2231-1@example.test>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary=b2231
+
+--b2231
+Content-Type: text/plain
+
+see attached
+--b2231
+Content-Type: application/pdf
+Content-Disposition: attachment;
+ filename*0*=utf-8'de'Rechnung%20f%C3%BCr%20Gr%C3%B6%C3%9Fe%2;
+ filename*1*=042%20%E2%80%93%20J%C3%A4nner%20%28final%2;
+ filename*2*=0version%2C%20please%20check%29.pdf;
+ filename="fallback-not-used.pdf"
+Content-Transfer-Encoding: base64
+
+AAEC
+--b2231
+Content-Type: application/octet-stream
+Content-Disposition: attachment; filename*=iso-8859-1'en'%A3%20rates.csv
+Content-Transfer-Encoding: base64
+
+AwQF
+--b2231
+Content-Type: application/octet-stream;
+ name="=?UTF-8?B?QW5nZWJvdCDigJMgTcOkcno=?=
+ =?UTF-8?B?LmRvY3g=?="
+Content-Disposition: attachment
+Content-Transfer-Encoding: base64
+
+BgcI
+--b2231
+Content-Type: application/octet-stream
+Content-Disposition: attachment; filename*0="C:\\Users\\x\\long name, "; filename*1="part two.txt"
+Content-Transfer-Encoding: base64
+
+CQoL
+--b2231--

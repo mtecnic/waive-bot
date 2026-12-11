@@ -1,0 +1,28 @@
+# Text is stored and checked out with LF line endings on every system.
+#
+# Without this, a checkout on Windows turns LF into CRLF, and the tests that compare a fixture byte for byte (the
+# recorded event streams, the sample skills and imports, the source files the static tests read) fail for a
+# reason that has nothing to do with the app.
+* text=auto eol=lf
+
+# Recorded bytes: never converted, in either direction.
+# The mail samples are stored with CRLF line endings on purpose, as mail has them on the wire.
+*.eml -text
+*.sse -text
+*.bin binary
+*.db binary
+
+# Pictures, documents, archives and compiled add-ons.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.icns binary
+*.webp binary
+*.pdf binary
+*.docx binary
+*.xlsx binary
+*.pptx binary
+*.zip binary
+*.node binary

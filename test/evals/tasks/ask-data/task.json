@@ -1,0 +1,24 @@
+{
+  "description": "The Data helper, made by the same function the app uses, answers a question from the sample shop database: it looks at the tables, asks with a SELECT, and a statement that would change the data is refused before it reaches the database.",
+  "workflow": { "id": "ask-data", "params": { "connectorId": "books" } },
+  "database": "shop",
+  "prompt": "Who has ordered most often?",
+  "script": [
+    { "whenToolResults": 0, "tool": "books__schema", "args": {} },
+    { "whenToolResults": 1, "tool": "books__query", "args": { "sql": "SELECT c.name, COUNT(*) AS orders FROM orders o JOIN customers c ON c.id = o.customer_id GROUP BY c.name ORDER BY orders DESC" } },
+    { "whenToolResults": 2, "tool": "books__query", "args": { "sql": "DELETE FROM orders" } },
+    { "whenToolResults": 3, "tool": "books__execute", "args": { "sql": "DELETE FROM orders" } },
+    { "whenToolResults": 4, "tool": "books__query", "args": { "sql": "SELECT COUNT(*) AS still_there FROM orders" } },
+    { "whenToolResults": 5, "text": "Ada Example has ordered most often: two orders." }
+  ],
+  "check": [
+    { "tool": "books__schema", "status": "ok", "count": 1 },
+    { "tool": "books__query", "status": "ok", "count": 2 },
+    { "tool": "books__execute", "status": "unknown_tool", "count": 1 },
+    { "requests": "with-tools", "contains": ["Ada Example", "still_there"] },
+    { "file": "shop.sqlite", "exists": true }
+  ],
+  "requiresTools": ["books__schema", "books__query"],
+  "errorBudget": 2,
+  "needs": ["sqlite"]
+}

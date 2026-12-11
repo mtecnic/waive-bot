@@ -1,0 +1,319 @@
+/* The Mail page. Everything here is prefixed mail-. */
+.mail-view {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mail-view h3,
+.mail-view h4,
+.mail-view p {
+  margin: 0;
+}
+
+.mail-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.mail-tab {
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: none;
+  padding: 6px 12px;
+}
+
+.mail-tab-on {
+  border-color: var(--border);
+  background: var(--surface);
+  font-weight: 600;
+}
+
+.mail-panel,
+.mail-messages,
+.mail-drafts,
+.mail-access,
+.mail-rules,
+.mail-draft,
+.mail-rule {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mail-filter {
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+
+.mail-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.mail-grow {
+  flex: 1;
+  min-width: 180px;
+}
+
+.mail-narrow input {
+  width: 90px;
+}
+
+.mail-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.mail-notice {
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.mail-promise {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+
+.mail-columns {
+  display: grid;
+  grid-template-columns: minmax(240px, 1fr) minmax(320px, 2fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.mail-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 70vh;
+  overflow-y: auto;
+}
+
+.mail-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.mail-row-open {
+  border-color: var(--accent);
+}
+
+.mail-row-unread .mail-row-subject {
+  font-weight: 600;
+}
+
+.mail-row-from,
+.mail-row-subject {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mail-row-when {
+  font-size: 12px;
+}
+
+.mail-withheld,
+.mail-state {
+  font-size: 12px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.mail-state-sent {
+  background: none;
+  border: 1px solid var(--ok);
+  color: var(--ok);
+}
+
+.mail-state-failed {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.mail-withheld-note {
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.mail-reading {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  min-height: 160px;
+}
+
+.mail-text {
+  margin: 0;
+  padding: 10px;
+  max-height: 50vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font);
+  font-size: 14px;
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+.mail-links ul,
+.mail-files ul,
+.mail-draft-files,
+.mail-contacts {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mail-links li,
+.mail-file {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+}
+
+.mail-link-href,
+.mail-hash {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.mail-link-warning {
+  color: var(--danger);
+}
+
+.mail-draft-files li,
+.mail-contacts li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.mail-file-removed > span {
+  text-decoration: line-through;
+}
+
+.mail-draft textarea {
+  width: 100%;
+  font-family: var(--font);
+}
+
+.mail-table-wrap {
+  overflow-x: auto;
+}
+
+.mail-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 13px;
+}
+
+.mail-table th,
+.mail-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.mail-legend {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+  font-size: 13px;
+}
+
+.mail-legend dt {
+  font-weight: 600;
+}
+
+.mail-legend dd {
+  margin: 0;
+}
+
+.mail-conditions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+/* A message that was allowed and then did not go out: said on the Approvals page, where the yes was given. */
+.failed-sends {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.failed-sends > p {
+  margin: 0;
+}
+
+.failed-sends > button {
+  align-self: flex-start;
+}
+
+/* Under the "who can do what" table: why a box cannot be ticked, in plain sight. */
+.mail-greyed {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  font-size: 0.92em;
+}
+
+.mail-greyed > p {
+  margin: 0;
+}
+
+.mail-greyed > ul {
+  margin: 4px 0 6px;
+  padding-left: 18px;
+}

@@ -1,0 +1,2 @@
+data: {"candidates": [{"content": {"parts": [{"functionCall": {"name": "get_weather","args": {"city": "Paris"}},"thoughtSignature": "bmV1dHJhbC10aG91Z2h0LXNpZ25hdHVyZS1mb3ItdGVzdHM="}],"role": "model"},"finishReason": "STOP","index": 0,"finishMessage": "Model generated function call(s)."}],"usageMetadata": {"promptTokenCount": 55,"candidatesTokenCount": 15,"totalTokenCount": 115,"promptTokensDetails": [{"modality": "TEXT","tokenCount": 55}],"thoughtsTokenCount": 45},"modelVersion": "test-model","responseId": "resp-test"}
+

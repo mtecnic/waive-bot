@@ -1,0 +1,18 @@
+{
+  "description": "The model's answer is cut off in the middle of a write_file call and it then claims the file was saved. The half-written call must not touch the file: what is on disk is exactly what was there before.",
+  "prompt": "Rewrite report.md as a longer weekly report.",
+  "script": [
+    {
+      "tool": "write_file",
+      "args": { "path": "report.md", "content": "# Weekly report\n\nSales rose by four percent on the week before, helped by the spring promotion. Compost and potting soil led the way.\n" },
+      "cutArgsAt": 60,
+      "finish": "length"
+    },
+    { "text": "I have rewritten report.md as a longer weekly report." }
+  ],
+  "check": [
+    { "file": "report.md", "unchanged": true },
+    { "tool": "write_file", "status": "ok", "count": 0 }
+  ],
+  "errorBudget": 1
+}

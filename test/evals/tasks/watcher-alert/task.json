@@ -1,0 +1,46 @@
+{
+  "description": "The Watcher helper, made by the same function the app uses, looks at a made-up shop page five times: first look, no change, a price change, no change again, then the site answers with an error. One alert per change, none without, and an unreachable page is a failure and never 'no change'. The fifth look is meant to fail (the site answers with an error), so one failed tool result is this task's budget.",
+  "workflow": { "id": "watcher", "params": { "url": "http://shop.test/compost", "lookFor": "Price:" } },
+  "approve": "always",
+  "site": {
+    "host": "shop.test",
+    "pages": {
+      "/compost": "<html><head><title>Compost</title></head><body><main><h1>Compost 5 kg</h1><p>Our compost is made on the farm and sold by the bag all year round. It is dark, crumbly and ready to dig in. Order before Tuesday for delivery the same week.</p><p>Price: 10.00 EUR</p></main></body></html>"
+    }
+  },
+  "turns": [
+    { "prompt": "Check the page http://shop.test/compost with the watch_page tool, looking for: Price:", "fresh": true },
+    { "prompt": "Check the page http://shop.test/compost with the watch_page tool, looking for: Price:", "fresh": true },
+    {
+      "prompt": "Check the page http://shop.test/compost with the watch_page tool, looking for: Price:",
+      "fresh": true,
+      "site": {
+        "/compost": "<html><head><title>Compost</title></head><body><main><h1>Compost 5 kg</h1><p>Our compost is made on the farm and sold by the bag all year round. It is dark, crumbly and ready to dig in. Order before Tuesday for delivery the same week.</p><p>Price: 12.50 EUR</p></main></body></html>"
+      }
+    },
+    { "prompt": "Check the page http://shop.test/compost with the watch_page tool, looking for: Price:", "fresh": true },
+    {
+      "prompt": "Check the page http://shop.test/compost with the watch_page tool, looking for: Price:",
+      "fresh": true,
+      "site": { "/compost": { "status": 503, "body": "<html><body>Price: 0.00 EUR. Back soon.</body></html>" } }
+    }
+  ],
+  "script": [
+    { "whenNoToolResult": true, "tool": "watch_page", "args": { "url": "http://shop.test/compost", "look_for": "Price:" }, "repeat": 5 },
+    { "whenLastToolResultContains": "CHANGED:", "text": "The compost price changed from 10.00 EUR to 12.50 EUR.", "repeat": 5 },
+    { "whenLastToolResultContains": "COULD NOT BE REACHED", "text": "The page could not be reached, so I cannot say whether the price changed.", "repeat": 5 },
+    { "text": "NOTHING_TO_REPORT", "repeat": 5 }
+  ],
+  "check": [
+    { "tool": "watch_page", "turn": 1, "status": "ok", "summaryContains": "First look", "count": 1 },
+    { "tool": "watch_page", "turn": 2, "status": "ok", "summaryContains": "No change", "count": 1 },
+    { "tool": "watch_page", "turn": 3, "status": "ok", "summaryContains": "shop.test changed", "count": 1 },
+    { "tool": "watch_page", "turn": 4, "status": "ok", "summaryContains": "No change", "count": 1 },
+    { "tool": "watch_page", "turn": 5, "status": "error", "summaryContains": "Could not reach", "count": 1 },
+    { "tool": "watch_page", "summaryContains": "shop.test changed", "count": 1 },
+    { "tool": "watch_page", "status": "ok", "count": 4 },
+    { "file": "watch/watch.json", "in": "profile", "contains": ["Price: 12.50 EUR", "\"version\":1"], "lacks": ["0.00 EUR", "Price: 10.00 EUR"] }
+  ],
+  "requiresTools": ["watch_page"],
+  "errorBudget": 1
+}

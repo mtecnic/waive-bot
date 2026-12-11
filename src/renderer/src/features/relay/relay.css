@@ -1,0 +1,76 @@
+.relay-none,
+.relay-test-build {
+  margin: 10px 0;
+  padding: 10px 14px;
+  border-left: 4px solid var(--warn-text, #b7791f);
+  background: var(--warn-bg, rgba(183, 121, 31, 0.08));
+}
+
+.relay-status {
+  margin: 10px 0;
+  font-weight: 600;
+}
+
+.relay-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+}
+
+.relay-features,
+.relay-plan,
+.relay-peers {
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.relay-plan li {
+  padding: 4px 0;
+}
+
+.relay-peers li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--border, #d0d4da);
+  border-radius: 8px;
+}
+
+.relay-peers li + li {
+  margin-top: 6px;
+}
+
+.relay-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0;
+}
+
+.relay-pairing {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border, #d0d4da);
+  border-radius: 8px;
+}
+
+.relay-code,
+.relay-sas {
+  font-family: ui-monospace, monospace;
+  font-size: 1.5rem;
+  letter-spacing: 0.15em;
+  margin: 6px 0;
+}
+
+.relay-ok {
+  color: var(--ok-text, #2f855a);
+}
+
+.relay-problem {
+  color: var(--danger-text, #c53030);
+}

@@ -1,0 +1,56 @@
+appId: com.waivebot.app
+productName: waivebot
+
+directories:
+  output: release
+  buildResources: build
+
+# Only the electron-vite bundle ships; sources, tests and docs stay out of the installer.
+files:
+  - out/**
+  - package.json
+
+asar: true
+
+# No native module is built for the app. ssh2's optional native helpers are left out on purpose: without them it
+# uses its pure-JavaScript paths, which is what is tested (docs/DEPENDENCIES.md).
+npmRebuild: false
+
+# Code signing and auto-update publishing are intentionally not configured yet.
+# The signing identity is a tracked long-lead item; until it lands, installers
+# are unsigned and there is no `publish` block, so no update feed is generated.
+publish: null
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+        - arm64
+  # The command container's helper (native/waivebot-run, built by `npm run build:helper` before packaging). It is
+  # a program of its own, so it ships beside the archive, not inside it: resources/win/waivebot-run.exe. One
+  # "anycpu" build serves both architectures. Without it the app still works; commands then run uncontained
+  # and each one asks.
+  extraResources:
+    - from: build/win/waivebot-run.exe
+      to: win/waivebot-run.exe
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+
+# Unpacked directory only: used for sanity builds on CI and dev machines.
+linux:
+  target:
+    - dir
+
+# Fuses are flipped in the packaged binary so it cannot be repurposed as a
+# general Node runtime or made to load code from outside the signed archive.
+electronFuses:
+  runAsNode: false
+  enableCookieEncryption: true
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true

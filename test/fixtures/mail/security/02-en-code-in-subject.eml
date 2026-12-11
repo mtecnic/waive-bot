@@ -1,0 +1,11 @@
+From: Parcelpost <hello@parcelpost.example.test>
+To: Shop Owner <owner@shop.example.test>
+Subject: 731204 is your Parcelpost code
+Date: Fri, 4 Dec 2026 09:00:00 +0000
+Message-ID: <02-en-code-in-subject@fixtures.example.test>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Use the number in the subject line to finish signing in.
+Never share it with anyone, including our staff.

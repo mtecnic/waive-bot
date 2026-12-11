@@ -1,0 +1,2 @@
+- Deliveries leave at ten and at three.
+- Roses come from the Tuesday market.

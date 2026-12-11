@@ -1,0 +1,31 @@
+node_modules/
+out/
+dist/
+release/
+test-results/
+playwright-report/
+*.log
+.DS_Store
+test/evals/results.jsonl
+# Written by the tests on Windows (test/fixtures/engines/standIns.ts).
+test/fixtures/engines/*.cmd
+test/fixtures/engines/*.tmp
+# The Windows command container helper, built from native/waivebot-run by `npm run build:helper`.
+build/win/*.exe
+# Separate working copies kept by tools; never part of this checkout.
+.claude/worktrees/
+# A packager's own app registrations for mailbox sign-in. Never committed; see docs/OAUTH_SETUP.md.
+build/oauth-clients.json
+# Local environment files and keys. Never committed. The two .env files under test/fixtures are stand-ins for the
+# importer tests and hold plainly fake values only.
+.env
+.env.*
+!.env.example
+!test/fixtures/**/.env
+*.pem
+*.key
+*.p12
+*.pfx
+# Logs and results of local runs.
+/logs/
+npm-debug.log*

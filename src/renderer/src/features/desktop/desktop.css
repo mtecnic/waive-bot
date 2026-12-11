@@ -1,0 +1,55 @@
+.desktop-view {
+  margin-top: 24px;
+}
+
+.desktop-status {
+  margin: 12px 0;
+  padding: 10px 14px;
+  border-left: 4px solid var(--border, #d0d4da);
+}
+
+.desktop-status[data-available='no'] {
+  border-left-color: var(--warn-text, #b7791f);
+  background: var(--warn-bg, rgba(183, 121, 31, 0.08));
+}
+
+.desktop-apps {
+  margin: 12px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.desktop-app {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--border, #d0d4da);
+  border-radius: 8px;
+}
+
+.desktop-app + .desktop-app {
+  margin-top: 8px;
+}
+
+.desktop-rules {
+  margin: 12px 0;
+  padding: 12px 16px 12px 32px;
+  border: 1px solid var(--border, #d0d4da);
+  border-radius: 8px;
+}
+
+.desktop-rules li {
+  margin: 4px 0;
+}
+
+.desktop-own-browser {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border, #d0d4da);
+}
+
+.desktop-warning {
+  color: var(--warn-text, #b7791f);
+}

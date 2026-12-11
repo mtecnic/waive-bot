@@ -1,0 +1,17 @@
+From: Nuagebox <infos@nuagebox.example.test>
+To: Shop Owner <owner@shop.example.test>
+Subject: Nouvelle connexion à votre compte
+Date: Fri, 4 Dec 2026 09:00:00 +0000
+Message-ID: <13-fr-nouvelle-connexion@fixtures.example.test>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Bonjour,
+
+Une nouvelle connexion à votre compte a été détectée depuis un nouvel appareil.
+
+Appareil : iPhone
+Lieu : Lyon
+
+Était-ce bien vous ? Sinon, changez votre mot de passe immédiatement.

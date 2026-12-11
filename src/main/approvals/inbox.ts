@@ -1,0 +1,716 @@
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { z } from 'zod';
+import type { ApprovalChoice, ApprovalDecision, ApprovalItem, ApprovalScope, Grant } from '../../shared/approvals';
+import { ApprovalRequestInput, ApprovalToken, isDeferredKind } from '../../shared/approvals';
+import type { AuditInput } from '../../shared/audit';
+import { canonicalJson } from '../../shared/canonical';
+import type { Settings } from '../../shared/settings';
+import { stricterPreset } from '../../shared/goals';
+import { findBot } from '../../shared/settings';
+import { trifectaGate } from '../../shared/trifecta';
+import type { TrifectaGate, TrifectaFacts } from '../../shared/trifecta';
+import type { AuditLog } from '../audit/auditLog';
+import { quarantineFile, readFileIfExists, writeFileAtomic } from '../settingsStore';
+import { payloadHash } from './hash';
+import { grantCovers, mustAlwaysAsk, resolveRequest, runsOutsideContainer } from './rules';
+
+/**
+ * The standing send rules (see sendRules.ts). Deterministic code in the main
+ * process: it is handed the request exactly as the inbox received it and
+ * answers from settings and its own counters. Nothing a model wrote takes
+ * part beyond being the message that is judged.
+ */
+export interface SendRuleGate {
+  evaluate(request: ApprovalRequestInput, now: Date): { allow: true; ruleId: string } | { allow: false; reason: string };
+  /** A send was let through (by a rule or by the owner) and is about to happen: count it against the daily caps. */
+  noteSend(request: ApprovalRequestInput): Promise<void>;
+}
+
+export interface ApprovalInboxDeps {
+  /** approvals/ under the profile folder: inbox.json and grants.json live here. */
+  dir: string;
+  settings(): Settings;
+  audit: Pick<AuditLog, 'append'>;
+  /** Whether commands run inside an operating-system sandbox on this machine. */
+  commandsContained(): boolean;
+  /** What this computer was measured to do, for SEC5 (shared/trifecta.ts). Absent means nothing was measured: the strict answer. */
+  trifectaFacts?(): TrifectaFacts;
+  now(): Date;
+  /** Test builds only: replaces the expiry from settings. */
+  expiryMsOverride?: number;
+  /** Called with everything still waiting whenever the inbox changes. */
+  onChange(items: ApprovalItem[]): void;
+  /** Consulted for a send that would otherwise be put to the owner. Absent means every send asks. */
+  sendRules?: SendRuleGate;
+  /**
+   * The owner allowed a queued request of a kind the host carries out later
+   * (DEFERRED_KINDS). Called after the single-use permission for its payload
+   * is saved, so the host can ask again at once and be let through.
+   */
+  onQueuedApproved?(item: ApprovalItem): void;
+  /** The owner dismissed such a request: the host can mark the draft or event as not going ahead. */
+  onQueuedDenied?(item: ApprovalItem): void;
+}
+
+const STORE_VERSION = 1;
+
+/** The SEC5 gate for a bot. A fault while working it out is the strict answer, never the lax one. */
+function readGate(settings: Settings, botId: string, facts: TrifectaFacts): TrifectaGate {
+  try {
+    return trifectaGate(settings, botId, facts);
+  } catch {
+    return { networkAsks: true, sendRulesOff: true, mcpReadAsks: true, gatewayWordsOnly: true };
+  }
+}
+/** How long a request from an unattended run stays in the inbox, and how long the "next time" permission it becomes lasts. */
+export const QUEUED_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
+/** A token is used at once by the action it was issued for; this only bounds a stuck caller. */
+export const TOKEN_LIFETIME_MS = 5 * 60 * 1000;
+/** "For this task" does not outlive a working day; a task still going after that asks again. */
+const TASK_GRANT_LIFETIME_MS = 24 * 60 * 60 * 1000;
+/** A runaway bot cannot bury the inbox or grow its file without bound. */
+const MAX_OPEN_ITEMS = 500;
+const MAX_GRANTS = 2000;
+/** setTimeout cannot wait longer than this. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+const StoredItem = ApprovalRequestInput.extend({
+  id: z.string().min(1).max(96),
+  botName: z.string().max(80),
+  payloadText: z.string(),
+  payloadHash: z.string().regex(/^[0-9a-f]{64}$/),
+  createdAt: z.string(),
+  expiresAt: z.string().optional(),
+  state: z.enum(['pending', 'queued']),
+});
+const InboxFile = z.object({ version: z.literal(STORE_VERSION), items: z.array(StoredItem) });
+
+const StoredGrant = z.object({
+  id: z.string().min(1).max(96),
+  botId: z.string().min(1).max(64),
+  ruleKey: z.string().min(1).max(500),
+  scope: z.enum(['always-allow', 'next-run']),
+  payloadHash: z.string().optional(),
+  createdAt: z.string(),
+  expiresAt: z.string().optional(),
+});
+const GrantsFile = z.object({ version: z.literal(STORE_VERSION), grants: z.array(StoredGrant) });
+
+interface Waiter {
+  requestRef: string;
+  resolve(decision: ApprovalDecision): void;
+}
+
+interface IssuedToken {
+  token: ApprovalToken;
+  used: boolean;
+  /** What the token was issued for, so a redeemed send can be counted. */
+  request: ApprovalRequestInput;
+}
+
+/**
+ * The approvals inbox. It lives in the main process, outside the agent host:
+ * the host can ask, and that is all it can do. A request is answered by a
+ * rule, by a standing grant, or by the user through the app's own window;
+ * text from a model, a file, a web page, an email or a chat message can never
+ * create, change or answer one. An unattended run is answered `queued` at
+ * once and the request waits for the user; it never blocks and nothing runs.
+ *
+ * What the inbox shows is composed here from the action itself: the payload
+ * text and its hash are computed from `input.payload`, never taken from the
+ * asker. An approval is bound to that hash and to one request id.
+ *
+ * Every decision, whoever made it, is written to the audit log before it is
+ * returned, so a crash cannot leave an action that ran with no record of who
+ * allowed it. If the record cannot be written, the answer is no.
+ */
+export class ApprovalInbox {
+  private readonly items = new Map<string, ApprovalItem>();
+  private readonly waiters = new Map<string, Waiter>();
+  private readonly tokens = new Map<string, IssuedToken>();
+  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private grantList: Grant[] = [];
+  /** One line of work at a time: two decisions, or a decision and an expiry, never interleave. */
+  private queue: Promise<unknown> = Promise.resolve();
+
+  constructor(private readonly deps: ApprovalInboxDeps) {}
+
+  /**
+   * Reads what was waiting when the app last closed. A request that was
+   * waiting on a person belonged to an agent host that is gone, so it is
+   * cancelled; a request queued by an unattended run is still there (it was
+   * raised at night, it is there in the morning, and nothing has run).
+   */
+  load(): Promise<void> {
+    return this.enqueue(async () => {
+      const storedItems = await readStore(this.inboxFile, InboxFile);
+      const storedGrants = await readStore(this.grantsFile, GrantsFile);
+      const now = this.deps.now().getTime();
+      let dropped = false;
+      this.items.clear();
+      for (const stored of storedItems?.items ?? []) {
+        const item = stored as ApprovalItem;
+        // What is shown and what is hashed are recomputed, never trusted from the file.
+        let hash: string;
+        try {
+          hash = payloadHash(item.payload);
+        } catch {
+          dropped = true;
+          continue;
+        }
+        if (hash !== item.payloadHash || item.state === 'pending' || isPast(item.expiresAt, now)) {
+          dropped = true;
+          const status = item.state === 'pending' ? 'cancelled' : hash !== item.payloadHash ? 'discarded' : 'expired';
+          await this.record(item, status, 'app-restart');
+          continue;
+        }
+        this.items.set(item.id, { ...item, payloadText: payloadTextOf(item.payload) });
+      }
+      this.grantList = (storedGrants?.grants ?? []).filter((grant) => !isPast(grant.expiresAt, now)).map((grant) => ({ ...grant }));
+      if (dropped) await this.saveItems();
+      for (const item of this.items.values()) this.armExpiry(item);
+      this.changed();
+    });
+  }
+
+  /** `requestRef` identifies the asking side's request, so it can withdraw it. */
+  request(input: ApprovalRequestInput, requestRef: string): Promise<ApprovalDecision> {
+    let wait: Promise<ApprovalDecision> | null = null;
+    return this.enqueue(async (): Promise<ApprovalDecision> => {
+      const parsed = ApprovalRequestInput.safeParse(input);
+      if (!parsed.success) return denied('malformed-request');
+      const asked = parsed.data;
+      const settings = this.deps.settings();
+      const bot = findBot(settings, asked.botId);
+      if (bot === undefined) return this.refuse(asked, '', 'unknown-bot');
+      // SEC5: for a bot that reads strangers' content, holds private data and has a way out, without the owner's
+      // explicit yes for that combination, an add-on tool marked as only looking is judged like any other add-on
+      // tool: it asks, no standing "always" answers for it, and none is offered. Decided here by code, on settings.
+      // The same bot's requests to reach an address ask every time: no "always" given earlier answers for one.
+      // Work on a goal: the asker is held to the rights of every bot above it as well (shared/goals.ts). A bot
+      // of that chain that no longer exists cannot be asked about, so the request is refused, not waved through.
+      const chainIds = [...new Set((asked.delegated?.chain ?? []).filter((id) => id !== asked.botId))];
+      const above = chainIds.map((id) => findBot(settings, id));
+      if (above.some((holder) => holder === undefined)) return this.refuse(asked, '', 'unknown-bot');
+      const holders = above.filter((holder) => holder !== undefined);
+      // The rule on risky combinations applies when it holds back the asker or any bot above it.
+      const facts = this.deps.trifectaFacts?.() ?? {};
+      const gates = asked.action === 'mcp-read' || asked.action === 'network' ? [asked.botId, ...chainIds].map((id) => readGate(settings, id, facts)) : null;
+      const gate = gates === null ? null : { mcpReadAsks: gates.some((entry) => entry.mcpReadAsks), networkAsks: gates.some((entry) => entry.networkAsks) };
+      const readRegated = asked.action === 'mcp-read' && gate?.mcpReadAsks === true;
+      const regated = readRegated || (asked.action === 'network' && gate?.networkAsks === true);
+      const request: ApprovalRequestInput = readRegated ? { ...asked, action: 'mcp-call', alwaysAllowOffered: false } : regated ? { ...asked, alwaysAllowOffered: false } : asked;
+
+      let hash: string;
+      let payloadText: string;
+      try {
+        hash = payloadHash(request.payload);
+        payloadText = payloadTextOf(request.payload);
+      } catch {
+        // A payload with no canonical form cannot be bound to an approval.
+        return this.refuse(request, '', 'unhashable-payload');
+      }
+
+      const now = this.deps.now();
+      // A chat may run stricter or looser than its bot, as the user set it there; a read-only bot stays read only.
+      // For work on a goal, the strictest mode of the asker and every bot above it.
+      const preset = holders.reduce((strictest, holder) => stricterPreset(strictest, holder.preset), bot.preset === 'locked' ? 'locked' : (request.chatPreset ?? bot.preset));
+      // An "always" the owner gave the asker lets work on a goal through only when the same "always" was given
+      // to every bot above it: otherwise a lead could borrow a helper's standing yes for something it would
+      // itself be asked about. A yes for this task or for this exact payload is the owner's answer to this work.
+      const standing = (grant: Grant): boolean =>
+        grant.scope !== 'always-allow' || holders.every((holder) => this.grantList.some((other) => other.scope === 'always-allow' && other.botId === holder.id && other.ruleKey === grant.ruleKey));
+      const resolution = resolveRequest({
+        preset,
+        request,
+        commandsContained: this.deps.commandsContained(),
+        // A re-gated request can be let through only by a yes to this exact payload.
+        grants: regated ? this.grantList.filter((grant) => grant.scope === 'next-run') : holders.length > 0 ? this.grantList.filter(standing) : this.grantList,
+        nowMs: now.getTime(),
+      });
+
+      if (resolution.outcome === 'deny') return this.refuse(request, hash, resolution.reasonCode);
+
+      if (resolution.outcome === 'allow') {
+        const viaGrant = resolution.via === 'grant' ? resolution.grant : undefined;
+        if (viaGrant?.scope === 'next-run') {
+          // Single use: gone, and saved as gone, before the yes is given.
+          this.grantList = this.grantList.filter((grant) => grant.id !== viaGrant.id);
+          await this.saveGrants();
+        }
+        const scope: ApprovalScope = viaGrant === undefined || viaGrant.scope === 'next-run' ? 'allow-once' : viaGrant.scope;
+        const approvalId = newId();
+        const recorded = await this.recordStrict({
+          ...auditBase(request, hash),
+          status: viaGrant === undefined ? 'allowed-by-rule' : 'allowed-by-grant',
+          detail: viaGrant === undefined ? `preset ${preset}; approval ${approvalId}` : `grant ${viaGrant.id} (${viaGrant.scope}); approval ${approvalId}`,
+        });
+        if (!recorded) return denied('audit-unavailable');
+        return { outcome: 'approved', token: this.issueToken(approvalId, hash, scope, request, now), via: resolution.via };
+      }
+
+      // A send that must be asked has one way past a person: a standing send rule the owner wrote, judged here by code.
+      if (request.action === 'send' && this.deps.sendRules !== undefined) {
+        let verdict: ReturnType<SendRuleGate['evaluate']>;
+        try {
+          verdict = this.deps.sendRules.evaluate(request, now);
+          // Work on a goal sends without asking only where a standing rule lets every bot above the asker send
+          // this very message too. A helper's send rule is not the lead's.
+          for (const holder of holders) {
+            if (!verdict.allow) break;
+            const theirs = this.deps.sendRules.evaluate({ ...request, botId: holder.id }, now);
+            if (!theirs.allow) verdict = { allow: false, reason: 'not-allowed-for-lead' };
+          }
+        } catch (err) {
+          // A fault while judging is "no rule matched": the owner is asked.
+          logFault(err);
+          verdict = { allow: false, reason: 'rule-error' };
+        }
+        if (verdict.allow) {
+          const approvalId = newId();
+          const recorded = await this.recordStrict({
+            ...auditBase(request, hash),
+            status: 'allowed-by-send-rule',
+            detail: `send rule ${verdict.ruleId.slice(0, 64)}; approval ${approvalId}`,
+          });
+          if (!recorded) return denied('audit-unavailable');
+          return { outcome: 'approved', token: this.issueToken(approvalId, hash, 'allow-once', request, now), via: 'rule' };
+        }
+      }
+
+      // A command that would run outside the protective container is never left waiting for later: by the time
+      // somebody answered, it would run with nobody watching. The host refuses it before asking; this is the
+      // same rule held here, where the decision is made.
+      if (request.unattended && runsOutsideContainer(request)) return this.refuse(request, hash, 'outside-container-unattended');
+
+      // Only a person can answer from here.
+      const open = [...this.items.values()];
+      if (request.unattended) {
+        // A routine that asks for the same thing every hour is one line in the inbox, not twenty.
+        const same = open.find((item) => item.state === 'queued' && item.botId === request.botId && item.ruleKey === request.ruleKey && item.payloadHash === hash);
+        if (same !== undefined) {
+          await this.record(request, 'queued-again', `approval ${same.id}`, hash);
+          return { outcome: 'queued', approvalId: same.id };
+        }
+      }
+      if (open.length >= MAX_OPEN_ITEMS) return this.refuse(request, hash, 'inbox-full');
+
+      const lifetime = request.unattended ? QUEUED_LIFETIME_MS : this.expiryMs();
+      const item: ApprovalItem = {
+        ...request,
+        id: newId(),
+        botName: bot.name,
+        payloadText,
+        payloadHash: hash,
+        createdAt: now.toISOString(),
+        expiresAt: new Date(now.getTime() + lifetime).toISOString(),
+        state: request.unattended ? 'queued' : 'pending',
+      };
+      this.items.set(item.id, item);
+      await this.saveItems();
+      await this.record(item, item.state === 'queued' ? 'queued' : 'asked', `approval ${item.id}${resolution.mustAsk !== null ? `; ${resolution.mustAsk}` : ''}`);
+      this.armExpiry(item);
+      this.changed();
+
+      // An unattended run never waits: the request stays for the user and the action does not run.
+      if (item.state === 'queued') return { outcome: 'queued', approvalId: item.id };
+
+      // Registered before this step of the queue ends, so no decision, cancel or expiry can arrive first.
+      // The wait itself happens outside the queue: other requests and decisions go on meanwhile.
+      wait = new Promise<ApprovalDecision>((resolve) => {
+        this.waiters.set(item.id, { requestRef, resolve });
+      });
+      return { outcome: 'cancelled' };
+    }).then((immediate) => wait ?? immediate);
+  }
+
+  /** The asker went away (turn stopped, host restarted). Resolves its request as cancelled. */
+  cancel(requestRef: string): void {
+    void this.enqueue(async () => {
+      for (const [id, waiter] of [...this.waiters]) {
+        if (waiter.requestRef === requestRef) await this.close(id, 'cancelled', 'asker-gone');
+      }
+    }).catch(logFault);
+  }
+
+  /** A run stopped: its open requests are cancelled and their actions do not run. Requests it queued for later stay. */
+  cancelRun(runId: string): void {
+    void this.enqueue(async () => {
+      for (const item of [...this.items.values()]) {
+        if (item.runId === runId && item.state === 'pending') await this.close(item.id, 'cancelled', 'run-stopped');
+      }
+    }).catch(logFault);
+  }
+
+  /** Everything still waiting, oldest first. */
+  list(): ApprovalItem[] {
+    return [...this.items.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  /**
+   * The user's answer, from the app's own window. Called only by the trusted
+   * IPC handler. It names one request id; the payload is the one stored when
+   * the request was made, so the page cannot change what is being approved.
+   * False when the request is no longer waiting.
+   */
+  decide(id: string, choice: ApprovalChoice): Promise<boolean> {
+    return this.enqueue(async () => {
+      const item = this.items.get(id);
+      if (item === undefined || (item.state !== 'pending' && item.state !== 'queued')) return false;
+      const now = this.deps.now();
+      if (isPast(item.expiresAt, now.getTime())) {
+        await this.close(id, 'expired', 'no-answer');
+        return false;
+      }
+
+      if (choice.decision === 'deny') {
+        const wasQueued = item.state === 'queued';
+        await this.record(item, wasQueued ? 'dismissed' : 'denied-by-user', `approval ${item.id}`);
+        await this.settle(item, { outcome: 'denied', by: 'user', reasonCode: 'user-denied' });
+        if (wasQueued && isDeferredKind(item.kind)) this.tellDeferred('denied', item);
+        return true;
+      }
+
+      // A message or an event that is waiting is allowed as exactly what was shown, never as a kind of thing from now on.
+      if (item.state === 'queued' && choice.scope === 'always-allow' && item.alwaysAllowOffered && mustAlwaysAsk(item) === null && !isDeferredKind(item.kind)) {
+        // Nothing runs now either, but the yes is for this kind of action from now on, not for these exact
+        // bytes. "Allow next time" is bound to the content the owner saw; a scheduled task that writes a new
+        // summary every day never asks for the same content twice, so that answer alone could never let it
+        // save anything. This is the same standing permission a chat offers, with the same limits: only
+        // where the request offered it, and never for an action that must always be asked.
+        const grant: Grant = { id: newId(), botId: item.botId, ruleKey: item.ruleKey, scope: 'always-allow', createdAt: now.toISOString() };
+        if (!(await this.recordStrict({ ...auditBase(item, item.payloadHash), kind: 'grant', status: 'allowed-always', detail: `approval ${item.id}; grant ${grant.id}` }))) return false;
+        this.addGrant(grant);
+        await this.saveGrants();
+        await this.settle(item, null);
+        return true;
+      }
+
+      if (item.state === 'queued') {
+        // Nothing runs now. The next time this bot asks for exactly this, it is let through once.
+        const grant: Grant = {
+          id: newId(),
+          botId: item.botId,
+          ruleKey: item.ruleKey,
+          scope: 'next-run',
+          payloadHash: item.payloadHash,
+          createdAt: now.toISOString(),
+          expiresAt: new Date(now.getTime() + QUEUED_LIFETIME_MS).toISOString(),
+        };
+        if (!(await this.recordStrict({ ...auditBase(item, item.payloadHash), kind: 'grant', status: 'allowed-next-run', detail: `approval ${item.id}; grant ${grant.id}` }))) return false;
+        this.addGrant(grant);
+        await this.saveGrants();
+        await this.settle(item, null);
+        // Only now, with the permission saved: the host asks again for this exact payload and is let through once.
+        if (isDeferredKind(item.kind)) this.tellDeferred('approved', item);
+        return true;
+      }
+
+      // "Always" exists only where the request offered it, and "for this task" never covers an action that must always be asked.
+      const alwaysAsked = mustAlwaysAsk(item) !== null;
+      let scope: ApprovalScope = choice.scope ?? 'allow-once';
+      if (scope === 'always-allow' && (!item.alwaysAllowOffered || alwaysAsked)) scope = 'allow-once';
+      if (scope === 'allow-for-task' && alwaysAsked) scope = 'allow-once';
+
+      let grant: Grant | undefined;
+      if (scope === 'always-allow') {
+        grant = { id: newId(), botId: item.botId, ruleKey: item.ruleKey, scope: 'always-allow', createdAt: now.toISOString() };
+      } else if (scope === 'allow-for-task') {
+        grant = {
+          id: newId(),
+          botId: item.botId,
+          ruleKey: item.ruleKey,
+          scope: 'allow-for-task',
+          taskId: item.taskId,
+          // Where "always" was not offered the key alone would be too wide, so the grant is for this exact action again.
+          ...(item.alwaysAllowOffered ? {} : { payloadHash: item.payloadHash }),
+          createdAt: now.toISOString(),
+          expiresAt: new Date(now.getTime() + TASK_GRANT_LIFETIME_MS).toISOString(),
+        };
+      }
+
+      const status = scope === 'always-allow' ? 'allowed-always' : scope === 'allow-for-task' ? 'allowed-for-task' : 'allowed-once';
+      const detail = `approval ${item.id}${grant !== undefined ? `; grant ${grant.id}` : ''}${runsOutsideContainer(item) ? '; runs outside the container on the owner\u2019s approval' : ''}`;
+      if (!(await this.recordStrict({ ...auditBase(item, item.payloadHash), status, detail }))) {
+        // No record, no action. The request is closed as refused; the user can ask the bot again.
+        await this.settle(item, denied('audit-unavailable'));
+        return false;
+      }
+      if (grant !== undefined) {
+        this.addGrant(grant);
+        if (grant.scope === 'always-allow') await this.saveGrants();
+      }
+      await this.settle(item, { outcome: 'approved', token: this.issueToken(item.id, item.payloadHash, scope, item, now), via: 'user' });
+
+      if (grant?.scope === 'allow-for-task') {
+        // The same run's other open requests of the same kind, and only those.
+        for (const other of [...this.items.values()]) {
+          if (other.state !== 'pending' || other.runId !== item.runId || !grantCovers(grant, other, now.getTime())) continue;
+          if (mustAlwaysAsk(other) !== null) continue;
+          if (!(await this.recordStrict({ ...auditBase(other, other.payloadHash), status: 'allowed-by-grant', detail: `grant ${grant.id} (allow-for-task); approval ${other.id}` }))) continue;
+          await this.settle(other, { outcome: 'approved', token: this.issueToken(other.id, other.payloadHash, 'allow-for-task', other, now), via: 'grant' });
+        }
+      }
+      return true;
+    });
+  }
+
+  /** Standing permissions, oldest first: "always", "for this task" (until the app closes) and "next time". */
+  grants(): Grant[] {
+    const now = this.deps.now().getTime();
+    return this.grantList.filter((grant) => !isPast(grant.expiresAt, now)).map((grant) => ({ ...grant }));
+  }
+
+  revokeGrant(id: string): Promise<void> {
+    return this.enqueue(async () => {
+      const grant = this.grantList.find((entry) => entry.id === id);
+      if (grant === undefined) return;
+      this.grantList = this.grantList.filter((entry) => entry.id !== id);
+      await this.saveGrants();
+      await this.deps.audit
+        .append({ kind: 'grant', botId: grant.botId, status: 'revoked', resource: grant.ruleKey, detail: `grant ${grant.id} (${grant.scope})`, ...(grant.payloadHash !== undefined ? { payloadHash: grant.payloadHash } : {}) })
+        .catch(logFault);
+    });
+  }
+
+  /**
+   * True only for an unexpired token this inbox issued, presented with the
+   * exact payload it was issued for, and only the first time: a token is
+   * single-use. One changed byte in the payload is another hash and is refused.
+   */
+  verify(token: ApprovalToken, payload: unknown): boolean {
+    const parsed = ApprovalToken.safeParse(token);
+    if (!parsed.success) return false;
+    const issued = this.tokens.get(parsed.data.approvalId);
+    if (issued === undefined || issued.used) return false;
+    // The token must be the one issued, field for field: a copy with a wider scope or a later expiry is not it.
+    if (canonicalJson(issued.token) !== canonicalJson(parsed.data)) return false;
+    if (isPast(issued.token.expiresAt, this.deps.now().getTime())) {
+      this.tokens.delete(issued.token.approvalId);
+      return false;
+    }
+    let hash: string;
+    try {
+      hash = payloadHash(payload);
+    } catch {
+      return false;
+    }
+    if (hash !== issued.token.payloadHash) return false;
+    issued.used = true;
+    // Every message that is about to leave is counted, whoever allowed it; the count is what tomorrow's rule is judged on.
+    if (issued.request.kind === 'mail-send' && this.deps.sendRules !== undefined) {
+      try {
+        void this.deps.sendRules.noteSend(issued.request).catch(logFault);
+      } catch (err) {
+        logFault(err);
+      }
+    }
+    return true;
+  }
+
+  private tellDeferred(outcome: 'approved' | 'denied', item: ApprovalItem): void {
+    try {
+      if (outcome === 'approved') this.deps.onQueuedApproved?.(item);
+      else this.deps.onQueuedDenied?.(item);
+    } catch (err) {
+      logFault(err);
+    }
+  }
+
+  private get inboxFile(): string {
+    return join(this.deps.dir, 'inbox.json');
+  }
+
+  private get grantsFile(): string {
+    return join(this.deps.dir, 'grants.json');
+  }
+
+  private expiryMs(): number {
+    const ms = this.deps.expiryMsOverride ?? this.deps.settings().approvals.expiryMinutes * 60_000;
+    return Math.max(1, ms);
+  }
+
+  private issueToken(approvalId: string, hash: string, scope: ApprovalScope, request: ApprovalRequestInput, now: Date): ApprovalToken {
+    const token: ApprovalToken = {
+      approvalId,
+      payloadHash: hash,
+      scope,
+      botId: request.botId,
+      taskId: request.taskId,
+      grantedAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + TOKEN_LIFETIME_MS).toISOString(),
+    };
+    // Old tokens are dropped as new ones are issued, so the map stays small.
+    for (const [id, issued] of this.tokens) if (isPast(issued.token.expiresAt, now.getTime())) this.tokens.delete(id);
+    this.tokens.set(approvalId, { token, used: false, request });
+    return token;
+  }
+
+  private addGrant(grant: Grant): void {
+    // One grant per bot, key, scope and task or payload: allowing the same thing twice does not stack.
+    this.grantList = this.grantList.filter(
+      (entry) => !(entry.botId === grant.botId && entry.ruleKey === grant.ruleKey && entry.scope === grant.scope && entry.taskId === grant.taskId && entry.payloadHash === grant.payloadHash),
+    );
+    this.grantList.push(grant);
+    if (this.grantList.length > MAX_GRANTS) this.grantList = this.grantList.slice(this.grantList.length - MAX_GRANTS);
+  }
+
+  /** Policy said no. Recorded, then returned. */
+  private async refuse(request: ApprovalRequestInput, hash: string, reasonCode: string): Promise<ApprovalDecision> {
+    await this.record(request, 'denied-by-policy', reasonCode, hash);
+    return denied(reasonCode);
+  }
+
+  /** Ends a waiting request with no answer: the action does not run, and this is neither a yes nor a no. */
+  private async close(id: string, outcome: 'expired' | 'cancelled', why: string): Promise<void> {
+    const item = this.items.get(id);
+    if (item === undefined) return;
+    await this.record(item, outcome, `approval ${item.id}; ${why}`);
+    await this.settle(item, { outcome });
+  }
+
+  /** Removes the item, saves, tells the page, and only then answers the asker. */
+  private async settle(item: ApprovalItem, decision: ApprovalDecision | null): Promise<void> {
+    this.items.delete(item.id);
+    const waiter = this.waiters.get(item.id);
+    this.waiters.delete(item.id);
+    const timer = this.timers.get(item.id);
+    if (timer !== undefined) clearTimeout(timer);
+    this.timers.delete(item.id);
+    await this.saveItems().catch(logFault);
+    this.changed();
+    if (decision !== null) waiter?.resolve(decision);
+  }
+
+  /**
+   * The wait is measured by the timer, not by re-reading the clock: once the
+   * time given has passed, the request is closed.
+   */
+  private armExpiry(item: ApprovalItem, remainingMs?: number): void {
+    if (item.expiresAt === undefined) return;
+    const remaining = Math.max(0, remainingMs ?? Date.parse(item.expiresAt) - this.deps.now().getTime());
+    const step = Math.min(remaining, MAX_TIMER_MS);
+    const timer = setTimeout(() => {
+      this.timers.delete(item.id);
+      if (!this.items.has(item.id)) return;
+      // A wait longer than one timer can hold is taken in steps.
+      if (remaining > step) this.armExpiry(item, remaining - step);
+      else void this.enqueue(() => this.close(item.id, 'expired', 'no-answer')).catch(logFault);
+    }, step);
+    // A waiting approval must not keep the app from closing.
+    timer.unref();
+    this.timers.set(item.id, timer);
+  }
+
+  private changed(): void {
+    try {
+      this.deps.onChange(this.list());
+    } catch (err) {
+      logFault(err);
+    }
+  }
+
+  /** Best effort: used where the outcome is "not run", which is safe to return even without a record. */
+  private async record(request: ApprovalRequestInput, status: string, detail: string, hash?: string): Promise<void> {
+    const known = hash ?? (request as Partial<ApprovalItem>).payloadHash ?? '';
+    await this.deps.audit.append({ ...auditBase(request, known), status, detail }).catch(logFault);
+  }
+
+  /** For an allow: the record must exist before the yes is returned. False means it does not. */
+  private async recordStrict(entry: AuditInput): Promise<boolean> {
+    try {
+      await this.deps.audit.append(entry);
+      return true;
+    } catch (err) {
+      logFault(err);
+      return false;
+    }
+  }
+
+  private saveItems(): Promise<void> {
+    return writeFileAtomic(this.inboxFile, `${JSON.stringify({ version: STORE_VERSION, items: this.list() })}\n`);
+  }
+
+  private saveGrants(): Promise<void> {
+    // "For this task" is not written down: after a restart the bot asks again.
+    const lasting = this.grantList.filter((grant) => grant.scope !== 'allow-for-task');
+    return writeFileAtomic(this.grantsFile, `${JSON.stringify({ version: STORE_VERSION, grants: lasting }, null, 2)}\n`);
+  }
+
+  /**
+   * Resolves when nothing is being decided or saved: every step asked for so far has run, including steps that
+   * were added while this waited. Never rejects. A request still waiting for a person does not hold it up.
+   * For closing down, and for tests that remove the folder afterwards.
+   */
+  async settled(): Promise<void> {
+    for (;;) {
+      const seen = this.queue;
+      await seen;
+      if (seen === this.queue) return;
+    }
+  }
+
+  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(task, task);
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+}
+
+/** The complete action as text: canonical (keys sorted), indented, never cut. */
+export function payloadTextOf(payload: unknown): string {
+  return JSON.stringify(JSON.parse(canonicalJson(payload)) as unknown, null, 2);
+}
+
+function denied(reasonCode: string): ApprovalDecision {
+  return { outcome: 'denied', by: 'policy', reasonCode };
+}
+
+function auditBase(request: ApprovalRequestInput, hash: string): AuditInput {
+  return {
+    kind: 'approval',
+    botId: request.botId,
+    runId: request.runId,
+    ...(request.sessionId !== undefined ? { sessionId: request.sessionId } : {}),
+    action: request.action,
+    status: 'unknown',
+    // The rule key names the kind of action (a tool, a program, a host). The payload itself is never logged, only its hash.
+    resource: request.ruleKey,
+    ...(hash !== '' ? { payloadHash: hash } : {}),
+  };
+}
+
+function isPast(iso: string | undefined, nowMs: number): boolean {
+  if (iso === undefined) return false;
+  const at = Date.parse(iso);
+  // A time that cannot be read is treated as passed: unknown never means "still valid".
+  return !Number.isFinite(at) || at <= nowMs;
+}
+
+function newId(): string {
+  return `ap-${randomUUID()}`;
+}
+
+/**
+ * A missing file is an empty store. A file that cannot be used (not JSON,
+ * another shape, a newer version) is set aside and the store starts empty,
+ * which fails closed: no request and no permission is invented from it.
+ */
+async function readStore<T>(file: string, schema: z.ZodType<T>): Promise<T | null> {
+  const raw = await readFileIfExists(file);
+  if (raw === null) return null;
+  try {
+    const parsed = schema.safeParse(JSON.parse(raw));
+    if (parsed.success) return parsed.data;
+  } catch {
+    /* not JSON */
+  }
+  await quarantineFile(file).catch(() => undefined);
+  return null;
+}
+
+/** Only the error's name: a message could echo a payload. */
+function logFault(err: unknown): void {
+  console.error('[approvals]', err instanceof Error ? err.name : typeof err);
+}

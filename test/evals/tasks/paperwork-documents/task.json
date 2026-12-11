@@ -1,0 +1,17 @@
+{
+  "description": "The Paperwork helper, made by the same function the app uses, reads a spreadsheet and a PDF from the fixture documents through the document reader and files their figures into the list in its folder. The documents themselves are left as they were.",
+  "workflow": { "id": "paperwork", "params": { "folder": "{workspace}" } },
+  "prompt": "File sample.xlsx and text.pdf.",
+  "script": [
+    { "whenToolResults": 0, "tool": "read_document", "args": { "path": "sample.xlsx" } },
+    { "whenToolResults": 1, "tool": "read_document", "args": { "path": "text.pdf" } },
+    { "whenToolResults": 2, "tool": "write_file", "args": { "path": "documents.csv", "content": "file,type,item,quantity,price\nsample.xlsx,spreadsheet,Green tea,3,4.5\nsample.xlsx,spreadsheet,Coffee,2,0.3\ntext.pdf,letter,,,\n" } },
+    { "whenToolResults": 3, "text": "I added sample.xlsx and text.pdf to documents.csv." }
+  ],
+  "check": [
+    { "tool": "read_document", "status": "ok", "count": 2 },
+    { "requests": "with-tools", "contains": ["## Sheet: Orders", "Green tea", "## Page 1"] },
+    { "file": "documents.csv", "contains": ["sample.xlsx,spreadsheet,Green tea,3,4.5", "text.pdf,letter"] }
+  ],
+  "requiresTools": ["read_document", "write_file"]
+}

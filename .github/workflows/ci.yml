@@ -1,0 +1,223 @@
+name: CI
+
+# What this workflow shows, and what it does not.
+#
+# Three jobs test the app on every pull request and on every push to main:
+#   check              a hosted Linux runner: types, lint, unit tests (with real MySQL, MariaDB and SQL Server
+#                      servers started for the run, and a PostgreSQL the tests start themselves), the build, and
+#                      the end-to-end tests, which drive the built app.
+#   windows-test       a hosted Windows runner: types, the command container's helper, unit tests, the build,
+#                      and the same end-to-end tests.
+#   windows-installer  a hosted Windows runner: builds the unsigned installer and starts the packaged app once.
+# (test-db-passwords only makes throwaway passwords for the servers of `check`.)
+#
+# A hosted Windows runner is a Windows Server image with an administrator account and nobody at the screen. It is
+# not a Windows 11 desktop: a pass here does not show the app on an owner's PC, an ordinary account, the real
+# notification area, or an installed copy (the installer is built and uploaded, never run). Mail providers,
+# sign-in services, messaging platforms and every model answer are stand-ins in every job; only the four
+# database engines are real servers. In `check` and `windows-test` the unit tests run before the build, so the
+# few unit tests that need the built document reader in out/ skip in both.
+#
+# A pull request runs once, for the pull request. A push runs only on main: a push to a branch that has a pull
+# request open would otherwise run everything a second time.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Nothing here needs to write to the repository.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Passwords for the database servers the `check` job starts, made here for this one run. They are not secrets
+  # and protect nothing: the servers live as long as the job, hold made-up data and are reachable from the
+  # runner only. They come from a job of their own because a service's settings are read before any step of
+  # the job that owns it runs.
+  test-db-passwords:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      mysql: ${{ steps.make.outputs.mysql }}
+      mariadb: ${{ steps.make.outputs.mariadb }}
+      mssql: ${{ steps.make.outputs.mssql }}
+    steps:
+      - id: make
+        run: |
+          echo "mysql=$(openssl rand -hex 16)" >> "$GITHUB_OUTPUT"
+          echo "mariadb=$(openssl rand -hex 16)" >> "$GITHUB_OUTPUT"
+          # SQL Server refuses a password without upper and lower case, a digit and a sign.
+          echo "mssql=Aa1!$(openssl rand -hex 16)" >> "$GITHUB_OUTPUT"
+
+  # Everything, on Linux: types, lint, unit tests, build, end-to-end tests.
+  check:
+    runs-on: ubuntu-latest
+    needs: test-db-passwords
+    timeout-minutes: 30
+    # Real database servers for the tests that check the app's own MySQL/MariaDB and SQL Server clients against
+    # the real thing (test/fixtures/realSqlServers.ts). PostgreSQL needs no service: its tests start a
+    # throwaway server from the PostgreSQL programs on the runner (test/fixtures/realPostgres.ts).
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: ${{ needs.test-db-passwords.outputs.mysql }}
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 40
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: ${{ needs.test-db-passwords.outputs.mariadb }}
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 40
+      # The Developer edition, which Microsoft licenses for development and testing. It has no health command
+      # that works without the password; the test fixture waits for the first sign-in instead.
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: Y
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: ${{ needs.test-db-passwords.outputs.mssql }}
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+        id: install
+      # From here on a step runs even when an earlier one failed (but not when the run was cancelled or nothing
+      # was installed), so one run shows every list of failures: types, lint, unit tests, build, end-to-end. A
+      # step that failed still fails the job.
+      - run: npm run typecheck
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      - run: npm run lint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      # One unit file starts real Electron windows under xvfb-run (test/unit/browser/realWindow.test.ts). The
+      # runner is not root and the sandbox helper `npm ci` unpacks is not set up for Chromium's sandbox, so that
+      # file starts Electron with --no-sandbox; see the comment at its top for what it does and does not check.
+      # The PostgreSQL tests start their own server from these programs. The runner image carries them; this
+      # puts them there if a later image does not.
+      - name: PostgreSQL programs for the tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: ls /usr/lib/postgresql/*/bin/postgres 2>/dev/null || (sudo apt-get update && sudo apt-get install -y postgresql)
+      # WAIVEBOT_REQUIRE_REAL_DB turns "skipped, no server" into a failure for the engines it names, so these
+      # tests cannot quietly stop running here.
+      - run: npm test
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          WAIVEBOT_TEST_MYSQL_HOST: 127.0.0.1
+          WAIVEBOT_TEST_MYSQL_PORT: 3306
+          WAIVEBOT_TEST_MYSQL_ROOT_PASSWORD: ${{ needs.test-db-passwords.outputs.mysql }}
+          WAIVEBOT_TEST_MARIADB_HOST: 127.0.0.1
+          WAIVEBOT_TEST_MARIADB_PORT: 3307
+          WAIVEBOT_TEST_MARIADB_ROOT_PASSWORD: ${{ needs.test-db-passwords.outputs.mariadb }}
+          WAIVEBOT_TEST_MSSQL_HOST: 127.0.0.1
+          WAIVEBOT_TEST_MSSQL_PORT: 1433
+          WAIVEBOT_TEST_MSSQL_SA_PASSWORD: ${{ needs.test-db-passwords.outputs.mssql }}
+          WAIVEBOT_REQUIRE_REAL_DB: postgresql,mysql,mariadb,mssql
+      - run: npm run build
+        id: build
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      # Electron needs a display even for tests nobody watches. The screen size is given because the default
+      # (640x480, 8-bit) is smaller than the app's window.
+      - name: End-to-end tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" npm run test:e2e
+      - name: Keep the end-to-end report when something failed
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-report-linux
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The same tests on Windows, minus the ones listed in docs/ARCHITECTURE.md under
+  # "Tests that do not run on Windows, and why". No display server is needed.
+  windows-test:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+        id: install
+      # As in the Linux job: the unit tests failing does not hide what the build and the end-to-end tests say.
+      - run: npm run typecheck
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      # The command container's helper (native/waivebot-run), compiled with the C# compiler that is part of
+      # Windows. The Windows-only unit tests and the end-to-end tests use build/win/waivebot-run.exe; without it
+      # those tests skip and the app falls back to asking for every command.
+      - name: Build the command container helper
+        run: npm run build:helper
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      - run: npm test
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      - run: npm run build
+        id: build
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      - name: End-to-end tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: npm run test:e2e
+      - name: Keep the test results when something failed
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-windows
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The unsigned installer, and one start of the app as it was packaged. Nothing is installed on the runner.
+  windows-installer:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # Named on its own so a compiler failure reads as one; `dist:win` runs it again, which costs a second.
+      - name: Build the command container helper
+        run: npm run build:helper
+      # Unsigned on purpose: no signing identity exists yet, so stop
+      # electron-builder from searching the runner for a certificate.
+      - run: npm run dist:win
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      # The app as it was packaged is started once: a window opens, the page draws, and one call through the
+      # bridge is answered. It runs the unpacked folder electron-builder leaves beside the installer, with a
+      # temporary profile; nothing is installed on the runner.
+      - name: Start the packaged app once
+        run: npm run smoke:packaged
+      - uses: actions/upload-artifact@v4
+        with:
+          name: waivebot-windows-installer-unsigned
+          path: release/*.exe
+          if-no-files-found: error

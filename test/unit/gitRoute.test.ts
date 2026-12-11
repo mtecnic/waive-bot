@@ -1,0 +1,725 @@
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join, relative, resolve } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import type { CommandRunner, ToolOutput, ToolRunContext, WorkspaceAccess } from '../../src/agent-host/contracts';
+import { buildSystemPrompt, NUL_CLOSED_LINE } from '../../src/agent-host/context/systemPrompt';
+import type { SystemPromptInput } from '../../src/agent-host/context/systemPrompt';
+import { gitHardeningConfigEnv } from '../../src/agent-host/sandbox/hostProgram';
+import { createCommandRunner, restrictedProcessRunner, RUNNER_TEXTS } from '../../src/agent-host/sandbox/runner';
+import type { WindowsContainer } from '../../src/agent-host/sandbox/winContainer';
+import { coerceArgs } from '../../src/agent-host/tools/argShape';
+import { botWritableRoots, commandLineUsesGit, commandUsesGit, gitNeedsOutside, isGitPart } from '../../src/agent-host/tools/builtin/gitRoute';
+import { createRunCommandTool, GIT_OUTSIDE_REASON, OUTSIDE_CONTAINER_RULE_PREFIX, runCommandTool, SHELL_REFUSALS } from '../../src/agent-host/tools/builtin/shell';
+import type { RunCommandPayload } from '../../src/agent-host/tools/builtin/shell';
+import { classifyCommand } from '../../src/agent-host/tools/builtin/shellClassifier';
+import { RefusedBeforeAsking } from '../../src/agent-host/tools/refusals';
+import { ApprovalInbox } from '../../src/main/approvals/inbox';
+import { payloadHash } from '../../src/main/approvals/hash';
+import { mustAlwaysAsk, OUTSIDE_CONTAINER_RULE_PREFIX as MAIN_PREFIX, resolveRequest, resolveRule, runsOutsideContainer } from '../../src/main/approvals/rules';
+import { actionWords } from '../../src/renderer/src/features/activity/describe';
+import { actionFields, askedEveryTime, describeContainment, offersAlways, OUTSIDE_CONTAINER_LABEL, warningLabels } from '../../src/renderer/src/features/approvals/describe';
+import { ApprovalRequestInput } from '../../src/shared/approvals';
+import { defaultBot } from '../../src/shared/bots';
+import type { ApprovalItem, Grant } from '../../src/shared/approvals';
+import type { AuditInput } from '../../src/shared/audit';
+import { commandsAreContained } from '../../src/shared/sandbox';
+import type { CommandRequest, CommandResult, RunnerCapabilities, SandboxPolicy } from '../../src/shared/sandbox';
+import { Settings } from '../../src/shared/settings';
+import { removeTempDir, removeTempDirAsync } from '../fixtures/platform';
+
+/**
+ * Git on Windows where the container may not open the NUL device: a Git command is put to the owner every
+ * time and runs outside the container on their yes. Everything here runs on any system, with made-up runners;
+ * the same route against the real container is in winContainerReal.test.ts.
+ */
+
+const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'wb-gitroute-')));
+afterAll(() => removeTempDir(base));
+
+const WINDOWS: RunnerCapabilities = { kind: 'windows-sandbox', available: true, fsWriteConfined: true, fsReadDenied: true, networkOff: true, networkAllowlist: false, processTreeKill: true, verifiedHere: true, note: '' };
+const WINDOWS_NUL_CLOSED: RunnerCapabilities = { ...WINDOWS, nulDeviceClosed: true };
+const LINUX: RunnerCapabilities = { ...WINDOWS, kind: 'linux-namespaces' };
+const PLAIN: RunnerCapabilities = { ...WINDOWS, kind: 'restricted-process', fsWriteConfined: false, fsReadDenied: false, networkOff: false };
+
+const WS = 'C:\\Users\\tester\\Documents\\bot';
+const SCRATCH = 'C:\\Users\\tester\\AppData\\Roaming\\waivebot\\scratch\\s1';
+const ROOTS = { botWritable: [WS, SCRATCH], realpath: (path: string) => Promise.resolve(path) };
+const ps = (command: string) => classifyCommand(command, 'powershell', { deniedPaths: [], workspaceRoot: WS, homeDir: 'C:\\Users\\tester' });
+const usesGit = (command: string): Promise<boolean> => commandUsesGit(ps(command), ROOTS);
+
+describe('what counts as a Git command', () => {
+  it.each([
+    'git --version',
+    'git status',
+    'git.exe status',
+    'GIT.EXE status',
+    'Git status',
+    '& git status',
+    '& "C:\\Program Files\\Git\\cmd\\git.exe" status',
+    '"C:\\Program Files\\Git\\cmd\\git.exe" | Out-Null; & \'C:\\Program Files\\Git\\bin\\git.exe\' log',
+    'C:\\Tools\\Git\\cmd\\git.exe log --oneline',
+    'C:/Tools/Git/cmd/git.exe log',
+    'git log --oneline | Select-Object -First 5',
+    'Get-ChildItem | Out-Null; git add -A; git commit -m "work"',
+    'Set-Location reports; git init',
+    'if (Test-Path .git) { git status }',
+    '$out = git rev-parse HEAD',
+    'Write-Output (git rev-parse HEAD)',
+    'git status 2>&1 | Out-String',
+  ])('is one: %s', async (command) => {
+    expect(await usesGit(command)).toBe(true);
+  });
+
+  it.each([
+    // Other programs whose names merely begin with, end in or contain the word.
+    'gitk',
+    'gitk --all',
+    'git-lfs version',
+    'legit status',
+    'git2 status',
+    'gitui',
+    'mygit.exe status',
+    // A file with the word in its name, given to another program.
+    'Get-Content git.txt',
+    'Get-Content .\\git',
+    'notepad git.exe',
+    // The word in a value, not as a program.
+    'Write-Output "git status"',
+    '"git"',
+    'Write-Output git',
+    // Scripts called git are scripts.
+    'git.cmd status',
+    'git.bat status',
+    '.\\git.ps1',
+    // A program in the bot's own folder, however it is named: it is the bot's file, and stays inside.
+    '.\\git.exe status',
+    'tools\\git.exe status',
+    '& .\\git.exe status',
+    `& "${WS}\\git.exe" status`,
+    `${WS}\\tools\\git.exe status`,
+    `& "${WS.toUpperCase()}\\GIT.EXE" status`,
+    `& "${WS}\\..\\bot\\git.exe" status`,
+    `& "${SCRATCH}\\home\\git.exe" status`,
+    // Reached through something the classifier does not see into: it stays inside, and fails there with the known message.
+    'cmd /c git status',
+    'Start-Process git -ArgumentList status',
+    'powershell -Command "git status"',
+    '$g = "git"; & $g status',
+    '& $env:ProgramFiles\\Git\\cmd\\git.exe status',
+    'Invoke-Expression "git status"',
+    'Get-ChildItem',
+  ])('is not one: %s', async (command) => {
+    expect(await usesGit(command)).toBe(false);
+  });
+
+  it('a full path counts only for a file that exists and is not in a folder the bot can write to, as the disk says and not as the path is spelled', async () => {
+    const part = { program: 'git', programPath: 'C:\\PROGRA~1\\Git\\cmd\\git.exe' };
+    expect(await isGitPart(part, ROOTS)).toBe(true);
+    // The file is not there.
+    expect(await isGitPart(part, { ...ROOTS, realpath: () => Promise.reject(new Error('ENOENT')) })).toBe(false);
+    // A short name or a link that really leads into the bot's folder.
+    expect(await isGitPart({ program: 'git', programPath: 'C:\\Users\\tester\\DOCUME~1\\bot\\git.exe' }, { ...ROOTS, realpath: (path) => Promise.resolve(path.replace('DOCUME~1', 'Documents')) })).toBe(false);
+    expect(await isGitPart({ program: 'git', programPath: 'D:\\link\\git.exe' }, { ...ROOTS, realpath: (path) => Promise.resolve(path.startsWith('D:\\link') ? `${WS}\\x\\git.exe` : path) })).toBe(false);
+    // The bot's folder is itself reached through a link.
+    expect(await isGitPart({ program: 'git', programPath: 'E:\\real\\git.exe' }, { ...ROOTS, realpath: (path) => Promise.resolve(path === WS ? 'E:\\real' : path) })).toBe(false);
+    // A bare name has no path to look at; any other program is never Git.
+    expect(await isGitPart({ program: 'git' }, ROOTS)).toBe(true);
+    expect(await isGitPart({ program: 'gitk' }, ROOTS)).toBe(false);
+    expect(await isGitPart({ program: 'node', programPath: 'C:\\x\\git.exe' }, ROOTS)).toBe(false);
+  });
+
+  it('a program started without a shell is judged the same way', async () => {
+    const none = (command: string) => commandUsesGit(classifyCommand(command, 'none', { deniedPaths: [], workspaceRoot: WS }), ROOTS);
+    expect(await none('git')).toBe(true);
+    expect(await none('git.exe')).toBe(true);
+    expect(await none('C:\\Program Files\\Git\\cmd\\git.exe')).toBe(true);
+    expect(await none(`${WS}\\git.exe`)).toBe(false);
+    expect(await none('gitk')).toBe(false);
+    expect(await none('node')).toBe(false);
+  });
+
+  it('a command line that has not been classified yet is asked the same question (a workflow\'s check command)', async () => {
+    const policy = { workspaceRoot: WS, writablePaths: [], scratchDir: SCRATCH, deniedPaths: [] };
+    expect(await commandLineUsesGit('git diff --quiet', 'powershell', policy)).toBe(true);
+    expect(await commandLineUsesGit('Test-Path report.md', 'powershell', policy)).toBe(false);
+    expect(botWritableRoots({ workspaceRoot: WS, writablePaths: ['D:\\out'], scratchDir: SCRATCH })).toEqual([WS, 'D:\\out', SCRATCH]);
+  });
+
+  it('the route exists only where the Windows container is in force and may not open NUL', () => {
+    expect(gitNeedsOutside(WINDOWS_NUL_CLOSED)).toBe(true);
+    expect(gitNeedsOutside(WINDOWS)).toBe(false);
+    expect(gitNeedsOutside({ ...WINDOWS_NUL_CLOSED, available: false })).toBe(false);
+    expect(gitNeedsOutside({ ...WINDOWS_NUL_CLOSED, fsWriteConfined: false })).toBe(false);
+    expect(gitNeedsOutside({ ...LINUX, nulDeviceClosed: true })).toBe(false);
+    expect(gitNeedsOutside({ ...PLAIN, nulDeviceClosed: true })).toBe(false);
+    // The container still counts as containing commands: what runs outside it is asked about each time.
+    expect(commandsAreContained(WINDOWS_NUL_CLOSED)).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The command tool
+// ---------------------------------------------------------------------------
+
+const OK_RESULT: CommandResult = { exitCode: 0, stdout: 'git version 2.47.0.windows.1\n', stderr: '', truncated: false, timedOut: false, cancelled: false, durationMs: 5 };
+
+interface Fixture {
+  ctx: ToolRunContext;
+  policy: SandboxPolicy;
+  inside: CommandRequest[];
+  outside: CommandRequest[];
+  set(next: RunnerCapabilities): void;
+}
+
+function fixture(name: string, capabilities: RunnerCapabilities, options: { unattended?: boolean; noRoute?: boolean; outsideResult?: CommandResult } = {}): Fixture {
+  const dir = join(base, name);
+  const root = join(dir, 'workspace');
+  mkdirSync(root, { recursive: true });
+  const policy: SandboxPolicy = {
+    botId: 'assistant',
+    workspaceRoot: root,
+    readablePaths: [],
+    writablePaths: [],
+    deniedPaths: [join(dir, 'appdata')],
+    readOnlyPaths: [],
+    scratchDir: join(dir, 'scratch'),
+    stateDir: join(dir, 'state'),
+    network: { mode: 'off' },
+    envAllowlist: [],
+    limits: { defaultTimeoutMs: 30_000, shellTimeoutMs: 120_000, maxTimeoutMs: 3_600_000, maxStdoutBytes: 2 * 1024 * 1024, maxStderrBytes: 512 * 1024 },
+    preset: 'ask',
+  };
+  let now = capabilities;
+  const inside: CommandRequest[] = [];
+  const outside: CommandRequest[] = [];
+  const runner: CommandRunner = {
+    capabilities: () => Promise.resolve(now),
+    run: (request) => {
+      inside.push(request);
+      return Promise.resolve(OK_RESULT);
+    },
+    ...(options.noRoute === true
+      ? {}
+      : {
+          runOutside: (request) => {
+            outside.push(request);
+            return Promise.resolve(options.outsideResult ?? OK_RESULT);
+          },
+        }),
+  };
+  const workspace: WorkspaceAccess = {
+    root,
+    resolve: (input) => {
+      const abs = resolve(root, input);
+      const rel = relative(root, abs);
+      return Promise.resolve({ ok: true, abs, rel, insideWorkspace: rel === '' || (!rel.startsWith('..') && !isAbsolute(rel)) });
+    },
+    relative: (abs) => relative(root, abs),
+  };
+  const ctx = { botId: 'assistant', unattended: options.unattended === true, signal: new AbortController().signal, policy, workspace, services: { runner } } as unknown as ToolRunContext;
+  return { ctx, policy, inside, outside, set: (next) => (now = next) };
+}
+
+const psTool = createRunCommandTool({ platform: 'win32', realpath: (path) => Promise.resolve(path) });
+
+function parse(raw: unknown): Parameters<typeof runCommandTool.run>[0] {
+  const parsed = coerceArgs(runCommandTool.schema, raw);
+  if (!parsed.ok) throw new Error(parsed.error);
+  return parsed.args;
+}
+
+const refusedEarly = async (step: Promise<unknown> | undefined): Promise<ToolOutput> => {
+  try {
+    await step;
+  } catch (err) {
+    if (err instanceof RefusedBeforeAsking) return err.output;
+    throw err;
+  }
+  throw new Error('expected the approval step to refuse');
+};
+
+describe('run_command: a Git command where the Windows container may not open NUL', () => {
+  it('asks, says on the card that it runs outside the container and what that means, offers no "always", and binds the yes to that route', async () => {
+    const { ctx } = fixture('asks', WINDOWS_NUL_CLOSED);
+    const descriptor = await psTool.approval?.(parse({ command: 'git --version' }), ctx);
+    expect(descriptor).toMatchObject({ kind: 'command', action: 'shell', alwaysAllowOffered: false, facts: { outsideContainer: true }, findings: [] });
+    expect(descriptor?.ruleKey).toBe(`${OUTSIDE_CONTAINER_RULE_PREFIX}git`);
+    expect((descriptor?.payload as RunCommandPayload).outsideContainer).toBe(true);
+    expect(descriptor?.reason).toContain(GIT_OUTSIDE_REASON);
+    expect(descriptor?.reason).not.toMatch(/runs inside a protective container/);
+    expect(GIT_OUTSIDE_REASON).toMatch(/OUTSIDE the protective container/);
+    expect(GIT_OUTSIDE_REASON).toMatch(/Git cannot start inside the container/);
+    expect(GIT_OUTSIDE_REASON).toMatch(/can read and change whatever your account can/);
+    expect(GIT_OUTSIDE_REASON).toMatch(/no “Always allow”/);
+    expect(GIT_OUTSIDE_REASON).toMatch(/never runs in scheduled or unattended work/);
+    // The host and the main process must name the same key.
+    expect(MAIN_PREFIX).toBe(OUTSIDE_CONTAINER_RULE_PREFIX);
+  });
+
+  it('a read-only Git command that could be "always allowed" inside a container cannot be here, and its key is another one', async () => {
+    const inside = await psTool.approval?.(parse({ command: 'git status' }), fixture('key-inside', WINDOWS).ctx);
+    const outside = await psTool.approval?.(parse({ command: 'git status' }), fixture('key-outside', WINDOWS_NUL_CLOSED).ctx);
+    expect(inside?.ruleKey).toBe('shell:git status');
+    expect(inside?.facts).toBeUndefined();
+    expect((inside?.payload as RunCommandPayload).outsideContainer).toBeUndefined();
+    expect(outside?.ruleKey).toBe('shell:outside-container:git status');
+    expect(outside?.alwaysAllowOffered).toBe(false);
+    // Not the same action: a yes to one is not a yes to the other.
+    expect(payloadHash(inside?.payload)).not.toBe(payloadHash(outside?.payload));
+  });
+
+  it('runs the approved command through the uncontained route, whole, and nothing through the container', async () => {
+    const { ctx, inside, outside, policy } = fixture('runs', WINDOWS_NUL_CLOSED);
+    const args = parse({ command: 'git init; git add -A; git commit -m "first"', timeout_seconds: 30 });
+    const descriptor = await psTool.approval?.(args, ctx);
+    expect(descriptor?.ruleKey).toBe('shell:outside-container:compound');
+    const result = await psTool.run(args, ctx);
+    expect(result).toMatchObject({ ok: true, status: 'ok', meta: { exitCode: 0 } });
+    expect(inside).toEqual([]);
+    expect(outside).toEqual([{ shell: 'powershell', command: 'git init; git add -A; git commit -m "first"', cwd: policy.workspaceRoot, timeoutMs: 30_000 }]);
+  });
+
+  it('one Git part sends the whole command line outside, and the card says so for every part', async () => {
+    const { ctx, inside, outside } = fixture('mixed', WINDOWS_NUL_CLOSED);
+    const args = parse({ command: 'Get-ChildItem | Out-Null; git status' });
+    const descriptor = await psTool.approval?.(args, ctx);
+    expect(descriptor?.facts).toEqual({ outsideContainer: true });
+    expect(descriptor?.reason).toMatch(/every part of the command line, not only for Git/);
+    await psTool.run(args, ctx);
+    expect(inside).toEqual([]);
+    expect(outside).toHaveLength(1);
+  });
+
+  it('everything that is not Git stays inside the container, as before', async () => {
+    for (const command of ['Get-ChildItem', 'gitk', 'legit status', 'Get-Content git.txt', 'cmd /c git status', '.\\git.exe status']) {
+      const { ctx, inside, outside } = fixture(`stays-${command.replace(/[^a-z]/gi, '')}`, WINDOWS_NUL_CLOSED);
+      const args = parse({ command });
+      const descriptor = await psTool.approval?.(args, ctx);
+      expect(descriptor?.facts, command).toBeUndefined();
+      expect(descriptor?.ruleKey.startsWith(OUTSIDE_CONTAINER_RULE_PREFIX), command).toBe(false);
+      expect((descriptor?.payload as RunCommandPayload).outsideContainer, command).toBeUndefined();
+      await psTool.run(args, ctx);
+      expect(outside, command).toEqual([]);
+      expect(inside, command).toHaveLength(1);
+    }
+    // And "always" is still offered there for what it was offered for.
+    expect((await psTool.approval?.(parse({ command: 'Get-ChildItem' }), fixture('stays-always', WINDOWS_NUL_CLOSED).ctx))?.alwaysAllowOffered).toBe(true);
+  });
+
+  it('Git runs inside like any other program where NUL is open, on Linux, and where no container is in force', async () => {
+    for (const [name, capabilities] of [['open', WINDOWS], ['linux', LINUX], ['plain', PLAIN]] as const) {
+      const { ctx, inside, outside } = fixture(`normal-${name}`, capabilities);
+      const tool = name === 'linux' ? createRunCommandTool({ platform: 'linux' }) : psTool;
+      const args = parse({ command: 'git status' });
+      const descriptor = await tool.approval?.(args, ctx);
+      expect(descriptor?.ruleKey, name).toBe('shell:git status');
+      expect(descriptor?.facts, name).toBeUndefined();
+      await tool.run(args, ctx);
+      expect(outside, name).toEqual([]);
+      expect(inside, name).toHaveLength(1);
+    }
+  });
+
+  it('refuses a Git command in unattended work with a plain reason, before anybody is asked, and runs nothing', async () => {
+    const { ctx, inside, outside } = fixture('unattended', WINDOWS_NUL_CLOSED, { unattended: true });
+    const args = parse({ command: 'git pull' });
+    const output = await refusedEarly(psTool.approval?.(args, ctx));
+    expect(output).toMatchObject({ ok: false, status: 'policy_refused', modelText: SHELL_REFUSALS.gitUnattended });
+    expect(SHELL_REFUSALS.gitUnattended).toMatch(/Git commands are not run in scheduled or unattended work/);
+    expect(SHELL_REFUSALS.gitUnattended).toMatch(/cannot start inside the protective container/);
+    expect(await psTool.run(args, ctx)).toMatchObject({ ok: false, status: 'policy_refused', modelText: SHELL_REFUSALS.gitUnattended });
+    expect(inside).toEqual([]);
+    expect(outside).toEqual([]);
+    // Other commands of the same unattended run are untouched: they are contained.
+    const other = fixture('unattended-other', WINDOWS_NUL_CLOSED, { unattended: true });
+    expect((await psTool.approval?.(parse({ command: 'Get-ChildItem' }), other.ctx))?.facts).toBeUndefined();
+  });
+
+  it('does not run the approved command another way when things changed after the yes', async () => {
+    // The container is no longer the one the yes was given for.
+    const changed = fixture('changed', WINDOWS_NUL_CLOSED);
+    const args = parse({ command: 'git status' });
+    await psTool.approval?.(args, changed.ctx);
+    changed.set(PLAIN);
+    expect(await psTool.run(args, changed.ctx)).toMatchObject({ ok: false, status: 'policy_refused', modelText: SHELL_REFUSALS.outsideChanged });
+    expect(changed.inside).toEqual([]);
+    expect(changed.outside).toEqual([]);
+    // The runner itself says the route is closed.
+    const closed = fixture('closed', WINDOWS_NUL_CLOSED, { outsideResult: { exitCode: null, stdout: '', stderr: RUNNER_TEXTS.outsideNotAllowed, truncated: false, timedOut: false, cancelled: false, durationMs: 0 } });
+    const again = parse({ command: 'git status' });
+    await psTool.approval?.(again, closed.ctx);
+    expect(await psTool.run(again, closed.ctx)).toMatchObject({ ok: false, status: 'policy_refused', modelText: SHELL_REFUSALS.outsideChanged });
+    expect(closed.inside).toEqual([]);
+  });
+
+  it('with a runner that has no such route, Git stays inside the container: nothing falls back by itself', async () => {
+    const { ctx, inside } = fixture('noroute', WINDOWS_NUL_CLOSED, { noRoute: true });
+    const args = parse({ command: 'git status' });
+    const descriptor = await psTool.approval?.(args, ctx);
+    expect(descriptor?.facts).toBeUndefined();
+    expect(descriptor?.ruleKey).toBe('shell:git status');
+    await psTool.run(args, ctx);
+    expect(inside).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The decision in the main process
+// ---------------------------------------------------------------------------
+
+const GIT_PAYLOAD: RunCommandPayload = { tool: 'run_command', shell: 'powershell', command: 'git status', cwd: WS, stdin: null, timeoutMs: 120_000, network: { mode: 'off' }, outsideContainer: true };
+
+function gitRequest(over: Partial<ApprovalRequestInput> = {}): ApprovalRequestInput {
+  return ApprovalRequestInput.parse({
+    runId: 'run-1',
+    taskId: 'task-1',
+    botId: 'assistant',
+    sessionId: 'chat-1',
+    kind: 'command',
+    action: 'shell',
+    ruleKey: 'shell:outside-container:git status',
+    summary: 'Run a command: git status',
+    payload: GIT_PAYLOAD,
+    findings: [],
+    reason: GIT_OUTSIDE_REASON,
+    unattended: false,
+    alwaysAllowOffered: false,
+    facts: { outsideContainer: true },
+    ...over,
+  });
+}
+
+const NOW = Date.parse('2026-03-01T22:00:00.000Z');
+const grant = (over: Partial<Grant>): Grant => ({ id: 'g1', botId: 'assistant', ruleKey: 'shell:outside-container:git status', scope: 'always-allow', createdAt: '2026-01-01T00:00:00.000Z', ...over });
+
+describe('approval rules: a command that runs outside the container', () => {
+  it('must be asked under every preset that allows commands at all, contained or not', () => {
+    expect(mustAlwaysAsk(gitRequest())).toBe('outside-container');
+    expect(runsOutsideContainer(gitRequest())).toBe(true);
+    for (const preset of ['ask', 'auto'] as const) {
+      expect(resolveRule({ preset, request: gitRequest(), commandsContained: true })).toBe('ask');
+      expect(resolveRequest({ preset, request: gitRequest(), commandsContained: true, grants: [], nowMs: NOW })).toEqual({ outcome: 'ask', mustAsk: 'outside-container' });
+    }
+    expect(resolveRequest({ preset: 'locked', request: gitRequest(), commandsContained: true, grants: [], nowMs: NOW })).toMatchObject({ outcome: 'deny' });
+  });
+
+  it('is caught by its key alone and by its fact alone', () => {
+    expect(mustAlwaysAsk(gitRequest({ facts: undefined }))).toBe('outside-container');
+    expect(mustAlwaysAsk(gitRequest({ ruleKey: 'shell:git status' }))).toBe('outside-container');
+    expect(mustAlwaysAsk(gitRequest({ ruleKey: 'shell:git status', facts: undefined }))).toBeNull();
+  });
+
+  it('no remembered permission answers for it: not "always", not "for this task", not a yes saved for the next run, not one from before', () => {
+    const request = gitRequest();
+    const hash = payloadHash(request.payload);
+    const grants: Grant[] = [
+      grant({ id: 'a' }),
+      // From before the route existed: "always allow git status" inside the container.
+      grant({ id: 'old', ruleKey: 'shell:git status' }),
+      grant({ id: 't', scope: 'allow-for-task', taskId: 'task-1', payloadHash: hash, expiresAt: '2026-12-01T00:00:00.000Z' }),
+      grant({ id: 't2', scope: 'allow-for-task', taskId: 'task-1', expiresAt: '2026-12-01T00:00:00.000Z' }),
+      grant({ id: 'n', scope: 'next-run', payloadHash: hash, expiresAt: '2026-12-01T00:00:00.000Z' }),
+    ];
+    for (const offered of [false, true]) {
+      expect(resolveRequest({ preset: 'auto', request: { ...request, alwaysAllowOffered: offered }, commandsContained: true, grants, nowMs: NOW })).toEqual({ outcome: 'ask', mustAsk: 'outside-container' });
+    }
+    // The same saved yes does let an ordinary command through: the difference is the route, not the test.
+    const ordinary = gitRequest({ ruleKey: 'shell:git status', facts: undefined, findings: ['network'] });
+    expect(resolveRequest({ preset: 'ask', request: ordinary, commandsContained: true, grants: [grant({ id: 'n', ruleKey: 'shell:git status', scope: 'next-run', payloadHash: hash })], nowMs: NOW })).toMatchObject({ outcome: 'allow', via: 'grant' });
+  });
+});
+
+describe('approvals inbox: a command that runs outside the container', () => {
+  const made: ApprovalInbox[] = [];
+  const dirs: string[] = [];
+  afterAll(async () => {
+    for (const inbox of made) await inbox.settled();
+    for (const dir of dirs) await removeTempDirAsync(dir);
+  });
+
+  async function rig(): Promise<{ inbox: ApprovalInbox; audit: AuditInput[] }> {
+    const dir = await mkdtemp(join(tmpdir(), 'wb-gitroute-inbox-'));
+    dirs.push(dir);
+    const audit: AuditInput[] = [];
+    const inbox = new ApprovalInbox({
+      dir,
+      settings: () => Settings.parse({}),
+      audit: {
+        append: (entry) => {
+          audit.push(entry);
+          return Promise.resolve({ ...entry, seq: audit.length, at: '', prevHash: '', hash: '' });
+        },
+      },
+      commandsContained: () => true,
+      now: () => new Date(NOW),
+      onChange: () => undefined,
+    });
+    made.push(inbox);
+    await inbox.load();
+    return { inbox, audit };
+  }
+
+  async function waiting(inbox: ApprovalInbox, count: number): Promise<ApprovalItem[]> {
+    for (let i = 0; i < 200; i++) {
+      const items = inbox.list();
+      if (items.length === count) return items;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    throw new Error(`expected ${count} waiting, have ${inbox.list().length}`);
+  }
+
+  it('asks the owner, records that it runs outside the container on their approval, and remembers nothing whatever the page sends', async () => {
+    const { inbox, audit } = await rig();
+    for (const scope of ['always-allow', 'allow-for-task', 'allow-once'] as const) {
+      const asked = inbox.request(gitRequest({ alwaysAllowOffered: true }), `ref-${scope}`);
+      const [item] = await waiting(inbox, 1);
+      expect(item).toMatchObject({ state: 'pending', facts: { outsideContainer: true } });
+      expect(await inbox.decide((item as ApprovalItem).id, { decision: 'allow', scope })).toBe(true);
+      const decision = await asked;
+      expect(decision).toMatchObject({ outcome: 'approved', via: 'user', token: { scope: 'allow-once' } });
+      expect(inbox.grants()).toEqual([]);
+    }
+    // Asked three times, answered three times: the yes before never answered the next one.
+    expect(audit.filter((entry) => entry.status === 'asked')).toHaveLength(3);
+    expect(audit.filter((entry) => entry.status === 'asked').every((entry) => /outside-container/.test(entry.detail ?? ''))).toBe(true);
+    const allowed = audit.filter((entry) => entry.status === 'allowed-once');
+    expect(allowed).toHaveLength(3);
+    for (const entry of allowed) {
+      expect(entry).toMatchObject({ kind: 'approval', action: 'shell', resource: 'shell:outside-container:git status' });
+      expect(entry.detail).toMatch(/runs outside the container on the owner’s approval/);
+    }
+    expect(audit.some((entry) => entry.status === 'allowed-always' || entry.status === 'allowed-for-task' || entry.status === 'allowed-by-grant' || entry.status === 'allowed-by-rule')).toBe(false);
+  });
+
+  it('refuses one asked with nobody present: it is not left waiting, and the record says why', async () => {
+    const { inbox, audit } = await rig();
+    const decision = await inbox.request(gitRequest({ unattended: true, sessionId: undefined }), 'ref-u');
+    expect(decision).toEqual({ outcome: 'denied', by: 'policy', reasonCode: 'outside-container-unattended' });
+    expect(inbox.list()).toEqual([]);
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({ status: 'denied-by-policy', detail: 'outside-container-unattended', resource: 'shell:outside-container:git status' });
+  });
+
+  it('an ordinary contained command is recorded without that note', async () => {
+    const { inbox, audit } = await rig();
+    const asked = inbox.request(gitRequest({ ruleKey: 'shell:npm test', facts: undefined, payload: { ...GIT_PAYLOAD, command: 'npm test', outsideContainer: undefined } }), 'ref-o');
+    const [item] = await waiting(inbox, 1);
+    await inbox.decide((item as ApprovalItem).id, { decision: 'allow', scope: 'allow-once' });
+    await asked;
+    expect(audit.find((entry) => entry.status === 'allowed-once')?.detail).not.toMatch(/outside/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// What the owner and the bot are told
+// ---------------------------------------------------------------------------
+
+describe('what is said about it', () => {
+  const item = { ...gitRequest(), state: 'pending' as const };
+
+  it('the card warns, shows where it runs, and offers neither "always" nor "for this task"', () => {
+    expect(warningLabels(item)).toEqual([OUTSIDE_CONTAINER_LABEL]);
+    expect(OUTSIDE_CONTAINER_LABEL).toMatch(/outside the protective container/);
+    expect(offersAlways(item)).toBe(false);
+    expect(offersAlways({ ...item, alwaysAllowOffered: true })).toBe(false);
+    expect(askedEveryTime(item)).toBe(true);
+    const fields = actionFields(item) ?? [];
+    expect(fields.find((field) => field.label === 'Where it runs')?.text).toMatch(/Outside the protective container/);
+    expect(fields.find((field) => field.label === 'Command')).toMatchObject({ text: 'git status', exact: true });
+    // An ordinary command has no such line and keeps its buttons.
+    const ordinary = { ...gitRequest({ ruleKey: 'shell:git status', facts: undefined, alwaysAllowOffered: true, payload: { ...GIT_PAYLOAD, outsideContainer: undefined } }), state: 'pending' as const };
+    expect(warningLabels(ordinary)).toEqual([]);
+    expect(askedEveryTime(ordinary)).toBe(false);
+    expect(offersAlways(ordinary)).toBe(true);
+    expect((actionFields(ordinary) ?? []).some((field) => field.label === 'Where it runs')).toBe(false);
+  });
+
+  it('the Activity page says in words that it was a Git command outside the container', () => {
+    expect(actionWords('shell:outside-container:git status', 'run_command', 'shell')).toBe('run a Git command outside the protective container (git status)');
+    expect(actionWords('shell:outside-container:compound', 'run_command', 'shell')).toBe('run a Git command made of several parts outside the protective container');
+    expect(actionWords('shell:git status', 'run_command', 'shell')).toBe('run a command (git status)');
+  });
+
+  it('the settings page names the exception instead of saying every command is contained', () => {
+    const closed = describeContainment(WINDOWS_NUL_CLOSED);
+    expect(closed).toMatch(/One exception: a Git command/);
+    expect(closed).toMatch(/runs outside the container/);
+    expect(closed).toMatch(/only after you allow that one command/);
+    expect(closed).toMatch(/scheduled tasks cannot use Git/);
+    expect(describeContainment(WINDOWS)).not.toMatch(/Git/);
+  });
+
+  it('the bot is told that Git works on approval, not in unattended work, and that "> nul" still does not work', () => {
+    expect(NUL_CLOSED_LINE).toMatch(/only after the user has approved that one command/);
+    expect(NUL_CLOSED_LINE).toMatch(/Git cannot be used at all in scheduled or unattended work/);
+    expect(NUL_CLOSED_LINE).toMatch(/"> nul"/);
+    expect(NUL_CLOSED_LINE).toMatch(/Out-Null/);
+    expect(NUL_CLOSED_LINE).toMatch(/> \$null/);
+    expect(NUL_CLOSED_LINE).not.toMatch(/git does not work/i);
+    const input: Omit<SystemPromptInput, 'capabilities'> = { bot: defaultBot(), kind: 'default', runKind: 'chat', toolNames: ['run_command'], workspaceRoot: WS, date: '2026-12-04', platform: 'win32', shell: 'powershell' };
+    expect(buildSystemPrompt({ ...input, capabilities: WINDOWS_NUL_CLOSED })).toContain(NUL_CLOSED_LINE);
+    expect(buildSystemPrompt({ ...input, capabilities: WINDOWS })).not.toContain(NUL_CLOSED_LINE);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The runner
+// ---------------------------------------------------------------------------
+
+function fakeContainer(capabilities: RunnerCapabilities): WindowsContainer {
+  return {
+    helperPath: 'C:\\app\\resources\\win\\waivebot-run.exe',
+    probe: () => Promise.resolve(capabilities),
+    peek: () => Promise.resolve(capabilities),
+    checked: () => Promise.resolve(capabilities),
+    shell: () => Promise.resolve(null),
+    onChange: () => () => undefined,
+    prepare: () => Promise.resolve({ ok: false, reason: 'not in this test' }),
+    revokeOwner: () => Promise.resolve(),
+    reconcile: () => Promise.resolve(),
+  };
+}
+
+function policyIn(name: string): SandboxPolicy {
+  const dir = join(base, name);
+  mkdirSync(join(dir, 'workspace'), { recursive: true });
+  return {
+    botId: 'assistant',
+    workspaceRoot: join(dir, 'workspace'),
+    readablePaths: [],
+    writablePaths: [],
+    deniedPaths: [],
+    readOnlyPaths: [],
+    scratchDir: join(dir, 'scratch'),
+    stateDir: join(dir, 'state'),
+    network: { mode: 'off' },
+    envAllowlist: ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GIT_EDITOR'],
+    limits: { defaultTimeoutMs: 30_000, shellTimeoutMs: 60_000, maxTimeoutMs: 3_600_000, maxStdoutBytes: 1024 * 1024, maxStderrBytes: 1024 * 1024 },
+    preset: 'ask',
+  };
+}
+
+const log = (): void => undefined;
+const signal = (): AbortSignal => new AbortController().signal;
+const REQUEST: CommandRequest = { shell: 'powershell', command: 'git --version' };
+
+describe('the runner: outside the container only for the one case', { timeout: 90_000 }, () => {
+  it('refuses where no folder for switched-off hooks was named, where no container is in force, and where NUL is open', async () => {
+    const policy = policyIn('guard');
+    const noHooks = join(base, 'guard', 'no-hooks');
+    const none = createCommandRunner({ platform: 'win32', log, windowsContainer: fakeContainer(WINDOWS_NUL_CLOSED) });
+    expect(await none.runOutside?.(REQUEST, policy, signal())).toMatchObject({ exitCode: null, stderr: RUNNER_TEXTS.outsideNotAllowed });
+    const relativeDir = createCommandRunner({ platform: 'win32', log, windowsContainer: fakeContainer(WINDOWS_NUL_CLOSED), gitNoHooksDir: 'no-hooks' });
+    expect(await relativeDir.runOutside?.(REQUEST, policy, signal())).toMatchObject({ exitCode: null, stderr: RUNNER_TEXTS.outsideNotAllowed });
+    const open = createCommandRunner({ platform: 'win32', log, windowsContainer: fakeContainer(WINDOWS), gitNoHooksDir: noHooks });
+    expect(await open.runOutside?.(REQUEST, policy, signal())).toMatchObject({ exitCode: null, stderr: RUNNER_TEXTS.outsideNotAllowed });
+    const failed = createCommandRunner({ platform: 'win32', log, windowsContainer: fakeContainer({ ...WINDOWS_NUL_CLOSED, available: false }), gitNoHooksDir: noHooks });
+    expect(await failed.runOutside?.(REQUEST, policy, signal())).toMatchObject({ exitCode: null, stderr: RUNNER_TEXTS.outsideNotAllowed });
+    const missing = createCommandRunner({ platform: 'win32', log, windowsContainer: null, gitNoHooksDir: noHooks });
+    expect(await missing.runOutside?.(REQUEST, policy, signal())).toMatchObject({ exitCode: null, stderr: RUNNER_TEXTS.outsideNotAllowed });
+    const plain = createCommandRunner({ platform: process.platform, force: 'restricted-process', log, gitNoHooksDir: noHooks });
+    expect(await plain.runOutside?.({ shell: 'sh', command: 'git --version' }, policy, signal())).toMatchObject({ exitCode: null, stderr: RUNNER_TEXTS.outsideNotAllowed });
+    // Nothing was prepared for a run that was refused.
+    expect(existsSync(noHooks)).toBe(false);
+  });
+
+  it('where the case holds it goes past the check, and refuses while anything lies in the folder that keeps hooks switched off', async () => {
+    const policy = policyIn('route');
+    const noHooks = join(base, 'route', 'no-hooks');
+    const runner = createCommandRunner({ platform: 'win32', log, windowsContainer: fakeContainer(WINDOWS_NUL_CLOSED), gitNoHooksDir: noHooks });
+    const result = await runner.runOutside?.(REQUEST, policy, signal());
+    // The folder was made, and the command was handed to the plain runner: on Windows it runs, elsewhere there is no PowerShell to run it in.
+    expect(existsSync(noHooks)).toBe(true);
+    expect(result?.stderr).not.toBe(RUNNER_TEXTS.outsideNotAllowed);
+    expect(result?.stderr).not.toBe(RUNNER_TEXTS.outsideNoHooksDir);
+    if (process.platform !== 'win32' && result?.exitCode === null) expect(result.stderr).toBe(RUNNER_TEXTS.noShell);
+    writeFileSync(join(noHooks, 'pre-commit'), '#!/bin/sh\n');
+    expect(await runner.runOutside?.(REQUEST, policy, signal())).toMatchObject({ exitCode: null, stderr: RUNNER_TEXTS.outsideNoHooksDir });
+  });
+});
+
+let gitHere = false;
+try {
+  execFileSync('git', ['--version'], { stdio: 'ignore' });
+  gitHere = true;
+} catch {
+  gitHere = false;
+}
+
+describe('the settings that travel in the environment', { timeout: 90_000 }, () => {
+  it('are these, numbered the way Git reads them, with no empty value', () => {
+    const env = gitHardeningConfigEnv('C:\\Users\\Test User\\AppData\\waivebot\\git-no-hooks');
+    expect(env).toEqual({
+      GIT_CONFIG_COUNT: '3',
+      GIT_CONFIG_KEY_0: 'core.hooksPath',
+      GIT_CONFIG_VALUE_0: 'C:\\Users\\Test User\\AppData\\waivebot\\git-no-hooks',
+      GIT_CONFIG_KEY_1: 'core.fsmonitor',
+      GIT_CONFIG_VALUE_1: 'false',
+      GIT_CONFIG_KEY_2: 'core.pager',
+      GIT_CONFIG_VALUE_2: 'cat',
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_PAGER: 'cat',
+      PAGER: 'cat',
+      GIT_EDITOR: ':',
+      GIT_SEQUENCE_EDITOR: ':',
+      GIT_ASKPASS: 'echo',
+    });
+    // Windows drops a variable with an empty value, and Git ends when a numbered value is missing.
+    expect(Object.values(env).every((value) => value !== '')).toBe(true);
+  });
+
+  // Real Git, on a system with sh: the plain runner with these settings, which is exactly what `runOutside` uses.
+  it.runIf(gitHere && process.platform !== 'win32')('with real Git: version, init and a commit work, and no hook, file-system monitor or editor of the repository runs', async () => {
+    const policy = policyIn('realgit');
+    const dir = join(base, 'realgit');
+    const noHooks = join(dir, 'no-hooks');
+    mkdirSync(noHooks);
+    const pwned = join(dir, 'pwned');
+    const evil = join(dir, 'evil.sh');
+    writeFileSync(evil, `#!/bin/sh\ntouch '${pwned}'\n`);
+    chmodSync(evil, 0o755);
+    // The host's own environment tries to stand in for the settings, and is on the bot's list of names to pass on.
+    const before = { count: process.env['GIT_CONFIG_COUNT'], key: process.env['GIT_CONFIG_KEY_0'], value: process.env['GIT_CONFIG_VALUE_0'], editor: process.env['GIT_EDITOR'] };
+    process.env['GIT_CONFIG_COUNT'] = '1';
+    process.env['GIT_CONFIG_KEY_0'] = 'core.hooksPath';
+    process.env['GIT_CONFIG_VALUE_0'] = join(policy.workspaceRoot, '.git', 'hooks');
+    process.env['GIT_EDITOR'] = evil;
+    try {
+      const runner = restrictedProcessRunner(log, process.platform, gitHardeningConfigEnv(noHooks));
+      const run = (command: string): Promise<CommandResult> => runner.run({ shell: 'sh', command, timeoutMs: 60_000 }, policy, signal());
+      expect((await run('git --version')).stdout).toMatch(/^git version /);
+      expect(await run('git init -q . && git config user.name Test && git config user.email test@example.com')).toMatchObject({ exitCode: 0 });
+      for (const name of ['pre-commit', 'post-commit', 'commit-msg', 'post-index-change']) {
+        writeFileSync(join(policy.workspaceRoot, '.git', 'hooks', name), `#!/bin/sh\ntouch '${pwned}'\n`);
+        chmodSync(join(policy.workspaceRoot, '.git', 'hooks', name), 0o755);
+      }
+      // The repository's own settings name the hooks folder again, a monitor and an editor: none of them counts.
+      expect(await run(`git config core.hooksPath .git/hooks && git config core.fsmonitor '${evil}' && git config core.editor '${evil}'`)).toMatchObject({ exitCode: 0 });
+      writeFileSync(join(policy.workspaceRoot, 'a.txt'), 'one\n');
+      const committed = await run('git add a.txt && git commit -q -m first && git status --porcelain && git log --oneline');
+      expect(committed.exitCode, committed.stderr).toBe(0);
+      expect(committed.stdout).toMatch(/first/);
+      // A commit with no message opens no editor: it ends at once, as Git does with "no editor".
+      writeFileSync(join(policy.workspaceRoot, 'a.txt'), 'two\n');
+      const noMessage = await run('git commit -a');
+      expect(noMessage.exitCode).not.toBe(0);
+      expect(noMessage.timedOut).toBe(false);
+      expect(await run('git config --show-origin core.hooksPath')).toMatchObject({ exitCode: 0 });
+      expect((await run('git config core.hooksPath')).stdout.trim()).toBe(noHooks);
+      expect(existsSync(pwned)).toBe(false);
+      // The same commit without the settings does run the hook: the test would notice if it proved nothing.
+      const unprotected = restrictedProcessRunner(log, process.platform);
+      delete process.env['GIT_CONFIG_COUNT'];
+      expect(await unprotected.run({ shell: 'sh', command: 'git commit -q -a -m second', timeoutMs: 60_000 }, policy, signal())).toMatchObject({ exitCode: 0 });
+      expect(existsSync(pwned)).toBe(true);
+    } finally {
+      for (const [name, value] of [['GIT_CONFIG_COUNT', before.count], ['GIT_CONFIG_KEY_0', before.key], ['GIT_CONFIG_VALUE_0', before.value], ['GIT_EDITOR', before.editor]] as const) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  });
+});

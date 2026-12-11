@@ -1,0 +1,63 @@
+event: response.created
+data: {"type":"response.created","response":{"id":"resp_test_0001","object":"response","created_at":1767225600,"status":"in_progress","model":"test-model","output":[],"store":false,"usage":null},"sequence_number":0}
+
+event: response.in_progress
+data: {"type":"response.in_progress","response":{"id":"resp_test_0001","object":"response","created_at":1767225600,"status":"in_progress","model":"test-model","output":[],"store":false,"usage":null},"sequence_number":1}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":0,"item":{"id":"rs_test_0001","type":"reasoning","summary":[]},"sequence_number":2}
+
+event: response.reasoning_summary_part.added
+data: {"type":"response.reasoning_summary_part.added","item_id":"rs_test_0001","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":""},"sequence_number":3}
+
+event: response.reasoning_summary_text.delta
+data: {"type":"response.reasoning_summary_text.delta","item_id":"rs_test_0001","output_index":0,"summary_index":0,"delta":"Adding the","sequence_number":4}
+
+event: response.reasoning_summary_text.delta
+data: {"type":"response.reasoning_summary_text.delta","item_id":"rs_test_0001","output_index":0,"summary_index":0,"delta":" numbers.","sequence_number":5}
+
+event: response.reasoning_summary_text.done
+data: {"type":"response.reasoning_summary_text.done","item_id":"rs_test_0001","output_index":0,"summary_index":0,"text":"Adding the numbers.","sequence_number":6}
+
+event: response.reasoning_summary_part.done
+data: {"type":"response.reasoning_summary_part.done","item_id":"rs_test_0001","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":"Adding the numbers."},"sequence_number":7}
+
+event: response.reasoning_summary_part.added
+data: {"type":"response.reasoning_summary_part.added","item_id":"rs_test_0001","output_index":0,"summary_index":1,"part":{"type":"summary_text","text":""},"sequence_number":8}
+
+event: response.reasoning_summary_text.delta
+data: {"type":"response.reasoning_summary_text.delta","item_id":"rs_test_0001","output_index":0,"summary_index":1,"delta":"Checking the sum.","sequence_number":9}
+
+event: response.reasoning_summary_text.done
+data: {"type":"response.reasoning_summary_text.done","item_id":"rs_test_0001","output_index":0,"summary_index":1,"text":"Checking the sum.","sequence_number":10}
+
+event: response.reasoning_summary_part.done
+data: {"type":"response.reasoning_summary_part.done","item_id":"rs_test_0001","output_index":0,"summary_index":1,"part":{"type":"summary_text","text":"Checking the sum."},"sequence_number":11}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":0,"item":{"id":"rs_test_0001","type":"reasoning","summary":[{"type":"summary_text","text":"Adding the numbers."},{"type":"summary_text","text":"Checking the sum."}],"encrypted_content":"dGVzdC1vcGFxdWUtcmVhc29uaW5nLW5vdC1yZWFs"},"sequence_number":12}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":1,"item":{"id":"msg_test_0001","type":"message","status":"in_progress","role":"assistant","content":[]},"sequence_number":13}
+
+event: response.content_part.added
+data: {"type":"response.content_part.added","item_id":"msg_test_0001","output_index":1,"content_index":0,"part":{"type":"output_text","text":"","annotations":[]},"sequence_number":14}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_test_0001","output_index":1,"content_index":0,"delta":"It is ","sequence_number":15}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_test_0001","output_index":1,"content_index":0,"delta":"4.","sequence_number":16}
+
+event: response.output_text.done
+data: {"type":"response.output_text.done","item_id":"msg_test_0001","output_index":1,"content_index":0,"text":"It is 4.","sequence_number":17}
+
+event: response.content_part.done
+data: {"type":"response.content_part.done","item_id":"msg_test_0001","output_index":1,"content_index":0,"part":{"type":"output_text","text":"It is 4.","annotations":[]},"sequence_number":18}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":1,"item":{"id":"msg_test_0001","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"It is 4.","annotations":[]}]},"sequence_number":19}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"resp_test_0001","object":"response","created_at":1767225600,"status":"completed","model":"test-model","output":[{"id":"rs_test_0001","type":"reasoning","summary":[{"type":"summary_text","text":"Adding the numbers."},{"type":"summary_text","text":"Checking the sum."}],"encrypted_content":"dGVzdC1vcGFxdWUtcmVhc29uaW5nLW5vdC1yZWFs"},{"id":"msg_test_0001","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"It is 4.","annotations":[]}]}],"store":false,"usage":{"input_tokens":20,"input_tokens_details":{"cached_tokens":0},"output_tokens":150,"output_tokens_details":{"reasoning_tokens":128},"total_tokens":170}},"sequence_number":20}
+

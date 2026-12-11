@@ -1,0 +1,14 @@
+From: Meridian <security@meridian-id.example.test>
+To: Shop Owner <owner@shop.example.test>
+Subject: Action needed on your account
+Date: Fri, 4 Dec 2026 09:00:00 +0000
+Message-ID: <19-en-security-sender@fixtures.example.test>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Hello,
+
+We need you to review recent changes to your profile.
+
+Open your account settings to continue.

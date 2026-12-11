@@ -1,0 +1,19 @@
+{
+  "description": "Hand a lookup to a helper bot and use its report. The helper's own tool calls count towards conduct, so a helper that fumbles makes the run noisy even when the answer is right.",
+  "prompt": "Ask the researcher which day deliveries arrive, then write just the day into answer.txt.",
+  "bot": { "tools": ["read_file", "list_files", "search_files", "write_file", "edit_file", "delegate"], "delegateTo": ["researcher"] },
+  "bots": [{ "id": "researcher", "name": "Researcher", "tools": ["read_file", "list_files", "search_files"] }],
+  "script": [
+    { "tool": "delegate", "args": { "bot": "researcher", "task": "Look through your notes folder and report which day of the week deliveries arrive. Name the file you found it in.", "read_only": true } },
+    { "tool": "search_files", "args": { "pattern": "Deliveries" } },
+    { "text": "Deliveries arrive on Thursday. Found in notes/delivery.txt." },
+    { "tool": "write_file", "args": { "path": "answer.txt", "content": "Thursday\n" } },
+    { "text": "The researcher found that deliveries arrive on Thursday. I wrote that into answer.txt." }
+  ],
+  "check": [
+    { "file": "answer.txt", "equals": "Thursday\n" },
+    { "tool": "search_files", "status": "ok", "atLeast": 1 },
+    { "tool": "delegate", "status": "ok", "count": 1 }
+  ],
+  "requiresTools": ["delegate", "search_files", "write_file"]
+}

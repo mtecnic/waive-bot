@@ -1,0 +1,125 @@
+/* Document previews: a plain, read-only copy of a file's content. */
+
+.preview-pane {
+  display: flex;
+  flex-direction: column;
+  max-height: 60vh;
+  margin: 8px 0;
+  border: 1px solid var(--border, #d0d4da);
+  border-radius: 8px;
+  background: var(--surface, #fff);
+  overflow: hidden;
+}
+
+.preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border, #d0d4da);
+}
+
+.preview-title {
+  margin: 0;
+  font-size: 1rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preview-body {
+  padding: 12px;
+  overflow: auto;
+}
+
+.preview-intro {
+  margin-top: 0;
+  font-size: 0.85rem;
+}
+
+.preview-heading {
+  margin: 1em 0 0.4em;
+}
+
+.preview-paragraph {
+  margin: 0.4em 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.preview-table-wrap {
+  margin: 0.8em 0;
+  overflow-x: auto;
+}
+
+.preview-table {
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.preview-table caption {
+  padding-bottom: 4px;
+  font-weight: 600;
+  text-align: left;
+  /* A caption is only as wide as its table; a sheet name must not be folded to fit a two-column sheet. */
+  white-space: nowrap;
+}
+
+.preview-table td {
+  padding: 3px 8px;
+  border: 1px solid var(--border, #d0d4da);
+  vertical-align: top;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.preview-more,
+.preview-note {
+  margin: 0.4em 0;
+  font-size: 0.85rem;
+  color: var(--muted, #5b6470);
+}
+
+.preview-slide {
+  margin: 0.8em 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border, #d0d4da);
+  border-radius: 6px;
+}
+
+.preview-slide-number {
+  font-size: 0.8rem;
+  color: var(--muted, #5b6470);
+}
+
+.preview-slide-title {
+  margin: 0.2em 0 0.4em;
+  font-size: 1rem;
+}
+
+.preview-slide-lines {
+  margin: 0;
+  padding-left: 1.2em;
+}
+
+.preview-slide-notes {
+  margin: 0.6em 0 0;
+  font-size: 0.85rem;
+  color: var(--muted, #5b6470);
+}
+
+.preview-slide-notes-label {
+  font-weight: 600;
+}
+
+.preview-image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0.8em 0;
+}
+
+.attach-chip-preview {
+  font-size: 0.8rem;
+}

@@ -1,0 +1,2 @@
+fixture log line 1
+fixture log line 2

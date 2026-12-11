@@ -1,0 +1,185 @@
+/* Styles for the bots feature. */
+
+.bots-view {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.bots-view h2,
+.bots-view h4,
+.bots-view p {
+  margin: 0;
+}
+
+.bots-columns {
+  display: grid;
+  /* minmax(0, …): the editor may shrink below the width of its widest field instead of pushing the page sideways. */
+  grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+/* At the window's smallest size there is no room for two columns: the list goes above the editor. */
+@media (max-width: 800px) {
+  .bots-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.bots-list-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bots-list,
+.bot-credentials {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+button.bot-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+}
+
+button.bot-row-open {
+  border-color: var(--accent);
+}
+
+.bot-row-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.bot-row-hint {
+  font-size: 12px;
+}
+
+.bot-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.bot-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bot-field textarea {
+  width: 100%;
+  resize: vertical;
+}
+
+.bot-field > input,
+.bot-field > select {
+  width: 100%;
+  max-width: 460px;
+}
+
+.bot-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  /* A fieldset is as wide as its content unless told otherwise. */
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.bot-tools {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+  gap: 6px 16px;
+}
+
+.bot-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.bot-check input {
+  margin-top: 3px;
+}
+
+.bot-credential-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bot-credential-saved,
+.bot-ok {
+  color: var(--ok);
+}
+
+.bot-credential-add,
+.bot-own-limits {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.bot-error {
+  color: var(--danger);
+}
+
+.bot-persona {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+.bot-persona-tones {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* Why a ticked tool does nothing yet: on its own line under the tool, in the app's warning colours. */
+.bot-tool-warning {
+  display: block;
+  margin-top: 4px;
+  padding: 4px 8px;
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+/*
+ * Save, "Chat with this bot" and Delete stay in view while the long form above them scrolls: they used to sit
+ * several screens down, below every permission and limit.
+ */
+.bot-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding: 8px 0;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+}

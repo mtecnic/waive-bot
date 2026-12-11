@@ -1,0 +1,49 @@
+{
+  "swagger": "2.0",
+  "info": { "title": "Old Shop", "version": "0.9" },
+  "host": "old-shop.example.test:8443",
+  "basePath": "/v1",
+  "schemes": ["https"],
+  "securityDefinitions": {
+    "basicAuth": { "type": "basic" }
+  },
+  "paths": {
+    "/items": {
+      "get": {
+        "summary": "List items",
+        "parameters": [{ "name": "page", "in": "query", "type": "integer", "required": false }],
+        "responses": { "200": { "description": "Items" } }
+      },
+      "post": {
+        "operationId": "add-item",
+        "summary": "Add an item",
+        "parameters": [{ "name": "item", "in": "body", "required": true, "schema": { "$ref": "#/definitions/Item" } }],
+        "responses": { "201": { "description": "Added" } }
+      }
+    },
+    "/items/{itemId}": {
+      "put": {
+        "summary": "Replace an item",
+        "parameters": [
+          { "name": "itemId", "in": "path", "type": "string", "required": true },
+          { "name": "item", "in": "body", "required": true, "schema": { "$ref": "#/definitions/Item" } }
+        ],
+        "responses": { "200": { "description": "Replaced" } }
+      }
+    },
+    "/items/{itemId}/photo": {
+      "post": {
+        "summary": "Upload a photo",
+        "consumes": ["multipart/form-data"],
+        "parameters": [
+          { "name": "itemId", "in": "path", "type": "string", "required": true },
+          { "name": "file", "in": "formData", "type": "file", "required": true }
+        ],
+        "responses": { "200": { "description": "Stored" } }
+      }
+    }
+  },
+  "definitions": {
+    "Item": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string" }, "price": { "type": "number" } } }
+  }
+}

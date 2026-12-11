@@ -1,0 +1,140 @@
+/* Database connections. Everything here is prefixed db-. */
+.db-editor,
+.db-tools,
+.db-tunnel,
+.db-advice,
+.db-fingerprint,
+.db-result {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.db-editor p,
+.db-tools p {
+  margin: 0;
+}
+
+.db-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.db-grid {
+  display: grid;
+  grid-template-columns: minmax(160px, 2fr) minmax(100px, 1fr);
+  gap: 8px;
+}
+
+.db-narrow input {
+  width: 100%;
+}
+
+.db-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.db-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.db-check input {
+  margin-top: 3px;
+}
+
+.db-note {
+  font-size: 12px;
+}
+
+.db-path,
+.db-fingerprint code,
+.db-ok code {
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.db-advice,
+.db-tunnel {
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 13px;
+}
+
+.db-tunnel legend {
+  padding: 0 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Commands and SQL are read character by character, so they are never wrapped mid-word or restyled. */
+.db-code,
+.db-key {
+  margin: 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2, var(--bg));
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre;
+  overflow-x: auto;
+}
+
+.db-warning {
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  font-size: 13px;
+}
+
+.db-ok {
+  color: var(--ok);
+  font-size: 13px;
+}
+
+.db-table summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.db-columns,
+.db-rows {
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.db-columns td,
+.db-rows td,
+.db-rows th {
+  padding: 3px 10px 3px 0;
+  text-align: left;
+  vertical-align: top;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.db-rows th {
+  border-bottom: 1px solid var(--border);
+}
+
+.db-rows td {
+  font-family: var(--mono);
+}
+
+.db-result-scroll {
+  max-height: 320px;
+  overflow: auto;
+}

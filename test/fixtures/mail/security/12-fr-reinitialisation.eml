@@ -1,0 +1,16 @@
+From: Compta Facile <aide@comptafacile.example.test>
+To: Shop Owner <owner@shop.example.test>
+Subject: Réinitialisation de votre mot de passe
+Date: Fri, 4 Dec 2026 09:00:00 +0000
+Message-ID: <12-fr-reinitialisation@fixtures.example.test>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Bonjour,
+
+Vous avez demandé à réinitialiser votre mot de passe. Cliquez sur le lien ci-dessous pour en choisir un nouveau :
+
+https://comptafacile.example.test/mdp/nouveau?jeton=f00dfeed
+
+Si vous n'êtes pas à l'origine de cette demande, ignorez ce message.

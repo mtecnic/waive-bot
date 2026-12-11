@@ -1,0 +1,161 @@
+.approvals-containment {
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.approvals-notice {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.approvals-list,
+.approvals-grant-list,
+.approval-findings {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.approvals-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.approval-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.approval-item[data-approval-state='queued'] {
+  border-style: dashed;
+}
+
+.approval-summary {
+  margin: 0;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+
+.approval-source,
+.approval-reason,
+.approval-expiry,
+.approval-queued-note {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.approval-queued-note {
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.approval-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.approval-findings li {
+  margin-top: 4px;
+  padding: 4px 8px;
+  border-radius: var(--radius);
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-weight: 600;
+}
+
+/* The complete action: it scrolls in both directions and is never cut. */
+.approval-payload {
+  max-height: 320px;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+.approval-field + .approval-field {
+  margin-top: 8px;
+}
+
+.approval-field-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.approval-field-text {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.approval-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.approvals-grants h3 {
+  margin-bottom: 4px;
+}
+
+.approvals-grant {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+
+.approvals-grant-what {
+  overflow-wrap: anywhere;
+}
+
+.approval-field-plain {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.approval-technical {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.approval-technical summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.approval-technical p {
+  margin: 6px 0;
+}
+
+/* The answer buttons stay in view while a long request (a whole message to send) scrolls above them. */
+.approval-actions {
+  position: sticky;
+  bottom: 0;
+  padding: 8px 0;
+  background: var(--surface);
+}

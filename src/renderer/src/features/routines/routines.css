@@ -1,0 +1,234 @@
+/* Styles for the routines feature. */
+.routines {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 860px;
+}
+
+.routines-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.routines-head h2 {
+  margin: 0;
+}
+
+.routines-note {
+  margin: 0;
+  color: var(--muted);
+}
+
+.routines-banner {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+}
+
+.routines-banner.warn {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.routines-banner.danger {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.routines-banner.ok {
+  color: var(--ok);
+}
+
+.routines-banner ul {
+  margin: 6px 0;
+  padding-left: 20px;
+}
+
+.routines-list,
+.routine-history ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.routine-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.routine-row.selected {
+  border-color: var(--accent);
+}
+
+.routine-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  text-align: left;
+  border: none;
+  background: none;
+  padding: 0;
+}
+
+.routine-title {
+  font-weight: 600;
+}
+
+.routine-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.routines .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.routine-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.routine-editor h3,
+.routine-history h3 {
+  margin: 0;
+}
+
+.routine-editor label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.routine-editor label.routine-check {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.routine-editor textarea {
+  resize: vertical;
+  font: inherit;
+}
+
+.routine-editor p {
+  margin: 0;
+}
+
+.routine-editor-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.routine-run {
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  border-radius: var(--radius);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: baseline;
+}
+
+.routine-run-label {
+  font-weight: 600;
+}
+
+.routine-run.status-success {
+  border-left-color: var(--ok);
+}
+
+.routine-run.status-missed,
+.routine-run.status-stale,
+.routine-run.status-rate-limited,
+.routine-run.late {
+  border-left-color: var(--warn-text);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.routine-run.status-error,
+.routine-run.status-over-budget,
+.routine-run.status-interrupted {
+  border-left-color: var(--danger);
+}
+
+.routine-run-summary {
+  flex-basis: 100%;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.routine-orphan {
+  color: var(--danger);
+}
+
+.routine-run-waiting {
+  margin: 4px 0 0;
+  color: var(--warn-text);
+}
+
+/* "When mail arrives": the match fields and who may give the bot work by mail. */
+.routine-mail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.routine-mail legend {
+  padding: 0 6px;
+  font-weight: 600;
+}
+
+.routine-mail-trusted {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.routine-mail-tools {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 4px 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.routine-run-event {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}

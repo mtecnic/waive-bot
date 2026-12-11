@@ -1,0 +1,48 @@
+event: response.created
+data: {"type":"response.created","response":{"id":"resp_test_0001","object":"response","created_at":1767225600,"status":"in_progress","model":"test-model","output":[],"store":false,"usage":null},"sequence_number":0}
+
+event: response.in_progress
+data: {"type":"response.in_progress","response":{"id":"resp_test_0001","object":"response","created_at":1767225600,"status":"in_progress","model":"test-model","output":[],"store":false,"usage":null},"sequence_number":1}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":0,"item":{"id":"fc_test_0001","type":"function_call","status":"in_progress","call_id":"call_test_paris","name":"get_weather","arguments":""},"sequence_number":2}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_test_0001","output_index":0,"delta":"{\"","sequence_number":3}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_test_0001","output_index":0,"delta":"city","sequence_number":4}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_test_0001","output_index":0,"delta":"\":\"","sequence_number":5}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_test_0001","output_index":0,"delta":"Paris","sequence_number":6}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_test_0001","output_index":0,"delta":"\"}","sequence_number":7}
+
+event: response.function_call_arguments.done
+data: {"type":"response.function_call_arguments.done","item_id":"fc_test_0001","output_index":0,"arguments":"{\"city\":\"Paris\"}","sequence_number":8}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":0,"item":{"id":"fc_test_0001","type":"function_call","status":"completed","call_id":"call_test_paris","name":"get_weather","arguments":"{\"city\":\"Paris\"}"},"sequence_number":9}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":1,"item":{"id":"fc_test_0002","type":"function_call","status":"in_progress","call_id":"call_test_oslo","name":"get_weather","arguments":""},"sequence_number":10}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_test_0002","output_index":1,"delta":"{\"city\":","sequence_number":11}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_test_0002","output_index":1,"delta":"\"Oslo\"}","sequence_number":12}
+
+event: response.function_call_arguments.done
+data: {"type":"response.function_call_arguments.done","item_id":"fc_test_0002","output_index":1,"arguments":"{\"city\":\"Oslo\"}","sequence_number":13}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":1,"item":{"id":"fc_test_0002","type":"function_call","status":"completed","call_id":"call_test_oslo","name":"get_weather","arguments":"{\"city\":\"Oslo\"}"},"sequence_number":14}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"resp_test_0001","object":"response","created_at":1767225600,"status":"completed","model":"test-model","output":[{"id":"fc_test_0001","type":"function_call","status":"completed","call_id":"call_test_paris","name":"get_weather","arguments":"{\"city\":\"Paris\"}"},{"id":"fc_test_0002","type":"function_call","status":"completed","call_id":"call_test_oslo","name":"get_weather","arguments":"{\"city\":\"Oslo\"}"}],"store":false,"usage":{"input_tokens":61,"input_tokens_details":{"cached_tokens":32},"output_tokens":34,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":95}},"sequence_number":15}
+

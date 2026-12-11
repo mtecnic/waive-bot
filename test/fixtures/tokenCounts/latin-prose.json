@@ -1,0 +1,17 @@
+{
+  "id": "latin-prose",
+  "script": "latin",
+  "source": {
+    "kind": "recorded",
+    "service": "Anthropic Messages API",
+    "model": "claude-haiku-4-5-20251001",
+    "recordedOn": "2026-04-28",
+    "how": "usage.input_tokens of the message_start event in test/fixtures/native/anthropic/streams-text.sse, for the request beside it (streams-text.request.json). Recorded by the opencode project; see test/fixtures/native/anthropic/SOURCE.txt."
+  },
+  "counts": "messages",
+  "messages": [
+    { "role": "system", "content": "You are concise." },
+    { "role": "user", "content": "Reply with exactly: Hello!" }
+  ],
+  "serverTokens": 18
+}

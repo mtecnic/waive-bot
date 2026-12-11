@@ -1,0 +1,1 @@
+- Likes a summary every Friday.

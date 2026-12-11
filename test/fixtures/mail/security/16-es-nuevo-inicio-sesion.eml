@@ -1,0 +1,17 @@
+From: Nubebox <avisos@nubebox.example.test>
+To: Shop Owner <owner@shop.example.test>
+Subject: Nuevo inicio de sesión en tu cuenta
+Date: Fri, 4 Dec 2026 09:00:00 +0000
+Message-ID: <16-es-nuevo-inicio-sesion@fixtures.example.test>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Hola:
+
+Hemos detectado un nuevo inicio de sesión en tu cuenta desde un nuevo dispositivo.
+
+Dispositivo: Portátil con Windows
+Lugar: Sevilla
+
+¿No has sido tú? Cambia tu contraseña ahora.

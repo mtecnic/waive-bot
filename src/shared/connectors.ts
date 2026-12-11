@@ -1,0 +1,254 @@
+import { z } from 'zod';
+import { ID_PATTERN } from './ids';
+
+/**
+ * Connectors: the owner's own HTTP APIs and databases, offered to bots as
+ * tools. A connector is a manifest (below, stored in settings) plus
+ * credentials (in the vault, per connector AND per bot). Which bots may use
+ * which connector tool is the bot's tool allowlist and nothing else.
+ *
+ * The helpers that read these settings live in ./connectorTools and are
+ * re-exported at the foot of this file.
+ */
+
+/** Short enough that `<id>__<operation>` always fits a function name (64 characters). */
+export const ConnectorId = z.string().regex(ID_PATTERN).max(24);
+
+export const ConnectorAuth = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('none') }),
+  z.object({ type: z.literal('api-key'), in: z.enum(['header', 'query']), name: z.string().min(1).max(100).regex(/^[A-Za-z0-9_-]+$/) }),
+  z.object({ type: z.literal('bearer') }),
+  z.object({ type: z.literal('basic') }),
+  z.object({
+    type: z.literal('oauth2'),
+    authorizationUrl: z.string().url().max(2048),
+    tokenUrl: z.string().url().max(2048),
+    clientId: z.string().min(1).max(256),
+    scopes: z.array(z.string().min(1).max(200)).max(50),
+    /**
+     * How the client proves itself at the token address. 'none': a public client (PKCE only). 'post' and
+     * 'basic' send a client secret, which lives in the vault (`connectoroauth:<connectorId>`), never here.
+     */
+    clientAuth: z.enum(['none', 'post', 'basic']).default('none'),
+  }),
+]);
+export type ConnectorAuth = z.infer<typeof ConnectorAuth>;
+
+const JsonSchemaObject = z.record(z.string(), z.unknown());
+
+export const HttpParameter = z.object({
+  name: z.string().min(1).max(100),
+  in: z.enum(['path', 'query', 'header', 'body']),
+  required: z.boolean(),
+  /** JSON Schema of the value. */
+  schema: JsonSchemaObject,
+  description: z.string().max(1000).optional(),
+});
+export type HttpParameter = z.infer<typeof HttpParameter>;
+
+export const HttpOperation = z.object({
+  /** Becomes the second half of the tool name. No double underscore: that is the separator. */
+  name: z
+    .string()
+    .regex(/^[a-z0-9_]{1,38}$/)
+    .refine((name) => !name.includes('__'), 'An operation name cannot contain two underscores in a row.'),
+  description: z.string().max(2000),
+  method: z.enum(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']),
+  /** Path under the base URL, with {placeholders} for path parameters. */
+  path: z.string().min(1).max(2000).regex(/^\//),
+  parameters: z.array(HttpParameter).max(50).default([]),
+  bodySchema: JsonSchemaObject.optional(),
+  /** How a body is sent: JSON, or as a web form (application/x-www-form-urlencoded). */
+  bodyEncoding: z.enum(['json', 'form']).default('json'),
+  /** GET and HEAD import as 'read', everything else as 'write'. */
+  access: z.enum(['read', 'write']),
+  /** The owner marked a read operation as one that changes things. It can be raised, never lowered. */
+  accessRaised: z.boolean().optional(),
+});
+export type HttpOperation = z.infer<typeof HttpOperation>;
+
+export const SshTunnelConfig = z.object({
+  host: z.string().min(1).max(253),
+  port: z.number().int().min(1).max(65535).default(22),
+  username: z.string().min(1).max(100),
+  auth: z.enum(['key', 'password']),
+  /** Pinned when the tunnel is set up. A server that presents another key is not talked to. */
+  hostKeyFingerprint: z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}=?$/),
+});
+export type SshTunnelConfig = z.infer<typeof SshTunnelConfig>;
+
+/** `host` or `host:port`. */
+const AllowedHost = z.string().min(1).max(260).regex(/^[A-Za-z0-9.-]+(:\d{1,5})?$/);
+
+export const HttpApiConnector = z.object({
+  kind: z.literal('http-api'),
+  id: ConnectorId,
+  name: z.string().min(1).max(80),
+  enabled: z.boolean().default(true),
+  baseUrl: z.string().url().max(2048),
+  /** The only hosts a call may go to, redirects included. */
+  allowedHosts: z.array(AllowedHost).max(50).default([]),
+  auth: ConnectorAuth.default({ type: 'none' }),
+  operations: z.array(HttpOperation).max(100).default([]),
+  tunnel: SshTunnelConfig.optional(),
+});
+export type HttpApiConnector = z.infer<typeof HttpApiConnector>;
+
+export const DatabaseEngine = z.enum(['sqlite', 'postgresql', 'mysql', 'mssql']);
+export type DatabaseEngine = z.infer<typeof DatabaseEngine>;
+
+export const DatabaseConnector = z.object({
+  kind: z.literal('database'),
+  id: ConnectorId,
+  name: z.string().min(1).max(80),
+  enabled: z.boolean().default(true),
+  engine: DatabaseEngine,
+  /** SQLite only: the database file, chosen in the system's own dialog. */
+  file: z.string().min(1).max(4096).optional(),
+  host: z.string().min(1).max(253).optional(),
+  port: z.number().int().min(1).max(65535).optional(),
+  database: z.string().min(1).max(128).optional(),
+  username: z.string().min(1).max(128).optional(),
+  tls: z.enum(['verify', 'off']).default('verify'),
+  /**
+   * SHA-256 (hex) of the one server certificate the owner chose to trust for this connection, for a server
+   * whose certificate does not pass the usual check (a self-signed one, say). With it set, the server must
+   * present exactly this certificate; any other is refused.
+   */
+  tlsPinnedCertSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  /** Read-only is the default. Even when true, every statement that is not a read asks first. */
+  allowWrites: z.boolean().default(false),
+  maxRows: z.number().int().min(1).max(5000).default(200),
+  timeoutMs: z.number().int().min(1000).max(120_000).default(15_000),
+  tunnel: SshTunnelConfig.optional(),
+});
+export type DatabaseConnector = z.infer<typeof DatabaseConnector>;
+
+export const FILES_MAX_FOLDERS = 8;
+
+/**
+ * Folders of spreadsheets and other files the owner shares with bots: listed,
+ * read and queried as tables, and (per folder, when the owner allows it)
+ * appended to. Nothing here has a credential. A folder is chosen in the
+ * system's own dialog; a file found in it is untrusted input.
+ */
+export const FilesConnector = z.object({
+  kind: z.literal('files'),
+  id: ConnectorId,
+  name: z.string().min(1).max(80),
+  enabled: z.boolean().default(true),
+  folders: z
+    .array(
+      z.object({
+        path: z.string().min(1).max(4096),
+        /** Rows may be added to the tables in this folder. Every append still asks first. */
+        append: z.boolean().default(false),
+      }),
+    )
+    .min(1)
+    .max(FILES_MAX_FOLDERS),
+});
+export type FilesConnector = z.infer<typeof FilesConnector>;
+
+export const ConnectorConfig = z.discriminatedUnion('kind', [HttpApiConnector, DatabaseConnector, FilesConnector]);
+export type ConnectorConfig = z.infer<typeof ConnectorConfig>;
+
+const SecretText = z.string().min(1).max(16_384);
+
+/**
+ * What the host is handed to make one call. Everything here is a secret:
+ * it is attached at the network boundary and never shown to a model, written
+ * to a transcript or logged.
+ */
+export const ConnectorCredential = z.object({
+  apiKey: SecretText.optional(),
+  bearer: SecretText.optional(),
+  basic: z.object({ username: z.string().max(320), password: SecretText }).optional(),
+  /** A short-lived access token only; the refresh token stays in the main process. */
+  oauth: z.object({ accessToken: SecretText, expiresAt: z.string().max(64) }).optional(),
+  dbPassword: SecretText.optional(),
+  tunnelKey: z.string().min(1).max(32_768).optional(),
+  tunnelPassphrase: SecretText.optional(),
+  tunnelPassword: SecretText.optional(),
+});
+export type ConnectorCredential = z.infer<typeof ConnectorCredential>;
+
+/** What the owner types in. OAuth tokens are not typed: they come from a sign-in. */
+export const ConnectorSecretInput = ConnectorCredential.omit({ oauth: true });
+export type ConnectorSecretInput = z.infer<typeof ConnectorSecretInput>;
+
+/** The approval payload of a write call: the request exactly as it will be made, with secrets masked. */
+export interface ConnectorCallPayload {
+  connectorId: string;
+  tool: string;
+  method: string;
+  url: string;
+  headers: Record<string, string>;
+  body?: unknown;
+}
+
+/** The approval payload of an append to a table file: the rows shown are the rows written. */
+export interface FileAppendPayload {
+  connectorId: string;
+  /** Absolute path of the file. */
+  file: string;
+  rows: string[][];
+}
+
+/** The approval payload of a statement that is not a read: the SQL shown is the SQL run. */
+export interface DbStatementPayload {
+  connectorId: string;
+  engine: DatabaseEngine;
+  database: string;
+  sql: string;
+}
+
+/** `unknown` is refused like a write: a statement the classifier cannot read is never run as a read. */
+export type StatementClass = 'read' | 'write' | 'ddl' | 'multi' | 'transaction' | 'admin' | 'unknown';
+
+export interface ConnectorTestResult {
+  ok: boolean;
+  /** Plain words: what happened. */
+  message: string;
+  /** The request as made, secrets masked. */
+  request?: { method: string; url: string; headers: Record<string, string>; body?: string };
+  response?: { status: number; headers: Record<string, string>; body: string; truncated: boolean };
+  /** For a database: column names and the first rows. */
+  rows?: { columns: string[]; rows: unknown[][]; truncated: boolean };
+  /** The call would change something and was not made because the owner had not confirmed it. */
+  needsConfirm?: boolean;
+  durationMs?: number;
+}
+
+/** A server certificate that was refused, as the owner is shown it before deciding whether to trust it. */
+export interface DbCertificate {
+  /** SHA-256 of the certificate, in hex. */
+  sha256: string;
+  subject: string;
+  issuer: string;
+  validTo: string;
+}
+
+/** The answer to "check this connection". */
+export interface ConnectorVerifyResult {
+  ok: boolean;
+  message: string;
+  /** A database server's certificate that could not be checked, or that is not the one trusted before. */
+  certificate?: DbCertificate;
+  /** True when `certificate` differs from the one the owner trusted for this connection. */
+  certificateChanged?: boolean;
+}
+
+export interface DbSchema {
+  tables: {
+    schema?: string;
+    name: string;
+    columns: { name: string; type: string; nullable: boolean; primaryKey: boolean; references?: string }[];
+  }[];
+  /** The database has more tables or columns than are listed. */
+  truncated: boolean;
+}
+
+export type OpenApiImportResult = { ok: true; draft: HttpApiConnector; notes: string[] } | { ok: false; message: string };
+
+export * from './connectorTools';

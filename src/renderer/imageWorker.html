@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- No network at all: this page only ever works on bytes it is handed. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; img-src blob: data:; connect-src 'none'"
+    />
+    <title>waivebot image worker</title>
+  </head>
+  <body>
+    <script type="module" src="./src/imageWorker/main.ts"></script>
+  </body>
+</html>

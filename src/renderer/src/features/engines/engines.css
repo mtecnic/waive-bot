@@ -1,0 +1,111 @@
+.engines-view {
+  margin-top: 24px;
+}
+
+.engines-statement {
+  margin: 12px 0;
+  padding: 12px 16px 12px 32px;
+  border: 1px solid var(--border, #d0d4da);
+  border-radius: 8px;
+}
+
+.engines-statement li {
+  margin: 4px 0;
+}
+
+.engines-untested {
+  margin: 12px 0;
+  padding: 10px 14px;
+  border-left: 4px solid var(--warn-text, #b7791f);
+  background: var(--warn-bg, rgba(183, 121, 31, 0.08));
+}
+
+.engines-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+  margin: 12px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.engine-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--border, #d0d4da);
+  border-radius: 8px;
+}
+
+.engine-card h4 {
+  margin: 0;
+}
+
+.engine-card-path,
+.engine-card-version {
+  margin: 0;
+  font-size: 0.85em;
+  overflow-wrap: anywhere;
+}
+
+.engine-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.engine-card label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.engines-review {
+  margin: 12px 0;
+}
+
+.engines-warning {
+  color: var(--danger, #b42318);
+}
+
+/* A long option must not push the card, and the page with it, wider than the window. */
+.engine-card {
+  min-width: 0;
+}
+
+.engine-card label:has(select) {
+  flex-wrap: wrap;
+}
+
+.engine-card label > input[type='checkbox'] {
+  flex: none;
+}
+
+.engine-card select {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* What a bot still needs once a program is switched on: on another page, so it is said here. */
+.engines-bot-steps {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.engines-bot-steps p {
+  margin: 6px 0;
+}
+
+.engines-bot-steps ul {
+  margin: 6px 0 10px;
+  padding-left: 18px;
+}
+
+.engines-bot-name {
+  font-weight: 600;
+}

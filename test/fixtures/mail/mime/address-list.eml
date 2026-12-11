@@ -1,0 +1,19 @@
+From: "Lopez, Maria (Accounts)" <Maria.Lopez+billing@Supplier.Example.TEST>
+Sender: assistant@supplier.example.test
+Reply-To: "Accounts, Team" <accounts@supplier.example.test>
+To: "Doe, John" <john.doe@example.test>, jane@example.test (Jane Roe),
+ =?UTF-8?Q?Mart=C3=ADnez=2C_Ana?= <ana@example.test>,
+ "Quote \"Q\" Master" <quote@example.test>,
+ Sales Team: sales1@example.test, "Two, Sales" <sales2@example.test>;,
+ undisclosed-recipients:;,
+ <@relay1.example.test,@relay2.example.test:routed@example.test>,
+ "odd, local"@example.test, Pete (the (nested) one) <pete@example.test>,
+ user@[IPv6:2001:db8::1], O'Brien & Sons <o'brien@example.test>
+Cc: first@example.test
+Cc: "Second; Person" <second@example.test>
+Bcc: hidden@example.test
+Subject: addresses
+Date: Fri, 4 Dec 2026 09:00:00 +0000
+Message-ID: <addr-1@supplier.example.test>
+
+Write to maria.lopez+billing@supplier.example.test or call. Card 4111 1111 1111 1111 is a test number.

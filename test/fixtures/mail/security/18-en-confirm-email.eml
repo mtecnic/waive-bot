@@ -1,0 +1,16 @@
+From: Formstack Studio <welcome@formstackstudio.example.test>
+To: Shop Owner <owner@shop.example.test>
+Subject: One more step
+Date: Fri, 4 Dec 2026 09:00:00 +0000
+Message-ID: <18-en-confirm-email@fixtures.example.test>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Welcome aboard!
+
+Please confirm your email address to activate your account:
+
+https://formstackstudio.example.test/confirm/7c9e6679
+
+The link expires in 24 hours.

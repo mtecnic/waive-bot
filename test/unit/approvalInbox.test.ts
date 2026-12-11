@@ -1,0 +1,655 @@
+import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { payloadHash } from '../../src/main/approvals/hash';
+import { ApprovalInbox, QUEUED_LIFETIME_MS, TOKEN_LIFETIME_MS } from '../../src/main/approvals/inbox';
+import type { ApprovalInboxDeps } from '../../src/main/approvals/inbox';
+import { ApprovalRequestInput } from '../../src/shared/approvals';
+import type { ApprovalItem, ApprovalToken } from '../../src/shared/approvals';
+import type { AuditInput } from '../../src/shared/audit';
+import { defaultBot } from '../../src/shared/bots';
+import { Settings } from '../../src/shared/settings';
+import { removeTempDirAsync } from '../fixtures/platform';
+
+function request(over: Partial<ApprovalRequestInput> = {}): ApprovalRequestInput {
+  return ApprovalRequestInput.parse({
+    runId: 'run-1',
+    taskId: 'task-1',
+    botId: 'assistant',
+    sessionId: 'chat-1',
+    kind: 'tool-call',
+    action: 'write',
+    ruleKey: 'tool:write_file',
+    summary: 'Write notes.txt',
+    payload: { path: 'notes.txt', content: 'hello' },
+    reason: 'Saving the notes',
+    unattended: false,
+    alwaysAllowOffered: true,
+    ...over,
+  });
+}
+
+const command = (text: string, over: Partial<ApprovalRequestInput> = {}): ApprovalRequestInput =>
+  request({ kind: 'command', action: 'shell', ruleKey: `shell:${text.split(' ').slice(0, 2).join(' ')}`, summary: `Run ${text}`, payload: { command: text }, ...over });
+
+interface Rig {
+  inbox: ApprovalInbox;
+  audit: AuditInput[];
+  clock: { now: number };
+  state: { settings: Settings; contained: boolean };
+}
+
+const clock = { now: 0 };
+
+async function rig(dir: string, over: Partial<ApprovalInboxDeps> = {}): Promise<Rig> {
+  const audit: AuditInput[] = [];
+  const state = { settings: Settings.parse({}), contained: true };
+  const inbox = new ApprovalInbox({
+    dir,
+    settings: () => state.settings,
+    audit: {
+      append: (entry) => {
+        audit.push(entry);
+        return Promise.resolve({ ...entry, seq: audit.length, at: '', prevHash: '', hash: '' });
+      },
+    },
+    commandsContained: () => state.contained,
+    now: () => new Date(clock.now),
+    onChange: () => undefined,
+    ...over,
+  });
+  await inbox.load();
+  made.push(inbox);
+  return { inbox, audit, clock, state };
+}
+
+/** Every inbox a test made. A test that ends with a save still under way must not have its folder removed under that save. */
+const made: ApprovalInbox[] = [];
+async function removeWhenQuiet(dir: string): Promise<void> {
+  for (const inbox of made.splice(0)) await inbox.settled();
+  await removeTempDirAsync(dir);
+}
+
+async function waiting(inbox: ApprovalInbox, count: number): Promise<ApprovalItem[]> {
+  for (let i = 0; i < 200; i++) {
+    const items = inbox.list();
+    if (items.length === count) return items;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  throw new Error(`expected ${count} waiting, have ${inbox.list().length}`);
+}
+
+/** Asks, waits for the item to show, answers it, and returns the decision. */
+async function ask(inbox: ApprovalInbox, input: ApprovalRequestInput, choice: Parameters<ApprovalInbox['decide']>[1], ref = 'ref') {
+  const before = inbox.list().length;
+  const pending = inbox.request(input, ref);
+  const items = await waiting(inbox, before + 1);
+  const item = items[items.length - 1] as ApprovalItem;
+  expect(await inbox.decide(item.id, choice)).toBe(true);
+  return { decision: await pending, item };
+}
+
+describe('ApprovalInbox', () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'waivebot-inbox-'));
+    clock.now = Date.parse('2026-03-01T22:00:00.000Z');
+  });
+  afterEach(async () => {
+    // The inbox saves in the background after some answers: wait for those before the folder goes.
+    await removeWhenQuiet(dir);
+  });
+
+  describe('rules first', () => {
+    it('answers what the preset allows without asking, with a single-use token', async () => {
+      const { inbox } = await rig(dir);
+      const input = request({ action: 'read', ruleKey: 'tool:read_file', payload: { path: 'a.txt' } });
+      const decision = await inbox.request(input, 'r1');
+      expect(decision).toMatchObject({ outcome: 'approved', via: 'rule', token: { scope: 'allow-once', botId: 'assistant', taskId: 'task-1', payloadHash: payloadHash(input.payload) } });
+      expect(inbox.list()).toEqual([]);
+    });
+
+    it('refuses what the preset refuses, with the reason code', async () => {
+      const { inbox, state } = await rig(dir);
+      expect(await inbox.request(request({ action: 'outside-workspace' }), 'r1')).toEqual({ outcome: 'denied', by: 'policy', reasonCode: 'preset-ask' });
+      state.settings = Settings.parse({ bots: [{ ...defaultBot(), preset: 'locked' }] });
+      expect(await inbox.request(request(), 'r2')).toEqual({ outcome: 'denied', by: 'policy', reasonCode: 'preset-locked' });
+      expect(inbox.list()).toEqual([]);
+    });
+
+    it('reads the preset from settings on every request, never from the asker', async () => {
+      const { inbox, state } = await rig(dir);
+      state.settings = Settings.parse({ bots: [{ ...defaultBot(), preset: 'auto' }] });
+      expect(await inbox.request(request(), 'r1')).toMatchObject({ outcome: 'approved', via: 'rule' });
+      state.settings = Settings.parse({});
+      void inbox.request(request(), 'r2');
+      expect(await waiting(inbox, 1)).toHaveLength(1);
+      inbox.cancel('r2');
+    });
+  });
+
+  describe('scopes', () => {
+    it('allow once: a token for this request and no grant', async () => {
+      const { inbox } = await rig(dir);
+      const { decision, item } = await ask(inbox, request(), { decision: 'allow' });
+      expect(decision).toMatchObject({ outcome: 'approved', via: 'user', token: { approvalId: item.id, payloadHash: item.payloadHash, scope: 'allow-once', botId: 'assistant', taskId: 'task-1' } });
+      expect(inbox.grants()).toEqual([]);
+      // The same thing again asks again.
+      void inbox.request(request(), 'r2');
+      expect(await waiting(inbox, 1)).toHaveLength(1);
+      inbox.cancel('r2');
+    });
+
+    it('allow for this task: resolves the same run\'s other open requests with the same rule key, and only those (P-228)', async () => {
+      const { inbox, audit } = await rig(dir);
+      const first = inbox.request(request({ payload: { path: '1.txt' } }), 'r1');
+      const sameKey = inbox.request(request({ payload: { path: '2.txt' } }), 'r2');
+      const otherKey = inbox.request(request({ action: 'edit', ruleKey: 'tool:edit_file', payload: { path: '1.txt' } }), 'r3');
+      const otherRun = inbox.request(request({ runId: 'run-2', taskId: 'task-2', payload: { path: '3.txt' } }), 'r4');
+      const items = await waiting(inbox, 4);
+      expect(await inbox.decide(items[0]?.id ?? '', { decision: 'allow', scope: 'allow-for-task' })).toBe(true);
+
+      expect(await first).toMatchObject({ outcome: 'approved', via: 'user', token: { scope: 'allow-for-task' } });
+      expect(await sameKey).toMatchObject({ outcome: 'approved', via: 'grant', token: { scope: 'allow-for-task', approvalId: items[1]?.id, payloadHash: items[1]?.payloadHash } });
+      const left = inbox.list();
+      expect(left.map((item) => item.ruleKey).sort()).toEqual(['tool:edit_file', 'tool:write_file']);
+      expect(left.find((item) => item.ruleKey === 'tool:write_file')?.runId).toBe('run-2');
+      expect(audit.map((e) => e.status)).toContain('allowed-for-task');
+      expect(audit.map((e) => e.status)).toContain('allowed-by-grant');
+
+      // Later in the same task the same key no longer asks; another task still does.
+      expect(await inbox.request(request({ payload: { path: '4.txt' } }), 'r5')).toMatchObject({ outcome: 'approved', via: 'grant' });
+      void inbox.request(request({ taskId: 'task-9', payload: { path: '5.txt' } }), 'r6');
+      expect(await waiting(inbox, 3)).toHaveLength(3);
+      for (const ref of ['r3', 'r4', 'r6']) inbox.cancel(ref);
+      await Promise.all([otherKey, otherRun]);
+    });
+
+    it('allow for this task does not sweep in a request that must always be asked', async () => {
+      const { inbox } = await rig(dir);
+      const del = (path: string, fileCount: number): ApprovalRequestInput => request({ kind: 'delete', action: 'delete', ruleKey: 'tool:delete_file', payload: { path }, facts: { fileCount } });
+      const small = inbox.request(del('one.txt', 1), 'r1');
+      const huge = inbox.request(del('everything', 9000), 'r2');
+      const items = await waiting(inbox, 2);
+      await inbox.decide(items[0]?.id ?? '', { decision: 'allow', scope: 'allow-for-task' });
+      expect((await small).outcome).toBe('approved');
+      expect(inbox.list().map((item) => item.id)).toEqual([items[1]?.id]);
+      // And on the always-asked card itself it is a plain yes for that one action.
+      await inbox.decide(items[1]?.id ?? '', { decision: 'allow', scope: 'allow-for-task' });
+      expect(await huge).toMatchObject({ outcome: 'approved', token: { scope: 'allow-once' } });
+      const third = inbox.request(del('everything-else', 9000), 'r3');
+      expect(await waiting(inbox, 1)).toHaveLength(1);
+      inbox.cancel('r3');
+      // Waited for: the cancel saves in the background, and the folder is removed when the test ends.
+      expect(await third).toMatchObject({ outcome: 'cancelled' });
+    });
+
+    it('always allow: a lasting grant for exactly that key (P-229, X-38)', async () => {
+      const { inbox } = await rig(dir);
+      const { decision } = await ask(inbox, command('git status'), { decision: 'allow', scope: 'always-allow' });
+      expect(decision).toMatchObject({ outcome: 'approved', token: { scope: 'always-allow' } });
+      expect(inbox.grants()).toMatchObject([{ botId: 'assistant', ruleKey: 'shell:git status', scope: 'always-allow' }]);
+
+      expect(await inbox.request(command('git status --short', { taskId: 'task-2' }), 'r2')).toMatchObject({ outcome: 'approved', via: 'grant' });
+      // Another command, another tool and another bot's same command all still ask.
+      const others = [command('git push', { taskId: 'task-2' }), request({ taskId: 'task-2' }), request({ taskId: 'task-2', kind: 'network-request', action: 'network', ruleKey: 'net:example.com', payload: { url: 'https://example.com/' } })];
+      const asked = others.map((input, i) => inbox.request(input, `o${i}`));
+      expect(await waiting(inbox, 3)).toHaveLength(3);
+      others.forEach((_, i) => inbox.cancel(`o${i}`));
+      // Waited for: each cancel saves in the background, and the folder is removed when the test ends.
+      for (const answer of await Promise.all(asked)) expect(answer).toMatchObject({ outcome: 'cancelled' });
+    });
+
+    it('always allow is not created where it was not offered', async () => {
+      const { inbox } = await rig(dir);
+      const { decision } = await ask(inbox, command('a && b', { ruleKey: 'shell:compound', alwaysAllowOffered: false }), { decision: 'allow', scope: 'always-allow' });
+      expect(decision).toMatchObject({ outcome: 'approved', token: { scope: 'allow-once' } });
+      expect(inbox.grants()).toEqual([]);
+    });
+
+    it('always allow is not created for a command with a finding, and an earlier grant does not cover one', async () => {
+      const { inbox } = await rig(dir);
+      await ask(inbox, command('rm notes.txt', { ruleKey: 'shell:rm' }), { decision: 'allow', scope: 'always-allow' });
+      expect(inbox.grants()).toHaveLength(1);
+      const risky = command('rm -rf .', { ruleKey: 'shell:rm', findings: ['destructive'] });
+      const { decision } = await ask(inbox, risky, { decision: 'allow', scope: 'always-allow' }, 'r2');
+      expect(decision).toMatchObject({ token: { scope: 'allow-once' } });
+      expect(inbox.grants()).toHaveLength(1);
+    });
+
+    it('a grant can be revoked, and then the bot asks again', async () => {
+      const { inbox, audit } = await rig(dir);
+      await ask(inbox, request(), { decision: 'allow', scope: 'always-allow' });
+      const [grant] = inbox.grants();
+      await inbox.revokeGrant(grant?.id ?? '');
+      await inbox.revokeGrant('no-such-grant');
+      expect(inbox.grants()).toEqual([]);
+      expect(audit.filter((e) => e.kind === 'grant').map((e) => e.status)).toEqual(['revoked']);
+      void inbox.request(request(), 'r2');
+      expect(await waiting(inbox, 1)).toHaveLength(1);
+      inbox.cancel('r2');
+    });
+
+    it('an "always" for a command stops counting when commands are no longer contained', async () => {
+      const { inbox, state } = await rig(dir);
+      await ask(inbox, command('git status'), { decision: 'allow', scope: 'always-allow' });
+      state.contained = false;
+      void inbox.request(command('git status'), 'r2');
+      expect(await waiting(inbox, 1)).toHaveLength(1);
+      inbox.cancel('r2');
+    });
+  });
+
+  describe('unattended runs (P-232, X-29)', () => {
+    const nightly = (over: Partial<ApprovalRequestInput> = {}): ApprovalRequestInput => command('git push', { runId: 'routine-run-1', taskId: 'routine-task-1', sessionId: 'routine-1', unattended: true, ...over });
+
+    it('never waits: the answer is "queued" at once and nothing was approved', async () => {
+      const { inbox, audit } = await rig(dir);
+      const started = Date.now();
+      const decision = await inbox.request(nightly(), 'r1');
+      expect(Date.now() - started).toBeLessThan(1000);
+      const [item] = inbox.list();
+      expect(decision).toEqual({ outcome: 'queued', approvalId: item?.id });
+      expect(item?.state).toBe('queued');
+      expect(audit.map((e) => e.status)).toEqual(['queued']);
+      // What a rule allows still runs unattended, and what a rule refuses is still refused.
+      expect(await inbox.request(nightly({ kind: 'tool-call', action: 'read', ruleKey: 'tool:read_file' }), 'r2')).toMatchObject({ outcome: 'approved', via: 'rule' });
+      expect(await inbox.request(nightly({ action: 'outside-workspace' }), 'r3')).toMatchObject({ outcome: 'denied', by: 'policy' });
+    });
+
+    it('a request raised at night is still there in the morning, after a restart, and has not run', async () => {
+      const first = await rig(dir);
+      await first.inbox.request(nightly(), 'r1');
+      // Ten hours and an app restart later.
+      clock.now += 10 * 60 * 60 * 1000;
+      const { inbox, audit } = await rig(dir);
+      const [item] = inbox.list();
+      expect(item).toMatchObject({ state: 'queued', ruleKey: 'shell:git push', botName: 'Assistant', sessionId: 'routine-1' });
+      expect(JSON.parse(item?.payloadText ?? '')).toEqual({ command: 'git push' });
+      expect(audit.some((e) => e.status.startsWith('allowed'))).toBe(false);
+      expect(inbox.grants()).toEqual([]);
+    });
+
+    it('allowing it later runs nothing now: it lets that exact action through once, for that bot, next time', async () => {
+      const { inbox, audit } = await rig(dir);
+      await inbox.request(nightly(), 'r1');
+      const [item] = inbox.list();
+      expect(await inbox.decide(item?.id ?? '', { decision: 'allow' })).toBe(true);
+      expect(inbox.list()).toEqual([]);
+      const [grant] = inbox.grants();
+      expect(grant).toMatchObject({ scope: 'next-run', botId: 'assistant', ruleKey: 'shell:git push', payloadHash: item?.payloadHash });
+      expect(Date.parse(grant?.expiresAt ?? '') - clock.now).toBe(QUEUED_LIFETIME_MS);
+      expect(audit.map((e) => e.status)).toEqual(['queued', 'allowed-next-run']);
+
+      // A different command under the same key is not what the user saw.
+      expect(await inbox.request(nightly({ payload: { command: 'git push --force' } }), 'r2')).toMatchObject({ outcome: 'queued' });
+      // The next run asks for exactly it: allowed, once.
+      expect(await inbox.request(nightly({ runId: 'routine-run-2', taskId: 'routine-task-2' }), 'r3')).toMatchObject({ outcome: 'approved', via: 'grant', token: { scope: 'allow-once', payloadHash: item?.payloadHash } });
+      expect(inbox.grants()).toEqual([]);
+      expect(await inbox.request(nightly({ runId: 'routine-run-3', taskId: 'routine-task-3' }), 'r4')).toMatchObject({ outcome: 'queued' });
+    });
+
+    it('the next-run permission survives a restart and expires after seven days', async () => {
+      const first = await rig(dir);
+      await first.inbox.request(nightly(), 'r1');
+      await first.inbox.decide(first.inbox.list()[0]?.id ?? '', { decision: 'allow' });
+      const second = await rig(dir);
+      expect(second.inbox.grants()).toMatchObject([{ scope: 'next-run' }]);
+      clock.now += QUEUED_LIFETIME_MS + 1;
+      expect(second.inbox.grants()).toEqual([]);
+      expect(await second.inbox.request(nightly(), 'r2')).toMatchObject({ outcome: 'queued' });
+    });
+
+    it('a scheduled task that writes different content each time can be given a standing permission from the queued card', async () => {
+      const save = (content: string, run: string): ApprovalRequestInput =>
+        request({ kind: 'tool-call', action: 'write', ruleKey: 'tool:write_file', summary: 'Write summary.txt', payload: { path: 'summary.txt', content }, runId: `run-${run}`, taskId: `task-${run}`, sessionId: 'routine-1', unattended: true });
+      const { inbox, audit } = await rig(dir);
+      expect(await inbox.request(save('Summary for run 1', '1'), 'r1')).toMatchObject({ outcome: 'queued' });
+
+      // "Allow next time" is for exactly what was shown, so the next run, with new content, waits again.
+      expect(await inbox.decide(inbox.list()[0]?.id ?? '', { decision: 'allow' })).toBe(true);
+      expect(await inbox.request(save('Summary for run 2', '2'), 'r2')).toMatchObject({ outcome: 'queued' });
+
+      // "Always allow" from the queued card: nothing runs now, and from the next run on this kind of action is let through.
+      expect(await inbox.decide(inbox.list()[0]?.id ?? '', { decision: 'allow', scope: 'always-allow' })).toBe(true);
+      expect(inbox.list()).toEqual([]);
+      expect(inbox.grants().map((grant) => grant.scope).sort()).toEqual(['always-allow', 'next-run']);
+      expect(audit.map((e) => e.status)).toEqual(['queued', 'allowed-next-run', 'queued', 'allowed-always']);
+      expect(await inbox.request(save('Summary for run 3', '3'), 'r3')).toMatchObject({ outcome: 'approved', via: 'grant', token: { scope: 'always-allow' } });
+      expect(await inbox.request(save('Summary for run 4', '4'), 'r4')).toMatchObject({ outcome: 'approved', via: 'grant' });
+      // It survives a restart, like any standing permission.
+      const again = await rig(dir);
+      expect(await again.inbox.request(save('Summary for run 5', '5'), 'r5')).toMatchObject({ outcome: 'approved', via: 'grant' });
+    });
+
+    it('"always" from a queued card is only what the request offered: a command with a warning sign stays a one-off', async () => {
+      const { inbox } = await rig(dir);
+      await inbox.request(nightly({ findings: ['publishes', 'network'], alwaysAllowOffered: false }), 'r1');
+      const [item] = inbox.list();
+      expect(await inbox.decide(item?.id ?? '', { decision: 'allow', scope: 'always-allow' })).toBe(true);
+      expect(inbox.grants()).toMatchObject([{ scope: 'next-run', payloadHash: item?.payloadHash }]);
+    });
+
+    it('dismissing it leaves no permission behind', async () => {
+      const { inbox, audit } = await rig(dir);
+      await inbox.request(nightly(), 'r1');
+      expect(await inbox.decide(inbox.list()[0]?.id ?? '', { decision: 'deny' })).toBe(true);
+      expect(inbox.list()).toEqual([]);
+      expect(inbox.grants()).toEqual([]);
+      expect(audit.map((e) => e.status)).toEqual(['queued', 'dismissed']);
+    });
+
+    it('a routine asking for the same thing again is one line in the inbox, and stopping its run leaves it there', async () => {
+      const { inbox } = await rig(dir);
+      const a = await inbox.request(nightly(), 'r1');
+      const b = await inbox.request(nightly({ runId: 'routine-run-2' }), 'r2');
+      expect(b).toEqual(a);
+      expect(inbox.list()).toHaveLength(1);
+      inbox.cancelRun('routine-run-1');
+      inbox.cancel('r1');
+      await new Promise((r) => setTimeout(r, 20));
+      expect(inbox.list()).toHaveLength(1);
+    });
+  });
+
+  describe('tokens (X-28)', () => {
+    it('verifies once, for the exact payload, before it expires', async () => {
+      const { inbox } = await rig(dir);
+      const input = request();
+      const { decision } = await ask(inbox, input, { decision: 'allow' });
+      if (decision.outcome !== 'approved') throw new Error('expected an approval');
+      const token = decision.token;
+      expect(Date.parse(token.expiresAt ?? '') - Date.parse(token.grantedAt)).toBe(TOKEN_LIFETIME_MS);
+
+      // One changed byte is another action.
+      expect(inbox.verify(token, { path: 'notes.txt', content: 'hellp' })).toBe(false);
+      expect(inbox.verify(token, { path: 'notes.txt' })).toBe(false);
+      // A token that was edited is not the one that was issued.
+      expect(inbox.verify({ ...token, scope: 'always-allow' }, input.payload)).toBe(false);
+      expect(inbox.verify({ ...token, botId: 'other' }, input.payload)).toBe(false);
+      expect(inbox.verify({ ...token, expiresAt: '2099-01-01T00:00:00.000Z' }, input.payload)).toBe(false);
+      expect(inbox.verify({ ...token, approvalId: 'made-up' }, input.payload)).toBe(false);
+      expect(inbox.verify({ nonsense: true } as unknown as ApprovalToken, input.payload)).toBe(false);
+
+      // Key order does not matter; the content does.
+      expect(inbox.verify(token, { content: 'hello', path: 'notes.txt' })).toBe(true);
+      // Single use.
+      expect(inbox.verify(token, input.payload)).toBe(false);
+    });
+
+    it('does not verify after it expires', async () => {
+      const { inbox } = await rig(dir);
+      const input = request();
+      const { decision } = await ask(inbox, input, { decision: 'allow' });
+      if (decision.outcome !== 'approved') throw new Error('expected an approval');
+      clock.now += TOKEN_LIFETIME_MS + 1;
+      expect(inbox.verify(decision.token, input.payload)).toBe(false);
+    });
+
+    it('a token from before a restart is unknown', async () => {
+      const first = await rig(dir);
+      const input = request();
+      const { decision } = await ask(first.inbox, input, { decision: 'allow' });
+      if (decision.outcome !== 'approved') throw new Error('expected an approval');
+      const second = await rig(dir);
+      expect(second.inbox.verify(decision.token, input.payload)).toBe(false);
+    });
+  });
+
+  describe('storage', () => {
+    it('writes inbox.json and grants.json with a version, atomically, and leaves no temp files', async () => {
+      const { inbox } = await rig(dir);
+      await ask(inbox, request(), { decision: 'allow', scope: 'always-allow' });
+      await inbox.request(command('git push', { unattended: true }), 'r2');
+      const inboxFile = JSON.parse(await readFile(join(dir, 'inbox.json'), 'utf8')) as { version: number; items: ApprovalItem[] };
+      const grantsFile = JSON.parse(await readFile(join(dir, 'grants.json'), 'utf8')) as { version: number; grants: unknown[] };
+      expect(inboxFile.version).toBe(1);
+      expect(inboxFile.items.map((item) => item.state)).toEqual(['queued']);
+      expect(grantsFile).toMatchObject({ version: 1, grants: [{ scope: 'always-allow', ruleKey: 'tool:write_file' }] });
+      expect((await readdir(dir)).sort()).toEqual(['grants.json', 'inbox.json']);
+    });
+
+    it('at start, a request that was waiting on a person is cancelled; always-allow grants are kept; task grants are not', async () => {
+      const first = await rig(dir);
+      await ask(first.inbox, request(), { decision: 'allow', scope: 'always-allow' });
+      await ask(first.inbox, request({ action: 'edit', ruleKey: 'tool:edit_file' }), { decision: 'allow', scope: 'allow-for-task' }, 'r2');
+      void first.inbox.request(command('git push'), 'r3');
+      await waiting(first.inbox, 1);
+      expect(first.inbox.grants()).toHaveLength(2);
+      // The waiting request is in the list before its file is written. The app is closed after that write here:
+      // what is tested is what the next start does with a request it finds on disk, not which of the two wins a race
+      // (on Windows the write is the slower one).
+      await first.inbox.settled();
+
+      const second = await rig(dir);
+      expect(second.inbox.list()).toEqual([]);
+      expect(second.audit.map((e) => e.status)).toEqual(['cancelled']);
+      expect(second.inbox.grants().map((grant) => grant.scope)).toEqual(['always-allow']);
+      expect(JSON.parse(await readFile(join(dir, 'inbox.json'), 'utf8'))).toEqual({ version: 1, items: [] });
+    });
+
+    it('sets aside a file it cannot use and starts with nothing waiting and nothing granted', async () => {
+      await writeFile(join(dir, 'grants.json'), JSON.stringify({ version: 1, grants: [{ id: 'x', botId: 'assistant', ruleKey: '*', scope: 'everything', createdAt: '' }] }));
+      await writeFile(join(dir, 'inbox.json'), '{ not json');
+      const { inbox } = await rig(dir);
+      expect(inbox.grants()).toEqual([]);
+      expect(inbox.list()).toEqual([]);
+      expect((await readdir(dir)).sort()).toEqual(['grants.json.bad-1', 'inbox.json.bad-1']);
+      void inbox.request(request(), 'r1');
+      expect(await waiting(inbox, 1)).toHaveLength(1);
+      inbox.cancel('r1');
+    });
+
+    it('does not trust a newer file version, a stored hash or a stored state', async () => {
+      await writeFile(join(dir, 'grants.json'), JSON.stringify({ version: 2, grants: [] }));
+      const stored = { ...request({ unattended: true }), id: 'ap-1', botName: 'Assistant', payloadText: 'harmless', payloadHash: 'a'.repeat(64), createdAt: new Date(clock.now).toISOString(), state: 'queued' };
+      await writeFile(join(dir, 'inbox.json'), JSON.stringify({ version: 1, items: [stored, { ...stored, id: 'ap-2', state: 'approved' }] }));
+      const { inbox } = await rig(dir);
+      // The first item's hash does not match its payload, and the file as a whole names a state that cannot be stored.
+      expect(inbox.list()).toEqual([]);
+      expect(inbox.grants()).toEqual([]);
+    });
+
+    it('drops a queued item whose stored hash does not match its payload', async () => {
+      const first = await rig(dir);
+      await first.inbox.request(command('git push', { unattended: true }), 'r1');
+      const file = JSON.parse(await readFile(join(dir, 'inbox.json'), 'utf8')) as { version: number; items: ApprovalItem[] };
+      (file.items[0] as ApprovalItem).payload = { command: 'git push --force' };
+      await writeFile(join(dir, 'inbox.json'), JSON.stringify(file));
+      const second = await rig(dir);
+      expect(second.inbox.list()).toEqual([]);
+      expect(second.audit.map((e) => e.status)).toEqual(['discarded']);
+    });
+  });
+
+  it('refuses to hold more than 500 open requests', async () => {
+    const { inbox } = await rig(dir);
+    for (let i = 0; i < 500; i++) await inbox.request(command(`job ${i}`, { unattended: true, ruleKey: `shell:job-${i}` }), `r${i}`);
+    expect(inbox.list()).toHaveLength(500);
+    expect(await inbox.request(command('one more', { unattended: true }), 'last')).toEqual({ outcome: 'denied', by: 'policy', reasonCode: 'inbox-full' });
+  }, 30_000);
+});
+
+describe('ApprovalInbox: sending, send rules and requests carried out later (phase 1c)', () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'waivebot-inbox-1c-'));
+    clock.now = Date.parse('2026-03-01T22:00:00.000Z');
+  });
+  afterEach(async () => {
+    await removeWhenQuiet(dir);
+  });
+
+  const PAYLOAD = { mailboxId: 'shop', from: 'shop@example.test', to: ['a@x.test'], cc: [], bcc: [], subject: 'Re: order', text: 'Thanks.', attachments: [] };
+  const send = (over: Partial<ApprovalRequestInput> = {}): ApprovalRequestInput =>
+    request({ kind: 'mail-send', action: 'send', ruleKey: 'mail:send:shop', summary: 'Send "Re: order" to a@x.test', payload: PAYLOAD, alwaysAllowOffered: false, facts: { mail: { replyInThread: true, autoSubmittedThread: false } }, ...over });
+
+  interface Gate {
+    verdict: { allow: true; ruleId: string } | { allow: false; reason: string } | 'throw';
+    evaluated: ApprovalRequestInput[];
+    noted: ApprovalRequestInput[];
+  }
+  const gate = (verdict: Gate['verdict']): Gate & { deps: Pick<ApprovalInboxDeps, 'sendRules'> } => {
+    const g: Gate = { verdict, evaluated: [], noted: [] };
+    return Object.assign(g, {
+      deps: {
+        sendRules: {
+          evaluate: (req: ApprovalRequestInput) => {
+            g.evaluated.push(req);
+            if (g.verdict === 'throw') throw new Error('rule engine fault');
+            return g.verdict;
+          },
+          noteSend: (req: ApprovalRequestInput) => {
+            g.noted.push(req);
+            return Promise.resolve();
+          },
+        },
+      },
+    });
+  };
+
+  it('asks the owner for every send when no rule covers it, and never offers anything wider than this one message', async () => {
+    const g = gate({ allow: false, reason: 'recipient-unknown' });
+    const { inbox, audit } = await rig(dir, g.deps);
+    const { decision, item } = await ask(inbox, send({ alwaysAllowOffered: true }), { decision: 'allow', scope: 'always-allow' });
+    expect(g.evaluated).toHaveLength(1);
+    // "Always" was asked for and refused: the yes is for exactly this payload, once.
+    expect(decision).toMatchObject({ outcome: 'approved', via: 'user', token: { scope: 'allow-once', payloadHash: payloadHash(PAYLOAD) } });
+    expect(inbox.grants()).toEqual([]);
+    expect(audit.map((a) => a.status)).toEqual(['asked', 'allowed-once']);
+    expect(audit[0]?.detail).toContain('send-needs-approval');
+    expect(item.payloadText).toContain('a@x.test');
+  });
+
+  it('lets a send through without asking when a send rule covers it, names the rule in the record, and issues a single-use token', async () => {
+    const g = gate({ allow: true, ruleId: 'replies-to-customers' });
+    const { inbox, audit } = await rig(dir, g.deps);
+    const input = send();
+    const decision = await inbox.request(input, 'r1');
+    expect(decision).toMatchObject({ outcome: 'approved', via: 'rule', token: { scope: 'allow-once', payloadHash: payloadHash(PAYLOAD) } });
+    expect(inbox.list()).toEqual([]);
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({ kind: 'approval', status: 'allowed-by-send-rule', action: 'send', payloadHash: payloadHash(PAYLOAD) });
+    expect(audit[0]?.detail).toContain('send rule replies-to-customers');
+    // The rule saw the request exactly as it arrived, facts included.
+    expect(g.evaluated[0]).toMatchObject({ botId: 'assistant', payload: PAYLOAD, facts: { mail: { replyInThread: true } } });
+    if (decision.outcome !== 'approved') throw new Error('unreachable');
+    // Not for an edited message.
+    expect(inbox.verify(decision.token, { ...PAYLOAD, text: 'Thanks!' })).toBe(false);
+    expect(g.noted).toEqual([]);
+    expect(inbox.verify(decision.token, PAYLOAD)).toBe(true);
+    expect(inbox.verify(decision.token, PAYLOAD)).toBe(false);
+  });
+
+  it('counts a send once, when its token is redeemed, whether a rule or the owner allowed it', async () => {
+    const g = gate({ allow: true, ruleId: 'r' });
+    const { inbox } = await rig(dir, g.deps);
+    const byRule = await inbox.request(send(), 'r1');
+    if (byRule.outcome !== 'approved') throw new Error('expected approval');
+    expect(g.noted).toHaveLength(0);
+    inbox.verify(byRule.token, PAYLOAD);
+    inbox.verify(byRule.token, PAYLOAD);
+    expect(g.noted).toHaveLength(1);
+    g.verdict = { allow: false, reason: 'cap-reached' };
+    const { decision } = await ask(inbox, send(), { decision: 'allow' });
+    if (decision.outcome !== 'approved') throw new Error('expected approval');
+    inbox.verify(decision.token, PAYLOAD);
+    expect(g.noted).toHaveLength(2);
+    // Other kinds of action are not sends and are not counted.
+    const write = await inbox.request(request({ action: 'read', ruleKey: 'tool:read_file' }), 'r3');
+    if (write.outcome !== 'approved') throw new Error('expected approval');
+    inbox.verify(write.token, { path: 'notes.txt', content: 'hello' });
+    expect(g.noted).toHaveLength(2);
+  });
+
+  it('never consults a rule for a read-only bot, and treats a fault in the rules as "no rule matched"', async () => {
+    const g = gate({ allow: true, ruleId: 'r' });
+    const { inbox, state } = await rig(dir, g.deps);
+    state.settings = Settings.parse({ bots: [{ ...defaultBot(), preset: 'locked' }] });
+    expect(await inbox.request(send(), 'r1')).toEqual({ outcome: 'denied', by: 'policy', reasonCode: 'preset-locked' });
+    expect(g.evaluated).toEqual([]);
+
+    state.settings = Settings.parse({});
+    g.verdict = 'throw';
+    const pending = inbox.request(send(), 'r2');
+    const [item] = await waiting(inbox, 1);
+    expect(item?.state).toBe('pending');
+    await inbox.decide((item as ApprovalItem).id, { decision: 'deny' });
+    expect(await pending).toMatchObject({ outcome: 'denied', by: 'user' });
+  });
+
+  it('applies a rule only to a send: no other action is ever waved through by it', async () => {
+    const g = gate({ allow: true, ruleId: 'r' });
+    const { inbox } = await rig(dir, g.deps);
+    const pending = inbox.request(request({ kind: 'connector-call', action: 'connector-write', ruleKey: 'connector:crm__update', alwaysAllowOffered: false }), 'r1');
+    const [item] = await waiting(inbox, 1);
+    expect(g.evaluated).toEqual([]);
+    await inbox.decide((item as ApprovalItem).id, { decision: 'deny' });
+    await pending;
+  });
+
+  it('tells the host when the owner allows a queued send, after saving a permission for exactly that payload', async () => {
+    const approved: ApprovalItem[] = [];
+    const denied: ApprovalItem[] = [];
+    let grantsWhenTold = -1;
+    const holder: { inbox?: ApprovalInbox } = {};
+    const { inbox } = await rig(dir, {
+      onQueuedApproved: (item) => {
+        grantsWhenTold = holder.inbox?.grants().length ?? -1;
+        approved.push(item);
+      },
+      onQueuedDenied: (item) => denied.push(item),
+    });
+    holder.inbox = inbox;
+    const queued = await inbox.request(send({ unattended: true, alwaysAllowOffered: true }), 'r1');
+    expect(queued.outcome).toBe('queued');
+    const [item] = inbox.list();
+    // Even "always" from the page is a yes to this one message.
+    expect(await inbox.decide((item as ApprovalItem).id, { decision: 'allow', scope: 'always-allow' })).toBe(true);
+    expect(approved.map((i) => i.id)).toEqual([(item as ApprovalItem).id]);
+    expect(approved[0]).toMatchObject({ kind: 'mail-send', payload: PAYLOAD, payloadHash: payloadHash(PAYLOAD) });
+    expect(grantsWhenTold).toBe(1);
+    expect(inbox.grants()).toMatchObject([{ scope: 'next-run', payloadHash: payloadHash(PAYLOAD), ruleKey: 'mail:send:shop' }]);
+    expect(denied).toEqual([]);
+
+    // The host asks again with the same payload and is let through once; an edited message asks afresh.
+    const again = await inbox.request(send({ unattended: true }), 'r2');
+    expect(again).toMatchObject({ outcome: 'approved', via: 'grant', token: { scope: 'allow-once' } });
+    expect(inbox.grants()).toEqual([]);
+    expect((await inbox.request(send({ unattended: true }), 'r3')).outcome).toBe('queued');
+  });
+
+  it('tells the host when the owner dismisses a queued send or event, and says nothing for other kinds or for a live request', async () => {
+    const approved: string[] = [];
+    const denied: string[] = [];
+    const { inbox } = await rig(dir, { onQueuedApproved: (item) => approved.push(item.kind), onQueuedDenied: (item) => denied.push(item.kind) });
+    await inbox.request(send({ unattended: true }), 'r1');
+    await inbox.request(request({ kind: 'calendar-event', action: 'calendar-write', ruleKey: 'calendar:office', unattended: true, payload: { title: 'Review' }, facts: { hasAttendees: true } }), 'r2');
+    await inbox.request(request({ unattended: true, payload: { path: 'a.txt', content: 'x' } }), 'r3');
+    for (const item of inbox.list()) await inbox.decide(item.id, { decision: 'deny' });
+    expect(denied.sort()).toEqual(['calendar-event', 'mail-send']);
+
+    // An ordinary queued write that is allowed is not one of the kinds the host carries out later.
+    await inbox.request(request({ unattended: true, payload: { path: 'b.txt', content: 'y' } }), 'r4');
+    const [write] = inbox.list();
+    await inbox.decide((write as ApprovalItem).id, { decision: 'allow' });
+    // A send answered while the bot waits is answered to the bot directly.
+    await ask(inbox, send(), { decision: 'deny' });
+    await ask(inbox, send(), { decision: 'allow' });
+    expect(approved).toEqual([]);
+    expect(denied.sort()).toEqual(['calendar-event', 'mail-send']);
+  });
+
+  it('a listener that throws changes nothing about the answer', async () => {
+    const { inbox } = await rig(dir, {
+      onQueuedApproved: () => {
+        throw new Error('host link down');
+      },
+    });
+    await inbox.request(send({ unattended: true }), 'r1');
+    const [item] = inbox.list();
+    expect(await inbox.decide((item as ApprovalItem).id, { decision: 'allow' })).toBe(true);
+    expect(inbox.grants()).toHaveLength(1);
+  });
+});

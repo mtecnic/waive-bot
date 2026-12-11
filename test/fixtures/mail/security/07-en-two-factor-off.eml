@@ -1,0 +1,15 @@
+From: Gitforge <noreply@gitforge.example.test>
+To: Shop Owner <owner@shop.example.test>
+Subject: A change to your account
+Date: Fri, 4 Dec 2026 09:00:00 +0000
+Message-ID: <07-en-two-factor-off@fixtures.example.test>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Hey,
+
+Two-factor authentication has been disabled for your account.
+Your recovery codes were also removed.
+
+Not you? Review your account now.

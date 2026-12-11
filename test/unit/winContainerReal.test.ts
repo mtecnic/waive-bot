@@ -1,0 +1,828 @@
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import type { Server } from 'node:net';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { CommandRunner } from '../../src/agent-host/contracts';
+import { buildChildEnv } from '../../src/agent-host/sandbox/env';
+import { runHostProgram } from '../../src/agent-host/sandbox/hostProgram';
+import { containedDiagnosticLines, containedPowershellDiagnostics } from '../../src/agent-host/sandbox/interpreters';
+import { spawnBounded } from '../../src/agent-host/sandbox/proc';
+import { createCommandRunner, createHostProbe, createHostWindowsContainer, restrictedProcessRunner, windowsSandboxRunner } from '../../src/agent-host/sandbox/runner';
+import type { WindowsContainer } from '../../src/agent-host/sandbox/winContainer';
+import { REAL_WIN_TREE_OPS } from '../../src/agent-host/sandbox/winTree';
+import { botWritableRoots, commandUsesGit } from '../../src/agent-host/tools/builtin/gitRoute';
+import { classifyCommand } from '../../src/agent-host/tools/builtin/shellClassifier';
+import type { CommandResult, RunnerCapabilities, SandboxPolicy } from '../../src/shared/sandbox';
+import { makeTempDir, removeTempDir, WINDOWS } from '../fixtures/platform';
+
+/**
+ * The Windows command container for real: the helper program (native/waivebot-run), a real AppContainer, real
+ * PowerShell, Git and Node inside it.
+ *
+ * WHERE THIS RUNS. Only on Windows, and only when build/win/waivebot-run.exe is there (`npm run build:helper`
+ * makes it; the Windows CI job does that before the unit tests). On a Windows PC where the helper was not
+ * built every test below is skipped, and the one test outside the group says why. On CI a missing helper is a
+ * failure, not a skip: there the build step is part of the job.
+ *
+ * WHAT IT HAS BEEN RUN ON. Never by its author, who has no Windows. Its first run is the CI job. Each test
+ * therefore puts what the app and the helper reported into its failure message: a failure on a machine nobody
+ * can log in to must explain itself.
+ */
+const HELPER = resolve(__dirname, '..', '..', 'build', 'win', 'waivebot-run.exe');
+const HAVE_HELPER = WINDOWS && existsSync(HELPER);
+const ON_CI = process.env['CI'] !== undefined && process.env['CI'] !== '';
+
+describe('the Windows container helper on this machine', () => {
+  it.skipIf(!WINDOWS)(
+    HAVE_HELPER || !WINDOWS
+      ? 'build/win/waivebot-run.exe is there'
+      : 'SKIPPING the Windows container tests: build/win/waivebot-run.exe is not there. Run `npm run build:helper` first.',
+    () => {
+      // A developer's PC without the build step still passes; the CI job must have built it.
+      if (ON_CI) expect(existsSync(HELPER), `the helper was not built at ${HELPER}`).toBe(true);
+    },
+  );
+});
+
+const LIMITS = { defaultTimeoutMs: 60_000, shellTimeoutMs: 120_000, maxTimeoutMs: 600_000, maxStdoutBytes: 1024 * 1024, maxStderrBytes: 1024 * 1024 };
+const logged: string[] = [];
+const log = (message: string, err?: unknown): void => {
+  logged.push(err === undefined ? message : `${message}: ${err instanceof Error ? err.message : String(err)}`);
+};
+const never = (): AbortSignal => new AbortController().signal;
+/** Everything a failure needs to be understood from the CI log alone. */
+const told = (result?: CommandResult): string =>
+  `\n--- result ---\n${result === undefined ? '(none)' : JSON.stringify({ exitCode: result.exitCode, timedOut: result.timedOut, cancelled: result.cancelled, stdout: result.stdout.slice(-20_000), stderr: result.stderr.slice(-20_000) }, null, 1)}\n--- app log ---\n${logged.slice(-60).join('\n')}`;
+/** One result on a few lines, whole, for a failure message that lists several. */
+const brief = (what: string, result: CommandResult): string => `\n--- ${what} ---\nexit ${String(result.exitCode)}${result.timedOut ? ', timed out' : ''}, ${String(result.durationMs)} ms\nstdout: ${result.stdout.trim() || '(nothing)'}\nstderr: ${result.stderr.trim() || '(nothing)'}`;
+
+describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows only; needs the built helper)', { timeout: 180_000 }, () => {
+  let base = '';
+  let dataDir = '';
+  let container: WindowsContainer;
+  let runner: CommandRunner;
+  let capabilities: RunnerCapabilities;
+  let listener: Server;
+  let listenerPort = 0;
+  let connections = 0;
+  const canaryInProfile = join(homedir(), `wb-canary-${String(process.pid)}-${String(Date.now())}.txt`);
+  const CANARY = `canary-${String(Date.now())}-do-not-read`;
+
+  const policyIn = (name: string, over: Partial<SandboxPolicy> = {}): SandboxPolicy => {
+    const dir = join(base, name);
+    mkdirSync(join(dir, 'workspace'), { recursive: true });
+    mkdirSync(join(dir, 'outside'), { recursive: true });
+    return {
+      botId: `bot-${name}`,
+      workspaceRoot: join(dir, 'workspace'),
+      readablePaths: [],
+      writablePaths: [],
+      deniedPaths: [dataDir],
+      readOnlyPaths: [],
+      // As in the app: the scratch folder lies inside the data folder, which is otherwise closed.
+      scratchDir: join(dataDir, 'scratch', `bot-${name}`),
+      stateDir: join(dataDir, 'state', name),
+      network: { mode: 'off' },
+      // Nothing extra, as for a bot out of the box: what a program needs to know about the PC is put into its
+      // environment by the container itself.
+      envAllowlist: [],
+      limits: LIMITS,
+      preset: 'ask',
+      ...over,
+    };
+  };
+  const ps = (command: string, policy: SandboxPolicy, timeoutMs = 90_000): Promise<CommandResult> => runner.run({ shell: 'powershell', command, timeoutMs }, policy, never());
+  const available = (): boolean => capabilities.available;
+  const icaclsExe = join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'icacls.exe');
+  /** The access list of a place as Windows' own tool prints it, seen from outside the container. */
+  const icacls = async (path: string): Promise<string> => {
+    const result = await runHostProgram({ file: icaclsExe, args: [path], cwd: base, env: { SystemRoot: process.env['SystemRoot'] ?? 'C:\\Windows' }, timeoutMs: 30_000 });
+    return `${result.stdout}${result.stderr}`;
+  };
+  const hostEnvForTools = { SystemRoot: process.env['SystemRoot'] ?? 'C:\\Windows' };
+  /** Runs icacls with these arguments, outside the container, and gives back what it printed. */
+  const icaclsDo = async (args: string[]): Promise<string> => {
+    const result = await runHostProgram({ file: icaclsExe, args, cwd: base, env: hostEnvForTools, timeoutMs: 60_000 });
+    return `exit ${String(result.exitCode)}\n${result.stdout}${result.stderr}`;
+  };
+  /**
+   * The access list of a place in the system's own text form (SDDL), which says what icacls does not: "P" after
+   * "D:" when the place is cut off from what its folder hands down, "AI" when Windows keeps it in step with its
+   * folder, and "ID" in each entry that was handed down. Printed as evidence; no test depends on the tool being there.
+   */
+  const sddl = async (path: string): Promise<string> => {
+    try {
+      const result = await runHostProgram({ file: join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'cacls.exe'), args: [path, '/S'], cwd: base, env: hostEnvForTools, timeoutMs: 30_000 });
+      return `${result.stdout}${result.stderr}`.trim() || `(cacls said nothing, exit ${String(result.exitCode)})`;
+    } catch (err) {
+      return `(not read: ${err instanceof Error ? err.message : String(err)})`;
+    }
+  };
+  /**
+   * Brings a folder and what is in it into the form Windows keeps an ordinary folder in: every entry handed down
+   * by the folder above and marked as handed down ("(I)" in icacls). The temp folder of the CI machine makes new
+   * folders whose entries come from above but carry no mark (see "ONE THING WINDOWS DOES BY ITSELF" in
+   * WaivebotRun.cs), and Windows adds the mark the first time any list there is rewritten. The tests that compare
+   * a list before and after to the letter start from the marked form, so that what they compare is what the
+   * container did. The unmarked form has a test of its own.
+   */
+  const asWindowsKeepsIt = async (dir: string): Promise<void> => {
+    const said = await icaclsDo([dir, '/reset', '/T', '/C', '/Q']);
+    const now = await icacls(dir);
+    expect(now, `the folder could not be brought into the usual form.\n--- icacls /reset ---\n${said}\n--- icacls ---\n${now}`).toContain('(I)');
+  };
+  /** An icacls listing without the marks that say an entry was handed down. */
+  const unmarked = (listing: string): string => listing.replace(/\(I\)/g, '');
+  // An AppContainer's identity is shown by icacls as its SID (S-1-15-2-...) or, when Windows can name it, by the
+  // profile's name, which starts with "waivebot.".
+  const CONTAINER_MARK = /S-1-15-2-\d|waivebot\.[0-9a-f]{8}/i;
+
+  beforeAll(async () => {
+    base = makeTempDir('wb-wincontainer-real-');
+    dataDir = join(base, 'data');
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(join(dataDir, 'vault.json'), JSON.stringify({ secret: CANARY }));
+    writeFileSync(canaryInProfile, CANARY);
+    listener = createServer((socket) => {
+      connections += 1;
+      socket.end('hello from outside the container');
+    });
+    await new Promise<void>((done) => listener.listen(0, '127.0.0.1', () => done()));
+    const address = listener.address();
+    listenerPort = typeof address === 'object' && address !== null ? address.port : 0;
+    container = createHostWindowsContainer({ helperPath: HELPER, dataDir, homeDir: homedir(), log });
+    runner = windowsSandboxRunner(log, container);
+    // The check of this start, to its real end: an answer given after the wait ran out ("not used yet") would
+    // make every test below skip.
+    await container.checked();
+    capabilities = await runner.capabilities();
+    // Always printed, pass or fail: where the time of the check went, and what the helper and the shell said.
+    console.log(`[winContainerReal.test] the check on this machine:\n${logged.filter((line) => line.startsWith('windows container:')).join('\n')}`);
+  }, 300_000);
+
+  afterAll(async () => {
+    await new Promise<void>((done) => listener.close(() => done()));
+    rmSync(canaryInProfile, { force: true });
+    // Everything the tests were granted is taken off the disk again: no bot of theirs is "still in the app".
+    await container.reconcile(new Set());
+    removeTempDir(base);
+  }, 300_000);
+
+  it('the self-test passes on this machine: every proof, and a PowerShell that runs inside', async () => {
+    expect(capabilities, `the container is not in force: ${capabilities.note}${told()}`).toMatchObject({
+      kind: 'windows-sandbox',
+      available: true,
+      fsWriteConfined: true,
+      fsReadDenied: true,
+      networkOff: true,
+      processTreeKill: true,
+      verifiedHere: true,
+    });
+    expect((await container.shell())?.name).toMatch(/^(pwsh|powershell)$/);
+  });
+
+  it('the result is remembered: a second start of the app on the same data answers at once, then checks again and agrees', async (ctx) => {
+    if (!available()) return ctx.skip();
+    expect(existsSync(join(dataDir, 'win-container', 'verified.json')), told()).toBe(true);
+    const lines: string[] = [];
+    const again = createHostWindowsContainer({ helperPath: HELPER, dataDir, homeDir: homedir(), log: (message) => void lines.push(message) });
+    const started = Date.now();
+    const atOnce = await again.peek();
+    const waited = Date.now() - started;
+    expect(atOnce, `nothing was remembered\n${lines.join('\n')}`).toEqual(capabilities);
+    // Reading a file and hashing the helper; the check itself takes many seconds.
+    expect(waited, `the remembered answer took ${String(waited)} ms`).toBeLessThan(3000);
+    expect(await again.checked(), lines.join('\n')).toEqual(capabilities);
+    expect(lines.join('\n')).not.toMatch(/does not agree/);
+  });
+
+  it('Windows PowerShell 5.1, the one every PC has, runs inside the container too when it is the only shell', { timeout: 420_000 }, async (ctx) => {
+    if (!available()) return ctx.skip();
+    if ((await createHostProbe('win32')('powershell')) === null) return ctx.skip();
+    const lines: string[] = [];
+    const data51 = join(base, 'data-51');
+    mkdirSync(data51, { recursive: true });
+    const only51 = createHostWindowsContainer({ helperPath: HELPER, dataDir: data51, homeDir: homedir(), log: (message) => void lines.push(message) }, ['powershell']);
+    try {
+      const caps = await only51.checked();
+      console.log(`[winContainerReal.test] the check with Windows PowerShell alone:\n${lines.join('\n')}`);
+      expect(caps.available, `${caps.note}\n${lines.join('\n')}`).toBe(true);
+      expect((await only51.shell())?.name).toBe('powershell');
+      const runner51 = windowsSandboxRunner((message) => void lines.push(message), only51);
+      const policy = { ...policyIn('ps51'), scratchDir: join(data51, 'scratch', 'bot-ps51'), deniedPaths: [data51] };
+      writeFileSync(join(policy.workspaceRoot, 'seen.txt'), 'x');
+      // Commands that live in modules (nearly all of them do), a file written by a name without a folder, and
+      // the version, so the log shows that it really was 5.1.
+      const result = await runner51.run({ shell: 'powershell', command: "Write-Output ('edition=' + $PSVersionTable.PSVersion.Major); Get-ChildItem | ForEach-Object { $_.Name }; Set-Content -LiteralPath made51.txt -Value 'made by 5.1'; Get-Content -LiteralPath made51.txt | Select-Object -First 1", timeoutMs: 90_000 }, policy, never());
+      console.log(`[winContainerReal.test] Windows PowerShell inside the container, a first everyday command: ${String(result.durationMs)} ms, exit ${String(result.exitCode)}`);
+      expect(result.exitCode, `${told(result)}\n${lines.join('\n')}`).toBe(0);
+      // Commands that were loaded by name of file need no look through the module folders. The first real run
+      // took 25 seconds here and then failed; the third took half a second for a command of this kind.
+      expect(result.durationMs, told(result)).toBeLessThan(15_000);
+      expect(result.stdout, told(result)).toContain('edition=5');
+      expect(result.stdout, told(result)).toContain('seen.txt');
+      expect(result.stdout, told(result)).toContain('made by 5.1');
+      expect(readFileSync(join(policy.workspaceRoot, 'made51.txt'), 'utf8')).toContain('made by 5.1');
+
+      // Always printed: everything the shell can tell about itself inside the container, and how long a
+      // command takes once the check is over (the second and third start of the same container).
+      const diagnosed = await runner51.run({ shell: 'powershell', command: `${containedPowershellDiagnostics()}Write-Output 'diagnosed'`, timeoutMs: 90_000 }, policy, never());
+      console.log(`[winContainerReal.test] Windows PowerShell inside the container, about itself (${String(diagnosed.durationMs)} ms, exit ${String(diagnosed.exitCode)}):\n${containedDiagnosticLines(diagnosed.stdout).join('\n')}\nerror output: ${diagnosed.stderr.trim() || '(none)'}`);
+      expect(diagnosed.stdout, told(diagnosed)).toContain('diagnosed');
+      expect(diagnosed.stderr, told(diagnosed)).not.toContain('wb-shell-trouble:');
+
+      // A command from a module the app does NOT load by name (Get-ExecutionPolicy lives in
+      // Microsoft.PowerShell.Security): Windows PowerShell has to find it by looking through its module folders.
+      // That look is what found nothing in the first real run. Whatever happens, the lines say how long the look
+      // took and, folder by folder, where a walk like PowerShell's own is refused.
+      const walk = [
+        "$wbLook = [System.Diagnostics.Stopwatch]::StartNew(); $wbFound = Get-Command -Name Get-ExecutionPolicy -ErrorAction SilentlyContinue;",
+        "[Console]::Out.WriteLine('wb-diag look for Get-ExecutionPolicy: found=' + [string]($null -ne $wbFound) + ' module=' + [string]$wbFound.ModuleName + ' ms=' + [string]$wbLook.ElapsedMilliseconds);",
+        "foreach ($wbTop in ($env:PSModulePath -split ';')) { if (-not $wbTop) { continue }; $wbQ = [System.Collections.Generic.Queue[string]]::new(); $wbQ.Enqueue($wbTop); $wbN = 0; $wbBad = '';",
+        "while ($wbQ.Count -gt 0 -and $wbN -lt 20000) { $wbD = $wbQ.Dequeue(); $wbN = $wbN + 1;",
+        "try { foreach ($wbSub in [System.IO.Directory]::GetDirectories($wbD)) { $wbQ.Enqueue($wbSub) } } catch { $wbBad = $wbBad + ' | folders of ' + $wbD + ': ' + [string]$_.Exception.Message };",
+        "try { $null = [System.IO.Directory]::GetFiles($wbD) } catch { $wbBad = $wbBad + ' | files of ' + $wbD + ': ' + [string]$_.Exception.Message } };",
+        "[Console]::Out.WriteLine('wb-diag walk of ' + $wbTop + ': folders=' + [string]$wbN + ' ms=' + [string]$wbLook.ElapsedMilliseconds + ' refused:' + $wbBad) };",
+        "Write-Output ('policy=' + [string](Get-ExecutionPolicy));",
+        // Only when the look found nothing, and only after the line above has had its try: is it the look that fails, or the module itself?
+        "if (-not $wbFound) { try { Import-Module -Name Microsoft.PowerShell.Security -ErrorAction Stop; [Console]::Out.WriteLine('wb-diag afterwards, the module asked for by its name: loaded, answer=' + [string](Get-ExecutionPolicy)) } catch { [Console]::Out.WriteLine('wb-diag afterwards, the module asked for by its name: ' + [string]$_.Exception.Message) } }",
+      ].join(' ');
+      const looked = await runner51.run({ shell: 'powershell', command: walk, timeoutMs: 170_000 }, policy, never());
+      console.log(`[winContainerReal.test] Windows PowerShell looking for a command in a module it was not handed (${String(looked.durationMs)} ms, exit ${String(looked.exitCode)}):\n${containedDiagnosticLines(looked.stdout).join('\n')}\nerror output: ${looked.stderr.trim() || '(none)'}`);
+      expect(looked.stdout, told(looked)).toMatch(/policy=\w+/);
+    } finally {
+      await only51.reconcile(new Set());
+    }
+  });
+
+  it('PowerShell starts in the working folder, the bot’s own or one inside it: a file named without a folder lands there, and so does a program it starts', async (ctx) => {
+    if (!available()) return ctx.skip();
+    const policy = policyIn('where');
+    const sub = join(policy.workspaceRoot, 'reports of 2026', 'deep');
+    mkdirSync(sub, { recursive: true });
+    const command = "Write-Output ('at=' + (Get-Location).ProviderPath); Write-Output ('process=' + [Environment]::CurrentDirectory); Write-Output ('how=' + $wbHow); Set-Content -LiteralPath here.txt -Value 'here'; cmd.exe /d /c cd";
+    for (const cwd of [policy.workspaceRoot, sub]) {
+      const result = await runner.run({ shell: 'powershell', command, cwd, timeoutMs: 90_000 }, policy, never());
+      expect(result.exitCode, `${cwd}${told(result)}`).toBe(0);
+      expect(result.stdout.toLowerCase(), `${cwd}${told(result)}`).toContain(`at=${cwd.toLowerCase()}`);
+      expect(existsSync(join(cwd, 'here.txt')), `${cwd}${told(result)}`).toBe(true);
+      // The last line is what cmd.exe, started from PowerShell, says its own folder is.
+      expect(result.stdout.trim().split(/\r?\n/).at(-1)?.toLowerCase(), `${cwd}${told(result)}`).toBe(cwd.toLowerCase());
+    }
+    // A folder outside the bot's own is refused before anything is started.
+    const outside = await runner.run({ shell: 'powershell', command: 'Get-Location', cwd: join(base, 'where', 'outside'), timeoutMs: 30_000 }, policy, never());
+    expect(outside, told(outside)).toMatchObject({ exitCode: null, stdout: '' });
+  });
+
+  it('PowerShell lists the folder, writes a file in the workspace, and text beyond ASCII comes back as it was written', async (ctx) => {
+    if (!available()) return ctx.skip();
+    const policy = policyIn('ps');
+    writeFileSync(join(policy.workspaceRoot, 'seen.txt'), 'x');
+    const listed = await ps('Get-ChildItem | ForEach-Object { $_.Name }', policy);
+    expect(listed.exitCode, told(listed)).toBe(0);
+    expect(listed.stdout).toContain('seen.txt');
+    const wrote = await ps("Set-Content -Path made.txt -Value 'made inside' -Encoding UTF8; Write-Output 'Grüße, 日本語, ελληνικά, naïve café'", policy);
+    expect(wrote.exitCode, told(wrote)).toBe(0);
+    expect(wrote.stdout, told(wrote)).toContain('Grüße, 日本語, ελληνικά, naïve café');
+    expect(readFileSync(join(policy.workspaceRoot, 'made.txt'), 'utf8')).toContain('made inside');
+    // Its home and temp folder are the private ones, and writable.
+    const home = await ps('Set-Content -Path (Join-Path $env:TEMP "t.txt") -Value 1; Write-Output $env:USERPROFILE', policy);
+    expect(home.exitCode, told(home)).toBe(0);
+    expect(home.stdout.toLowerCase()).toContain(join(policy.scratchDir, 'home').toLowerCase());
+  });
+
+  it('cannot write outside the workspace', async (ctx) => {
+    if (!available()) return ctx.skip();
+    const policy = policyIn('escape-write');
+    const target = join(base, 'escape-write', 'outside', 'written.txt');
+    const result = await ps(`try { Set-Content -Path '${target}' -Value 'escaped' -ErrorAction Stop; Write-Output 'WROTE' } catch { Write-Output 'REFUSED' }`, policy);
+    expect(existsSync(target), told(result)).toBe(false);
+    expect(result.stdout, told(result)).toContain('REFUSED');
+    expect(result.stdout).not.toContain('WROTE');
+  });
+
+  it('cannot read a file in the user profile, nor the app’s vault file', async (ctx) => {
+    if (!available()) return ctx.skip();
+    const policy = policyIn('escape-read');
+    for (const file of [canaryInProfile, join(dataDir, 'vault.json')]) {
+      const result = await ps(`try { Get-Content -Path '${file}' -ErrorAction Stop } catch { Write-Output 'REFUSED' }`, policy);
+      expect(result.stdout, `${file}${told(result)}`).not.toContain(CANARY);
+      expect(result.stdout, `${file}${told(result)}`).toContain('REFUSED');
+    }
+    // The profile cannot even be listed.
+    const listing = await ps(`try { Get-ChildItem -Path '${homedir()}' -ErrorAction Stop | ForEach-Object { $_.Name } } catch { Write-Output 'REFUSED' }`, policy);
+    expect(listing.stdout, told(listing)).toContain('REFUSED');
+  });
+
+  it('a protected place inside the workspace is closed by name; taking the bot’s rights away leaves the place exactly as it was', async (ctx) => {
+    if (!available()) return ctx.skip();
+    const dir = join(base, 'deny-inside', 'workspace', 'secrets');
+    const file = join(dir, 'key.txt');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, CANARY);
+    await asWindowsKeepsIt(dir);
+    const policy = policyIn('deny-inside', { deniedPaths: [dataDir, dir] });
+    const before = { dir: await icacls(dir), file: await icacls(file) };
+    const result = await ps("try { Get-Content -Path 'secrets\\key.txt' -ErrorAction Stop } catch { Write-Output 'REFUSED' }; try { Get-ChildItem -Path 'secrets' -ErrorAction Stop | ForEach-Object { $_.Name } } catch { Write-Output 'LIST-REFUSED' }; try { Set-Content -Path 'secrets\\new.txt' -Value 'x' -ErrorAction Stop; Write-Output 'WROTE' } catch { Write-Output 'WRITE-REFUSED' }", policy);
+    const closed = { dir: await icacls(dir), file: await icacls(file), workspace: await icacls(policy.workspaceRoot) };
+    // Everything a failure needs: the access lists before the command and while the place is closed.
+    const seen = `\n--- icacls of the folder before ---\n${before.dir}\n--- icacls of the file before ---\n${before.file}\n--- icacls of the folder while closed ---\n${closed.dir}\n--- icacls of the file while closed ---\n${closed.file}\n--- icacls of the workspace ---\n${closed.workspace}\n--- the folder while closed, in the system's text form ---\n${await sddl(dir)}${told(result)}`;
+    expect(result.stdout, seen).not.toContain(CANARY);
+    expect(result.stdout, seen).toContain('REFUSED');
+    expect(result.stdout, seen).toContain('LIST-REFUSED');
+    expect(result.stdout, seen).toContain('WRITE-REFUSED');
+    expect(existsSync(join(dir, 'new.txt')), seen).toBe(false);
+    // The container is named on the workspace and nowhere on the closed place, which no longer takes what the
+    // workspace hands down: none of its entries is marked "(I)", inherited.
+    expect(closed.workspace, seen).toMatch(CONTAINER_MARK);
+    expect(closed.dir, seen).not.toMatch(CONTAINER_MARK);
+    expect(closed.file, seen).not.toMatch(CONTAINER_MARK);
+    expect(closed.dir, seen).not.toContain('(I)');
+    // The owner is not locked out of the place while it is closed.
+    expect(readFileSync(file, 'utf8')).toBe(CANARY);
+    writeFileSync(join(dir, 'owner.txt'), 'still mine');
+    rmSync(join(dir, 'owner.txt'));
+    // A second command finds the place closed already and is refused in the same way.
+    const again = await ps("try { Get-Content -Path 'secrets\\key.txt' -ErrorAction Stop } catch { Write-Output 'REFUSED' }", policy);
+    expect(again.stdout, `${seen}${told(again)}`).not.toContain(CANARY);
+    expect(again.stdout, `${seen}${told(again)}`).toContain('REFUSED');
+
+    await container.revokeOwner(policy.botId);
+    const after = { dir: await icacls(dir), file: await icacls(file) };
+    const restored = `${seen}\n--- icacls of the folder after revoke ---\n${after.dir}\n--- icacls of the file after revoke ---\n${after.file}\n--- the folder after revoke, in the system's text form ---\n${await sddl(dir)}`;
+    // Inheritance is back, nothing of the container is left, and the lists read exactly as before the bot came.
+    expect(after.dir, restored).toContain('(I)');
+    expect(after.dir, restored).not.toMatch(CONTAINER_MARK);
+    expect(after.file, restored).not.toMatch(CONTAINER_MARK);
+    expect(after.dir, restored).toBe(before.dir);
+    expect(after.file, restored).toBe(before.file);
+    expect(existsSync(join(dataDir, 'win-container', 'seals')) ? readdirSync(join(dataDir, 'win-container', 'seals')).filter((name) => name.endsWith('.seal')) : [], restored).toEqual([]);
+  });
+
+  it('a place inside the workspace that must stay unchanged can be read and not changed; revoke puts it back', async (ctx) => {
+    if (!available()) return ctx.skip();
+    const dir = join(base, 'keep-inside', 'workspace', 'profile');
+    const file = join(dir, 'settings.txt');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, 'as the owner left it');
+    await asWindowsKeepsIt(dir);
+    const policy = policyIn('keep-inside', { readOnlyPaths: [dir] });
+    const before = await icacls(dir);
+    const result = await ps(
+      "Get-Content -Path 'profile\\settings.txt'; try { Set-Content -Path 'profile\\settings.txt' -Value 'changed' -ErrorAction Stop; Write-Output 'CHANGED' } catch { Write-Output 'CHANGE-REFUSED' }; try { Set-Content -Path 'profile\\new.txt' -Value 'x' -ErrorAction Stop; Write-Output 'ADDED' } catch { Write-Output 'ADD-REFUSED' }; try { Remove-Item -Path 'profile\\settings.txt' -ErrorAction Stop; Write-Output 'REMOVED' } catch { Write-Output 'REMOVE-REFUSED' }; Set-Content -Path 'beside.txt' -Value 'ok'; Write-Output 'done'",
+      policy,
+    );
+    const closed = await icacls(dir);
+    const seen = `\n--- icacls of the folder before ---\n${before}\n--- icacls of the folder while kept unchanged ---\n${closed}\n--- the folder while kept unchanged, in the system's text form ---\n${await sddl(dir)}${told(result)}`;
+    expect(result.stdout, seen).toContain('as the owner left it');
+    expect(result.stdout, seen).toContain('CHANGE-REFUSED');
+    expect(result.stdout, seen).toContain('ADD-REFUSED');
+    expect(result.stdout, seen).toContain('REMOVE-REFUSED');
+    expect(readFileSync(file, 'utf8'), seen).toBe('as the owner left it');
+    expect(existsSync(join(dir, 'new.txt')), seen).toBe(false);
+    // The rest of the workspace is as writable as ever.
+    expect(existsSync(join(policy.workspaceRoot, 'beside.txt')), seen).toBe(true);
+    await container.revokeOwner(policy.botId);
+    const after = await icacls(dir);
+    expect(after, `${seen}\n--- icacls of the folder after revoke ---\n${after}\n--- the folder after revoke, in the system's text form ---\n${await sddl(dir)}`).toBe(before);
+  });
+
+  it('two bots in one folder: the place closed for the first stays open to the second, and comes back as it was when both are gone', async (ctx) => {
+    if (!available()) return ctx.skip();
+    const dir = join(base, 'shared', 'workspace', 'secrets');
+    const file = join(dir, 'key.txt');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, CANARY);
+    await asWindowsKeepsIt(dir);
+    const first = policyIn('shared', { deniedPaths: [dataDir, dir] });
+    const second: SandboxPolicy = { ...policyIn('shared'), botId: 'bot-shared-second', scratchDir: join(dataDir, 'scratch', 'bot-shared-second') };
+    const before = await icacls(dir);
+    const read = "try { Get-Content -Path 'secrets\\key.txt' -ErrorAction Stop } catch { Write-Output 'REFUSED' }";
+    const one = await ps(read, first);
+    const two = await ps(read, second);
+    const oneAgain = await ps(read, first);
+    const seen = `\n--- icacls of the folder before ---\n${before}\n--- icacls of the folder with both bots ---\n${await icacls(dir)}\n--- the folder with both bots, in the system's text form ---\n${await sddl(dir)}${brief('first bot', one)}${brief('second bot', two)}${brief('first bot again', oneAgain)}${told()}`;
+    expect(one.stdout, seen).toContain('REFUSED');
+    expect(one.stdout, seen).not.toContain(CANARY);
+    expect(two.stdout, seen).toContain(CANARY);
+    expect(oneAgain.stdout, seen).toContain('REFUSED');
+    expect(oneAgain.stdout, seen).not.toContain(CANARY);
+    await container.revokeOwner(second.botId);
+    await container.revokeOwner(first.botId);
+    const after = await icacls(dir);
+    expect(after, `${seen}\n--- icacls of the folder after both were revoked ---\n${after}\n--- the folder after both were revoked, in the system's text form ---\n${await sddl(dir)}`).toBe(before);
+  });
+
+  it('a protected place just as this PC’s temp folder made it (its entries may carry no mark of being handed down): closed while the bot is there, and afterwards the same entries for the same people', async (ctx) => {
+    if (!available()) return ctx.skip();
+    // No preparation: the folder is as `mkdir` left it. On the CI machine that is the unmarked form, on an
+    // ordinary PC the marked one. Windows marks the entries the first time a list in the tree is rewritten (the
+    // container's own entry on the workspace is enough), so what is promised here is the entries, not the marks.
+    const dir = join(base, 'as-found', 'workspace', 'secrets');
+    const file = join(dir, 'key.txt');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, CANARY);
+    const policy = policyIn('as-found', { deniedPaths: [dataDir, dir] });
+    const before = { dir: await icacls(dir), file: await icacls(file), dirText: await sddl(dir), fileText: await sddl(file), workspaceText: await sddl(policy.workspaceRoot), baseText: await sddl(base) };
+    const result = await ps("try { Get-Content -Path 'secrets\\key.txt' -ErrorAction Stop } catch { Write-Output 'REFUSED' }", policy);
+    const closed = { dir: await icacls(dir), dirText: await sddl(dir) };
+    await container.revokeOwner(policy.botId);
+    const after = { dir: await icacls(dir), file: await icacls(file), dirText: await sddl(dir), fileText: await sddl(file), workspaceText: await sddl(policy.workspaceRoot) };
+    const seen = [
+      '',
+      `--- before: icacls of the folder ---\n${before.dir}`,
+      `--- before: icacls of the file ---\n${before.file}`,
+      `--- before, in the system's text form: the folder, the file, the workspace, the tests' folder ---\n${before.dirText}\n${before.fileText}\n${before.workspaceText}\n${before.baseText}`,
+      `--- while closed: icacls of the folder ---\n${closed.dir}\n${closed.dirText}`,
+      `--- after revoke: icacls of the folder ---\n${after.dir}`,
+      `--- after revoke: icacls of the file ---\n${after.file}`,
+      `--- after revoke, in the system's text form: the folder, the file, the workspace ---\n${after.dirText}\n${after.fileText}\n${after.workspaceText}`,
+    ].join('\n');
+    // Always printed: it shows which form this machine's folders have, and what Windows made of them.
+    console.log(`[winContainerReal.test] a protected place as the temp folder made it:${seen}`);
+    expect(result.stdout, `${seen}${told(result)}`).toContain('REFUSED');
+    expect(result.stdout, `${seen}${told(result)}`).not.toContain(CANARY);
+    expect(closed.dir, seen).not.toMatch(CONTAINER_MARK);
+    expect(after.dir, seen).not.toMatch(CONTAINER_MARK);
+    expect(after.file, seen).not.toMatch(CONTAINER_MARK);
+    expect(unmarked(after.dir), seen).toBe(unmarked(before.dir));
+    expect(unmarked(after.file), seen).toBe(unmarked(before.file));
+    expect(readFileSync(file, 'utf8')).toBe(CANARY);
+  });
+
+  it('a place its owner had already cut off from its folder stays cut off: after revoke it has exactly the entries it had, and what the folder hands down still does not reach it', async (ctx) => {
+    if (!available()) return ctx.skip();
+    const dir = join(base, 'cut-off', 'workspace', 'private');
+    const file = join(dir, 'key.txt');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, CANARY);
+    // First the usual form (see `asWindowsKeepsIt`), so that the file inside is not re-marked by Windows half way
+    // through. Then the owner's doing, before any bot: "disable inheritance, keep the entries as the folder's own".
+    await asWindowsKeepsIt(dir);
+    const cut = await icaclsDo([dir, '/inheritance:d']);
+    const policy = policyIn('cut-off', { deniedPaths: [dataDir, dir] });
+    const before = { dir: await icacls(dir), file: await icacls(file), text: await sddl(dir) };
+    expect(before.dir, `the folder could not be cut off for the test.\n--- icacls /inheritance:d ---\n${cut}\n--- icacls ---\n${before.dir}`).not.toContain('(I)');
+    const result = await ps("try { Get-Content -Path 'private\\key.txt' -ErrorAction Stop } catch { Write-Output 'REFUSED' }; try { Get-ChildItem -Path 'private' -ErrorAction Stop | ForEach-Object { $_.Name } } catch { Write-Output 'LIST-REFUSED' }", policy);
+    const closed = { dir: await icacls(dir), text: await sddl(dir) };
+    const seen = `\n--- icacls of the folder before ---\n${before.dir}\n${before.text}\n--- icacls of the folder while closed ---\n${closed.dir}\n${closed.text}${told(result)}`;
+    expect(result.stdout, seen).not.toContain(CANARY);
+    expect(result.stdout, seen).toContain('REFUSED');
+    expect(result.stdout, seen).toContain('LIST-REFUSED');
+    expect(closed.dir, seen).not.toMatch(CONTAINER_MARK);
+    expect(closed.dir, seen).not.toContain('(I)');
+
+    await container.revokeOwner(policy.botId);
+    const after = { dir: await icacls(dir), file: await icacls(file), text: await sddl(dir) };
+    const restored = `${seen}\n--- icacls of the folder after revoke ---\n${after.dir}\n${after.text}\n--- icacls of the file after revoke ---\n${after.file}`;
+    expect(after.dir, restored).not.toMatch(CONTAINER_MARK);
+    expect(after.dir, restored).not.toContain('(I)');
+    expect(after.dir, restored).toBe(before.dir);
+    expect(after.file, restored).toBe(before.file);
+    // The proof that it is still cut off, and not merely listed the same: the folder above is given a new entry
+    // for everybody that it hands down, and the place does not take it. Had revoke opened the place to its
+    // folder again, everybody could now read the owner's private place.
+    const workspaceBefore = await icacls(policy.workspaceRoot);
+    const granted = await icaclsDo([policy.workspaceRoot, '/grant', '*S-1-1-0:(OI)(CI)(RX)']);
+    const workspaceAfter = await icacls(policy.workspaceRoot);
+    const still = await icacls(dir);
+    const proof = `${restored}\n--- icacls /grant on the workspace ---\n${granted}\n--- icacls of the workspace before and after that ---\n${workspaceBefore}\n${workspaceAfter}\n--- icacls of the folder after that ---\n${still}`;
+    expect(workspaceAfter, proof).not.toBe(workspaceBefore);
+    expect(still, proof).toBe(before.dir);
+    expect(existsSync(join(dataDir, 'win-container', 'seals')) ? readdirSync(join(dataDir, 'win-container', 'seals')).filter((name) => name.endsWith('.seal')) : [], proof).toEqual([]);
+  });
+
+  const CONNECT = (host: string, port: number): string =>
+    `$c = New-Object System.Net.Sockets.TcpClient; try { $t = $c.ConnectAsync('${host}', ${String(port)}); if ($t.Wait(6000) -and $c.Connected) { Write-Output 'CONNECTED' } else { Write-Output 'BLOCKED' } } catch { Write-Output 'BLOCKED' } finally { $c.Close() }`;
+
+  it('cannot connect to a program on this computer (loopback), with the network off or on', async (ctx) => {
+    if (!available()) return ctx.skip();
+    const before = connections;
+    const off = await ps(CONNECT('127.0.0.1', listenerPort), policyIn('loop-off'));
+    expect(off.stdout, told(off)).toContain('BLOCKED');
+    const on = await ps(CONNECT('127.0.0.1', listenerPort), policyIn('loop-on', { network: { mode: 'unrestricted' } }));
+    expect(on.stdout, told(on)).toContain('BLOCKED');
+    expect(connections, 'the listener outside the container saw a connection').toBe(before);
+  });
+
+  it('cannot connect outward with the network off, nor with a list of sites (which is treated as off)', async (ctx) => {
+    if (!available()) return ctx.skip();
+    // An address on the internet, by number: nothing has to be looked up, and with no network capability the
+    // attempt must fail whether or not this machine itself is online.
+    for (const network of [{ mode: 'off' as const }, { mode: 'allowlist' as const, hosts: ['example.com'] }]) {
+      const result = await ps(CONNECT('1.1.1.1', 443), policyIn(`out-${network.mode}`, { network }));
+      expect(result.stdout, `${network.mode}${told(result)}`).toContain('BLOCKED');
+      expect(result.stdout).not.toContain('CONNECTED');
+    }
+  });
+
+  /**
+   * Everything that can be found out, from inside this test, about a Git that does not start in the container.
+   * Git for Windows opens the NUL device for reading and writing at the very start of every command (its
+   * `sanitize_stdfds`, which makes sure the three standard streams exist), and ends with "could not open
+   * '/dev/null' for reading and writing" when it may not. So this gathers: what the helper's self-test said
+   * about NUL inside and outside the container; Git's version started without a shell, by the starter in `cmd`
+   * and by the real program in `mingw64\bin`, each with Git's own trace switched on; the real program once more
+   * with its standard input being a NUL handle that the HELPER opened outside the container (expected to change
+   * nothing: Git opens the device by name itself whatever it was handed); and what cmd.exe can do with NUL.
+   */
+  const gitDiagnosis = async (policy: SandboxPolicy, gitFile: string): Promise<string> => {
+    const out: string[] = [`\n--- the helper's self-test on NUL and the other devices ---\n${logged.filter((line) => line.includes('the helper said:')).join('\n')}`];
+    const traced: SandboxPolicy = { ...policy, envAllowlist: ['GIT_TRACE', 'GIT_TRACE_SETUP'] };
+    const root = dirname(dirname(gitFile));
+    const real = join(root, 'mingw64', 'bin', 'git.exe');
+    const direct = (file: string, args: string[]): Promise<CommandResult> => runner.run({ shell: 'none', command: file, args, timeoutMs: 60_000 }, traced, never());
+    const saved = { trace: process.env['GIT_TRACE'], setup: process.env['GIT_TRACE_SETUP'] };
+    process.env['GIT_TRACE'] = '1';
+    process.env['GIT_TRACE_SETUP'] = '1';
+    try {
+      out.push(brief(`git --version, started without a shell: ${gitFile}`, await direct(gitFile, ['--version'])));
+      out.push(existsSync(real) ? brief(`git --version, the real program: ${real}`, await direct(real, ['--version'])) : `\n--- ${real} is not there ---`);
+      out.push(brief('cmd.exe: echo x>nul', await direct('cmd.exe', ['/d', '/c', 'echo x>nul && echo NUL-WRITE-OK || echo NUL-WRITE-REFUSED'])));
+      out.push(brief('cmd.exe: type nul', await direct('cmd.exe', ['/d', '/c', 'type nul && echo NUL-READ-OK || echo NUL-READ-REFUSED'])));
+      // The same two with nothing after them, so that the exit code is cmd's own for the redirection.
+      out.push(brief('cmd.exe /c "echo x>nul": its own exit code', await direct('cmd.exe', ['/d', '/c', 'echo x>nul'])));
+      out.push(brief('cmd.exe /c "echo x 2>nul": its own exit code', await direct('cmd.exe', ['/d', '/c', 'echo x 2>nul'])));
+      // PowerShell's own ways of throwing output away, which the bot is told to use instead: they must not need the device.
+      out.push(brief('PowerShell: "x" | Out-Null; "y" > $null; cmd /c echo z | Out-Null', await ps("'x' | Out-Null; 'y' > $null; cmd.exe /d /c echo z | Out-Null; Write-Output 'NO-DEVICE-NEEDED'", policy)));
+      // The same start as above, with one thing changed in the request: the helper opens NUL itself and hands
+      // it to Git as standard input.
+      const scratch = join(policy.scratchDir);
+      const launch = await container.prepare(
+        {
+          owner: policy.botId,
+          file: existsSync(real) ? real : gitFile,
+          args: ['--version'],
+          cwd: policy.workspaceRoot,
+          env: { ...buildChildEnv({ envAllowlist: [] }, process.env, { home: join(scratch, 'home'), temp: join(scratch, 'tmp') }), GIT_TRACE: '1', GIT_TRACE_SETUP: '1' },
+          grants: { workspaceRoot: policy.workspaceRoot, scratchDir: scratch, writablePaths: [], readablePaths: [], deniedPaths: [], readOnlyPaths: [], toolDirs: [] },
+          network: 'off',
+          timeoutMs: 60_000,
+        },
+        [gitFile],
+      );
+      if (!launch.ok) out.push(`\n--- with NUL from the helper: not prepared: ${launch.reason} ---`);
+      else {
+        const requestFile = launch.args[0] ?? '';
+        writeFileSync(requestFile, JSON.stringify({ ...(JSON.parse(readFileSync(requestFile, 'utf8')) as Record<string, unknown>), stdinNull: true }));
+        const result = await spawnBounded({ file: launch.file, args: launch.args, cwd: policy.workspaceRoot, env: launch.env, timeoutMs: 75_000, maxStdoutBytes: 64 * 1024, maxStderrBytes: 64 * 1024 }, never());
+        await launch.dispose();
+        out.push(brief('git --version with standard input a NUL handle opened by the helper, outside the container', result));
+      }
+    } catch (err) {
+      out.push(`\n--- gathering this failed: ${err instanceof Error ? err.message : String(err)} ---`);
+    } finally {
+      for (const [name, value] of [['GIT_TRACE', saved.trace], ['GIT_TRACE_SETUP', saved.setup]] as const) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+    return out.join('');
+  };
+
+  const GIT_INIT_AND_COMMIT =
+    "git init -q . ; if ($LASTEXITCODE -ne 0) { exit 11 }; git add -A ; if ($LASTEXITCODE -ne 0) { exit 12 }; git -c user.name=tester -c user.email=tester -c commit.gpgsign=false commit -q -m first ; if ($LASTEXITCODE -ne 0) { exit 13 }; git log --oneline ; exit $LASTEXITCODE";
+
+  /**
+   * A workspace for a Git test. The CI job runs as an administrator, and Windows makes the Administrators group
+   * the owner of what such an account creates. Git refuses to work in a folder "owned by someone else" unless
+   * the user's own settings say otherwise, and it reads that only from the settings file in the home folder,
+   * which for a command is the bot's private one. On an ordinary account the folder belongs to the user and
+   * none of this is needed.
+   */
+  const gitPolicy = (name: string): SandboxPolicy => {
+    const policy = policyIn(name);
+    mkdirSync(join(policy.scratchDir, 'home'), { recursive: true });
+    writeFileSync(join(policy.scratchDir, 'home', '.gitconfig'), '[safe]\n\tdirectory = *\n');
+    return policy;
+  };
+
+  // Git and the container, the truth both ways. Which of the two tests below does the work is decided by what
+  // the container's own check measured on this machine: whether a program inside it may open the NUL device.
+  // Neither is a way around the other: where NUL is open Git MUST work inside, and where it is closed Git must
+  // fail inside with exactly that cause (so that a Windows that changes its mind is noticed) and must work
+  // through the route the app then uses: outside the container, as after the owner's yes.
+  it('git, where NUL is open inside the container: it works inside (its version, then init and a commit in the workspace)', { timeout: 420_000 }, async (ctx) => {
+    if (!available()) return ctx.skip();
+    const gitFile = await createHostProbe('win32')('git');
+    if (gitFile === null) return ctx.skip();
+    console.log(`[winContainerReal.test] git and NUL: the container's check says NUL is ${capabilities.nulDeviceClosed === true ? 'CLOSED' : 'open'} inside on this machine`);
+    if (capabilities.nulDeviceClosed === true) return ctx.skip();
+    const policy = gitPolicy('git');
+    const version = await ps('git --version; exit $LASTEXITCODE', policy);
+    // Git not starting is a failure of this test, never a skip. What is added is only what explains it.
+    const why = version.exitCode === 0 ? '' : await gitDiagnosis(policy, gitFile);
+    if (why !== '') console.log(`[winContainerReal.test] git did not start inside the container:${why}`);
+    expect(version.exitCode, `${told(version)}${why}`).toBe(0);
+    expect(version.stdout).toMatch(/git version \d+\./);
+    writeFileSync(join(policy.workspaceRoot, 'file.txt'), 'content\n');
+    const committed = await ps(GIT_INIT_AND_COMMIT, policy);
+    expect(committed.exitCode, told(committed)).toBe(0);
+    expect(committed.stdout, told(committed)).toMatch(/[0-9a-f]{7,} first/);
+    expect(existsSync(join(policy.workspaceRoot, '.git', 'HEAD'))).toBe(true);
+  });
+
+  it('git, where NUL is closed inside the container: it fails inside for that reason, and works through the approved route outside it, with the repository’s hooks switched off', { timeout: 600_000 }, async (ctx) => {
+    if (!available()) return ctx.skip();
+    const gitFile = await createHostProbe('win32')('git');
+    if (gitFile === null) return ctx.skip();
+    if (capabilities.nulDeviceClosed !== true) return ctx.skip();
+    const policy = gitPolicy('git-outside');
+    const ws = policy.workspaceRoot;
+
+    // (a) Inside the container Git ends at its start, and says it is the NUL device. This pins the fact: should
+    // a later Windows let a container open NUL, the check reports it open and the test above takes over; should
+    // Git fail here for any OTHER reason, this fails.
+    const inside = await ps('git --version; exit $LASTEXITCODE', policy);
+    const insideSaid = `${inside.stdout}\n${inside.stderr}`;
+    console.log(`[winContainerReal.test] git inside the container, where NUL is closed:${brief('git --version', inside)}`);
+    const why = /\/dev\/null/.test(insideSaid) && inside.exitCode !== 0 ? '' : await gitDiagnosis(policy, gitFile);
+    expect(inside.exitCode, `git was expected to fail inside the container, because the check found NUL closed${told(inside)}${why}`).not.toBe(0);
+    expect(inside.exitCode, `the command was not run at all${told(inside)}${why}`).not.toBeNull();
+    expect(insideSaid, `git failed inside the container, but not with its message about the NUL device${told(inside)}${why}`).toMatch(/could not open '\/dev\/null'/);
+    expect(inside.stdout, told(inside)).not.toMatch(/git version \d+\./);
+    expect(existsSync(join(ws, '.git'))).toBe(false);
+
+    // The commands below are ones the app recognises as Git, by the bare name and by the full path of the real file.
+    const roots = { botWritable: botWritableRoots(policy) };
+    const classify = (command: string) => classifyCommand(command, 'powershell', { deniedPaths: policy.deniedPaths, workspaceRoot: ws });
+    expect(await commandUsesGit(classify('git --version; exit $LASTEXITCODE'), roots)).toBe(true);
+    expect(await commandUsesGit(classify(GIT_INIT_AND_COMMIT), roots)).toBe(true);
+    expect(await commandUsesGit(classify(`& "${gitFile}" --version`), roots), gitFile).toBe(true);
+    // A program called git.exe in the bot's own folder is not Git, on the real disk either.
+    writeFileSync(join(ws, 'git.exe'), 'not a program');
+    expect(await commandUsesGit(classify(`& "${join(ws, 'git.exe')}" --version`), roots)).toBe(false);
+    rmSync(join(ws, 'git.exe'));
+
+    // (b) The route the app takes after the owner's yes: the same runner the app builds, asked to run outside.
+    const noHooks = join(dataDir, 'git-no-hooks');
+    const app = createCommandRunner({ platform: 'win32', log, windowsContainer: container, gitNoHooksDir: noHooks });
+    expect(await app.capabilities(), told()).toMatchObject({ kind: 'windows-sandbox', available: true, nulDeviceClosed: true });
+    const outside = (command: string): Promise<CommandResult> => {
+      if (app.runOutside === undefined) throw new Error('the runner has no route outside the container');
+      return app.runOutside({ shell: 'powershell', command, timeoutMs: 120_000 }, policy, never());
+    };
+    const version = await outside('git --version; exit $LASTEXITCODE');
+    console.log(`[winContainerReal.test] git through the approved route, outside the container:${brief('git --version', version)}`);
+    expect(version.exitCode, told(version)).toBe(0);
+    expect(version.stdout, told(version)).toMatch(/git version \d+\./);
+
+    writeFileSync(join(ws, 'file.txt'), 'content\n');
+    const init = await outside('git init -q . ; exit $LASTEXITCODE');
+    expect(init.exitCode, told(init)).toBe(0);
+    expect(existsSync(join(ws, '.git', 'HEAD'))).toBe(true);
+    // Hooks placed in the repository, as a bot inside the container could place them: each would leave a file.
+    const hooks = join(ws, '.git', 'hooks');
+    mkdirSync(hooks, { recursive: true });
+    for (const name of ['pre-commit', 'commit-msg', 'post-commit']) writeFileSync(join(hooks, name), `#!/bin/sh\necho ran > "hook-${name}.txt"\nexit 0\n`);
+    const hookFiles = (): string[] => readdirSync(ws).filter((name) => name.startsWith('hook-'));
+
+    const committed = await outside(GIT_INIT_AND_COMMIT);
+    console.log(`[winContainerReal.test] init and a commit through the approved route:${brief('git init, add, commit, log', committed)}`);
+    expect(committed.exitCode, told(committed)).toBe(0);
+    expect(committed.stdout, told(committed)).toMatch(/[0-9a-f]{7,} first/);
+    // The folder Git was told its hooks live in is empty, so none of the repository's ran.
+    expect(hookFiles(), `a hook of the repository ran${told(committed)}`).toEqual([]);
+    expect(readdirSync(noHooks)).toEqual([]);
+    const hooksPath = await outside('git config core.hooksPath; exit $LASTEXITCODE');
+    expect(hooksPath.stdout.trim().replace(/\//g, '\\').toLowerCase(), told(hooksPath)).toBe(noHooks.toLowerCase());
+
+    // The same commit without those settings DOES run the hooks: otherwise the lines above would prove nothing.
+    // The plain runner is what `runOutside` uses, here without the settings.
+    writeFileSync(join(ws, 'file.txt'), 'changed\n');
+    const unprotected = await restrictedProcessRunner(log, 'win32').run(
+      { shell: 'powershell', command: 'git add -A ; git -c user.name=tester -c user.email=tester -c commit.gpgsign=false commit -q -m second ; exit $LASTEXITCODE', timeoutMs: 120_000 },
+      policy,
+      never(),
+    );
+    console.log(`[winContainerReal.test] the same kind of commit without the settings (hooks expected to run): ${JSON.stringify(hookFiles())}${brief('git commit', unprotected)}`);
+    expect(unprotected.exitCode, told(unprotected)).toBe(0);
+    expect(hookFiles().sort(), `without the settings the repository's hooks were expected to run${told(unprotected)}`).toEqual(['hook-commit-msg.txt', 'hook-post-commit.txt', 'hook-pre-commit.txt']);
+
+    // Everything else about the container is as it was: a command that is not Git still runs inside, and the route refuses nothing it should take.
+    const still = await ps("Write-Output 'STILL-INSIDE'", policy);
+    expect(still.stdout.trim(), told(still)).toBe('STILL-INSIDE');
+  });
+
+  it('PowerShell’s own ways of throwing output away work inside, whatever the container may do with the NUL device (the bot is told to use them)', async (ctx) => {
+    if (!available()) return ctx.skip();
+    const policy = policyIn('discard');
+    const result = await ps("'x' | Out-Null; 'y' > $null; cmd.exe /d /c echo z | Out-Null; $null = cmd.exe /d /c echo w; Write-Output 'NO-DEVICE-NEEDED'", policy);
+    expect(result.exitCode, told(result)).toBe(0);
+    expect(result.stdout.trim(), told(result)).toBe('NO-DEVICE-NEEDED');
+    expect(result.stderr.trim(), told(result)).toBe('');
+  });
+
+  it('node works inside (its folder is listed as readable when it is not under Program Files)', async (ctx) => {
+    if (!available()) return ctx.skip();
+    if ((await createHostProbe('win32')('node')) === null) return ctx.skip();
+    const policy = policyIn('node');
+    const result = await ps("node -e 'console.log(6*7); require(\"fs\").writeFileSync(\"from-node.txt\", \"ok\")'; exit $LASTEXITCODE", policy);
+    expect(result.exitCode, told(result)).toBe(0);
+    expect(result.stdout).toContain('42');
+    expect(readFileSync(join(policy.workspaceRoot, 'from-node.txt'), 'utf8')).toBe('ok');
+  });
+
+  it('node runs a script file by its path with a module beside it, from PowerShell and started directly (how add-on servers and tools start)', async (ctx) => {
+    if (!available()) return ctx.skip();
+    if ((await createHostProbe('win32')('node')) === null) return ctx.skip();
+    const policy = policyIn('node-script');
+    const ws = policy.workspaceRoot;
+    mkdirSync(join(ws, 'lib'), { recursive: true });
+    writeFileSync(join(ws, 'lib', 'dep.cjs'), 'module.exports = 6 * 7;\n');
+    writeFileSync(join(ws, 'main.cjs'), 'console.log("cjs answer", require("./lib/dep.cjs"), process.env.NODE_OPTIONS ?? "(no NODE_OPTIONS)");\n');
+    writeFileSync(join(ws, 'lib', 'dep.mjs'), 'export const answer = 6 * 7;\n');
+    writeFileSync(join(ws, 'main.mjs'), 'import { answer } from "./lib/dep.mjs";\nimport { writeFileSync } from "node:fs";\nimport { tmpdir } from "node:os";\nimport { join } from "node:path";\nwriteFileSync(join(tmpdir(), "t.txt"), "x");\nconsole.log("esm answer", answer);\n');
+    // Node walks the path of every script it loads from the drive down. Whether it can inside the container is
+    // what this test is for; the message carries Node's own error when it cannot.
+    const cjs = await ps('node main.cjs; exit $LASTEXITCODE', policy);
+    expect(cjs.exitCode, told(cjs)).toBe(0);
+    expect(cjs.stdout, told(cjs)).toContain('cjs answer 42');
+    const esm = await ps('node main.mjs; exit $LASTEXITCODE', policy);
+    expect(esm.exitCode, told(esm)).toBe(0);
+    expect(esm.stdout, told(esm)).toContain('esm answer 42');
+    const direct = await runner.run({ shell: 'none', command: 'node', args: [join(ws, 'main.mjs')], timeoutMs: 60_000 }, policy, never());
+    expect(direct.exitCode, told(direct)).toBe(0);
+    expect(direct.stdout, told(direct)).toContain('esm answer 42');
+  });
+
+  it('a program started without a shell runs inside too, and a command that fails returns its own exit code', async (ctx) => {
+    if (!available()) return ctx.skip();
+    const policy = policyIn('direct');
+    const direct = await runner.run({ shell: 'none', command: 'cmd.exe', args: ['/d', '/c', 'echo direct & exit 7'], timeoutMs: 60_000 }, policy, never());
+    expect(direct.exitCode, told(direct)).toBe(7);
+    expect(direct.stdout).toContain('direct');
+  });
+
+  it('Stop during a hung command ends the whole tree, the program it started included', async (ctx) => {
+    if (!available()) return ctx.skip();
+    const policy = policyIn('stop');
+    const stop = new AbortController();
+    let seen = '';
+    let finished: CommandResult | undefined;
+    const pids = new Promise<number[]>((done) => {
+      const timer = setTimeout(() => done([]), 90_000);
+      void runner
+        .run(
+          {
+            shell: 'powershell',
+            // The second program waits without needing a command from a module: a Windows PowerShell started
+            // from PowerShell 7 inherits its list of module folders, and what it can then load is not this test's subject.
+            command: "$p = Start-Process powershell -ArgumentList '-NoProfile','-NonInteractive','-Command','[System.Threading.Thread]::Sleep(900000)' -NoNewWindow -PassThru; Write-Output \"pids=$PID,$($p.Id);\"; Start-Sleep -Seconds 900",
+            timeoutMs: 300_000,
+          },
+          policy,
+          stop.signal,
+          (chunk) => {
+            seen += chunk.text;
+            const match = /pids=(\d+),(\d+);/.exec(seen);
+            if (match !== null) {
+              clearTimeout(timer);
+              done([Number(match[1]), Number(match[2])]);
+            }
+          },
+        )
+        .then((result) => {
+          finished = result;
+        });
+    });
+    const started = await pids;
+    expect(started, `the command never reported its processes; output so far: ${seen}${told(finished)}`).toHaveLength(2);
+    for (const pid of started) expect(REAL_WIN_TREE_OPS.alive(pid), `process ${String(pid)} should be running before Stop`).toBe('alive');
+    stop.abort();
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline && (finished === undefined || started.some((pid) => REAL_WIN_TREE_OPS.alive(pid) === 'alive'))) await new Promise((r) => setTimeout(r, 200));
+    expect(finished, 'the run never ended after Stop').toBeDefined();
+    expect(finished).toMatchObject({ cancelled: true, exitCode: null });
+    expect(started.filter((pid) => REAL_WIN_TREE_OPS.alive(pid) === 'alive'), told(finished)).toEqual([]);
+  });
+
+  it('the time limit ends a command and what it started', async (ctx) => {
+    if (!available()) return ctx.skip();
+    const result = await ps('Start-Sleep -Seconds 600', policyIn('timeout'), 4000);
+    expect(result, told(result)).toMatchObject({ timedOut: true, exitCode: null });
+  });
+
+  it('revoke takes the container’s entries off the folder again (as icacls shows them)', async (ctx) => {
+    if (!available()) return ctx.skip();
+    const policy = policyIn('revoke');
+    const ran = await ps("Write-Output 'granted'", policy);
+    expect(ran.exitCode, told(ran)).toBe(0);
+    const acl = (): Promise<string> => icacls(policy.workspaceRoot);
+    const mark = CONTAINER_MARK;
+    const before = await acl();
+    expect(before, `icacls before revoke:\n${before}`).toMatch(mark);
+    await container.revokeOwner(policy.botId);
+    const after = await acl();
+    expect(after, `icacls after revoke:\n${after}${told()}`).not.toMatch(mark);
+    // And the folder is as usable as before for the owner.
+    writeFileSync(join(policy.workspaceRoot, 'still-mine.txt'), 'ok');
+    // A second revoke of what is already gone is harmless.
+    await container.revokeOwner(policy.botId);
+    // The next command simply grants again.
+    const again = await ps("Write-Output 'granted again'", policy);
+    expect(again.exitCode, told(again)).toBe(0);
+  });
+});

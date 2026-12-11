@@ -1,0 +1,1 @@
+{"modelId":"test-model","messages":[{"role":"user","content":[{"text":"Say hello."}]}],"system":[{"text":"Reply with the single word 'Hello'."}],"inferenceConfig":{"maxTokens":16,"temperature":0}}

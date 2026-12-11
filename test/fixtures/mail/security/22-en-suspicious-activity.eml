@@ -1,0 +1,14 @@
+From: Marketplace Seller Desk <seller-desk@marketplace.example.test>
+To: Shop Owner <owner@shop.example.test>
+Subject: We blocked something
+Date: Fri, 4 Dec 2026 09:00:00 +0000
+Message-ID: <22-en-suspicious-activity@fixtures.example.test>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Hello,
+
+We detected unusual activity on your seller account and a sign-in attempt was blocked.
+
+Please review your recent orders and payout details.

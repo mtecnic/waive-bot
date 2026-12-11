@@ -1,0 +1,13 @@
+From: d@example.test
+To: shop@example.test
+Subject: the boundary never appears
+Date: Fri, 4 Dec 2026 09:00:00 +0000
+Message-ID: <bad-boundary-1@example.test>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="declared-but-absent"
+
+--some-other-boundary
+Content-Type: text/plain
+
+The text a person would still want to see.
+--some-other-boundary--

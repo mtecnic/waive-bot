@@ -1,0 +1,53 @@
+{
+  "name": "waivebot",
+  "version": "0.1.0",
+  "description": "A local-first desktop fleet of AI bots for small businesses. Any model, visible approvals.",
+  "license": "MIT",
+  "private": true,
+  "main": "out/main/index.js",
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "postinstall": "node scripts/ensure-electron.mjs",
+    "predev": "node scripts/ensure-electron.mjs --strict",
+    "prestart": "node scripts/ensure-electron.mjs --strict",
+    "pretest:e2e": "node scripts/ensure-electron.mjs --strict",
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "evals": "vitest run --config vitest.evals.config.ts",
+    "dist:dir": "electron-vite build && electron-builder --dir",
+    "build:helper": "node scripts/build-win-helper.mjs",
+    "dist:win": "node scripts/build-win-helper.mjs && electron-vite build && electron-builder --win",
+    "smoke:packaged": "node scripts/smoke-packaged.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.63.0",
+    "@types/node": "^22.20.7",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@types/ssh2": "^1.15.6",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "eslint": "^10.16.0",
+    "prettier": "^3.10.2",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "ssh2": "^1.17.0",
+    "unpdf": "^2.2.3",
+    "zod": "^4.6.7",
+    "zustand": "^5.1.0"
+  }
+}

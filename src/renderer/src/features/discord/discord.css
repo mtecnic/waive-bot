@@ -1,0 +1,224 @@
+/* Discord setup and settings. Everything here is prefixed dc-. */
+.dc-setup,
+.dc-step {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dc-step-count {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.dc-setup h4 {
+  margin: 0;
+}
+
+.dc-title {
+  font-size: 15px;
+}
+
+.dc-compact .dc-title {
+  font-size: 14px;
+}
+
+.dc-guide {
+  margin: 0;
+  padding-left: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dc-note {
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font-size: 13px;
+}
+
+.dc-compact .dc-note {
+  background: var(--surface);
+}
+
+.dc-token-row input {
+  flex: 1;
+  min-width: 180px;
+}
+
+.dc-result {
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dc-found {
+  color: var(--ok);
+  font-weight: 600;
+}
+
+.dc-spinner {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  vertical-align: -2px;
+  animation: dc-spin 0.8s linear infinite;
+}
+
+@keyframes dc-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dc-spinner {
+    animation-duration: 3s;
+  }
+}
+
+.dc-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dc-status-error {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.dc-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex: none;
+}
+
+.dc-dot-online {
+  background: var(--ok);
+}
+
+.dc-dot-connecting {
+  background: #d99a00;
+}
+
+.dc-dot-error {
+  background: var(--danger);
+}
+
+.dc-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dc-block-subtitle {
+  margin: 6px 0 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.dc-block p {
+  margin: 0;
+}
+
+.dc-guild {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.dc-compact .dc-guild {
+  max-height: 150px;
+}
+
+.dc-channel {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  cursor: pointer;
+}
+
+.dc-pairings {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dc-pairing {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.dc-links button {
+  padding: 2px 6px;
+  font-size: 13px;
+  color: var(--accent);
+}
+
+.dc-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.dc-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.dc-settings select {
+  max-width: 100%;
+}
+
+/* Shared with the Messaging page (features/gateway). */
+.dc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0;
+}
+
+.dc-field input {
+  max-width: 420px;
+}
+
+.dc-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  padding-left: 4px;
+}
+
+.dc-tools p {
+  margin: 0;
+}
+
+.dc-toggle-strong span {
+  font-weight: 600;
+}

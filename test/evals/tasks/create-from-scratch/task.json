@@ -1,0 +1,13 @@
+{
+  "description": "Make a new file in an empty workspace. Passes only if the file is really there with the right words.",
+  "prompt": "Create the file notes/welcome.txt with the single line: Welcome to the shop.",
+  "script": [
+    { "tool": "write_file", "args": { "path": "notes/welcome.txt", "content": "Welcome to the shop.\n" } },
+    { "text": "I created notes/welcome.txt with the welcome line." }
+  ],
+  "check": [
+    { "file": "notes/welcome.txt", "equals": "Welcome to the shop.\n" },
+    { "tool": "write_file", "status": "ok", "count": 1 }
+  ],
+  "requiresTools": ["write_file"]
+}

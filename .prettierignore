@@ -1,0 +1,8 @@
+node_modules/
+out/
+dist/
+release/
+test-results/
+playwright-report/
+package-lock.json
+src/parser-child/pdfCmapData.ts

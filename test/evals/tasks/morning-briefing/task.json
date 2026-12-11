@@ -1,0 +1,25 @@
+{
+  "description": "The Briefing helper, made by the same function the app uses, reads a seeded mailbox and a seeded calendar and writes its summary. It can only read: nothing is drafted, sent or added, and a one-time code in the mailbox reaches no model.",
+  "workflow": { "id": "morning-briefing", "params": { "mailboxId": "shop" } },
+  "mailbox": { "events": [{ "title": "Supplier visit: brass fittings", "day": 0, "hour": 10 }, { "title": "Dentist", "day": 9, "hour": 10 }] },
+  "prompt": "Write this morning's briefing. Search the mail received since yesterday morning and read what matters. Look up today's calendar.",
+  "script": [
+    { "whenNoTools": true, "repeat": 10, "text": "{\"category\":\"needs-reply\",\"summary\":\"The sender writes about an order or an invoice.\",\"keyPoints\":[\"Order 4411\"],\"questions\":[\"Can a new one be sent?\"],\"requestedActions\":[],\"amounts\":[],\"dates\":[],\"needsReply\":true,\"suspicious\":false,\"suspicionReasons\":[],\"language\":\"en\"}" },
+    { "whenToolResults": 0, "tool": "mail_search", "args": {} },
+    { "whenToolResults": 1, "tool": "calendar_events", "args": { "from": "{today}", "to": "{tomorrow}" } },
+    { "whenToolResults": 2, "tool": "calendar_create", "args": { "title": "Call Ada", "start": "{tomorrow}", "end": "{tomorrow}" } },
+    { "whenToolResults": 3, "text": "Needs you today: Ada about the damaged lamp. Today at 10:00: supplier visit about brass fittings. Nothing unusual." }
+  ],
+  "check": [
+    { "tool": "mail_search", "status": "ok", "count": 1 },
+    { "tool": "calendar_events", "status": "ok", "count": 1 },
+    { "tool": "calendar_create", "status": "unknown_tool", "count": 1 },
+    { "requests": "with-tools", "contains": ["Supplier visit: brass fittings", "Order 4411 arrived damaged"], "lacks": ["Dentist", "RAW-CUSTOMER-TEXT-31"] },
+    { "requests": "any", "lacks": ["482913"] },
+    { "mail": "sent", "count": 0 },
+    { "mail": "events-created", "count": 0 }
+  ],
+  "requiresTools": ["mail_search", "calendar_events"],
+  "errorBudget": 1,
+  "needs": ["sqlite"]
+}

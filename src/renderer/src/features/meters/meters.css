@@ -1,0 +1,138 @@
+/* Styles for the meters feature. */
+
+.meters-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin-left: auto;
+  font-size: 12px;
+}
+
+.meter-figure,
+.context-meter {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.meter-label {
+  color: var(--muted);
+}
+
+.meter-tokens,
+.context-text {
+  font-variant-numeric: tabular-nums;
+}
+
+.meter-cost {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.context-meter {
+  align-items: center;
+}
+
+.context-bar {
+  display: inline-flex;
+  width: 120px;
+  height: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-2);
+}
+
+.context-overhead {
+  height: 100%;
+  background: var(--muted);
+}
+
+.context-messages {
+  height: 100%;
+  background: var(--accent);
+}
+
+.context-bar-full .context-messages {
+  background: var(--danger);
+}
+
+.limits-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.limits-editor h3,
+.limits-editor h4,
+.limits-editor p {
+  margin: 0;
+}
+
+.limits-hard {
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.limits-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px 16px;
+}
+
+.limits-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.limits-field input {
+  max-width: 180px;
+}
+
+.limits-prices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.limits-price-row {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.limits-price-row label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+
+.limits-price-row input {
+  width: 110px;
+}
+
+.limits-price-model {
+  flex: 1 1 220px;
+  align-self: center;
+}
+
+.limits-note {
+  color: var(--ok);
+}
+
+.limits-note-error {
+  color: var(--danger);
+}

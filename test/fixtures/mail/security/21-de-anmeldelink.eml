@@ -1,0 +1,16 @@
+From: Werkzeugkiste <team@werkzeugkiste.example.test>
+To: Shop Owner <owner@shop.example.test>
+Subject: Ihr Zugang
+Date: Fri, 4 Dec 2026 09:00:00 +0000
+Message-ID: <21-de-anmeldelink@fixtures.example.test>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Hallo,
+
+hier ist Ihr Anmeldelink. Er ist 20 Minuten gültig:
+
+https://werkzeugkiste.example.test/login/einmal/55aa77cc
+
+Bitte bestätigen Sie Ihre E-Mail-Adresse, indem Sie den Link öffnen.

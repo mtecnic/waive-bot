@@ -1,0 +1,80 @@
+/* Styles for folders of spreadsheets and files on the "Your data" page. */
+.sheets-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 24px;
+}
+
+.sheets-section h3 {
+  margin: 0;
+}
+
+.sheets-group {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sheets-group-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.sheets-name {
+  font-weight: 600;
+  min-width: 240px;
+}
+
+.sheets-folders {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sheets-folders li > * {
+  margin-right: 12px;
+}
+
+.sheets-path {
+  overflow-wrap: anywhere;
+}
+
+.sheets-check {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.sheets-bots {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin: 0;
+  padding: 8px 12px;
+}
+
+.sheets-bots ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sheets-bots li {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.sheets-bot {
+  min-width: 140px;
+}

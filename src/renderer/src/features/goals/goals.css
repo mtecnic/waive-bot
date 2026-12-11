@@ -1,0 +1,75 @@
+/* Goals on the Team page: a goal, and under it the tree of its tasks. */
+
+.goal-row {
+  gap: 6px;
+}
+
+.goal-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 2px 0;
+  padding: 0 0 0 12px;
+  border-left: 2px solid var(--border);
+  list-style: none;
+}
+
+.goal-task {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+/* The state is always written out; colour only repeats it. */
+.goal-task[data-task-state='waiting-approval'] {
+  border-color: var(--warn-text);
+}
+
+.goal-untrusted {
+  padding: 2px 8px;
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  font-size: 13px;
+}
+
+.goal-answer {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.goal-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.goal-limits summary {
+  cursor: pointer;
+}
+
+.goal-limits .fleet-form {
+  margin-top: 8px;
+}
+
+.goal-limits .goal-limit-check {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.goal-ok {
+  margin: 0;
+  color: var(--ok);
+}
+
+.goal-error {
+  margin: 0;
+  color: var(--danger);
+}

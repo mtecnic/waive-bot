@@ -1,0 +1,26 @@
+/* The Messaging page: one card per platform, each clearly its own thing. */
+
+.gw-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 4px;
+}
+
+.gw-card {
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.gw-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.gw-card-head h3 {
+  margin: 0;
+}

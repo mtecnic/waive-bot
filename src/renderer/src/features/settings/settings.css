@@ -1,0 +1,131 @@
+.settings-role p,
+.settings-line + p {
+  margin: 4px 0 0;
+}
+
+.settings-readiness {
+  font-size: 13px;
+}
+
+.settings-readiness-ready {
+  color: var(--ok);
+}
+
+.settings-readiness-down {
+  color: var(--danger);
+}
+
+.settings-readiness-unknown,
+.settings-readiness-none {
+  color: var(--muted);
+}
+
+.settings-check-table {
+  width: 100%;
+  margin-top: 8px;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.settings-check-table th,
+.settings-check-table td {
+  padding: 4px 8px 4px 0;
+  border-top: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+  font-weight: normal;
+}
+
+.settings-check-pass {
+  color: var(--ok);
+}
+
+.settings-check-fail {
+  color: var(--danger);
+}
+
+.settings-check-skip,
+.settings-check-inherits {
+  color: var(--muted);
+}
+
+.settings-fallbacks {
+  margin: 6px 0;
+  padding-left: 22px;
+}
+
+.settings-fallbacks li {
+  padding: 2px 0;
+}
+
+.settings-fallbacks li > span:first-child {
+  margin-right: 8px;
+}
+
+.settings-fallbacks button {
+  margin-left: 4px;
+  padding: 1px 8px;
+}
+
+.settings-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 10px;
+}
+
+.settings-learned {
+  margin-top: 6px;
+  font-size: 13px;
+}
+
+.settings-learned ul {
+  margin: 4px 0;
+  padding-left: 18px;
+}
+
+.settings-found {
+  margin: 6px 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 13px;
+}
+
+.settings-found ul {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-found li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: baseline;
+  padding: 2px 0;
+}
+
+.settings-found li button {
+  padding: 1px 8px;
+}
+
+.settings-find-row {
+  display: flex;
+  gap: 6px;
+}
+
+.settings-find-row input {
+  flex: 1;
+}
+
+details.settings-advanced > summary {
+  cursor: pointer;
+  padding: 6px 0;
+  font-weight: 600;
+}
+
+.settings-check-table td:nth-child(2) {
+  white-space: nowrap;
+}

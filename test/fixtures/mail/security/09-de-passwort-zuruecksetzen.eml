@@ -1,0 +1,16 @@
+From: Rechnungswerk <hilfe@rechnungswerk.example.test>
+To: Shop Owner <owner@shop.example.test>
+Subject: Passwort zurücksetzen
+Date: Fri, 4 Dec 2026 09:00:00 +0000
+Message-ID: <09-de-passwort-zuruecksetzen@fixtures.example.test>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Hallo,
+
+Sie haben angefordert, Ihr Passwort zurückzusetzen. Klicken Sie auf den folgenden Link, um ein neues Passwort zu vergeben:
+
+https://rechnungswerk.example.test/passwort/neu?t=abc123def456
+
+Falls Sie das nicht waren, ignorieren Sie diese E-Mail.

@@ -1,0 +1,137 @@
+# The same shop API as shop-3.0.json, written in YAML.
+openapi: 3.0.3
+info:
+  title: Shop API
+  version: "1.0.0"
+servers:
+  - url: https://shop.example.test/api
+security:
+  - ShopKey: []
+paths:
+  /products:
+    get:
+      operationId: listProducts
+      summary: List the products in the shop
+      parameters:
+        - name: q
+          in: query
+          required: false
+          description: Only products whose name contains this
+          schema:
+            type: string
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        "200":
+          description: The products
+  /products/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer }
+    get:
+      operationId: getProduct
+      summary: One product by its id
+      responses:
+        "200": { description: The product }
+        "404": { description: No such product }
+    head:
+      summary: Whether a product exists
+      responses:
+        "200":
+          description: It exists
+  /orders:
+    get:
+      operationId: listOrders
+      summary: List the orders
+      responses:
+        "200":
+          description: The orders
+    post:
+      operationId: createOrder
+      summary: Place an order
+      parameters:
+      - name: X-Shop-Note
+        in: header
+        required: false
+        schema:
+          type: string
+      - name: Authorization
+        in: header
+        required: false
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewOrder"
+      responses:
+        "201":
+          description: The order
+  /orders/{id}:
+    delete:
+      operationId: deleteOrder
+      summary: Delete an order
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "204":
+          description: Deleted
+  /orders/{id}/receipt:
+    post:
+      operationId: uploadReceipt
+      summary: Upload a receipt
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: Stored
+components:
+  parameters:
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+  schemas:
+    NewOrder:
+      type: object
+      required: [item, quantity]
+      properties:
+        item:
+          type: string
+          description: The name of the product
+        quantity:
+          type: integer
+          minimum: 1
+        address:
+          $ref: '#/components/schemas/Address'
+    Address:
+      type: object
+      properties:
+        street:
+          type: string
+        city:
+          type: string
+  securitySchemes:
+    ShopKey:
+      type: apiKey
+      in: header
+      name: X-Api-Key
+    ShopBearer:
+      type: http
+      scheme: bearer

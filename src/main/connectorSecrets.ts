@@ -1,0 +1,223 @@
+import { z } from 'zod';
+import type { AuditInput } from '../shared/audit';
+import { ConnectorCredential, ConnectorSecretInput } from '../shared/connectors';
+import type { ConnectorConfig } from '../shared/connectors';
+import { connectorToolNames } from '../shared/connectorTools';
+import { ID_PATTERN } from '../shared/ids';
+import type { SecretRefusal } from '../shared/ipc';
+import type { OAuthTokenSet } from '../shared/oauth';
+import type { Settings } from '../shared/settings';
+import { findBot } from '../shared/settings';
+import type { SettingsSource } from './botSecrets';
+import type { OAuthService } from './oauth/oauthService';
+import { connectorBinding, connectorOAuthClientBinding } from './secretBinding';
+import type { Vault } from './vault';
+
+/** What the vault holds for one (connector, bot): what the owner typed, plus the tokens of a sign-in. */
+const StoredConnectorSecret = ConnectorSecretInput.extend({
+  oauthTokens: z
+    .object({
+      accessToken: z.string().min(1).max(16_384),
+      refreshToken: z.string().min(1).max(16_384).optional(),
+      expiresAt: z.string().max(64),
+      scopes: z.array(z.string().max(300)).max(50),
+    })
+    .optional(),
+});
+type StoredConnectorSecret = z.infer<typeof StoredConnectorSecret>;
+
+export interface ConnectorSecretsOptions {
+  settings(): Settings;
+  audit?: { append(entry: AuditInput): Promise<unknown> };
+  /** For connectors that sign in: turns a saved refresh token into an access token. */
+  oauth?: Pick<OAuthService, 'refresh'>;
+  now?(): Date;
+}
+
+const MIN_TOKEN_LIFE_MS = 60_000;
+
+function secretKey(connectorId: string, botId: string): string {
+  return `${connectorId}:${botId}`;
+}
+
+/**
+ * Connector credentials, one entry per connector AND per bot: giving one bot
+ * a connector's key gives no other bot anything. Each entry is bound to
+ * where the connector points (see `connectorBinding`), and is released only
+ * while the connector is switched on and at least one of its tools is on
+ * that bot's allowlist. No method returns a value to the page.
+ */
+export class ConnectorSecrets {
+  constructor(
+    private readonly vault: Vault,
+    private readonly options: ConnectorSecretsOptions,
+  ) {}
+
+  /** Saves what the owner typed, replacing what was typed before. A sign-in's tokens are kept. */
+  async set(connectorId: string, botId: string, input: ConnectorSecretInput, settings: Settings): Promise<void> {
+    const { connector, binding } = this.locate(connectorId, botId, settings);
+    if (connector === undefined || binding === null || findBot(settings, botId) === undefined) {
+      throw new Error('Save the connector and choose a bot before entering its sign-in details.');
+    }
+    const typed = ConnectorSecretInput.parse(input);
+    if (Object.values(typed).every((value) => value === undefined)) throw new Error('Nothing was entered.');
+    const previous = await this.read(connectorId, botId, binding).catch(() => null);
+    const next: StoredConnectorSecret = { ...typed, ...(previous?.oauthTokens !== undefined ? { oauthTokens: previous.oauthTokens } : {}) };
+    this.noteParts(next);
+    await this.vault.setScopedSecret('connector', secretKey(connectorId, botId), JSON.stringify(next), binding);
+    await this.record({ kind: 'credential', botId, status: 'saved', resource: `connector ${connectorId}` });
+  }
+
+  /** Whether a credential is saved that would be used for the connector as it is configured now. */
+  has(connectorId: string, botId: string, settings: Settings = this.options.settings()): Promise<boolean> {
+    const { binding } = this.locate(connectorId, botId, settings);
+    if (binding === null) return Promise.resolve(false);
+    return this.vault.hasScopedSecret('connector', secretKey(connectorId, botId), binding);
+  }
+
+  async remove(connectorId: string, botId: string): Promise<void> {
+    if (!ID_PATTERN.test(connectorId) || !ID_PATTERN.test(botId)) return;
+    await this.vault.deleteScopedSecret('connector', secretKey(connectorId, botId));
+    await this.record({ kind: 'credential', botId, status: 'removed', resource: `connector ${connectorId}` });
+  }
+
+  /** Saves the tokens of a completed sign-in beside whatever the owner typed. */
+  async storeOAuth(connectorId: string, botId: string, tokens: OAuthTokenSet): Promise<void> {
+    const settings = this.options.settings();
+    const { connector, binding } = this.locate(connectorId, botId, settings);
+    if (connector === undefined || binding === null) throw new Error('This connector no longer exists.');
+    const previous = (await this.read(connectorId, botId, binding).catch(() => null)) ?? {};
+    const next: StoredConnectorSecret = {
+      ...previous,
+      oauthTokens: {
+        accessToken: tokens.accessToken,
+        ...(tokens.refreshToken !== undefined ? { refreshToken: tokens.refreshToken } : {}),
+        expiresAt: tokens.expiresAt,
+        scopes: tokens.scopes,
+      },
+    };
+    this.noteParts(next);
+    await this.vault.setScopedSecret('connector', secretKey(connectorId, botId), JSON.stringify(next), binding);
+    await this.record({ kind: 'credential', botId, status: 'saved', resource: `connector ${connectorId}`, detail: 'sign-in' });
+  }
+
+  /**
+   * The credential for one bot's use of one connector, or the reason there
+   * is none. A connector that needs no secret resolves to an empty
+   * credential, which is not a refusal.
+   */
+  async resolve(connectorId: string, botId: string, settings: Settings): Promise<{ value: ConnectorCredential | null; reason?: SecretRefusal }> {
+    const refuse = async (reason: SecretRefusal, detail: string): Promise<{ value: null; reason: SecretRefusal }> => {
+      await this.record({
+        kind: 'credential',
+        ...(ID_PATTERN.test(botId) ? { botId } : {}),
+        status: 'refused',
+        resource: `connector ${ID_PATTERN.test(connectorId) ? connectorId : 'unnamed'}`,
+        detail,
+      });
+      return { value: null, reason };
+    };
+    const { connector, binding } = this.locate(connectorId, botId, settings);
+    if (connector === undefined || !connector.enabled || binding === null) return refuse('unknown', 'no-such-connector');
+    const bot = findBot(settings, botId);
+    if (bot === undefined) return refuse('not-granted', 'unknown-bot');
+    // The bot's tool allowlist is the one place a connector is switched on for a bot.
+    const names = new Set(connectorToolNames(connector));
+    if (!bot.tools.some((tool) => names.has(tool))) return refuse('not-granted', 'no-tool-allowed');
+
+    let stored: StoredConnectorSecret | null;
+    try {
+      stored = await this.read(connectorId, botId, binding);
+    } catch {
+      return refuse('vault', 'vault-error');
+    }
+    const { oauthTokens, ...typed } = stored ?? {};
+    const value: ConnectorCredential = { ...typed };
+    if (connector.kind === 'http-api' && connector.auth.type === 'oauth2') {
+      if (oauthTokens === undefined) return refuse('needs-sign-in', 'not-signed-in');
+      const now = (this.options.now?.() ?? new Date()).getTime();
+      if (Date.parse(oauthTokens.expiresAt) - now > MIN_TOKEN_LIFE_MS) {
+        value.oauth = { accessToken: oauthTokens.accessToken, expiresAt: oauthTokens.expiresAt };
+      } else {
+        if (oauthTokens.refreshToken === undefined || this.options.oauth === undefined) return refuse('needs-sign-in', 'sign-in-lapsed');
+        const { authorizationUrl, tokenUrl, clientId, scopes, clientAuth } = connector.auth;
+        // A registration that proves itself with a client secret needs it for every renewal too. It is read from the
+        // vault for this one request, and only while the connector is still the one it was saved for.
+        let clientSecret: string | null = null;
+        if (clientAuth !== 'none') {
+          const secretBinding = connectorOAuthClientBinding(settings, connector.id);
+          clientSecret = secretBinding === null ? null : await this.vault.getScopedSecret('connectoroauth', connector.id, secretBinding).catch(() => null);
+          if (clientSecret === null || clientSecret === '') return refuse('needs-sign-in', 'no-client-secret');
+        }
+        const fresh = await this.options.oauth.refresh({ authUrl: authorizationUrl, tokenUrl, clientId, scopes, clientAuth, ...(clientSecret !== null ? { clientSecret } : {}) }, oauthTokens.refreshToken);
+        if ('error' in fresh) return fresh.error === 'invalid_grant' ? refuse('needs-sign-in', 'sign-in-lapsed') : refuse('unknown', `refresh-${fresh.error}`);
+        await this.storeOAuth(connectorId, botId, { ...fresh, refreshToken: fresh.refreshToken ?? oauthTokens.refreshToken }).catch(() => undefined);
+        value.oauth = { accessToken: fresh.accessToken, expiresAt: fresh.expiresAt };
+      }
+    }
+    if (stored !== null) await this.record({ kind: 'credential', botId, status: 'released', resource: `connector ${connectorId}` });
+    return { value: ConnectorCredential.parse(value) };
+  }
+
+  /** Removes credentials whose connector or bot no longer exists, now and whenever settings change. */
+  attach(store: SettingsSource): () => void {
+    void this.prune(store.get());
+    return store.onChange((settings) => void this.prune(settings));
+  }
+
+  async prune(settings: Settings): Promise<number> {
+    let removed = 0;
+    try {
+      const connectors = new Set(settings.connectors.map((connector) => connector.id));
+      const bots = new Set(settings.bots.map((bot) => bot.id));
+      for (const key of await this.vault.scopedSecretKeys('connector')) {
+        const [connectorId = '', botId = ''] = key.split(':');
+        if (connectors.has(connectorId) && bots.has(botId)) continue;
+        await this.vault.deleteScopedSecret('connector', key);
+        removed += 1;
+        await this.record({ kind: 'credential', status: 'removed', resource: `connector ${connectorId.slice(0, 64)}`, detail: 'connector-or-bot-deleted' });
+      }
+    } catch (err) {
+      console.error('[connector-secrets] could not clear old sign-in details', err instanceof Error ? err.name : typeof err);
+    }
+    return removed;
+  }
+
+  private locate(connectorId: string, botId: string, settings: Settings): { connector: ConnectorConfig | undefined; binding: string | null } {
+    if (!ID_PATTERN.test(connectorId) || !ID_PATTERN.test(botId)) return { connector: undefined, binding: null };
+    const connector = settings.connectors.find((entry) => entry.id === connectorId);
+    return { connector, binding: connector === undefined ? null : connectorBinding(connector, botId) };
+  }
+
+  private async read(connectorId: string, botId: string, binding: string): Promise<StoredConnectorSecret | null> {
+    const raw = await this.vault.getScopedSecret('connector', secretKey(connectorId, botId), binding);
+    if (raw === null) return null;
+    try {
+      const parsed = StoredConnectorSecret.safeParse(JSON.parse(raw));
+      if (parsed.success) this.noteParts(parsed.data);
+      return parsed.success ? parsed.data : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Each secret part is registered with the vault, so the audit log masks it wherever it might appear. */
+  private noteParts(secret: StoredConnectorSecret): void {
+    const parts = [
+      secret.apiKey,
+      secret.bearer,
+      secret.basic?.password,
+      secret.dbPassword,
+      secret.tunnelKey,
+      secret.tunnelPassphrase,
+      secret.tunnelPassword,
+      secret.oauthTokens?.accessToken,
+      secret.oauthTokens?.refreshToken,
+    ];
+    for (const part of parts) if (part !== undefined) this.vault.noteReleased(part);
+  }
+
+  private async record(entry: AuditInput): Promise<void> {
+    await this.options.audit?.append(entry).catch(() => undefined);
+  }
+}
