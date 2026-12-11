@@ -94,7 +94,8 @@ describe("the worker's session cancels everything but the page's own files", () 
   it('knows its own files when the app sits under a dot-folder or a folder with spaces and signs', () => {
     // Chromium and Node do not always write such a path the same way, so the paths are compared, not the strings.
     for (const dir of ['/home/me/.claude/trees/agent-1/out/renderer', '/opt/Waive Bot {1}/100% #2/Grüße/.hidden/out/renderer']) {
-      const base = pathToFileURL(dir).href;
+      // Written out by hand: on a Windows machine `pathToFileURL` would put that machine's drive in front of a Linux path.
+      const base = `file://${dir.split('/').map(encodeURIComponent).join('/')}`;
       expect(isImageWorkerResource(`${base}/imageWorker.html`, dir, undefined, 'linux'), dir).toBe(true);
       expect(isImageWorkerResource(`${base}/assets/imageWorker-abc123.js`, dir, undefined, 'linux'), dir).toBe(true);
       expect(isImageWorkerResource(`${base}/index.html`, dir, undefined, 'linux'), dir).toBe(false);
