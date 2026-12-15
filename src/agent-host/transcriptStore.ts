@@ -406,6 +406,8 @@ export class TranscriptStore implements TranscriptSink {
         thinking: state?.controls.thinking ?? 'auto',
       },
     };
+    // Said only when the owner chose a level for this conversation: otherwise it runs at its bot's.
+    if (state?.controls.permissionMode !== undefined) view.ownMode = true;
     if (state?.todo !== undefined) view.todo = state.todo.items;
     // Paused means the newest turn ended paused and nothing was said since. The transcript decides;
     // turn state only adds the reason, and only when it speaks of that same turn.

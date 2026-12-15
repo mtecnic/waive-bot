@@ -1,9 +1,11 @@
 import type { BotDefinition } from './bots';
 import { DEFAULT_BOT_ID } from './bots';
-import { connectorsForBot } from './connectorTools';
+import { connectorsForBot, connectorToolName, DB_TOOL_EXECUTE, FILES_TOOL_APPEND, filesAllowAppend, operationAccess } from './connectorTools';
+import type { ConnectorConfig } from './connectors';
 import { mailAccessFor } from './mailAccess';
 import { mcpOfTool, mcpToolName } from './mcp';
 import type { McpServerConfig } from './mcp';
+import { levelAtLeast } from './sandbox';
 import type { Settings } from './settings';
 
 /**
@@ -19,6 +21,14 @@ import type { Settings } from './settings';
  * one fact about the computer it takes into account is handed to it by the
  * caller (`TrifectaFacts`): whether a program started here with its network
  * off is really kept offline.
+ *
+ * A bot's level (shared/sandbox.ts) is part of what it is set up to hold: a
+ * level that runs something without asking which reaches beyond this
+ * computer makes that thing a way out the owner does not see each use of.
+ * So "Trusted" counts web searches and every add-on tool on a server that
+ * reaches the internet, and "Full auto" counts changes through a connection
+ * or a database, coding programs, steps in other apps and invitations as
+ * well. The rule is then what holds those back (main/approvals/inbox.ts).
  */
 export type TrifectaLeg = 'untrusted-content' | 'private-data' | 'outbound';
 
@@ -126,6 +136,16 @@ function serverIsNetworked(server: McpServerConfig, facts: TrifectaFacts): { net
   return { networked: !held, declared };
 }
 
+/**
+ * The tools of a connection through which this bot could change something there: an operation that is not a
+ * plain read, statements that change a database, or adding lines to a file. Empty when it has none.
+ */
+function connectorWriteTools(connector: ConnectorConfig, tools: ReadonlySet<string>): string[] {
+  if (connector.kind === 'database') return connector.allowWrites && tools.has(connectorToolName(connector.id, DB_TOOL_EXECUTE)) ? [DB_TOOL_EXECUTE] : [];
+  if (connector.kind === 'files') return filesAllowAppend(connector) && tools.has(connectorToolName(connector.id, FILES_TOOL_APPEND)) ? [FILES_TOOL_APPEND] : [];
+  return connector.operations.filter((operation) => operationAccess(operation) === 'write' && tools.has(connectorToolName(connector.id, operation.name))).map((operation) => operation.name);
+}
+
 /** The platforms on which this bot answers people AND may use tools for them. */
 function platformsWithTools(settings: Settings, botId: string): string[] {
   return PLATFORMS.filter(({ key }) => {
@@ -147,6 +167,10 @@ function ownSources(settings: Settings, bot: BotDefinition, facts: TrifectaFacts
   const online = bot.network.mode !== 'off';
   const browser = bot.tools.some(isBrowserTool);
   const mail = mailAccessFor(settings, bot.id);
+  // What the bot's level runs without asking (main/approvals/rules.ts). Below "Trusted" each of these asks, so
+  // the owner sees every use and it is not counted.
+  const trusted = levelAtLeast(bot.preset, 'trusted');
+  const full = levelAtLeast(bot.preset, 'full');
 
   // ----- Readers of content written by strangers -----
   // The web tools are not offered at all while the bot's internet access is off.
@@ -191,6 +215,8 @@ function ownSources(settings: Settings, bot: BotDefinition, facts: TrifectaFacts
   if (online && tools.has('watch_page')) add('outbound', 'opens web addresses of its own choosing');
   if (online && browser) add('outbound', 'opens and fills in pages in the browser');
   if (online && tools.has('run_command')) add('outbound', 'runs commands that can use the internet');
+  // The words of a search go to the search service. Below "Trusted" the owner is asked about a search.
+  if (trusted && online && has(['web_search', 'research'])) add('outbound', 'searches the web with words of its own choosing, without asking');
   if (tools.has('mail_send')) {
     for (const rule of settings.mail.sendRules) {
       if (!rule.enabled || rule.botId !== bot.id) continue;
@@ -208,11 +234,22 @@ function ownSources(settings: Settings, bot: BotDefinition, facts: TrifectaFacts
     // their arguments are a way out all the same. Matched by the start of the registered name, so a name the
     // service had to lengthen to tell two tools apart still counts.
     const marked = server.readOnlyTools.map((tool) => mcpToolName(server.id, tool));
-    const unasked = addOnTools.some((entry) => entry.server.id === server.id && marked.some((name) => entry.name.startsWith(name)));
+    // At "Trusted" and above every tool of an add-on runs without asking, marked or not.
+    const unasked = trusted || addOnTools.some((entry) => entry.server.id === server.id && marked.some((name) => entry.name.startsWith(name)));
     if (unasked && declared) add('outbound', `calls the online add-on "${server.label}" without asking`);
     else if (unasked) add('outbound', `calls the add-on program "${server.label}" without asking, and nothing on this computer keeps that program off the internet`);
   }
   for (const platform of platforms) add('outbound', `answers people on ${platform} with tools`);
+  if (full) {
+    // "Full auto" runs these without asking, so each is a way out the owner no longer sees every use of.
+    for (const connector of connectorsForBot(settings.connectors, bot.tools)) {
+      if (connectorWriteTools(connector, tools).length === 0) continue;
+      add('outbound', connector.kind === 'database' ? `changes the database "${connector.name}" without asking` : `changes things through your connection "${connector.name}" without asking`);
+    }
+    if (tools.has('run_engine') && Object.values(settings.engines.entries).some((entry) => entry?.enabled === true)) add('outbound', 'starts a coding program without asking, and that program uses the internet by itself');
+    if (tools.has('desktop_act') && settings.desktop.enabled && settings.desktop.apps.some((app) => app.access === 'interact')) add('outbound', 'clicks and types in your other apps without asking');
+    if (mail.calendar === 'write' && has(['calendar_create', 'calendar_update', 'calendar_cancel'])) add('outbound', 'invites people to calendar entries without asking');
+  }
 
   // The same reason twice (two tools, one meaning) is said once.
   return out.filter((source, index) => out.findIndex((other) => other.leg === source.leg && other.what === source.what) === index);

@@ -406,7 +406,7 @@ export function HttpConnectorEditor({ settings, saveSettings, saved, onSaved, on
       <fieldset className="connector-group">
         <legend>What a bot may do there</legend>
         <p className="muted">
-          Each line is one action. An action that only reads runs without asking. An action that changes something always asks you first and shows you exactly what will be sent. You can mark a reading action as one that changes things; once saved, that mark stays.
+          Each line is one action. An action that only reads runs without asking. An action that changes something asks you first and shows you exactly what will be sent, every time, unless the bot is set to Full auto. You can mark a reading action as one that changes things; once saved, that mark stays.
         </p>
         {draft.operations.length === 0 && <p className="muted">No actions yet. Read them from a description, or add one by hand.</p>}
         <table className="connector-ops">

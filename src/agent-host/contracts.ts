@@ -112,7 +112,7 @@ import type {
 import type { MemoryEntry, MemoryProposal, MemoryScopeId, MemorySearchHit, MemoryWriteResult } from '../shared/memory';
 import type { FireResult, Routine, RoutineEvent, RoutineRun, RunNowResult, SchedulerStatus } from '../shared/routines';
 import type { RunKind, RunSummary } from '../shared/runs';
-import type { CommandRequest, CommandResult, RunnerCapabilities, SandboxPolicy } from '../shared/sandbox';
+import type { CommandRequest, CommandResult, PermissionPreset, RunnerCapabilities, SandboxPolicy } from '../shared/sandbox';
 import type { ModelRef, Settings } from '../shared/settings';
 import type { ActionClass, ShellFinding, ToolResultStatus, ToolUiPayload } from '../shared/tools';
 import type { CompletionPlan } from '../providers/failover';
@@ -1330,6 +1330,8 @@ export interface LoopExtras {
     plan: CompletionPlan;
     windowTokens?: number;
     profile: LoopProfile['kind'];
+    /** The level the turn starts at: the one chosen for its chat, or else its bot's (a read-only bot stays read only). */
+    level?: PermissionPreset;
     /**
      * Set only for a turn that is work on a goal: the tools the turn is really offered. A task of a goal may
      * have fewer than its bot's own list, and what the prompt says is switched on has to match.

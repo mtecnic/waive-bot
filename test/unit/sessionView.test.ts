@@ -195,6 +195,10 @@ describe('toSessionView', () => {
     const state = { ...emptyTurnState(), controls: { permissionMode: 'locked' as const }, todo: { turnId: 't1', items: [{ id: '1', text: 'Read', status: 'done' as const }] } };
     const view = store.toSessionView('s1', [], state);
     expect(view.controls).toEqual({ permissionMode: 'locked', thinking: 'auto' });
+    // Only a level chosen for the conversation is marked as its own; without one it runs at its bot's.
+    expect(view.ownMode).toBe(true);
+    expect(bare.ownMode).toBeUndefined();
+    expect(store.toSessionView('s1', [], { ...emptyTurnState(), controls: { thinking: 'on' as const } }).ownMode).toBeUndefined();
     expect(view.todo).toEqual([{ id: '1', text: 'Read', status: 'done' }]);
   });
 });

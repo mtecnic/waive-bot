@@ -21,7 +21,7 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 const APP_ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const quote = (text: string): string => `“${text}”`;
 
-const EVERY_TIME = { label: 'Asked every time', value: 'Nothing on your screen is ever allowed in advance. This yes is for this one step only.' };
+const EVERY_TIME = { label: 'Asked every time', value: 'There is no "always allow" for a step on your screen. This yes is for this one step only.' };
 
 export function describeDesktopAction(payload: unknown): ApprovalDescription | null {
   if (!isObject(payload) || payload['tool'] !== 'desktop') return null;

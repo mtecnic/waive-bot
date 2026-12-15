@@ -101,7 +101,7 @@ describe('P-300: the page’s own run wording', () => {
   });
 
   it('labels every permission mode and thinking level', () => {
-    expect(PERMISSION_ORDER.map((mode) => PERMISSION_LABELS[mode].label)).toEqual(['Always ask', 'Ask before bigger changes', 'Read only']);
+    expect(PERMISSION_ORDER.map((mode) => PERMISSION_LABELS[mode].label)).toEqual(['Read only', 'Ask for everything', 'Auto inside its folder', 'Trusted', 'Full auto']);
     // One setting, one set of words: the chat picker and the Bots page read the same table.
     expect(PERMISSION_LABELS).toBe(PRESET_COPY);
     expect([...PERMISSION_ORDER].sort()).toEqual([...PermissionPreset.options].sort());

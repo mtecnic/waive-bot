@@ -140,6 +140,37 @@ describe('a request from work on a goal', () => {
     expect(locked.inbox.list()).toEqual([]);
   });
 
+  it('runs at the strictest of the five levels along its chain, whichever end the strict one is at', async () => {
+    const fetch = (over: Partial<ApprovalRequestInput> = {}): ApprovalRequestInput =>
+      request({ kind: 'network-request', action: 'network', ruleKey: 'net:example.com', summary: 'Fetch', payload: { url: 'https://example.com/' }, unattended: true, ...over });
+    const write = (over: Partial<ApprovalRequestInput> = {}): ApprovalRequestInput =>
+      request({ kind: 'connector-call', action: 'connector-write', ruleKey: 'connector:crm__update', summary: 'Update', payload: { id: 7 }, alwaysAllowOffered: false, unattended: true, ...over });
+    const levels = async (lead: string, clerk: string, sub: string): Promise<Rig> => rig([{ ...LEAD, preset: lead }, { ...CLERK, preset: clerk }], { dir: join(dir, sub) });
+
+    // By itself a clerk at "Full auto" reads the web and changes things through a connection without asking.
+    const alone = await levels('ask', 'full', 'alone');
+    expect(await alone.inbox.request(fetch(), 'a')).toMatchObject({ outcome: 'approved', via: 'rule' });
+    expect(await alone.inbox.request(write(), 'b')).toMatchObject({ outcome: 'approved', via: 'rule' });
+    // For a lead that asks for everything, both wait for the owner.
+    expect((await alone.inbox.request(fetch({ runId: 'run-2', delegated: LABEL }), 'c')).outcome).toBe('queued');
+    expect((await alone.inbox.request(write({ runId: 'run-2', delegated: LABEL }), 'd')).outcome).toBe('queued');
+
+    // A lead at "Full auto" does not lift a helper that is only "Trusted": the web request runs, the change asks.
+    const helper = await levels('full', 'trusted', 'helper');
+    expect(await helper.inbox.request(fetch({ delegated: LABEL }), 'a')).toMatchObject({ outcome: 'approved', via: 'rule' });
+    expect((await helper.inbox.request(write({ delegated: LABEL }), 'b')).outcome).toBe('queued');
+    expect(helper.audit.filter((entry) => entry.status === 'allowed-by-rule').map((entry) => entry.detail?.split(';')[0])).toEqual(['preset trusted']);
+
+    // "Trusted" above "Auto inside its folder" is "Auto inside its folder": nothing goes online unasked.
+    const auto = await levels('trusted', 'auto', 'auto');
+    expect((await auto.inbox.request(fetch({ delegated: LABEL }), 'a')).outcome).toBe('queued');
+    expect(await auto.inbox.request(request({ delegated: LABEL, unattended: true }), 'b')).toMatchObject({ outcome: 'approved', via: 'rule' });
+
+    // Only when every bot of the chain is at "Full auto" does the work run at it.
+    const both = await levels('full', 'full', 'both');
+    expect(await both.inbox.request(write({ delegated: LABEL }), 'a')).toMatchObject({ outcome: 'approved', via: 'rule' });
+  });
+
   it('is refused when a bot above the asker no longer exists', async () => {
     const r = await rig([LEAD, CLERK]);
     const decision = await r.inbox.request(request({ delegated: { ...LABEL, chain: ['gone'] } }), 'a');

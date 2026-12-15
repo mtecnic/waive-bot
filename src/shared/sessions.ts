@@ -67,7 +67,24 @@ export interface SessionView {
   title: string;
   items: SessionItem[];
   controls: ChatControls;
+  /**
+   * True when `controls.permissionMode` was chosen for this conversation. Absent: the conversation has no level
+   * of its own and runs at its bot's, and the value in `controls` is only a placeholder.
+   */
+  ownMode?: true;
   todo?: TodoItem[];
   /** Present when the last turn stopped with work left that can be resumed. */
   paused?: { exit: TurnExitReason; open?: { done: number; total: number }; reason?: string };
+}
+
+/** The ids of conversations held with people on a messaging platform start with the platform's name. */
+const MESSAGING_SESSION_PREFIXES: readonly string[] = ['discord-', 'telegram-', 'slack-'];
+
+/**
+ * Whether a conversation is one held with people on Discord, Telegram or Slack. The agent host names such a
+ * conversation by its platform; the main process reads the same prefix when it decides how much may run without
+ * asking there (main/approvals/rules.ts).
+ */
+export function isMessagingSession(sessionId: string | undefined): boolean {
+  return sessionId !== undefined && MESSAGING_SESSION_PREFIXES.some((prefix) => sessionId.startsWith(prefix));
 }

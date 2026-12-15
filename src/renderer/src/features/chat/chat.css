@@ -218,6 +218,25 @@
   font-size: 13px;
 }
 
+/* Said beside the "Asking" picker when this chat runs at another level than its bot. */
+.chat-level-note {
+  font-size: 12px;
+}
+
+/* The question put before a chat is set to "Trusted" or "Full auto" for the first time: a full row, in the warning colours. */
+.chat-level-confirm {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+  padding: 6px 10px;
+  border: 1px solid var(--warn-text);
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
 .chat-controls + .composer {
   border-top: none;
 }

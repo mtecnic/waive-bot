@@ -49,7 +49,7 @@ export const describeBrowser: ApprovalDescriber = (payload) => {
           ? 'The bot types exactly the text below into this box and sends the form, so the site receives it.'
           : 'The bot types exactly the text below into this box. The form is not sent by this step.',
       },
-      { label: 'Asked every time', value: 'Typing is never allowed in advance. This yes is for this one time, this site and exactly this text.' },
+      { label: 'Asked every time', value: 'A yes for typing is never allowed in advance: there is no "always allow" for it. This yes is for this one time, this site and exactly this text.' },
     ],
     body: text,
   };

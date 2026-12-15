@@ -90,6 +90,12 @@ export const ApprovalRequestInput = z.object({
        * and one asked for with nobody present is refused, never left waiting.
        */
       outsideContainer: z.boolean().optional(),
+      /**
+       * Set by the main process, never by the asker: the request would have run without asking at this bot's
+       * level, and is put to the owner only because the rule on risky combinations holds the bot back (SEC5).
+       * The card says so. Whatever the asker sent here is dropped.
+       */
+      safetyGate: z.boolean().optional(),
       /** Computed by the host from its own mail store, never from what a model said. */
       mail: z.object({ replyInThread: z.boolean(), autoSubmittedThread: z.boolean() }).optional(),
     })

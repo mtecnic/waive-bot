@@ -46,6 +46,11 @@ export interface ChatState extends ChatDisplay {
   /** The model chosen for this conversation only; null means the bot's usual model. */
   pinnedModel: ModelRef | null;
   controls: ChatControls;
+  /**
+   * Whether this conversation has a level of its own (the "Asking" picker was used in it). While false the
+   * conversation runs at its bot's level, whatever `controls.permissionMode` holds, and the picker shows that.
+   */
+  modeChosen: boolean;
   /** A conversation that was not typed here (a routine's run, a helper bot's work): it can be read, not continued. */
   readOnly: boolean;
   /** The turn currently streaming, or null when idle. */
@@ -95,8 +100,13 @@ export interface ChatState extends ChatDisplay {
   openSession(id: string, readOnly?: boolean, groupId?: string): string | null;
   /** Shows a conversation as the host stored it. Ignored when it is not the one open, or a turn started meanwhile. */
   acceptView(sessionId: string, view: SessionView | null): void;
-  /** Changes this conversation's switches. Returns what to send to the host, or null when nothing changed. */
-  setControls(patch: ChatControlsPatch): ChatControlsPatch | null;
+  /**
+   * Changes this conversation's switches. Returns what to send to the host, or null when nothing changed.
+   * `shownMode` is the level the picker showed when the owner chose: for a conversation with no level of its
+   * own that is its bot's, and choosing anything else, "ask for everything" included, must reach the host.
+   * Null means the picker showed no level (a group nobody chose one for), so whatever is chosen is a change.
+   */
+  setControls(patch: ChatControlsPatch, shownMode?: ChatControls['permissionMode'] | null): ChatControlsPatch | null;
   setBot(botId: string): void;
   pinModel(model: ModelRef | null): void;
   /** Notes which task a turn belonged to, on every block of that turn. */
@@ -208,6 +218,7 @@ export function createChatStore(options: ChatStoreOptions = {}): StoreApi<ChatSt
     sessionId: remembered?.id ?? newId(),
     botId: DEFAULT_BOT_ID,
     controls: DEFAULT_CONTROLS,
+    modeChosen: false,
     readOnly: remembered?.readOnly ?? false,
     // A remembered conversation is fetched by the view as soon as it mounts.
     loading: remembered !== null,
@@ -326,7 +337,7 @@ export function createChatStore(options: ChatStoreOptions = {}): StoreApi<ChatSt
       settlingTurnId = null;
       carried = null;
       const sessionId = newId();
-      set({ ...fresh(), sessionId, readOnly: false, loading: false, controls: DEFAULT_CONTROLS, botId: get().botId });
+      set({ ...fresh(), sessionId, readOnly: false, loading: false, controls: DEFAULT_CONTROLS, modeChosen: false, botId: get().botId });
       remember(memory, { id: sessionId, readOnly: false });
       return activeTurnId;
     },
@@ -337,7 +348,7 @@ export function createChatStore(options: ChatStoreOptions = {}): StoreApi<ChatSt
       carried = null;
       // The id says what kind of conversation this is; the host refuses a group message under any other.
       const sessionId = `${GROUP_SESSION_PREFIX}${newId()}`.slice(0, 64);
-      set({ ...fresh(), sessionId, groupId, readOnly: false, loading: false, controls: DEFAULT_CONTROLS });
+      set({ ...fresh(), sessionId, groupId, readOnly: false, loading: false, controls: DEFAULT_CONTROLS, modeChosen: false });
       remember(memory, { id: sessionId, readOnly: false, groupId });
       return activeTurnId;
     },
@@ -360,6 +371,7 @@ export function createChatStore(options: ChatStoreOptions = {}): StoreApi<ChatSt
         readOnly: false,
         loading: false,
         controls: DEFAULT_CONTROLS,
+        modeChosen: false,
       });
       remember(memory, { id: sessionId, readOnly: false });
       return activeTurnId;
@@ -369,7 +381,7 @@ export function createChatStore(options: ChatStoreOptions = {}): StoreApi<ChatSt
       const { activeTurnId } = get();
       settlingTurnId = null;
       carried = null;
-      set({ ...fresh(), sessionId: id, readOnly, loading: true, controls: DEFAULT_CONTROLS, groupId: groupId ?? null });
+      set({ ...fresh(), sessionId: id, readOnly, loading: true, controls: DEFAULT_CONTROLS, modeChosen: false, groupId: groupId ?? null });
       remember(memory, { id, readOnly, ...(groupId !== undefined ? { groupId } : {}) });
       return activeTurnId;
     },
@@ -407,18 +419,20 @@ export function createChatStore(options: ChatStoreOptions = {}): StoreApi<ChatSt
         plan: undefined,
         botId: view.botId,
         controls: view.controls,
+        modeChosen: view.ownMode === true,
         loading: false,
         stale: false,
       });
     },
 
-    setControls(patch) {
+    setControls(patch, shownMode) {
       const { controls } = get();
       const changed: ChatControlsPatch = {};
-      if (patch.permissionMode !== undefined && patch.permissionMode !== controls.permissionMode) changed.permissionMode = patch.permissionMode;
+      const before = shownMode === undefined ? controls.permissionMode : shownMode;
+      if (patch.permissionMode !== undefined && patch.permissionMode !== before) changed.permissionMode = patch.permissionMode;
       if (patch.thinking !== undefined && patch.thinking !== controls.thinking) changed.thinking = patch.thinking;
       if (Object.keys(changed).length === 0) return null;
-      set({ controls: { ...controls, ...changed } });
+      set({ controls: { ...controls, ...changed }, ...(changed.permissionMode !== undefined ? { modeChosen: true } : {}) });
       return changed;
     },
 

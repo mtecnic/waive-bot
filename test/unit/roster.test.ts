@@ -112,9 +112,9 @@ describe('the bots screen: pure parts (M5, P-283)', () => {
       // No tool is described by its internal name.
       expect(`${copy.label} ${copy.hint}`).not.toMatch(/_|\bSSRF\b|\bAPI\b/);
     }
-    expect(Object.keys(PRESET_COPY).sort()).toEqual(['ask', 'auto', 'locked']);
+    expect(Object.keys(PRESET_COPY).sort()).toEqual(['ask', 'auto', 'full', 'locked', 'trusted']);
     expect(PRESET_COPY.locked.label).toBe('Read only');
-    expect(PRESET_COPY.ask.label).toBe('Always ask');
+    expect(PRESET_COPY.ask.label).toBe('Ask for everything');
   });
 
   it('makes a usable, unused id from a name', () => {

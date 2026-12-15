@@ -1483,7 +1483,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
           }
           return counter;
         },
-        async promptExtras({ bot, runKind, depth, policy, plan, windowTokens, goalTools }) {
+        async promptExtras({ bot, runKind, depth, policy, plan, windowTokens, goalTools, level }) {
           toolsFound ??= detectTools(createHostProbe(process.platform)).then(
             (found) => Object.keys(found).sort(),
             () => [],
@@ -1500,6 +1500,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
               delegates,
               ...(policy !== null ? { workspaceRoot: policy.workspaceRoot } : {}),
               ...(goalTools !== undefined ? { goalTools } : {}),
+              ...(level === 'trusted' || level === 'full' ? { level } : {}),
             }),
             // The name the owner gave the provider and the model's own id; never an address.
             ...(first !== undefined ? { model: { name: `${first.provider.label} / ${first.modelId}` } } : {}),

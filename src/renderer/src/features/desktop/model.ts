@@ -14,7 +14,7 @@ export const DESKTOP_COPY = {
   statusFailed: 'This could not be checked just now.',
   enable: 'Let bots work with the apps I allow below',
   noApps: 'No app has been checked for this version yet, so there is nothing to allow.',
-  asksFirst: 'Every click, every key and every piece of typed text asks you first, each time, and shows exactly what would be done. There is no "always allow" for this.',
+  asksFirst: 'Every click, every key and every piece of typed text asks you first, each time, and shows exactly what would be done. There is no "always allow" for this. The one exception is a bot you set to Full auto on the Bots page: its steps are not asked about.',
   neverOwn: 'A bot can never look at or use this app itself, password boxes or security prompts of your computer.',
   untrusted: 'What a bot sees in a window is treated as information. It can never give a bot a permission or answer an approval.',
   untested: 'This has only been tried against a stand-in, not against real apps.',

@@ -1,17 +1,30 @@
 import type { ApprovalRequestInput, Grant, PermissionPreset } from '../../shared/approvals';
+import { stricterLevel } from '../../shared/sandbox';
 import type { ActionClass } from '../../shared/tools';
 import { payloadHash } from './hash';
 
 export type RuleOutcome = 'allow' | 'ask' | 'deny';
 
 /**
- * What each preset does with each class of action. Every class has a rule in
- * every preset: there is no tier that "never asks", and a command that
+ * What each level does with each class of action. Every class has a rule in
+ * every level: there is no tier that "never asks", and a command that
  * deletes is judged as a delete or as a command with a finding, not as "just
  * shell". (The earlier project ranked tools by risk tier and put the
  * shell at a tier that never asked, so `rm` walked past the delete policy.)
  *
- * This is data, and a table test maps every class under every preset.
+ * The five levels, strictest first:
+ * - `locked` (Read only): looking is all it does.
+ * - `ask` (Ask for everything): reading is free, everything that changes something asks.
+ * - `auto` (Auto inside its folder): what stays inside the bot's own folder and can be put back runs.
+ * - `trusted` (Trusted): also reaches out to read and to hand work on.
+ * - `full` (Full auto): also changes things outside the folder that the owner gave it write access to.
+ *
+ * "allow" in this table is never the whole answer. `mustAlwaysAsk` names the
+ * actions that are put to the owner whatever the level says, an uncontained
+ * command always asks, and the rule on risky combinations (SEC5) takes back
+ * what the two loosest levels add (see `GATE_HELD_CLASSES`).
+ *
+ * This is data, and a table test maps every class under every level.
  */
 export const PRESET_RULES: Record<PermissionPreset, Record<ActionClass, RuleOutcome>> = {
   // Look, never touch.
@@ -84,17 +97,21 @@ export const PRESET_RULES: Record<PermissionPreset, Record<ActionClass, RuleOutc
     'desktop-read': 'allow',
     'desktop-act': 'ask',
   },
-  // File changes inside the workspace are undoable, so they run; the rest still asks.
+  // What stays inside the bot's own folder and can be put back runs; everything that reaches further still asks.
   auto: {
     read: 'allow',
     list: 'allow',
     search: 'allow',
     write: 'allow',
     edit: 'allow',
-    delete: 'ask',
-    shell: 'ask',
+    // A delete is a move to "Recently deleted", which the owner can put back. The deletes that cannot be put
+    // back, and the very large ones, are named in mustAlwaysAsk and ask at every level.
+    delete: 'allow',
+    // Only a command held inside the protective container, and only one the classifier attached no warning sign
+    // to: an uncontained command asks (resolveRule), and one with any finding asks (mustAlwaysAsk).
+    shell: 'allow',
     network: 'ask',
-    // A folder outside the workspace is opened by adding it to the bot, never by a mode.
+    // A folder outside the workspace is opened by adding it to the bot, never by a level.
     'outside-workspace': 'deny',
     memory: 'allow',
     delegate: 'ask',
@@ -107,19 +124,133 @@ export const PRESET_RULES: Record<PermissionPreset, Record<ActionClass, RuleOutc
     'calendar-write': 'ask',
     'connector-write': 'ask',
     'db-write': 'ask',
-    // Nothing here can be undone from the app, so the mode does not wave it through: a site or an add-on tool runs
-    // unasked only once the owner allowed exactly that site or that tool, and typing into a page always asks.
+    // Nothing here can be undone from the app, so this level does not wave it through: a site or an add-on tool
+    // runs unasked only once the owner allowed exactly that site or that tool, and typing into a page always asks.
     'browser-navigate': 'ask',
     'browser-act': 'ask',
     'mcp-call': 'ask',
     'mcp-read': 'allow',
     handoff: 'ask',
-    // Neither can be undone from the app, so the mode waves neither through.
+    // Neither can be undone from the app, so this level waves neither through.
     'engine-run': 'ask',
     'desktop-read': 'allow',
     'desktop-act': 'ask',
   },
+  // Everything in "auto", and it may also go and read (the web, its browser, its add-ons), hand work to the
+  // bots the owner listed for it, set up its own scheduled tasks and follow its own plan. What changes something
+  // outside its folder still asks.
+  trusted: {
+    read: 'allow',
+    list: 'allow',
+    search: 'allow',
+    write: 'allow',
+    edit: 'allow',
+    delete: 'allow',
+    shell: 'allow',
+    // web_fetch, web_search and research, within the sites the bot's own internet setting allows.
+    network: 'allow',
+    'outside-workspace': 'deny',
+    memory: 'allow',
+    // Only to the bots ticked for it; the host offers no other.
+    delegate: 'allow',
+    schedule: 'allow',
+    plan: 'allow',
+    // A message to a person asks at every level (mustAlwaysAsk), unless a send rule the owner wrote covers it.
+    send: 'ask',
+    'mail-draft': 'allow',
+    'mail-organise': 'allow',
+    // An entry in the owner's own calendar. One that invites people sends mail in their name: mustAlwaysAsk.
+    'calendar-write': 'allow',
+    'connector-write': 'ask',
+    'db-write': 'ask',
+    // Opening and reading a page runs; typing into one or sending a form does not.
+    'browser-navigate': 'allow',
+    'browser-act': 'ask',
+    'mcp-call': 'allow',
+    'mcp-read': 'allow',
+    handoff: 'allow',
+    'engine-run': 'ask',
+    'desktop-read': 'allow',
+    'desktop-act': 'ask',
+  },
+  // Everything in "trusted", and what the owner gave it the means to change: a connection or a database it was
+  // given write access to, forms in its browser, a coding program, another app, an invitation. Sending a message
+  // and the hard stops in mustAlwaysAsk still ask.
+  full: {
+    read: 'allow',
+    list: 'allow',
+    search: 'allow',
+    write: 'allow',
+    edit: 'allow',
+    delete: 'allow',
+    shell: 'allow',
+    network: 'allow',
+    'outside-workspace': 'deny',
+    memory: 'allow',
+    delegate: 'allow',
+    schedule: 'allow',
+    plan: 'allow',
+    send: 'ask',
+    'mail-draft': 'allow',
+    'mail-organise': 'allow',
+    'calendar-write': 'allow',
+    'connector-write': 'allow',
+    'db-write': 'allow',
+    'browser-navigate': 'allow',
+    'browser-act': 'allow',
+    'mcp-call': 'allow',
+    'mcp-read': 'allow',
+    handoff: 'allow',
+    'engine-run': 'allow',
+    'desktop-read': 'allow',
+    'desktop-act': 'allow',
+  },
 };
+
+/**
+ * The classes through which something can leave this computer and which "Trusted" or "Full auto" would run
+ * without asking. While the rule on risky combinations (SEC5) holds a bot back, each of them is judged by the
+ * row of "Auto inside its folder" instead, whatever the bot's level: the two loosest levels then add nothing
+ * that reaches outside. (A web request and an add-on tool marked as only reading are held more strictly still,
+ * as they always were: asked every time, with no standing answer. That part is in the inbox.)
+ */
+export const GATE_HELD_CLASSES: ReadonlySet<ActionClass> = new Set<ActionClass>([
+  'network',
+  'mcp-read',
+  'mcp-call',
+  'browser-navigate',
+  'browser-act',
+  'connector-write',
+  'db-write',
+  'engine-run',
+  'desktop-act',
+  'calendar-write',
+]);
+
+/** The level a class is judged by while the rule on risky combinations holds the bot back. */
+export function levelUnderGate(level: PermissionPreset, action: ActionClass): PermissionPreset {
+  return GATE_HELD_CLASSES.has(action) ? stricterLevel(level, 'auto') : level;
+}
+
+/**
+ * The level a conversation with people on a messaging platform is judged by. Nobody is there to say yes, and
+ * what arrives is written by other people, so a bot's level never gives such a turn more than the fixed rules
+ * gave it before the levels existed: at most file changes inside its folder (see `ruleFor`).
+ */
+export function levelForMessaging(level: PermissionPreset): PermissionPreset {
+  return stricterLevel(level, 'auto');
+}
+
+/**
+ * The table's answer for one class. For a turn on a messaging platform the level is capped first, and the two
+ * things "Auto inside its folder" gained with the levels (commands and deletes) still ask there.
+ */
+export function ruleFor(level: PermissionPreset, action: ActionClass, messaging = false): RuleOutcome {
+  if (!messaging) return PRESET_RULES[level][action];
+  const capped = levelForMessaging(level);
+  const outcome = PRESET_RULES[capped][action];
+  return outcome === 'allow' && (action === 'shell' || action === 'delete') ? 'ask' : outcome;
+}
 
 /** Rule keys of requests that copy a mail attachment out of safekeeping into a bot's folder. */
 export const ATTACHMENT_RELEASE_RULE_PREFIX = 'mail:save-attachment:';
@@ -142,46 +273,93 @@ export const MAX_UNASKED_DELETE_FILES = 200;
 export const MAX_UNASKED_DELETE_BYTES = 500 * 1024 * 1024;
 
 export interface RuleInput {
+  /** The level in force for this request: the chat's or the bot's, and for work on a goal the strictest of its chain. */
   preset: PermissionPreset;
   request: ApprovalRequestInput;
   /** Whether commands run inside an operating-system sandbox on this machine. Without one, every command asks. */
   commandsContained: boolean;
+  /** The request comes from a turn on a messaging platform (see `ruleFor`). Absent means it does not. */
+  messaging?: boolean;
+  /**
+   * Whether the container also keeps a command from reading the protected places of this computer
+   * (`commandsFullyContained` in shared/sandbox.ts). A level lets a command run by itself only then. Absent
+   * means the same answer as `commandsContained`.
+   */
+  commandsFullyContained?: boolean;
 }
 
 /**
- * The preset's rule for one request, before any grant is looked at. Decided
+ * The level's rule for one request, before any grant is looked at. Decided
  * by code from the request's class and facts; never by a model.
  */
 export function resolveRule(input: RuleInput): RuleOutcome {
-  const outcome = PRESET_RULES[input.preset][input.request.action];
+  const level = input.messaging === true ? levelForMessaging(input.preset) : input.preset;
+  const outcome = ruleFor(input.preset, input.request.action, input.messaging === true);
   if (outcome === 'deny') return 'deny';
-  if (mustAlwaysAsk(input.request) !== null) return 'ask';
-  // Nothing stops an uncontained command from reaching the rest of the PC, so no preset waves one through.
+  if (mustAlwaysAsk(input.request, level) !== null) return 'ask';
+  // Nothing stops an uncontained command from reaching the rest of the PC, so no level waves one through.
   if (input.request.action === 'shell' && !input.commandsContained) return 'ask';
+  if (outcome === 'allow' && !measured(input)) return 'ask';
   return outcome;
 }
 
 /**
- * A reason code why this request must be put to the user whatever the preset
+ * Whether the facts a level's "allow" rests on were really established for this request. A level lets a command
+ * run because the classifier looked at it and attached no warning sign and because the container holds it, in
+ * what it can read as well as in what it can change; and a delete because it is small enough to be put back. A
+ * command nobody classified (no list of findings at all, as for a workflow's check command), a command in a
+ * container that only confines writes, and a delete nobody measured are none of that, so they ask. Standing
+ * permissions are not touched by this: it only decides what a level waves through by itself.
+ */
+function measured(input: Pick<RuleInput, 'request' | 'commandsContained' | 'commandsFullyContained'>): boolean {
+  const { request } = input;
+  if (request.action === 'shell') return request.findings !== undefined && (input.commandsFullyContained ?? input.commandsContained);
+  if (request.action === 'delete') return request.facts?.fileCount !== undefined && request.facts.totalBytes !== undefined;
+  return true;
+}
+
+/** Rule keys of a question one of the owner's coding programs puts while it works end like this (tools/builtin/runEngine.ts). */
+export const ENGINE_QUESTION_RULE_SUFFIX = ':question';
+
+/**
+ * The reasons that stand at every level today and that a later change may answer from what the owner allowed
+ * before ("learned trust"): a message to a person, and a command outside the container. They are named here so
+ * that such a change has one place to start from. Until then nothing but the owner, or for a message a send
+ * rule the owner wrote (the inbox), answers a request that carries one of them.
+ */
+export const LEARNED_TRUST_REASONS: readonly string[] = ['send-needs-approval', 'outside-container'];
+
+/**
+ * A reason code why this request must be put to the user whatever the level
  * or any standing grant says, or null. These are facts about this one action
- * that no earlier "yes" could have seen:
+ * that no earlier "yes" could have seen.
+ *
+ * At every level, "Full auto" included:
  * - a delete of a workspace root, of the trash itself (which cannot be
  *   undone), of more than 200 files or 500 MB, or one whose move to the
  *   trash failed (approving it deletes for good);
  * - a command the classifier attached any finding to;
- * - a message being sent, a call that changes something on a connected API,
- *   a database statement that is not a read, text typed into a web page, and a calendar event that
- *   invites people, and the original of a file a stranger sent being
- *   copied into a bot's folder, one of the owner's coding programs being started, and a click or keystroke
- *   in another app. For these no standing "always" or "for this task" can
- *   exist at all: only a yes to the exact payload (given at once, or to a
- *   queued request for the next run) lets one through. A send has one more
- *   way: a send rule, which is evaluated by the inbox, not here;
  * - a command that would run outside the protective container (Git on
  *   Windows). For it not even a yes saved for the next run counts, and the
- *   inbox refuses one that is asked with nobody present.
+ *   inbox refuses one that is asked with nobody present;
+ * - a message being sent. A send has one more way: a send rule, which is
+ *   evaluated by the inbox, not here;
+ * - the original of a file a stranger sent being copied into a bot's folder;
+ * - a question one of the owner's coding programs puts while it works: the
+ *   program asked a person, and a level is not one.
+ *
+ * At every level except "Full auto":
+ * - a call that changes something on a connected API, a database statement
+ *   that is not a read, text typed into a web page, one of the owner's
+ *   coding programs being started, a click or keystroke in another app, and
+ *   a calendar event that invites people.
+ *
+ * `level` is the level in force. Left out, the strictest reading applies,
+ * which is also what decides whether a standing "always" or "for this task"
+ * can exist at all: for none of the actions named here, at any level. "Full
+ * auto" lets the second group run by its rule, never by a remembered yes.
  */
-export function mustAlwaysAsk(request: ApprovalRequestInput): string | null {
+export function mustAlwaysAsk(request: ApprovalRequestInput, level?: PermissionPreset): string | null {
   const facts = request.facts;
   if (request.action === 'delete' || request.kind === 'delete') {
     if (facts?.isWorkspaceRoot === true) return 'delete-workspace-root';
@@ -194,6 +372,18 @@ export function mustAlwaysAsk(request: ApprovalRequestInput): string | null {
   if (runsOutsideContainer(request)) return 'outside-container';
   if (request.findings !== undefined && request.findings.length > 0) return 'command-finding';
   if (request.action === 'send' || request.kind === 'mail-send') return 'send-needs-approval';
+  // Filed as a write, but "writes run without asking" was never meant to hand a bot a stranger's file. The rule key
+  // is checked as well as the fact, so a request that forgot the fact is still caught.
+  if (facts?.releasesOutsideFile === true || request.ruleKey.startsWith(ATTACHMENT_RELEASE_RULE_PREFIX)) return 'attachment-release';
+
+  // From here on: what only "Full auto" runs without asking.
+  if (level === 'full') {
+    // Another program asked a person something. The host takes nothing but the owner's own yes for an answer, so
+    // a level that let this through would only leave the program's question unanswered. (Below "Full auto" it is
+    // caught as any other request about a coding program, a few lines down.)
+    if (request.kind === 'engine-run' && request.ruleKey.endsWith(ENGINE_QUESTION_RULE_SUFFIX)) return 'engine-question';
+    return null;
+  }
   if (request.action === 'connector-write') return 'connector-write';
   if (request.action === 'db-write') return 'db-write';
   // What is typed into a stranger's page, or a form sent to it, is different every time: no earlier yes saw this one.
@@ -204,9 +394,6 @@ export function mustAlwaysAsk(request: ApprovalRequestInput): string | null {
   if (request.action === 'engine-run' || request.kind === 'engine-run') return 'engine-run';
   if (request.action === 'desktop-act' || (request.kind === 'desktop' && request.action !== 'desktop-read')) return 'desktop-act';
   if (request.action === 'calendar-write' && facts?.hasAttendees === true) return 'event-with-attendees';
-  // Filed as a write, but "writes run without asking" was never meant to hand a bot a stranger's file. The rule key
-  // is checked as well as the fact, so a request that forgot the fact is still caught.
-  if (facts?.releasesOutsideFile === true || request.ruleKey.startsWith(ATTACHMENT_RELEASE_RULE_PREFIX)) return 'attachment-release';
   return null;
 }
 
@@ -267,27 +454,35 @@ export interface ResolveInput extends RuleInput {
  * Everything short of asking a person. Pure and deterministic.
  *
  * Order:
- * 1. A preset's "deny" is final. Grants turn "ask" into "allow"; they never
- *    lift a refusal, so switching a bot to Locked stops it at once, whatever
- *    was allowed earlier.
+ * 1. A level's "deny" is final. Grants turn "ask" into "allow"; they never
+ *    lift a refusal, so switching a bot to Read only stops it at once,
+ *    whatever was allowed earlier.
  * 2. A grant for exactly this payload (the user saw it in the inbox and
  *    allowed it for the next run).
- * 3. `mustAlwaysAsk`: nothing below this line can answer for the user.
+ * 3. `mustAlwaysAsk` at the level in force: nothing below this line can
+ *    answer for the user.
  * 4. A grant for this task.
  * 5. An always-allow grant for this bot and exactly this rule key. For a
  *    command it counts only while commands are contained.
- * 6. The bot's preset.
+ * 6. The level's own rule.
+ *
+ * A turn on a messaging platform is judged by `ruleFor`'s capped level. The
+ * rule on risky combinations is applied by the caller: it passes the level
+ * `levelUnderGate` gives, and for the requests it holds most strictly only
+ * the grants for an exact payload.
  */
 export function resolveRequest(input: ResolveInput): Resolution {
   const { request, preset, commandsContained, grants, nowMs } = input;
-  const presetOutcome = PRESET_RULES[preset][request.action];
-  if (presetOutcome === 'deny') return { outcome: 'deny', reasonCode: `preset-${preset}` };
+  const messaging = input.messaging === true;
+  const level = messaging ? levelForMessaging(preset) : preset;
+  const presetOutcome = ruleFor(preset, request.action, messaging);
+  if (presetOutcome === 'deny') return { outcome: 'deny', reasonCode: `preset-${level}` };
 
   // Not for a command that would leave the container: its yes is given by a person who is there, at that moment.
   const nextRun = runsOutsideContainer(request) ? undefined : grants.find((grant) => grant.scope === 'next-run' && grantCovers(grant, request, nowMs));
   if (nextRun !== undefined) return { outcome: 'allow', via: 'grant', grant: nextRun };
 
-  const mustAsk = mustAlwaysAsk(request);
+  const mustAsk = mustAlwaysAsk(request, level);
   if (mustAsk !== null) return { outcome: 'ask', mustAsk };
 
   const forTask = grants.find((grant) => grant.scope === 'allow-for-task' && grantCovers(grant, request, nowMs));
@@ -297,7 +492,7 @@ export function resolveRequest(input: ResolveInput): Resolution {
   if (!uncontainedCommand) {
     const always = grants.find((grant) => grant.scope === 'always-allow' && grantCovers(grant, request, nowMs));
     if (always !== undefined) return { outcome: 'allow', via: 'grant', grant: always };
-    if (presetOutcome === 'allow') return { outcome: 'allow', via: 'rule' };
+    if (presetOutcome === 'allow' && measured(input)) return { outcome: 'allow', via: 'rule' };
   }
   return { outcome: 'ask', mustAsk: null };
 }

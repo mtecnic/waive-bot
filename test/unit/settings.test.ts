@@ -156,6 +156,35 @@ describe('settings versions 1 to 3', () => {
     expect(Settings.safeParse({ bots: [{ id: 'twin', name: 'A' }, { id: 'twin', name: 'B' }] }).success).toBe(false);
   });
 
+  it('reads the five levels, keeps the three an earlier build wrote as they are, and takes a level it does not know as "ask"', () => {
+    const levelOf = (preset: unknown): string | undefined => Settings.parse({ bots: [{ id: 'helper', name: 'Helper', ...(preset !== undefined ? { preset } : {}) }] }).bots.find((b) => b.id === 'helper')?.preset;
+    for (const preset of ['locked', 'ask', 'auto', 'trusted', 'full']) expect(levelOf(preset)).toBe(preset);
+    expect(levelOf(undefined)).toBe('ask');
+    // A value typed by hand, or one a later build wrote: the bot is asked about everything, and the file still loads.
+    for (const unknown of ['yolo', 'Full', '', 7, null, { level: 'full' }]) {
+      const parsed = Settings.safeParse({ bots: [{ id: 'helper', name: 'Helper', preset: unknown }] });
+      expect(parsed.success, JSON.stringify(unknown)).toBe(true);
+      expect(levelOf(unknown), JSON.stringify(unknown)).toBe('ask');
+    }
+    // The version did not move: a file with the new levels is a version of today, and it parses to itself.
+    const stored = Settings.parse({ bots: [{ ...defaultBot(), preset: 'full', acceptsGateRisk: true, trustConfirmed: ['trusted', 'full'] }] });
+    expect(stored.version).toBe(Settings.parse({}).version);
+    expect(Settings.parse(JSON.parse(JSON.stringify(stored)))).toEqual(stored);
+    expect(stored.bots[0]).toMatchObject({ preset: 'full', acceptsGateRisk: true, trustConfirmed: ['trusted', 'full'] });
+  });
+
+  it('a bot stored before the levels existed has no risk box and no confirmed levels, and none is written for it', () => {
+    const old = Settings.parse({ bots: [{ ...defaultBot(), preset: 'auto' }] }).bots[0];
+    expect(old?.preset).toBe('auto');
+    expect(old !== undefined && 'acceptsGateRisk' in old).toBe(false);
+    expect(old !== undefined && 'trustConfirmed' in old).toBe(false);
+    // What the two fields may hold is checked like everything else in the file.
+    const withBot = (extra: Record<string, unknown>): boolean => Settings.safeParse({ bots: [{ id: 'helper', name: 'Helper', ...extra }] }).success;
+    expect(withBot({ acceptsGateRisk: 'yes' })).toBe(false);
+    expect(withBot({ trustConfirmed: ['auto'] })).toBe(false);
+    expect(withBot({ trustConfirmed: ['trusted'] })).toBe(true);
+  });
+
   it('gives the default bot the everyday tools, and none of the ones the owner has to switch on', () => {
     const tools = defaultBot().tools;
     expect(tools).not.toContain('delegate');

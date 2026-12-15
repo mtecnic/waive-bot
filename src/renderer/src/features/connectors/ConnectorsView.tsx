@@ -141,7 +141,7 @@ export function ConnectorsPage({ settings, saveSettings }: PageProps) {
     <section className="feature-view connectors-view" data-testid="connectors-view">
       <h2>Your data</h2>
       <p className="muted">
-        Connect the systems your business already uses, such as a shop, a booking tool or a database, so that the bots you choose can look things up in them. A bot can only change something there after you have seen exactly what it wants to send and said yes, every time.
+        Connect the systems your business already uses, such as a shop, a booking tool or a database, so that the bots you choose can look things up in them. A bot can only change something there after you have seen exactly what it wants to send and said yes, every time, unless you set that bot to Full auto on the Bots page.
       </p>
 
       <div className="connectors-columns">

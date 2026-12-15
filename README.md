@@ -1,6 +1,6 @@
 # waivebot
 
-waivebot is a desktop app that runs a small team of AI bots on your own PC. It is meant as a back office for a small business: the bots read the inbox and write draft replies, handle invoices and documents, watch a web page or a price, and answer questions from your own data. It works with any model, on your computer or hosted. By default, anything that changes something waits for your yes, with the whole content shown first. You can loosen this yourself: an "always allow" answer, a sending rule you wrote, or the "Ask before bigger changes" setting, which lets a bot change files in its own folder without asking. Keys and logins stay on your machine. Usage is metered and capped by the app, not by the model. It is built with Electron, React and TypeScript, is open source under the MIT licence, and is aimed at Windows.
+waivebot is a desktop app that runs a small team of AI bots on your own PC. It is meant as a back office for a small business: the bots read the inbox and write draft replies, handle invoices and documents, watch a web page or a price, and answer questions from your own data. It works with any model, on your computer or hosted. By default, anything that changes something waits for your yes, with the whole content shown first. You can loosen this yourself: an "always allow" answer, a sending rule you wrote, or a bot's level, from "Ask for everything" (the default) through "Auto inside its folder" and "Trusted" to "Full auto". Each level says what it runs without asking and what still asks; sending mail or a message asks at every one of them. Keys and logins stay on your machine. Usage is metered and capped by the app, not by the model. It is built with Electron, React and TypeScript, is open source under the MIT licence, and is aimed at Windows.
 
 ![Approvals page showing a request to write an invoice file, with the full text that would be written and four answer buttons](docs/screenshots/core-approvals.png)
 
@@ -214,13 +214,24 @@ State: Tested against mock services only
 ### Approvals, budgets, activity log and safety rules
 
 - **One inbox for every question.** A file write, a command, a web page, an email, a hand-off: each waits in Approvals with its complete content. Answers are allow once, allow for this task, always allow, or don't allow; a request shows only the answers that suit it. Sending mail has no "always allow" button; that is what a sending rule is for. With no answer, nothing is done.
+- **Five levels, per bot.** How much a bot does without asking is yours to set on the Bots page, and for one conversation in the chat's "Asking" picker, which shows the bot's level until you choose another:
+
+  | Level | Runs without asking | Still asks |
+  |---|---|---|
+  | Read only | reading, listing, searching | nothing else is allowed |
+  | Ask for everything (the default) | reading | every change, command, delete and web request |
+  | Auto inside its folder | also file changes in its folder, moving files to Recently deleted (up to 200 files and 500 MB), and commands that are held inside the protective container and carry no warning sign | the web, add-ons, its browser, databases, sending, anything outside its folder |
+  | Trusted | also web pages and web search, pages in its browser, its add-on tools, handing work to the bots you ticked for it, its own scheduled tasks and plans | sending, changes through a connection or a database, typing into a web page, another app, a coding program, invitations |
+  | Full auto | also changes through the connections and databases you gave it write access to, web forms, coding programs, other apps, invitations | sending mail or a message, Git outside the container, and the few things below |
+
+  Some things ask at every level, Full auto included: deleting a bot's whole folder or anything from Recently deleted, a delete too large to be moved there, any command with a warning sign, any command where no container holds it, and handing a bot a file that came from outside. Choosing Trusted or Full auto asks once whether you mean it. A goal runs at the strictest level among its lead and helpers; people on Discord, Telegram or Slack never get more than "Auto inside its folder" without commands or deletes, whatever the bot is set to.
 - **Text can never approve.** Nothing a model, another bot, a web page or a chat message says counts as a yes.
 - **Budgets held by the app.** Ceilings for tokens and cost per task and per day, a limit on bots running at once and on how deep hand-offs go. The model is never told the limits. A cost ceiling works only for a model you entered a price for; otherwise only the token ceilings apply. A local model shows "no charge".
 - **Activity log.** Every action a bot takes and every answer you give is a line in a hash-chained record (each line carries a fingerprint of the one before, so a changed or missing line shows) that you can check in the app. It lists what was touched, not the content. A request to the model that fails is a line too: what went wrong (for a fault the model server names, its short name) and the size of the request, never what it said. Two things you do yourself are not logged: test calls on a database connection, and edits to the known-contacts list.
 - **Saved keys and logins.** They are stored encrypted by the operating system, tied to the address they were saved for, and never shown to the page or the model. For most of them the part that works for a bot holds only a stand-in, and the app's main process (the "broker") puts the real value on the request as it leaves. Each bot's logins are held separately.
 - **Protected places.** A command that names saved keys or the app's own data is refused without asking.
-- **The risky combination.** A bot that reads text from strangers, sees private data and has an unasked way out is held back until you tick an override on its page.
-- **Unattended runs** (scheduled, background, messaging) cannot do dangerous things on their own. They queue the request for you.
+- **The risky combination.** A bot that reads text from strangers, sees private data and has an unasked way out is held back until you tick an override on its page. This holds at every level: for such a bot, Trusted and Full auto add nothing that reaches outside this PC, and the request says that this is why it asks. At Full auto only, a second box, "I accept this risk for this bot", stops that asking for that one bot; ticking or unticking it is written to the activity log.
+- **Unattended runs** (scheduled, background, messaging) do without asking only what their bot's level lets through. Whatever would ask is queued for you and not done.
 
 <p>
 <img src="docs/screenshots/core-approvals-command.png" width="49%" alt="Approvals page with a request to run a command: the exact command, its folder, that it has no internet, a time limit, and three answer buttons">
@@ -229,7 +240,7 @@ State: Tested against mock services only
 
 ![A bot's page explaining the risky combination of three abilities, what is held back, and the tick box to allow it (the tick box's own explanation is partly hidden by the Save bar)](docs/screenshots/safety-risky-combination.png)
 
-Gaps: there is no spending limit for outside services other than model use. There is no cap on a bot's fixed context overhead, and if today's usage file cannot be read, the day's totals start again from zero. The log check catches accidental damage and simple edits, not a program that rewrites the whole record. Mail, database, SSH and Discord secrets still reach the agent process. Conversations, the approvals inbox and the log are plain files, not encrypted.
+Gaps: there is no spending limit for outside services other than model use. Trusted and Full auto were tried with a scripted model only; what a bot at Full auto changes through a connection, a database, a web form or a coding program cannot be undone by the app. "Plan first" does not hold a plan for you at those two levels. There is no cap on a bot's fixed context overhead, and if today's usage file cannot be read, the day's totals start again from zero. The log check catches accidental damage and simple edits, not a program that rewrites the whole record. Mail, database, SSH and Discord secrets still reach the agent process. Conversations, the approvals inbox and the log are plain files, not encrypted.
 
 State: Works (tested here)
 

@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { payloadHash } from '../../src/main/approvals/hash';
-import { grantCovers, mustAlwaysAsk, PRESET_RULES, resolveRequest, resolveRule } from '../../src/main/approvals/rules';
+import { GATE_HELD_CLASSES, grantCovers, LEARNED_TRUST_REASONS, levelForMessaging, levelUnderGate, mustAlwaysAsk, PRESET_RULES, resolveRequest, resolveRule, ruleFor } from '../../src/main/approvals/rules';
 import type { RuleOutcome } from '../../src/main/approvals/rules';
 import { ApprovalRequestInput } from '../../src/shared/approvals';
 import type { Grant, PermissionPreset } from '../../src/shared/approvals';
-import { PermissionPreset as PresetEnum } from '../../src/shared/sandbox';
+import { PermissionPreset as PresetEnum, TRUST_ORDER } from '../../src/shared/sandbox';
 import { ActionClass, ShellFinding } from '../../src/shared/tools';
 
 function request(over: Partial<ApprovalRequestInput> = {}): ApprovalRequestInput {
@@ -37,10 +37,17 @@ describe('preset rules (X-02: action classes, never risk tiers)', () => {
   const TABLE: Record<PermissionPreset, Record<ActionClass, RuleOutcome>> = {
     locked: { read: 'allow', list: 'allow', search: 'allow', write: 'deny', edit: 'deny', delete: 'deny', shell: 'deny', network: 'deny', 'outside-workspace': 'deny', memory: 'deny', delegate: 'deny', schedule: 'deny', plan: 'deny', send: 'deny', 'mail-draft': 'deny', 'mail-organise': 'deny', 'calendar-write': 'deny', 'connector-write': 'deny', 'db-write': 'deny', 'browser-navigate': 'deny', 'browser-act': 'deny', 'mcp-call': 'deny', 'mcp-read': 'allow', handoff: 'deny', 'engine-run': 'deny', 'desktop-read': 'deny', 'desktop-act': 'deny' },
     ask: { read: 'allow', list: 'allow', search: 'allow', write: 'ask', edit: 'ask', delete: 'ask', shell: 'ask', network: 'ask', 'outside-workspace': 'deny', memory: 'allow', delegate: 'ask', schedule: 'ask', plan: 'ask', send: 'ask', 'mail-draft': 'allow', 'mail-organise': 'ask', 'calendar-write': 'ask', 'connector-write': 'ask', 'db-write': 'ask', 'browser-navigate': 'ask', 'browser-act': 'ask', 'mcp-call': 'ask', 'mcp-read': 'allow', handoff: 'ask', 'engine-run': 'ask', 'desktop-read': 'allow', 'desktop-act': 'ask' },
-    auto: { read: 'allow', list: 'allow', search: 'allow', write: 'allow', edit: 'allow', delete: 'ask', shell: 'ask', network: 'ask', 'outside-workspace': 'deny', memory: 'allow', delegate: 'ask', schedule: 'ask', plan: 'ask', send: 'ask', 'mail-draft': 'allow', 'mail-organise': 'allow', 'calendar-write': 'ask', 'connector-write': 'ask', 'db-write': 'ask', 'browser-navigate': 'ask', 'browser-act': 'ask', 'mcp-call': 'ask', 'mcp-read': 'allow', handoff: 'ask', 'engine-run': 'ask', 'desktop-read': 'allow', 'desktop-act': 'ask' },
+    auto: { read: 'allow', list: 'allow', search: 'allow', write: 'allow', edit: 'allow', delete: 'allow', shell: 'allow', network: 'ask', 'outside-workspace': 'deny', memory: 'allow', delegate: 'ask', schedule: 'ask', plan: 'ask', send: 'ask', 'mail-draft': 'allow', 'mail-organise': 'allow', 'calendar-write': 'ask', 'connector-write': 'ask', 'db-write': 'ask', 'browser-navigate': 'ask', 'browser-act': 'ask', 'mcp-call': 'ask', 'mcp-read': 'allow', handoff: 'ask', 'engine-run': 'ask', 'desktop-read': 'allow', 'desktop-act': 'ask' },
+    trusted: { read: 'allow', list: 'allow', search: 'allow', write: 'allow', edit: 'allow', delete: 'allow', shell: 'allow', network: 'allow', 'outside-workspace': 'deny', memory: 'allow', delegate: 'allow', schedule: 'allow', plan: 'allow', send: 'ask', 'mail-draft': 'allow', 'mail-organise': 'allow', 'calendar-write': 'allow', 'connector-write': 'ask', 'db-write': 'ask', 'browser-navigate': 'allow', 'browser-act': 'ask', 'mcp-call': 'allow', 'mcp-read': 'allow', handoff: 'allow', 'engine-run': 'ask', 'desktop-read': 'allow', 'desktop-act': 'ask' },
+    full: { read: 'allow', list: 'allow', search: 'allow', write: 'allow', edit: 'allow', delete: 'allow', shell: 'allow', network: 'allow', 'outside-workspace': 'deny', memory: 'allow', delegate: 'allow', schedule: 'allow', plan: 'allow', send: 'ask', 'mail-draft': 'allow', 'mail-organise': 'allow', 'calendar-write': 'allow', 'connector-write': 'allow', 'db-write': 'allow', 'browser-navigate': 'allow', 'browser-act': 'allow', 'mcp-call': 'allow', 'mcp-read': 'allow', handoff: 'allow', 'engine-run': 'allow', 'desktop-read': 'allow', 'desktop-act': 'allow' },
   };
 
-  it('maps every action class under every preset to allow, ask or deny', () => {
+  it('has the five levels, strictest first', () => {
+    expect(PresetEnum.options).toEqual(['locked', 'ask', 'auto', 'trusted', 'full']);
+    expect(TRUST_ORDER).toEqual(PresetEnum.options);
+  });
+
+  it('maps every action class under every level to allow, ask or deny', () => {
     for (const preset of PresetEnum.options) {
       for (const action of ActionClass.options) {
         const outcome = PRESET_RULES[preset][action];
@@ -48,16 +55,61 @@ describe('preset rules (X-02: action classes, never risk tiers)', () => {
         expect(outcome, `${preset}/${action}`).toBe(TABLE[preset][action]);
       }
       expect(Object.keys(PRESET_RULES[preset]).sort()).toEqual([...ActionClass.options].sort());
+      expect(Object.keys(TABLE[preset]).sort()).toEqual([...ActionClass.options].sort());
     }
     expect(Object.keys(PRESET_RULES).sort()).toEqual([...PresetEnum.options].sort());
   });
 
-  it('has no preset in which a command or a delete runs without a rule that asks', () => {
+  it('a looser level never asks about, or refuses, something a stricter one lets through', () => {
+    const rank: Record<RuleOutcome, number> = { deny: 0, ask: 1, allow: 2 };
+    for (let i = 1; i < TRUST_ORDER.length; i += 1) {
+      const stricter = TRUST_ORDER[i - 1] as PermissionPreset;
+      const looser = TRUST_ORDER[i] as PermissionPreset;
+      for (const action of ActionClass.options) expect(rank[PRESET_RULES[looser][action]], `${stricter} -> ${looser}: ${action}`).toBeGreaterThanOrEqual(rank[PRESET_RULES[stricter][action]]);
+    }
+  });
+
+  it('has no level in which a message is sent, or a folder outside the workspace is reached, by the level alone', () => {
     for (const preset of PresetEnum.options) {
-      expect(PRESET_RULES[preset].shell, preset).not.toBe('allow');
-      expect(PRESET_RULES[preset].delete, preset).not.toBe('allow');
+      expect(PRESET_RULES[preset].send, preset).not.toBe('allow');
       expect(PRESET_RULES[preset]['outside-workspace'], preset).toBe('deny');
     }
+  });
+
+  // What replaced "no preset lets a command or a delete run": the table may say allow from "auto" up, and these
+  // are the commands and deletes that ask all the same, at every level.
+  it('has no level in which an uncontained, unchecked or flagged command, or a delete that cannot be put back, runs without asking', () => {
+    const command = (over: Partial<ApprovalRequestInput> = {}) => request({ kind: 'command', action: 'shell', ruleKey: 'shell:ls', payload: { command: 'ls' }, findings: [], ...over });
+    const del = (facts: ApprovalRequestInput['facts']) => request({ kind: 'delete', action: 'delete', ruleKey: 'tool:delete_file', payload: { path: 'old' }, ...(facts !== undefined ? { facts } : {}) });
+    const small = { fileCount: 3, totalBytes: 100 };
+    for (const preset of ['ask', 'auto', 'trusted', 'full'] as const) {
+      const rule = (req: ApprovalRequestInput, contained = true) => resolveRule({ preset, request: req, commandsContained: contained });
+      const whole = (req: ApprovalRequestInput, contained = true) => resolve(req, [], preset, contained).outcome;
+      for (const judge of [rule, whole]) {
+        // Not held in a container: nothing keeps it inside the bot's folder.
+        expect(judge(command(), false), `${preset}: uncontained`).toBe('ask');
+        // Nobody classified it (a workflow's check command carries no list of findings at all).
+        expect(judge(request({ kind: 'command', action: 'shell', ruleKey: 'shell:compound', payload: { command: 'make check' }, alwaysAllowOffered: false })), `${preset}: unchecked`).toBe('ask');
+        for (const finding of ShellFinding.options) expect(judge(command({ findings: [finding] })), `${preset}: ${finding}`).toBe('ask');
+        // The Git route on Windows: outside the container on the owner's yes, whatever the level.
+        expect(judge(command({ ruleKey: 'shell:outside-container:git status', facts: { outsideContainer: true } })), `${preset}: outside the container`).toBe('ask');
+        expect(judge(del({ ...small, isWorkspaceRoot: true })), `${preset}: whole folder`).toBe('ask');
+        expect(judge(del({ ...small, isTrash: true })), `${preset}: from the trash`).toBe('ask');
+        expect(judge(del({ ...small, trashFailed: true })), `${preset}: trash failed`).toBe('ask');
+        expect(judge(del({ fileCount: 201, totalBytes: 100 })), `${preset}: many files`).toBe('ask');
+        expect(judge(del({ fileCount: 3, totalBytes: 500 * 1024 * 1024 + 1 })), `${preset}: large`).toBe('ask');
+        // A delete nobody measured is not known to be small.
+        expect(judge(del(undefined)), `${preset}: unmeasured`).toBe('ask');
+        // The original of a file a stranger sent, filed as a write.
+        expect(judge(request({ ruleKey: 'mail:save-attachment:shop', facts: { releasesOutsideFile: true } })), `${preset}: attachment`).toBe('ask');
+      }
+      // And what does run from "auto" up: a contained command with no warning sign, and a small move to the trash.
+      const expected = preset === 'ask' ? 'ask' : 'allow';
+      expect(rule(command()), `${preset}: clean contained command`).toBe(expected);
+      expect(rule(del(small)), `${preset}: small delete`).toBe(expected);
+      expect(rule(del({ fileCount: 200, totalBytes: 500 * 1024 * 1024 })), `${preset}: delete at the limits`).toBe(expected);
+    }
+    for (const req of [command(), del(small)]) expect(resolve(req, [], 'locked').outcome).toBe('deny');
   });
 
   it('resolveRule follows the table, and a command without containment always asks', () => {
@@ -65,8 +117,159 @@ describe('preset rules (X-02: action classes, never risk tiers)', () => {
     expect(resolveRule({ preset: 'ask', request: request(), commandsContained: false })).toBe('ask');
     expect(resolveRule({ preset: 'auto', request: request(), commandsContained: false })).toBe('allow');
     expect(resolveRule({ preset: 'locked', request: request(), commandsContained: true })).toBe('deny');
-    for (const contained of [true, false]) {
-      expect(resolveRule({ preset: 'auto', request: request({ action: 'shell', kind: 'command', ruleKey: 'shell:git status' }), commandsContained: contained })).toBe('ask');
+    const clean = request({ action: 'shell', kind: 'command', ruleKey: 'shell:git status', findings: [] });
+    for (const preset of ['auto', 'trusted', 'full'] as const) {
+      expect(resolveRule({ preset, request: clean, commandsContained: true })).toBe('allow');
+      expect(resolveRule({ preset, request: clean, commandsContained: false })).toBe('ask');
+    }
+    expect(resolveRule({ preset: 'ask', request: clean, commandsContained: true })).toBe('ask');
+  });
+
+  it('a level lets a command run by itself only where the container also keeps it from reading protected places', () => {
+    const clean = request({ action: 'shell', kind: 'command', ruleKey: 'shell:ls', findings: [] });
+    const always = grant({ ruleKey: 'shell:ls' });
+    for (const preset of ['auto', 'trusted', 'full'] as const) {
+      const writesOnly = { preset, request: clean, commandsContained: true, commandsFullyContained: false };
+      expect(resolveRule(writesOnly), preset).toBe('ask');
+      expect(resolveRequest({ ...writesOnly, grants: [], nowMs: NOW }), preset).toEqual({ outcome: 'ask', mustAsk: null });
+      // A standing yes the owner gave for this one program still answers there, as it did before the levels.
+      expect(resolveRequest({ ...writesOnly, grants: [always], nowMs: NOW }), preset).toMatchObject({ outcome: 'allow', via: 'grant' });
+      expect(resolveRule({ ...writesOnly, commandsFullyContained: true }), preset).toBe('allow');
+      // Left out, it is the same answer as "contained".
+      expect(resolveRule({ preset, request: clean, commandsContained: true }), preset).toBe('allow');
+      // It never makes an uncontained command run.
+      expect(resolveRule({ preset, request: clean, commandsContained: false, commandsFullyContained: true }), preset).toBe('ask');
+    }
+  });
+});
+
+describe('the five levels: what each adds, and what still asks', () => {
+  const judge = (preset: PermissionPreset, over: Partial<ApprovalRequestInput>, grants: Grant[] = []) => resolve(request(over), grants, preset);
+  const NETWORK = { kind: 'network-request', action: 'network', ruleKey: 'net:example.com' } as const;
+  const SEARCH = { kind: 'network-request', action: 'network', ruleKey: 'web_search' } as const;
+  const NAVIGATE = { kind: 'browser', action: 'browser-navigate', ruleKey: 'browser:example.com' } as const;
+  const TYPE = { kind: 'browser', action: 'browser-act', ruleKey: 'browser:example.com', alwaysAllowOffered: false } as const;
+  const MCP_CALL = { kind: 'mcp-call', action: 'mcp-call', ruleKey: 'mcp:notes/add_note' } as const;
+  const HANDOFF = { kind: 'tool-call', action: 'handoff', ruleKey: 'tool:hand_off' } as const;
+  const DELEGATE = { kind: 'tool-call', action: 'delegate', ruleKey: 'tool:delegate' } as const;
+  const SCHEDULE = { kind: 'tool-call', action: 'schedule', ruleKey: 'tool:schedule_task', alwaysAllowOffered: false } as const;
+  const PLAN = { kind: 'plan', action: 'plan', ruleKey: 'plan', alwaysAllowOffered: false } as const;
+  const CONNECTOR = { kind: 'connector-call', action: 'connector-write', ruleKey: 'connector:crm__update', alwaysAllowOffered: false } as const;
+  const DB = { kind: 'db-statement', action: 'db-write', ruleKey: 'db:books', alwaysAllowOffered: false } as const;
+  const ENGINE = { kind: 'engine-run', action: 'engine-run', ruleKey: 'engine:codex', alwaysAllowOffered: false } as const;
+  const DESKTOP = { kind: 'desktop', action: 'desktop-act', ruleKey: 'desktop:notes', alwaysAllowOffered: false } as const;
+  const EVENT = { kind: 'calendar-event', action: 'calendar-write', ruleKey: 'calendar:office', facts: { hasAttendees: false } } as const;
+  const INVITE = { kind: 'calendar-event', action: 'calendar-write', ruleKey: 'calendar:office', facts: { hasAttendees: true }, alwaysAllowOffered: false } as const;
+  const SEND = { kind: 'mail-send', action: 'send', ruleKey: 'mail:send:shop', alwaysAllowOffered: false } as const;
+
+  it('"auto" adds nothing that reaches outside the folder', () => {
+    for (const over of [NETWORK, SEARCH, NAVIGATE, TYPE, MCP_CALL, HANDOFF, DELEGATE, SCHEDULE, PLAN, CONNECTOR, DB, ENGINE, DESKTOP, EVENT, INVITE, SEND]) {
+      expect(judge('auto', over).outcome, over.ruleKey).toBe('ask');
+      expect(judge('ask', over).outcome, over.ruleKey).toBe('ask');
+    }
+  });
+
+  it('"trusted" reads the web, uses add-ons, hands work on, schedules and plans without asking', () => {
+    for (const over of [NETWORK, SEARCH, NAVIGATE, MCP_CALL, HANDOFF, DELEGATE, SCHEDULE, PLAN, EVENT]) expect(judge('trusted', over), over.ruleKey).toEqual({ outcome: 'allow', via: 'rule' });
+  });
+
+  it('"trusted" still asks before anything that changes something outside the folder', () => {
+    expect(judge('trusted', CONNECTOR)).toEqual({ outcome: 'ask', mustAsk: 'connector-write' });
+    expect(judge('trusted', DB)).toEqual({ outcome: 'ask', mustAsk: 'db-write' });
+    expect(judge('trusted', TYPE)).toEqual({ outcome: 'ask', mustAsk: 'browser-act' });
+    expect(judge('trusted', ENGINE)).toEqual({ outcome: 'ask', mustAsk: 'engine-run' });
+    expect(judge('trusted', DESKTOP)).toEqual({ outcome: 'ask', mustAsk: 'desktop-act' });
+    expect(judge('trusted', INVITE)).toEqual({ outcome: 'ask', mustAsk: 'event-with-attendees' });
+    expect(judge('trusted', SEND)).toEqual({ outcome: 'ask', mustAsk: 'send-needs-approval' });
+  });
+
+  it('"full" also changes what the owner gave it the means to change', () => {
+    for (const over of [CONNECTOR, DB, TYPE, ENGINE, DESKTOP, INVITE, NETWORK, MCP_CALL]) expect(judge('full', over), over.ruleKey).toEqual({ outcome: 'allow', via: 'rule' });
+  });
+
+  it('"full" still asks before a message is sent, before Git outside the container, and before a coding program\'s own question', () => {
+    expect(judge('full', SEND)).toEqual({ outcome: 'ask', mustAsk: 'send-needs-approval' });
+    // A send filed under another class is still a send.
+    expect(judge('full', { ...SEND, action: 'network' })).toEqual({ outcome: 'ask', mustAsk: 'send-needs-approval' });
+    const git: Partial<ApprovalRequestInput> = { kind: 'command', action: 'shell', ruleKey: 'shell:outside-container:git push', findings: [], facts: { outsideContainer: true }, alwaysAllowOffered: false };
+    expect(judge('full', git)).toEqual({ outcome: 'ask', mustAsk: 'outside-container' });
+    // The program asked a person: the host takes only the owner's own yes, so the level must not answer in their place.
+    expect(judge('full', { ...ENGINE, ruleKey: 'engine:codex:question' })).toEqual({ outcome: 'ask', mustAsk: 'engine-question' });
+    expect(judge('trusted', { ...ENGINE, ruleKey: 'engine:codex:question' })).toEqual({ outcome: 'ask', mustAsk: 'engine-run' });
+    // The two reasons a later change may answer from what the owner allowed before, named for it.
+    expect(LEARNED_TRUST_REASONS).toEqual(['send-needs-approval', 'outside-container']);
+  });
+
+  it('keeps the protection for the lower levels: only the level in force is read, and none means the strictest', () => {
+    for (const over of [CONNECTOR, DB, TYPE, ENGINE, DESKTOP, INVITE]) {
+      const req = request(over);
+      expect(mustAlwaysAsk(req), over.ruleKey).not.toBeNull();
+      for (const level of ['locked', 'ask', 'auto', 'trusted'] as const) expect(mustAlwaysAsk(req, level), `${level}: ${over.ruleKey}`).not.toBeNull();
+      expect(mustAlwaysAsk(req, 'full'), over.ruleKey).toBeNull();
+    }
+    // A request about another app filed under another class is still caught below "full".
+    expect(mustAlwaysAsk(request({ kind: 'desktop', action: 'write', ruleKey: 'desktop:notes' }), 'trusted')).toBe('desktop-act');
+    expect(mustAlwaysAsk(request({ kind: 'engine-run', action: 'write', ruleKey: 'engine:codex' }), 'trusted')).toBe('engine-run');
+  });
+
+  it('"always allow" and "for this task" keep working at every level, and still cover nothing that must be asked', () => {
+    const always = grant({ ruleKey: 'net:example.com' });
+    const forTask = grant({ id: 'g2', ruleKey: 'tool:hand_off', scope: 'allow-for-task', taskId: 'task-1' });
+    for (const preset of ['ask', 'auto'] as const) {
+      expect(judge(preset, NETWORK, [always])).toMatchObject({ outcome: 'allow', via: 'grant' });
+      expect(judge(preset, HANDOFF, [forTask])).toMatchObject({ outcome: 'allow', via: 'grant' });
+    }
+    // Where the level asks, a grant still answers; where it must be asked, none does.
+    for (const preset of ['ask', 'auto', 'trusted'] as const) {
+      const offered = { ...CONNECTOR, alwaysAllowOffered: true };
+      expect(judge(preset, offered, [grant({ ruleKey: CONNECTOR.ruleKey }), grant({ id: 'g3', ruleKey: CONNECTOR.ruleKey, scope: 'allow-for-task', taskId: 'task-1' })]).outcome, preset).toBe('ask');
+    }
+    for (const preset of ['ask', 'auto', 'trusted', 'full'] as const) {
+      const offered = { ...SEND, alwaysAllowOffered: true };
+      expect(judge(preset, offered, [grant({ ruleKey: SEND.ruleKey }), grant({ id: 'g3', ruleKey: SEND.ruleKey, scope: 'allow-for-task', taskId: 'task-1' })]).outcome, preset).toBe('ask');
+    }
+    // A grant never lifts "Read only".
+    expect(judge('locked', NETWORK, [always])).toEqual({ outcome: 'deny', reasonCode: 'preset-locked' });
+  });
+
+  it('while the rule on risky combinations holds a bot, the classes that reach outside are judged as at "auto"', () => {
+    expect([...GATE_HELD_CLASSES].sort()).toEqual(['browser-act', 'browser-navigate', 'calendar-write', 'connector-write', 'db-write', 'desktop-act', 'engine-run', 'mcp-call', 'mcp-read', 'network']);
+    for (const action of ActionClass.options) {
+      for (const level of PresetEnum.options) {
+        const under = levelUnderGate(level, action);
+        if (!GATE_HELD_CLASSES.has(action)) expect(under, `${level}/${action}`).toBe(level);
+        else expect(under, `${level}/${action}`).toBe(level === 'trusted' || level === 'full' ? 'auto' : level);
+      }
+    }
+    // Every class that "trusted" or "full" adds over "auto" is either held by the rule or stays on this computer.
+    const staysHere: ActionClass[] = ['delegate', 'handoff', 'schedule', 'plan'];
+    for (const action of ActionClass.options) {
+      if (PRESET_RULES.full[action] === 'allow' && PRESET_RULES.auto[action] !== 'allow') expect(GATE_HELD_CLASSES.has(action) || staysHere.includes(action), action).toBe(true);
+    }
+  });
+
+  it('a turn on a messaging platform gets no more than the fixed rules gave it: file changes in the folder at most', () => {
+    expect(levelForMessaging('full')).toBe('auto');
+    expect(levelForMessaging('trusted')).toBe('auto');
+    expect(levelForMessaging('auto')).toBe('auto');
+    expect(levelForMessaging('ask')).toBe('ask');
+    expect(levelForMessaging('locked')).toBe('locked');
+    // The table as it stood before the levels: what "auto" let through then.
+    const BEFORE: Record<ActionClass, RuleOutcome> = { read: 'allow', list: 'allow', search: 'allow', write: 'allow', edit: 'allow', delete: 'ask', shell: 'ask', network: 'ask', 'outside-workspace': 'deny', memory: 'allow', delegate: 'ask', schedule: 'ask', plan: 'ask', send: 'ask', 'mail-draft': 'allow', 'mail-organise': 'allow', 'calendar-write': 'ask', 'connector-write': 'ask', 'db-write': 'ask', 'browser-navigate': 'ask', 'browser-act': 'ask', 'mcp-call': 'ask', 'mcp-read': 'allow', handoff: 'ask', 'engine-run': 'ask', 'desktop-read': 'allow', 'desktop-act': 'ask' };
+    for (const level of ['auto', 'trusted', 'full'] as const) for (const action of ActionClass.options) expect(ruleFor(level, action, true), `${level}/${action}`).toBe(BEFORE[action]);
+    for (const level of ['locked', 'ask'] as const) for (const action of ActionClass.options) expect(ruleFor(level, action, true), `${level}/${action}`).toBe(PRESET_RULES[level][action]);
+
+    const clean = request({ kind: 'command', action: 'shell', ruleKey: 'shell:ls', findings: [] });
+    const small = request({ kind: 'delete', action: 'delete', ruleKey: 'tool:delete_file', facts: { fileCount: 1, totalBytes: 1 } });
+    for (const preset of ['auto', 'trusted', 'full'] as const) {
+      const messaging = (req: ApprovalRequestInput) => resolveRequest({ preset, request: req, commandsContained: true, grants: [], nowMs: NOW, messaging: true });
+      expect(messaging(clean).outcome, preset).toBe('ask');
+      expect(messaging(small).outcome, preset).toBe('ask');
+      expect(messaging(request(NETWORK)).outcome, preset).toBe('ask');
+      expect(messaging(request(MCP_CALL)).outcome, preset).toBe('ask');
+      expect(messaging(request(CONNECTOR))).toEqual({ outcome: 'ask', mustAsk: 'connector-write' });
+      expect(messaging(request())).toEqual({ outcome: 'allow', via: 'rule' });
+      expect(resolveRule({ preset, request: clean, commandsContained: true, messaging: true })).toBe('ask');
     }
   });
 });
@@ -97,14 +300,14 @@ describe('mustAlwaysAsk (P-202)', () => {
     const grants = [grant({ ruleKey: 'tool:delete_file' }), grant({ id: 'g2', ruleKey: 'tool:delete_file', scope: 'allow-for-task', taskId: 'task-1' })];
     expect(resolve(del({ fileCount: 3 }), grants)).toMatchObject({ outcome: 'allow', via: 'grant' });
     expect(resolve(big, grants)).toEqual({ outcome: 'ask', mustAsk: 'delete-many-files' });
-    expect(resolve(big, grants, 'auto')).toEqual({ outcome: 'ask', mustAsk: 'delete-many-files' });
+    for (const preset of ['auto', 'trusted', 'full'] as const) expect(resolve(big, grants, preset)).toEqual({ outcome: 'ask', mustAsk: 'delete-many-files' });
 
     const risky = request({ kind: 'command', action: 'shell', ruleKey: 'shell:rm', payload: { command: 'rm -rf .' }, findings: ['destructive'] });
     expect(resolve(risky, [grant({ ruleKey: 'shell:rm' })], 'auto', true)).toEqual({ outcome: 'ask', mustAsk: 'command-finding' });
     // With "ask before delete", a shell command that deletes is not waved through as "just shell" (X-02).
     for (const command of ['Remove-Item -Recurse out', 'del /q out', 'rd /s out']) {
       const req = request({ kind: 'command', action: 'shell', ruleKey: 'shell:remove-item', payload: { command }, findings: ['destructive'] });
-      for (const preset of ['ask', 'auto'] as const) expect(resolve(req, [], preset, true).outcome, command).toBe('ask');
+      for (const preset of ['ask', 'auto', 'trusted', 'full'] as const) expect(resolve(req, [], preset, true).outcome, command).toBe('ask');
       expect(resolve(req, [], 'locked', true).outcome).toBe('deny');
     }
   });
@@ -219,7 +422,7 @@ describe('mail, calendar and connector actions (phase 1c)', () => {
     expect(mustAlwaysAsk(request({ kind: 'tool-call', action: 'mail-draft' }))).toBeNull();
   });
 
-  it.each(['ask', 'auto'] as const)('under "%s" no standing permission ever covers a send, a connector write, a database write or an invitation', (preset) => {
+  it.each(['ask', 'auto', 'trusted'] as const)('under "%s" no standing permission ever covers a send, a connector write, a database write or an invitation', (preset) => {
     const cases = [
       request(SEND),
       request({ kind: 'connector-call', action: 'connector-write', ruleKey: 'connector:crm__update' }),
@@ -262,6 +465,7 @@ describe('mail, calendar and connector actions (phase 1c)', () => {
     expect(resolve1c(organise, [], 'auto')).toEqual({ outcome: 'allow', via: 'rule' });
     const event = request({ kind: 'calendar-event', action: 'calendar-write', ruleKey: 'calendar:office', facts: { hasAttendees: false } });
     expect(resolve1c(event, [], 'auto')).toMatchObject({ outcome: 'ask', mustAsk: null });
+    expect(resolve1c(event, [], 'trusted')).toEqual({ outcome: 'allow', via: 'rule' });
     expect(resolve1c(event, [grant({ ruleKey: 'calendar:office' })], 'ask')).toMatchObject({ outcome: 'allow', via: 'grant' });
   });
 });

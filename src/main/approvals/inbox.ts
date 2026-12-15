@@ -5,6 +5,10 @@ import type { ApprovalChoice, ApprovalDecision, ApprovalItem, ApprovalScope, Gra
 import { ApprovalRequestInput, ApprovalToken, isDeferredKind } from '../../shared/approvals';
 import type { AuditInput } from '../../shared/audit';
 import { canonicalJson } from '../../shared/canonical';
+import type { BotDefinition } from '../../shared/bots';
+import type { PermissionPreset } from '../../shared/sandbox';
+import { levelAtLeast } from '../../shared/sandbox';
+import { isMessagingSession } from '../../shared/sessions';
 import type { Settings } from '../../shared/settings';
 import { stricterPreset } from '../../shared/goals';
 import { findBot } from '../../shared/settings';
@@ -13,7 +17,7 @@ import type { TrifectaGate, TrifectaFacts } from '../../shared/trifecta';
 import type { AuditLog } from '../audit/auditLog';
 import { quarantineFile, readFileIfExists, writeFileAtomic } from '../settingsStore';
 import { payloadHash } from './hash';
-import { grantCovers, mustAlwaysAsk, resolveRequest, runsOutsideContainer } from './rules';
+import { GATE_HELD_CLASSES, grantCovers, levelUnderGate, mustAlwaysAsk, resolveRequest, ruleFor, runsOutsideContainer } from './rules';
 
 /**
  * The standing send rules (see sendRules.ts). Deterministic code in the main
@@ -34,6 +38,11 @@ export interface ApprovalInboxDeps {
   audit: Pick<AuditLog, 'append'>;
   /** Whether commands run inside an operating-system sandbox on this machine. */
   commandsContained(): boolean;
+  /**
+   * Whether that sandbox also keeps a command from reading protected places (`commandsFullyContained`). Only
+   * then does a level let a command run by itself. Absent means the same answer as `commandsContained`.
+   */
+  commandsFullyContained?(): boolean;
   /** What this computer was measured to do, for SEC5 (shared/trifecta.ts). Absent means nothing was measured: the strict answer. */
   trifectaFacts?(): TrifectaFacts;
   now(): Date;
@@ -63,6 +72,26 @@ function readGate(settings: Settings, botId: string, facts: TrifectaFacts): Trif
     return { networkAsks: true, sendRulesOff: true, mcpReadAsks: true, gatewayWordsOnly: true };
   }
 }
+/**
+ * The settings as the rule on risky combinations should read them for one request: with the asking bot at the
+ * level this request really runs at, when a chat set it looser than the bot. What a level runs without asking
+ * counts as a way out (shared/trifecta.ts), so the rule must be judged on the level in force, not on the one
+ * that is stored. A stricter chat changes nothing here: the bot's other conversations still run at its own level.
+ */
+function settingsAtLevel(settings: Settings, bot: BotDefinition, level: PermissionPreset): Settings {
+  if (level === bot.preset || !levelAtLeast(level, bot.preset)) return settings;
+  return { ...settings, bots: settings.bots.map((entry) => (entry.id === bot.id ? { ...entry, preset: level } : entry)) };
+}
+
+/**
+ * Whether the owner accepted the risk for this bot: the box "I accept this risk for this bot", which exists at
+ * "Full auto" only. It counts while the bot itself is set to Full auto and the request runs at that level; set
+ * to anything stricter, by the owner or by a chat, the box means nothing.
+ */
+function acceptsGateRisk(bot: BotDefinition, level: PermissionPreset): boolean {
+  return level === 'full' && bot.preset === 'full' && bot.acceptsGateRisk === true;
+}
+
 /** How long a request from an unattended run stays in the inbox, and how long the "next time" permission it becomes lasts. */
 export const QUEUED_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 /** A token is used at once by the action it was issued for; this only bounds a stuck caller. */
@@ -184,23 +213,56 @@ export class ApprovalInbox {
       const settings = this.deps.settings();
       const bot = findBot(settings, asked.botId);
       if (bot === undefined) return this.refuse(asked, '', 'unknown-bot');
-      // SEC5: for a bot that reads strangers' content, holds private data and has a way out, without the owner's
-      // explicit yes for that combination, an add-on tool marked as only looking is judged like any other add-on
-      // tool: it asks, no standing "always" answers for it, and none is offered. Decided here by code, on settings.
-      // The same bot's requests to reach an address ask every time: no "always" given earlier answers for one.
       // Work on a goal: the asker is held to the rights of every bot above it as well (shared/goals.ts). A bot
       // of that chain that no longer exists cannot be asked about, so the request is refused, not waved through.
       const chainIds = [...new Set((asked.delegated?.chain ?? []).filter((id) => id !== asked.botId))];
       const above = chainIds.map((id) => findBot(settings, id));
       if (above.some((holder) => holder === undefined)) return this.refuse(asked, '', 'unknown-bot');
       const holders = above.filter((holder) => holder !== undefined);
-      // The rule on risky combinations applies when it holds back the asker or any bot above it.
-      const facts = this.deps.trifectaFacts?.() ?? {};
-      const gates = asked.action === 'mcp-read' || asked.action === 'network' ? [asked.botId, ...chainIds].map((id) => readGate(settings, id, facts)) : null;
-      const gate = gates === null ? null : { mcpReadAsks: gates.some((entry) => entry.mcpReadAsks), networkAsks: gates.some((entry) => entry.networkAsks) };
-      const readRegated = asked.action === 'mcp-read' && gate?.mcpReadAsks === true;
-      const regated = readRegated || (asked.action === 'network' && gate?.networkAsks === true);
-      const request: ApprovalRequestInput = readRegated ? { ...asked, action: 'mcp-call', alwaysAllowOffered: false } : regated ? { ...asked, alwaysAllowOffered: false } : asked;
+
+      const now = this.deps.now();
+      // A chat may run stricter or looser than its bot, as the user set it there; a read-only bot stays read only.
+      // For work on a goal, the strictest level of the asker and every bot above it.
+      const own: PermissionPreset = bot.preset === 'locked' ? 'locked' : (asked.chatPreset ?? bot.preset);
+      const level = holders.reduce((strictest, holder) => stricterPreset(strictest, holder.preset), own);
+      // People on a messaging platform: a level gives such a turn nothing it did not have before (rules.ts).
+      const messaging = isMessagingSession(asked.sessionId);
+
+      // SEC5: for a bot that reads strangers' content, holds private data and has a way out, without the owner's
+      // explicit yes for that combination, nothing that reaches outside runs unasked, whatever its level:
+      // - a request to reach an address, and an add-on tool marked as only looking, ask every time. The marked
+      //   tool is judged like any other add-on tool, no standing "always" answers for either, and none is offered;
+      // - everything else "Trusted" and "Full auto" would run that reaches outside is judged by the row of "Auto
+      //   inside its folder" (levelUnderGate).
+      // Decided here by code, on settings. The rule applies when it holds back the asker or any bot above it.
+      // The one way round it is the owner's own "I accept this risk" at Full auto, and for work on a goal only
+      // when every bot of the chain has it: one bot's yes is never another bot's.
+      const strictClass = asked.action === 'mcp-read' || asked.action === 'network';
+      // What this level would run without asking, of the classes that reach outside.
+      const widened = GATE_HELD_CLASSES.has(asked.action) && ruleFor(level, asked.action, messaging) === 'allow';
+      let gateHolds = false;
+      let strictlyHeld = false;
+      if (strictClass || widened) {
+        const facts = this.deps.trifectaFacts?.() ?? {};
+        const gates = [readGate(settingsAtLevel(settings, bot, own), bot.id, facts), ...holders.map((holder) => readGate(settings, holder.id, facts))];
+        const accepted = [bot, ...holders].every((entry) => acceptsGateRisk(entry, level));
+        if (!accepted) {
+          const mcpHeld = gates.some((entry) => entry.mcpReadAsks);
+          const networkHeld = gates.some((entry) => entry.networkAsks);
+          strictlyHeld = (asked.action === 'mcp-read' && mcpHeld) || (asked.action === 'network' && networkHeld);
+          gateHolds = strictlyHeld || (widened && (asked.action === 'mcp-call' || asked.action === 'mcp-read' ? mcpHeld : networkHeld));
+        }
+      }
+      const readRegated = strictlyHeld && asked.action === 'mcp-read';
+      // Only the main process says a request is held by the rule; whatever the asker put there is dropped.
+      const { safetyGate: _claimed, ...otherFacts } = asked.facts ?? {};
+      const gateFacts = gateHolds ? { ...otherFacts, safetyGate: true } : otherFacts;
+      const request: ApprovalRequestInput = {
+        ...asked,
+        ...(readRegated ? { action: 'mcp-call' as const } : {}),
+        ...(strictlyHeld ? { alwaysAllowOffered: false } : {}),
+        ...(asked.facts !== undefined || gateHolds ? { facts: gateFacts } : {}),
+      };
 
       let hash: string;
       let payloadText: string;
@@ -212,10 +274,7 @@ export class ApprovalInbox {
         return this.refuse(request, '', 'unhashable-payload');
       }
 
-      const now = this.deps.now();
-      // A chat may run stricter or looser than its bot, as the user set it there; a read-only bot stays read only.
-      // For work on a goal, the strictest mode of the asker and every bot above it.
-      const preset = holders.reduce((strictest, holder) => stricterPreset(strictest, holder.preset), bot.preset === 'locked' ? 'locked' : (request.chatPreset ?? bot.preset));
+      const preset = gateHolds ? levelUnderGate(level, request.action) : level;
       // An "always" the owner gave the asker lets work on a goal through only when the same "always" was given
       // to every bot above it: otherwise a lead could borrow a helper's standing yes for something it would
       // itself be asked about. A yes for this task or for this exact payload is the owner's answer to this work.
@@ -225,8 +284,10 @@ export class ApprovalInbox {
         preset,
         request,
         commandsContained: this.deps.commandsContained(),
-        // A re-gated request can be let through only by a yes to this exact payload.
-        grants: regated ? this.grantList.filter((grant) => grant.scope === 'next-run') : holders.length > 0 ? this.grantList.filter(standing) : this.grantList,
+        ...(this.deps.commandsFullyContained !== undefined ? { commandsFullyContained: this.deps.commandsContained() && this.deps.commandsFullyContained() } : {}),
+        messaging,
+        // A strictly held request can be let through only by a yes to this exact payload.
+        grants: strictlyHeld ? this.grantList.filter((grant) => grant.scope === 'next-run') : holders.length > 0 ? this.grantList.filter(standing) : this.grantList,
         nowMs: now.getTime(),
       });
 
@@ -244,13 +305,16 @@ export class ApprovalInbox {
         const recorded = await this.recordStrict({
           ...auditBase(request, hash),
           status: viaGrant === undefined ? 'allowed-by-rule' : 'allowed-by-grant',
-          detail: viaGrant === undefined ? `preset ${preset}; approval ${approvalId}` : `grant ${viaGrant.id} (${viaGrant.scope}); approval ${approvalId}`,
+          detail: viaGrant === undefined ? `preset ${preset}${messaging ? ' (messaging)' : ''}; approval ${approvalId}` : `grant ${viaGrant.id} (${viaGrant.scope}); approval ${approvalId}`,
         });
         if (!recorded) return denied('audit-unavailable');
         return { outcome: 'approved', token: this.issueToken(approvalId, hash, scope, request, now), via: resolution.via };
       }
 
       // A send that must be asked has one way past a person: a standing send rule the owner wrote, judged here by code.
+      // This is also the one place where an answer learned from what the owner allowed before would be consulted,
+      // for the reasons named in LEARNED_TRUST_REASONS (rules.ts): after the level and every grant have had their
+      // say, before a person is asked, and never for a request the rule on risky combinations holds.
       if (request.action === 'send' && this.deps.sendRules !== undefined) {
         let verdict: ReturnType<SendRuleGate['evaluate']>;
         try {
@@ -309,7 +373,7 @@ export class ApprovalInbox {
       };
       this.items.set(item.id, item);
       await this.saveItems();
-      await this.record(item, item.state === 'queued' ? 'queued' : 'asked', `approval ${item.id}${resolution.mustAsk !== null ? `; ${resolution.mustAsk}` : ''}`);
+      await this.record(item, item.state === 'queued' ? 'queued' : 'asked', `approval ${item.id}${resolution.mustAsk !== null ? `; ${resolution.mustAsk}` : ''}${gateHolds ? '; held by the rule on risky combinations' : ''}`);
       this.armExpiry(item);
       this.changed();
 

@@ -95,7 +95,7 @@ export const COPY = {
   allowWrites: 'Allow changes',
   allowWritesOff: 'Off: bots can only look things up. Statements that would change anything are refused.',
   allowWritesWarning:
-    'With this on, a bot can ask to add, change or delete data and tables. You are shown the exact statement every time and nothing runs until you say yes; there is no "always allow". A wrong yes can still lose data, and waivebot cannot undo it. Keep a backup, and leave this off unless you need it.',
+    'With this on, a bot can ask to add, change or delete data and tables. You are shown the exact statement every time and nothing runs until you say yes; there is no "always allow". The one exception is a bot you set to Full auto on the Bots page, whose changes run without asking. A wrong yes can still lose data, and waivebot cannot undo it. Keep a backup, and leave this off unless you need it.',
   rowLimit: 'Most rows returned for one question',
   rowLimitHelp: 'A longer result is cut here, and the bot is told it was cut.',
   timeLimit: 'Longest a question may run (seconds)',
