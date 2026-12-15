@@ -469,6 +469,7 @@ Two channels join the processes. The **chat port** is a `MessagePort` per page, 
 | host to main | `parser.run` | One job for the isolated parser, which only main can start (the packaged app's run-as-Node fuse is off). The file is named by the SHA-256 it is stored under in quarantine, never by a path. Answered with `parser.done`; main never lets this reject, and a reader that crashed, ran out of memory or time is that file's failure. |
 | host to main | `image.prepare` | A quarantined picture to check and scale down in the image worker. Answered with `image.prepared`. |
 | host to main | `approval.request`, `approval.cancel`, `approval.cancelRun` | Ask for a decision; withdraw one; withdraw all of a stopped run. An unreadable answer is a refusal. |
+| main to host | `approval.waiting` | The request with this `requestId` was answered by no rule and no standing permission and now waits in the inbox for a person, under `approvalId`. Sent at most once per request, and never for one answered at once (allowed, refused, queued). It carries no answer and grants nothing: the host uses it only to tell the conversation which call is waiting, and for what (section 14). |
 | host to main | `approval.redeem` | Immediately before an approved action runs: the token main issued and the exact payload about to be acted on. Main says yes once per token, and only if the payload hashes to what was approved. |
 | host to main | `audit.append` | One activity line. |
 | host to main | `policy.sandbox` | The sandbox policy for a bot, or null. |
@@ -705,7 +706,7 @@ export type StreamEvent =
   | Exclude<ModelStreamEvent, { type: 'start' }>
   | { type: 'start'; turnId: string; provider: string; model: string; requested?: string; attempt?: number }
   | { type: 'text-retract'; reason: 'retry' | 'claim' | 'tool-call-text'; chars?: number }
-  | { type: 'tool-run'; callId: string; name: string; phase: 'waiting-approval' | 'running'; approvalId?: string; summary?: string }
+  | { type: 'tool-run'; callId: string; name: string; phase: 'waiting-approval' | 'running' | 'not-run'; approvalId?: string; summary?: string }
   | { type: 'tool-result'; callId: string; name: string; ok: boolean; status: ToolResultStatus; summary: string; preview?: string; ui?: ToolUiPayload }
   | { type: 'status'; kind: StatusKind; text: string; data?: Record<string, string | number | boolean> }
   | { type: 'step-end'; step: number; round: number; reason: FinishReason }
@@ -1097,7 +1098,7 @@ Added by phase 2 (2026-12-05), each confirmed in the source named at the integra
 34. **Readiness is not rechecked while everything is up** (`src/agent-host/localProfile/readinessWatch.ts`): at start, on a provider or role change, and once a minute while something is down.
 35. **A llama.cpp model loaded small is warned about and still offered for a role**: the role lists read the listed size, which for llama.cpp is the trained one (`tooSmallForRole` in `features/settings/settingsUi.ts`).
 36. **The gateway, the folder watcher, the webhook listener, background tasks and the runner live and die with the app**; there is no background service (D7). The gateway is inside the agent host, not a process of its own.
-37. **The browser tool's approval is asked from inside the tool** (`src/agent-host/tools/builtin/browser.ts`), so the step shows as running, not as waiting. Since phase 3 its self-check also runs once after the app's window has loaded, when some bot could browse, and has a row in the self-check table (`src/main/startupChecks.ts`, P-367). The browser engine resolves names itself (`src/main/browser/addressRules.ts`). What an allowed page loads into itself from other public hosts is let through. `BrowserService` removes the app-wide navigation guards from its own windows and installs its own; this depends on the order in which listeners were added (`src/main/window.ts`).
+37. **The browser tool's approval is asked from inside the tool** (`src/agent-host/tools/builtin/browser.ts`). Until 2026-12-15 the step therefore showed as running, not as waiting; since then the executor labels such a request with its call and shows the call as waiting while a person is being asked (section 14). Since phase 3 its self-check also runs once after the app's window has loaded, when some bot could browse, and has a row in the self-check table (`src/main/startupChecks.ts`, P-367). The browser engine resolves names itself (`src/main/browser/addressRules.ts`). What an allowed page loads into itself from other public hosts is let through. `BrowserService` removes the app-wide navigation guards from its own windows and installs its own; this depends on the order in which listeners were added (`src/main/window.ts`).
 38. **An add-on server is contained only where a command container is in force** (`src/agent-host/sandbox/stdioService.ts`, `prepareServiceLaunch` in `runner.ts`): Linux namespaces, and since stage 3 the Windows container; nowhere else. The MCP client speaks revisions 2025-06-18, 2025-03-26 and 2024-11-05 and does not claim 2026-07-28, which requirement M7 names (`src/agent-host/mcp/client.ts`). MCP has no resources, prompts, sampling or roots; sign-in to an http server exists since phase 3, against a mock authorization server only (10.6). Over http the listening stream is not opened, so a changed tool list is noticed only inside an answer.
 39. **A package that declares any site gets the whole network**, and the tick that says the owner accepted this is checked in the page only (`src/main/plugins/pluginStore.ts`).
 40. **The trust question is shown on the Skills page only.** A skill's expiry date and withdrawn state are shown there, but no page sets an expiry or withdraws a skill (`setExpiry` and `revoked.json` in `src/main/skills/skillStore.ts`). The skill check is a list of patterns (`src/main/skills/guard.ts`).
@@ -2108,3 +2109,66 @@ There is still no background service. What changed is that the app is no longer 
 - **Settings:** a `background` section and the optional `catchUp` on a routine. The settings version is unchanged: every new field has a default, so an older file is valid as it is.
 - **Activity log:** `budget / stopped` and `budget / paused-by-owner` (written by the agent loop), `schedule / ran-late` and `schedule / missed` (written by the scheduler). With goals (section 12): `fleet / goal.hold`, and the status `held` on `goal.end` and `goal.task.end`.
 - **Goals (section 12):** `Goal.heldByPause` and `GoalTask.heldByPause` (optional, kept in `goals/goals.json`, whose version is unchanged: a file without them reads as before); `GoalService.holdForPause`.
+
+## 14. Answering where you are (as built, 2026-12-15)
+
+Until this change a request that needed the owner was shown in one place, the Approvals page: the chat's card said "Waiting for your OK" with one button that swapped the whole page, and the owner had to click back afterwards. Now a request a person is being asked about is answered from wherever the owner is. Nothing about who decides, what an approval is bound to, or what is recorded has changed: the main process decides, the page names a request id and a choice, the token is bound to the hash of the stored payload, and every decision is written to the activity log first (`src/main/approvals/inbox.ts`, untouched in those parts).
+
+### 14.1 Three places, one way to answer
+
+| Place | Shows | File |
+|---|---|---|
+| The call's own card in the chat (and the plan card, and the notice that a task is paused for its plan) | The request in full: what will be done, why, the warnings, how commands are contained (for a command), every answer the request offers | `features/approvals/InlineApproval.tsx`, used by `features/chat/MessageList.tsx` |
+| The bar at the bottom of the window | The oldest request the page in front does not show: bot and one line, the warnings, the same answers, "n more waiting", the whole request on demand, links to the chat and to Approvals | `features/approvals/ApprovalBar.tsx`, mounted in `App.tsx` below every page and below Settings |
+| The Approvals page | Everything waiting, including what a run left while nobody was there, and standing permissions | `features/approvals/ApprovalsView.tsx` |
+
+All three draw the request with the same parts (`ApprovalCard.tsx`: `ApprovalDetails`, `ApprovalButtons`), so a request reads the same and offers the same answers everywhere; which answers exist is decided from the request, never from the place. All three hand the answer over through one function, `answerRequest` in `features/approvals/answer.ts`, which calls `window.waivebot.approvals.decide(id, choice)` and nothing else. The page gained no new call and no new channel: `test/e2e/contract.spec.ts` and the bridge's member list are unchanged.
+
+Which request is shown where is one pure function per place (`features/approvals/placement.ts`): `placeInChat` matches the waiting requests of the conversation on screen to its open calls and its plan; `barRequests` gives the bar what is left. The Approvals page is the only place that shows requests while it is in front (no bar; the conversation behind it draws no request). In the chat, the conversation shows its own requests and the bar offers the rest (a helper bot's, another conversation's, a send asked for from Mail). With Settings open over a page, the bar offers everything. A request left by a run with nobody there is offered only on the Approvals page, with one exception: the plan a paused task is waiting on is also shown where its conversation says so.
+
+### 14.2 Which call a request belongs to
+
+Two labels join a request to a call, and neither takes part in a decision:
+
+- **`ApprovalRequestInput.callId`** (optional, at most 200 characters, `src/shared/approvals.ts`). The executor sets it for the request it makes for a call, and for any request a tool makes while it runs (a site to open, a step in another app, a coding program's own question): the tool is handed the run's approvals service wrapped by `approvalsDuring` (`tools/executor.ts`). The inbox stores it with the item, so the page receives it with the list. It is not part of the payload, so not part of the hash.
+- **`approvalId` on the `tool-run` event.** Filled since this change: the event that says a call is waiting names the request it waits on.
+
+The page uses the event's id when it has one and otherwise the newest call with that call id that has no result yet (call ids are only unique while a call is open; small local models hand out `call_0` again at every step). A conversation read back from the host carries no events, so there the call id alone joins them, and the call's card reads "waiting" for as long as the main process lists a request for it (`toolCardState(call, turnOver, asked)`).
+
+### 14.3 "Waiting" only when a person is being asked
+
+Before, the executor announced `waiting-approval` and then asked main, so a call that a rule or a standing permission allowed a moment later was shown as waiting for a moment, and the run was reported as waiting. Now:
+
+1. The host asks (`approval.request`) and announces nothing.
+2. The inbox resolves the request. Only when it has registered a request that a person must answer (saved, recorded as `asked`, listed to the page, the waiter in place) does it call the asker's `onWaiting(approvalId)`; the supervisor sends `approval.waiting` to the host that asked.
+3. `MainLink.requestApproval` hands that to the listener of that request, once. The executor then emits `tool-run` with `phase: 'waiting-approval'`, the `approvalId` and the summary; the loop sets the run's state from it.
+4. The answer comes as before (`approval.decided`). A yes is followed by `phase: 'running'`. Anything else is followed by `phase: 'not-run'` with the reason ("Not done: you said no"), sent at once: the result itself is only sent with the results of the step's other calls, one of which may still be waiting.
+
+A request allowed by a rule, by a standing permission or by a send rule, a request refused by the settings, and a request queued for later are never announced as waiting. The plan-first request sets the run's state the same way (`askForPlanApproval`). The loop counts the calls of a step that are waiting (`Turn.waitingCalls`): the run is `waiting-approval` until the last of them has its answer, and the count is emptied when the step ends.
+
+### 14.4 The keyboard
+
+`features/approvals/cardKeys.ts` holds the rules as plain functions; `useCardKeys.ts` applies them.
+
+- With the focus on a card itself, Enter allows once and Esc does not allow. On a button inside the card the keys mean what they mean on any button. Every answer is a button reached with Tab; the card and the bar are labelled groups, and the hint about the keys is their description.
+- A key held down, a key with a modifier and a key of an input method answer nothing. A letter typed on a focused card is typing: the focus goes to the message box and the letter lands there.
+- The newest card in the conversation asks for the focus when it appears, and gets it only when nothing has the focus, or the message box has it, is empty, is not composing and saw no key for 1.5 seconds; and only when the window is the one being typed into, the chat is the page in front with nothing open over it, and the card is in view. It never takes the focus from a box with text in it or from any other control. A card that was given the focus this way ignores Enter and Esc for 0.6 seconds (`data-keys` goes from `off` to `ready`), so a key already on its way down answers nothing. The bar never asks for the focus.
+
+### 14.5 Tests
+
+Unit: `test/unit/approvalsUi/placement.test.ts`, `test/unit/approvalsUi/cardKeys.test.ts`, and additions to `approvalInbox.test.ts` (the notice is given once, after the request is listed and recorded, and never for a request answered at once), `agentHost.test.ts` (`approval.waiting` on the control channel), `hostSupervisor.test.ts`, `toolExecutor.test.ts`, `agentLoop.test.ts`, `chatReducer.test.ts`, `statusCopy.test.ts`. End to end: `test/e2e/inlineApprovals.spec.ts` (every answer given in the chat; two calls of one reply answered separately; the bar under Settings and on another page; a write a rule allows never shown as waiting, read from every state the page drew; Enter and Esc; typing never answers; a plan). `answerApproval` in `test/e2e/helpers.ts` still answers on the Approvals page and the specs that use it are unchanged; `answerApprovalInline` answers in the conversation.
+
+### 14.6 Limits and unverified points
+
+- Not tried with a screen reader, and on no Windows machine: the tests ran on the build machine (Linux) only. Whether a window that is not in front reports itself as focused is the browser engine's answer; under the end-to-end tests the window always counts as focused.
+- The page learns of a request from two channels (the list from main, the event from the host). Either order is handled; for the moment between them a card can say "waiting" without its buttons, or show its buttons while its line still says "running".
+- The outcome line under a call ("You allowed this once.") is kept by the page for answers given in this window and is gone after a reload; the call's result and the activity log are the record.
+- A request with no call to stand beside (its label is missing, or its call is not in the conversation on screen) is offered by the bar, not in the conversation.
+- The pictures in `docs/screenshots` were taken before this change and still show the card with its one button.
+
+### 14.7 Protocol additions
+
+- **Main to host:** `approval.waiting` (`requestId`, `approvalId`).
+- **Requests:** the optional `callId` on `ApprovalRequestInput`, stored with the item in `approvals/inbox.json` (a file without it reads as before).
+- **Chat events:** `tool-run` gains the phase `not-run`; `approvalId` is now set with `waiting-approval`; `running` may carry the summary.
+- **Host services:** `HostServices.approvals.request(input, signal, onWaiting?)`; `ApprovalInbox.request(input, requestRef, onWaiting?)`.

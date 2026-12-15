@@ -1873,6 +1873,13 @@ export type MainToHostMessage =
   | HostControlResponse
   | BrokerStreamMessage
   | ApprovalResolved
+  /**
+   * The request the host made as `approval.request` with this `requestId` was answered by no rule and no
+   * standing permission: it is in the inbox under `approvalId`, waiting for a person. Sent at most once per
+   * request, and never for one that is answered at once (allowed, refused, or queued for later). It says
+   * nothing about the answer and grants nothing; the answer still comes as `approval.decided`.
+   */
+  | { type: 'approval.waiting'; requestId: string; approvalId: string }
   | HostRpcRequest
   /**
    * `windowsHelperPath`: where the command container's helper program is on Windows (main knows the install

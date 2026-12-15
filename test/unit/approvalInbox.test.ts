@@ -463,6 +463,60 @@ describe('ApprovalInbox', () => {
     });
   });
 
+  describe('telling the asker that a person is being asked', () => {
+    it('says so once, with the id the request waits under, after the request is listed and recorded', async () => {
+      const listed: string[][] = [];
+      const { inbox, audit } = await rig(dir, { onChange: (items) => listed.push(items.map((item) => item.id)) });
+      const told: { id: string; listedThen: string[]; recordedThen: string[] }[] = [];
+      const pending = inbox.request(request({ callId: 'call-7' }), 'r1', (id) => told.push({ id, listedThen: inbox.list().map((item) => item.id), recordedThen: audit.map((entry) => entry.status) }));
+      const [item] = await waiting(inbox, 1);
+      expect(told).toHaveLength(1);
+      // Whoever shows "waiting" on this word shows something a person can really answer: it is in the list, and on record.
+      expect(told[0]).toEqual({ id: item?.id, listedThen: [item?.id], recordedThen: ['asked'] });
+      expect(listed.at(-1)).toEqual([item?.id]);
+      // The label of the call that asked travels with the request to the page. It is not part of what is approved.
+      expect(item).toMatchObject({ callId: 'call-7', sessionId: 'chat-1', state: 'pending', payloadHash: payloadHash(request().payload) });
+      expect(await inbox.decide(item?.id as string, { decision: 'allow', scope: 'allow-once' })).toBe(true);
+      expect(await pending).toMatchObject({ outcome: 'approved', via: 'user', token: { approvalId: item?.id, payloadHash: payloadHash(request().payload) } });
+      expect(told).toHaveLength(1);
+    });
+
+    it('says nothing for a request that is answered at once: allowed by a rule or a standing permission, refused, or queued', async () => {
+      const { inbox, state } = await rig(dir);
+      const told: string[] = [];
+      const note = (id: string): void => void told.push(id);
+      // Allowed by the bot's mode.
+      expect(await inbox.request(request({ action: 'read', ruleKey: 'tool:read_file' }), 'r1', note)).toMatchObject({ outcome: 'approved', via: 'rule' });
+      // Refused by it.
+      expect(await inbox.request(request({ action: 'outside-workspace' }), 'r2', note)).toMatchObject({ outcome: 'denied', by: 'policy' });
+      // Left for later by a run with nobody there.
+      expect(await inbox.request(request({ unattended: true }), 'r3', note)).toMatchObject({ outcome: 'queued' });
+      expect(told).toEqual([]);
+      // Asked once and allowed for good: the same kind of request is then let through by that permission, unannounced.
+      const first = await ask(inbox, request({ runId: 'run-2', taskId: 'task-2' }), { decision: 'allow', scope: 'always-allow' }, 'r4');
+      expect(first.decision).toMatchObject({ outcome: 'approved', via: 'user' });
+      expect(await inbox.request(request({ runId: 'run-3', taskId: 'task-3', payload: { path: 'other.txt', content: 'x' } }), 'r5', note)).toMatchObject({ outcome: 'approved', via: 'grant' });
+      expect(told).toEqual([]);
+      state.settings = Settings.parse({});
+    });
+
+    it('a listener that throws changes nothing about the request or its answer', async () => {
+      const { inbox } = await rig(dir);
+      const pending = inbox.request(request(), 'r1', () => {
+        throw new Error('the page is gone');
+      });
+      const [item] = await waiting(inbox, 1);
+      expect(await inbox.decide(item?.id as string, { decision: 'deny' })).toBe(true);
+      expect(await pending).toEqual({ outcome: 'denied', by: 'user', reasonCode: 'user-denied' });
+    });
+
+    it('refuses a request whose label is not a label, like any other malformed request', async () => {
+      const { inbox } = await rig(dir);
+      expect(await inbox.request({ ...request(), callId: 'x'.repeat(201) }, 'r1')).toEqual({ outcome: 'denied', by: 'policy', reasonCode: 'malformed-request' });
+      expect(inbox.list()).toEqual([]);
+    });
+  });
+
   it('refuses to hold more than 500 open requests', async () => {
     const { inbox } = await rig(dir);
     for (let i = 0; i < 500; i++) await inbox.request(command(`job ${i}`, { unattended: true, ruleKey: `shell:job-${i}` }), `r${i}`);

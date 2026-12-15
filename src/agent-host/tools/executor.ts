@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { MAX_CALL_ID_CHARS } from '../../shared/approvals';
 import type { ApprovalDecision, ApprovalRequestInput, ApprovalToken } from '../../shared/approvals';
 import type { AuditInput } from '../../shared/audit';
 import { canonicalJson } from '../../shared/canonical';
@@ -9,6 +10,7 @@ import type {
   AnyToolSpec,
   ApprovalDescriptor,
   ExecutedCall,
+  HostServices,
   Log,
   OfferCtx,
   PendingCall,
@@ -62,6 +64,14 @@ const NO_RUNNER: RunnerCapabilities = {
 
 /** Reason codes of a policy denial that mean "the user could not be asked", not "the settings say no". */
 const APPROVAL_UNAVAILABLE_CODES = new Set(['no-answer', 'malformed-decision', 'inbox-error', 'approval-unavailable', 'not-built']);
+
+/**
+ * Which call a request belongs to, for the page to put the question beside it. Never part of what is approved.
+ * An id too long to be a label is left out: the request is then asked without one, never refused for it.
+ */
+function callLabel(call: PendingCall): { callId: string } | Record<string, never> {
+  return call.id !== '' && call.id.length <= MAX_CALL_ID_CHARS ? { callId: call.id } : {};
+}
 
 const PREVIEW_CHARS = 600;
 const PREVIEW_LINES = 12;
@@ -365,6 +375,40 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
     return shaped;
   };
 
+  /**
+   * What a tool is handed in place of the run's approvals service while it runs. It is the same service; the
+   * only additions are for the conversation. Every question the tool puts by itself (a page to open, a step in
+   * another app, a coding program's own question) is labelled with the call it belongs to, and the call is
+   * shown as waiting for exactly as long as a person is being asked: from the moment the main process says the
+   * request waits for one, until it is answered. Who may answer, and what the answer is bound to, is untouched.
+   */
+  const approvalsDuring = (call: PendingCall, ctx: ToolRunContext): HostServices['approvals'] => {
+    const base = ctx.services.approvals;
+    let asking = 0;
+    return {
+      request: async (input, signal, onWaiting) => {
+        let waited = false;
+        try {
+          return await base.request(input.callId === undefined ? { ...input, ...callLabel(call) } : input, signal, (approvalId) => {
+            waited = true;
+            asking += 1;
+            ctx.emit({ type: 'tool-run', callId: call.id, name: call.name, phase: 'waiting-approval', approvalId });
+            onWaiting?.(approvalId);
+          });
+        } finally {
+          if (waited) {
+            asking -= 1;
+            // Several questions of one call can wait at once (pages read side by side): the call runs on when the
+            // last is answered. Said after a stop as well, so the run never goes on counting this call as waiting.
+            if (asking === 0) ctx.emit({ type: 'tool-run', callId: call.id, name: call.name, phase: 'running' });
+          }
+        }
+      },
+      redeem: (token, payload) => base.redeem(token, payload),
+      cancelRun: (runId) => base.cancelRun(runId),
+    };
+  };
+
   const decide = async (call: PendingCall, ctx: ToolRunContext, facts: AuditFacts): Promise<Outcome> => {
     const secrets = secretsFor(ctx);
     if (ctx.signal.aborted) {
@@ -457,12 +501,13 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
         facts.resource = scrubSecrets(descriptor.ruleKey, secrets).slice(0, 2048);
         facts.payloadHash = askedHash;
         const summary = oneLine(descriptor.summary, 2000) || spec.name;
-        ctx.emit({ type: 'tool-run', callId: call.id, name: call.name, phase: 'waiting-approval', summary: scrubSecrets(summary, secrets) });
+        const shownSummary = scrubSecrets(summary, secrets);
         const input: ApprovalRequestInput = {
           runId: ctx.runId,
           taskId: ctx.taskId,
           botId: ctx.botId,
           sessionId: ctx.sessionId,
+          ...callLabel(call),
           kind: descriptor.kind,
           action: descriptor.action,
           ruleKey: descriptor.ruleKey.slice(0, 500),
@@ -476,27 +521,39 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
           // The loop puts the chat's own permission mode here when the user changed it for this chat.
           ...(policy.preset !== ctx.bot.preset ? { chatPreset: policy.preset } : {}),
         };
-        const decision: ApprovalDecision = await ctx.services.approvals.request(input, ctx.signal);
+        // The call is shown as waiting for the owner only once the main process says a person is being asked,
+        // and under the id the request waits with. Most requests never get there: a rule or a standing
+        // permission answers them at once, and a call that was never waiting must never have looked like it.
+        const decision: ApprovalDecision = await ctx.services.approvals.request(input, ctx.signal, (approvalId) => {
+          ctx.emit({ type: 'tool-run', callId: call.id, name: call.name, phase: 'waiting-approval', approvalId, summary: shownSummary });
+        });
         facts.gate = 'approval';
+        // Anything but a yes: the call will not run. The conversation is told now, with the reason, because the
+        // result itself is only sent with the results of the step's other calls, and one of those may go on
+        // waiting for the owner for a long time. Without this the card would go on saying it waits, or runs.
+        const notRun = (outcome: Outcome): Outcome => {
+          ctx.emit({ type: 'tool-run', callId: call.id, name: call.name, phase: 'not-run', summary: scrubSecrets(outcome.summary, secrets) });
+          return outcome;
+        };
         switch (decision.outcome) {
           case 'denied': {
             facts.facts = { ...facts.facts, by: decision.by, reason: oneLine(decision.reasonCode, 64) };
             // What the owner read on the card never reaches the model; these lines do (P-182).
             const detail = (descriptor.refusalDetail ?? '').slice(0, 2000);
-            if (decision.by === 'user') return refused('approvalDenied', 'denied', 'Not done: you said no', detail);
+            if (decision.by === 'user') return notRun(refused('approvalDenied', 'denied', 'Not done: you said no', detail));
             // One status, several causes: the model is told the real one.
-            if (APPROVAL_UNAVAILABLE_CODES.has(decision.reasonCode)) return refused('approvalUnavailable', 'policy_refused', 'Not done: the approval could not be asked for');
-            return refused('policyRefused', 'policy_refused', 'Not done: the settings for this bot do not allow it', detail);
+            if (APPROVAL_UNAVAILABLE_CODES.has(decision.reasonCode)) return notRun(refused('approvalUnavailable', 'policy_refused', 'Not done: the approval could not be asked for'));
+            return notRun(refused('policyRefused', 'policy_refused', 'Not done: the settings for this bot do not allow it', detail));
           }
           case 'expired':
-            return refused('approvalNoAnswer', 'skipped', 'Skipped: nobody answered');
+            return notRun(refused('approvalNoAnswer', 'skipped', 'Skipped: nobody answered'));
           case 'cancelled':
             // The request was withdrawn while it waited. Which of the two it was is kept with the result, so
             // the conversation still says so after a restart.
-            return refused('cancelled', 'cancelled', stoppedByAppClosing(ctx.signal) ? WAITING_WHEN_CLOSED : 'Stopped');
+            return notRun(refused('cancelled', 'cancelled', stoppedByAppClosing(ctx.signal) ? WAITING_WHEN_CLOSED : 'Stopped'));
           case 'queued':
             facts.facts = { ...facts.facts, approvalId: oneLine(decision.approvalId, 96) };
-            return refused('approvalQueued', 'skipped', 'Waiting in the approvals list; not done');
+            return notRun(refused('approvalQueued', 'skipped', 'Waiting in the approvals list; not done'));
           case 'approved': {
             // The approval is for one exact payload. The action is described again now, at the moment it is
             // about to run, and its hash must be the one that was approved: one changed byte refuses it.
@@ -507,18 +564,18 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
             const expired = token.expiresAt !== undefined && Date.parse(token.expiresAt) <= ctx.services.now().getTime();
             if (askedHash === '' || nowHash !== askedHash || token.payloadHash !== askedHash || token.botId !== ctx.botId || expired) {
               facts.gate = 'approval-mismatch';
-              return refused('approvalMismatch', 'policy_refused', 'Not done: the action changed after it was approved');
+              return notRun(refused('approvalMismatch', 'policy_refused', 'Not done: the action changed after it was approved'));
             }
             approvedVia = decision.via;
             redeem = { token, payload: again?.payload };
             facts.facts = { ...facts.facts, via: decision.via, scope: token.scope };
-            ctx.emit({ type: 'tool-run', callId: call.id, name: call.name, phase: 'running' });
+            ctx.emit({ type: 'tool-run', callId: call.id, name: call.name, phase: 'running', summary: shownSummary });
             break;
           }
         }
         if (approvedVia === undefined) {
           // An outcome this build does not know is not a yes.
-          return refused('approvalUnavailable', 'policy_refused', 'Not done: the approval could not be asked for');
+          return notRun(refused('approvalUnavailable', 'policy_refused', 'Not done: the approval could not be asked for'));
         }
         if (ctx.signal.aborted) return refused('cancelled', 'cancelled', 'Stopped');
       }
@@ -574,6 +631,7 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
         (signal) =>
           spec.run(args, {
             ...ctx,
+            services: { ...ctx.services, approvals: approvalsDuring(call, ctx) },
             signal,
             noteSecret: (value: string) => {
               if (value.length >= 4 && !secrets.includes(value)) secrets.push(value);

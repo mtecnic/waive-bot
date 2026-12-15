@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { ActivityView } from './features/activity/ActivityView';
+import { ApprovalBar } from './features/approvals/ApprovalBar';
 import { ApprovalsView } from './features/approvals/ApprovalsView';
 import { BotsView } from './features/bots/BotsView';
 import { ChatView } from './features/chat/ChatView';
@@ -175,66 +176,70 @@ export function App() {
 
   return (
     <div className="app">
-      <NavRail />
-      <div className="shell-main">
-        <StartupNotices />
-        <PausedNotice />
-        <RoutineNotices />
-        <ShellHeader />
-        {/* The chat stays mounted while another place is open, so a half-typed message and first-run progress survive. */}
-        <div className="shell-view" hidden={view !== 'chat'}>
-          <ChatView settings={settings} />
-        </div>
-        {view !== 'chat' && (
-          <div className="shell-view shell-page">
-            {view === 'approvals' && <ApprovalsView />}
-            {view === 'bots' && <BotsView />}
-            {view === 'fleet' && <FleetView />}
-            {view === 'gateway' && <GatewayView />}
-            {view === 'tools' && (
-              <section className="feature-view" data-testid="tools-view">
-                <h2>Web and add-ons</h2>
-                <p className="muted">What your bots can reach beyond this computer and what can be added to them. Everything that comes in this way (a web page, a search result, a skill, an add-on) is treated as information: it can never give a bot a permission.</p>
-                <WebView />
-                <SkillsView />
-                {/* Servers and packages are for people who know what one is; simple mode leaves them out. */}
-                {!settings.ui.simpleMode && (
-                  <>
-                    <McpView />
-                    <PluginsView />
-                  </>
-                )}
-              </section>
-            )}
-            {view === 'routines' && <RoutinesView />}
-            {view === 'mail' && <MailView />}
-            {view === 'connectors' && <ConnectorsView />}
-            {view === 'memory' && <MemoryView />}
-            {view === 'review' && <ReviewView />}
-            {view === 'flows' && <FlowsView settings={settings} />}
-            {view === 'power' && (
-              <section className="feature-view" data-testid="power-view">
-                <h2>Power tools</h2>
-                <p className="muted">
-                  Extras for people who want more than the everyday app. Each one is off until you switch it on, and says what it needs. Whatever comes back from them (what a program prints, what is on a screen, what a relay
-                  sends) is treated as information: it can never give a bot a permission or answer an approval.
-                </p>
-                <EnginesPanel settings={settings} />
-                <DesktopPanel settings={settings} />
-                <SignInPanel settings={settings} />
-                <RelayPanel settings={settings} />
-              </section>
-            )}
-            {view === 'activity' && (
-              <>
-                <ActivityView />
-                <RecentlyDeleted />
-              </>
-            )}
+      <div className="app-body">
+        <NavRail />
+        <div className="shell-main">
+          <StartupNotices />
+          <PausedNotice />
+          <RoutineNotices />
+          <ShellHeader />
+          {/* The chat stays mounted while another place is open, so a half-typed message and first-run progress survive. */}
+          <div className="shell-view" hidden={view !== 'chat'}>
+            <ChatView settings={settings} />
           </div>
-        )}
+          {view !== 'chat' && (
+            <div className="shell-view shell-page">
+              {view === 'approvals' && <ApprovalsView />}
+              {view === 'bots' && <BotsView />}
+              {view === 'fleet' && <FleetView />}
+              {view === 'gateway' && <GatewayView />}
+              {view === 'tools' && (
+                <section className="feature-view" data-testid="tools-view">
+                  <h2>Web and add-ons</h2>
+                  <p className="muted">What your bots can reach beyond this computer and what can be added to them. Everything that comes in this way (a web page, a search result, a skill, an add-on) is treated as information: it can never give a bot a permission.</p>
+                  <WebView />
+                  <SkillsView />
+                  {/* Servers and packages are for people who know what one is; simple mode leaves them out. */}
+                  {!settings.ui.simpleMode && (
+                    <>
+                      <McpView />
+                      <PluginsView />
+                    </>
+                  )}
+                </section>
+              )}
+              {view === 'routines' && <RoutinesView />}
+              {view === 'mail' && <MailView />}
+              {view === 'connectors' && <ConnectorsView />}
+              {view === 'memory' && <MemoryView />}
+              {view === 'review' && <ReviewView />}
+              {view === 'flows' && <FlowsView settings={settings} />}
+              {view === 'power' && (
+                <section className="feature-view" data-testid="power-view">
+                  <h2>Power tools</h2>
+                  <p className="muted">
+                    Extras for people who want more than the everyday app. Each one is off until you switch it on, and says what it needs. Whatever comes back from them (what a program prints, what is on a screen, what a relay
+                    sends) is treated as information: it can never give a bot a permission or answer an approval.
+                  </p>
+                  <EnginesPanel settings={settings} />
+                  <DesktopPanel settings={settings} />
+                  <SignInPanel settings={settings} />
+                  <RelayPanel settings={settings} />
+                </section>
+              )}
+              {view === 'activity' && (
+                <>
+                  <ActivityView />
+                  <RecentlyDeleted />
+                </>
+              )}
+            </div>
+          )}
+        </div>
+        {settingsOpen && <SettingsPanel settings={settings} />}
       </div>
-      {settingsOpen && <SettingsPanel settings={settings} />}
+      {/* Below every page, Settings included: a bot waiting for an answer is answered from wherever the owner is. */}
+      <ApprovalBar />
     </div>
   );
 }

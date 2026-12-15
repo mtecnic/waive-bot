@@ -190,7 +190,36 @@ describe('tool calls, runs and results', () => {
     const done = turnToolCalls(lastTurn(display))[0];
     expect(done?.result).toEqual({ ok: true, status: 'ok', summary: 'Wrote a.txt', preview: 'hello', ui: { kind: 'file', path: 'a.txt', change: 'created', bytes: 5 } });
     expect(done?.phase).toBeUndefined();
-    expect(done?.approvalId).toBeUndefined();
+    // The request the call waited on stays named, so its card can still say how the owner answered it.
+    expect(done?.approvalId).toBe('ap-1');
+  });
+
+  it('a call that was not allowed to run says so before its result arrives, and keeps the reason', () => {
+    // Two calls wait in one step. The owner refuses the second; the first is still waiting, so no result is sent yet.
+    let display = feed(started(), [
+      { type: 'tool-call-end', index: 0, id: 'c1', name: 'web_fetch', args: { url: 'http://a.test/' } },
+      { type: 'tool-call-end', index: 1, id: 'c2', name: 'web_fetch', args: { url: 'http://b.test/' } },
+      { type: 'tool-run', callId: 'c1', name: 'web_fetch', phase: 'waiting-approval', approvalId: 'ap-1', summary: 'Read a.test' },
+      { type: 'tool-run', callId: 'c2', name: 'web_fetch', phase: 'waiting-approval', approvalId: 'ap-2', summary: 'Read b.test' },
+      { type: 'tool-run', callId: 'c2', name: 'web_fetch', phase: 'not-run', summary: 'Not done: you said no' },
+    ]);
+    const [first, second] = turnToolCalls(lastTurn(display));
+    expect(first).toMatchObject({ phase: 'waiting-approval', approvalId: 'ap-1', runSummary: 'Read a.test' });
+    expect(second).toMatchObject({ phase: 'not-run', approvalId: 'ap-2', runSummary: 'Not done: you said no' });
+    expect(second?.result).toBeUndefined();
+
+    // The result, when it comes with the rest of the step, takes over.
+    display = feed(display, [{ type: 'tool-result', callId: 'c2', name: 'web_fetch', ok: false, status: 'denied', summary: 'Not done: you said no' }]);
+    const settled = turnToolCalls(lastTurn(display))[1];
+    expect(settled?.phase).toBeUndefined();
+    expect(settled?.result).toMatchObject({ ok: false, status: 'denied' });
+  });
+
+  it('a call that runs without anybody being asked is never marked as waiting and names no request', () => {
+    const display = feed(started(), [...call, { type: 'tool-run', callId: 'c1', name: 'write_file', phase: 'running', summary: 'Write a.txt' }]);
+    const only = turnToolCalls(lastTurn(display))[0];
+    expect(only).toMatchObject({ phase: 'running', runSummary: 'Write a.txt' });
+    expect(only?.approvalId).toBeUndefined();
   });
 
   it('P-005: when a later step reuses a call id, each result goes to the call it belongs to', () => {

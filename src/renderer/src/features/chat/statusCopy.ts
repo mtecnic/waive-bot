@@ -133,15 +133,21 @@ export function toolSubject(call: ToolCallView): string | null {
 
 export type ToolCardState = 'writing' | 'waiting' | 'running' | 'done' | 'failed' | 'neutral' | 'not-run';
 
-/** `turnOver` is true once the turn the call belongs to has ended. */
-export function toolCardState(call: ToolCallView, turnOver: boolean): ToolCardState {
+/**
+ * `turnOver` is true once the turn the call belongs to has ended. `asked` is true while the main process holds a
+ * request for this call that a person has to answer: the call is then waiting, whatever else is known about it
+ * (a conversation read back from the host shows its turns as over and carries no word about waiting).
+ */
+export function toolCardState(call: ToolCallView, turnOver: boolean, asked = false): ToolCardState {
   if (call.result !== undefined) {
     if (call.result.ok) return 'done';
     return RESULT_WORDS[call.result.status] !== undefined && call.result.status !== 'invalid_args' && call.result.status !== 'timeout'
       ? 'neutral'
       : 'failed';
   }
-  if (turnOver) return 'not-run';
+  if (asked) return 'waiting';
+  // Not allowed to run; the result itself comes with the rest of its step.
+  if (turnOver || call.phase === 'not-run') return 'not-run';
   if (call.phase === 'waiting-approval') return 'waiting';
   if (call.phase === 'running') return 'running';
   return call.done ? 'running' : 'writing';

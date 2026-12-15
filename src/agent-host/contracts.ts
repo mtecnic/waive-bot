@@ -909,7 +909,13 @@ export interface SubagentReport {
  */
 export interface HostServices {
   approvals: {
-    request(input: ApprovalRequestInput, signal: AbortSignal): Promise<ApprovalDecision>;
+    /**
+     * `onWaiting` is called, at most once, when the main process has put the request to a person: with the id
+     * it waits under in the approvals inbox. A request answered at once (by a rule, a standing permission, a
+     * refusal, or by being queued for later) never calls it. It is for what the conversation shows; the answer
+     * is only ever what the promise resolves to.
+     */
+    request(input: ApprovalRequestInput, signal: AbortSignal, onWaiting?: (approvalId: string) => void): Promise<ApprovalDecision>;
     /**
      * Hands an approval back to the main process with the payload about to run. True once per approval and
      * only for the payload it was given for; the executor calls this immediately before the tool runs.

@@ -169,7 +169,15 @@ export type StreamEvent =
       type: 'tool-run';
       callId: string;
       name: string;
-      phase: 'waiting-approval' | 'running';
+      /**
+       * 'waiting-approval' is sent only once the main process has put the request to a person. A call that a
+       * rule or a standing permission lets through goes straight to 'running' and is never shown as waiting.
+       * 'not-run' says the question of whether the call may run has been settled with something other than a
+       * yes (refused, nobody answered, withdrawn): the call will not run. Its result follows with the results
+       * of the other calls of the same step, which may still be waiting; `summary` says why meanwhile.
+       */
+      phase: 'waiting-approval' | 'running' | 'not-run';
+      /** With 'waiting-approval': the request in the approvals inbox that this call waits on. */
       approvalId?: string;
       summary?: string;
     }

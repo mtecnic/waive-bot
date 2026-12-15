@@ -1,0 +1,64 @@
+import { useState } from 'react';
+import { useStore } from 'zustand';
+import { createStore } from 'zustand/vanilla';
+import type { ApprovalChoice, ApprovalItem } from '../../../../shared/approvals';
+
+/**
+ * What the owner answered in this window, by request, so the place a request
+ * was shown can say how it ended once the request itself is gone from the
+ * list: "You allowed this once." under the call it was about. It is a note
+ * for the page and nothing else: it is written after the main process has
+ * taken the answer, and nothing reads it to decide anything.
+ */
+
+/** A request that was answered somewhere else, or ran out of time, before this answer arrived. */
+export const NOT_WAITING = 'That request was no longer waiting, so nothing was changed.';
+export const NOT_SAVED = 'Your answer could not be saved. Nothing was allowed. Please try again.';
+
+/** The answer in a sentence, for the place the request was shown. */
+export function outcomeWords(item: Pick<ApprovalItem, 'state' | 'kind'>, choice: ApprovalChoice): string {
+  const plan = item.kind === 'plan';
+  if (item.state === 'queued') {
+    if (choice.decision === 'deny') return 'You dismissed this. Nothing was done.';
+    if (choice.scope === 'always-allow') return 'You allowed this from now on. Nothing was done this time.';
+    return plan ? 'You allowed this plan for the next time it runs.' : 'You allowed this for the next time it runs.';
+  }
+  if (choice.decision === 'deny') return plan ? 'You did not allow this plan.' : 'You did not allow this.';
+  if (choice.scope === 'always-allow') return 'You allowed this, and this kind of action from now on.';
+  if (choice.scope === 'allow-for-task') return 'You allowed this for the rest of this task.';
+  return plan ? 'You allowed this plan.' : 'You allowed this once.';
+}
+
+/** Answers are only worth remembering while their conversation can still be on screen. */
+const MAX_OUTCOMES_KEPT = 200;
+
+interface OutcomeState {
+  said: Readonly<Record<string, string>>;
+}
+
+export const outcomeStore = createStore<OutcomeState>(() => ({ said: {} }));
+
+/** Remembers how a request ended. The oldest are forgotten first. */
+export function noteOutcome(approvalId: string, words: string): void {
+  outcomeStore.setState((state) => {
+    const entries = Object.entries(state.said).filter(([id]) => id !== approvalId);
+    entries.push([approvalId, words]);
+    return { said: Object.fromEntries(entries.slice(-MAX_OUTCOMES_KEPT)) };
+  });
+}
+
+/** How the request with this id ended, when it was answered in this window; otherwise null. */
+export function useOutcome(approvalId: string | undefined): string | null {
+  return useStore(outcomeStore, (state) => (approvalId === undefined ? null : (state.said[approvalId] ?? null)));
+}
+
+/**
+ * For a place that shows one request at a time and has no other record of which (the plan card, the notice that
+ * a task is paused for its plan): how the request that was last shown there ended, once it is gone. Null while
+ * a request is being shown, and when the last one was not answered in this window.
+ */
+export function useOutcomeOfLast(shownNow: string | undefined): string | null {
+  const [last, setLast] = useState(shownNow);
+  if (shownNow !== undefined && shownNow !== last) setLast(shownNow);
+  return useOutcome(shownNow === undefined ? last : undefined);
+}

@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
 import type { ChatControlsPatch } from '../../../../shared/sessions';
 import type { Settings } from '../../../../shared/settings';
 import { useAppStore } from '../../state/appStore';
+import { placeInChat } from '../approvals/placement';
 import { ChecklistPill, Guide } from '../onboarding';
 import { attachmentLimits } from '../../../../shared/attachmentLimits';
 import { addFiles } from '../attachments/composerFiles';
@@ -125,6 +126,9 @@ export function ChatView({ settings }: { settings: Settings }) {
   const inbox = useInbox(sessionId);
   const waitingReview = useAppStore((s) => s.reviews.find((review) => review.sessionId === sessionId && review.pending > 0));
   const setView = useAppStore((s) => s.setView);
+  // What a bot is waiting on the owner for in this conversation is answered here, beside the call it is about.
+  const approvalItems = useAppStore((s) => s.approvals);
+  const approvals = useMemo(() => placeInChat(approvalItems, { sessionId, messages, plan }), [approvalItems, sessionId, messages, plan]);
   const model = pinnedModel ?? settings.roles.main;
   const hasProviders = settings.providers.length > 0;
   // First-run setup owns the chat area until it is finished or skipped. It
@@ -342,6 +346,7 @@ export function ChatView({ settings }: { settings: Settings }) {
       queuedSteers={queuedSteers}
       meter={meter}
       extraRounds={settings.limits.extraRounds.chat}
+      approvals={approvals}
       onContinue={!streaming && !readOnly && elsewhere === undefined && model !== undefined ? continueRun : undefined}
     />
   );
