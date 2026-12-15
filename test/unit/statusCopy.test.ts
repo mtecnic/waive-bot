@@ -126,6 +126,19 @@ describe('tool cards', () => {
     expect(toolCardState(call({ phase: 'waiting-approval' }), true)).toBe('not-run');
   });
 
+  it('a call the main process holds a request for is waiting, whatever else is known about it', () => {
+    // A conversation read back from the host shows its turns as over and carries no word about waiting.
+    expect(toolCardState(call(), true, true)).toBe('waiting');
+    expect(toolCardState(call({ phase: 'running' }), false, true)).toBe('waiting');
+    // A result always wins: the request is answered and the call is over.
+    expect(toolCardState(call({ result: { ok: true, status: 'ok', summary: '' } }), false, true)).toBe('done');
+  });
+
+  it('a call that was not allowed to run reads as not run while its result is still to come', () => {
+    expect(toolCardState(call({ phase: 'not-run' }), false)).toBe('not-run');
+    expect(toolLine(call({ phase: 'not-run' }), 'not-run')).toBe('Wanted to write a file');
+  });
+
   it('says what was done only when it was done', () => {
     expect(toolLine(call(), 'done')).toBe('Changed a file');
     expect(toolLine(call(), 'running')).toBe('Writing a file…');

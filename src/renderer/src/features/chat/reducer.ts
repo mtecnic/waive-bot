@@ -274,8 +274,8 @@ export function applyTurnEvent(display: ChatDisplay, turnId: string, event: Stre
         ...display,
         messages: patchCall(display.messages, turnId, event.callId, event.name, (call) => {
           const next: ToolCallView = { ...call, done: true };
+          // The request the call waited on stays named: the card can still say how the owner answered it.
           delete next.phase;
-          delete next.approvalId;
           next.result = { ok: event.ok, status: event.status, summary: event.summary };
           if (event.preview !== undefined) next.result.preview = event.preview;
           if (event.ui !== undefined) next.result.ui = event.ui;

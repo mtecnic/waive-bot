@@ -26,7 +26,8 @@
   position: fixed;
   top: 0;
   right: 0;
-  bottom: 0;
+  /* Ends above the bar that offers a waiting approval (ApprovalBar.tsx), when that bar is there. */
+  bottom: var(--approval-bar-height, 0px);
   width: min(46vw, 720px);
   display: flex;
   flex-direction: column;

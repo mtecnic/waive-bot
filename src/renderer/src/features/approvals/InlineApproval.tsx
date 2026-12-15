@@ -1,0 +1,85 @@
+import { useId, useState } from 'react';
+import type { ApprovalChoice, ApprovalItem } from '../../../../shared/approvals';
+import { answerRequest } from './answer';
+import { ApprovalButtons, ApprovalDetails, ContainmentNote } from './ApprovalCard';
+import { useCardKeys } from './useCardKeys';
+
+/** Said on a focused card, and read out with it. */
+export const KEYS_HINT = 'Press Enter to allow this once, or Esc to not allow it.';
+
+interface InlineApprovalProps {
+  item: ApprovalItem;
+  /**
+   * This is the newest request the conversation is asking about. Only that one
+   * asks for the keyboard when it appears, and it gets it only where nobody is
+   * typing (cardKeys.ts).
+   */
+  newest: boolean;
+}
+
+/**
+ * A request shown where it belongs in a conversation: inside the card of the
+ * call that waits on it, or with the plan. It is the same request the
+ * Approvals page lists, with the same content and the same answers, and the
+ * answer is handed to the main process the same way (answer.ts). Answering
+ * here saves the owner the trip to another page; it adds no other way to
+ * approve anything.
+ */
+export function InlineApproval({ item, newest }: InlineApprovalProps) {
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const summaryId = useId();
+  const hintId = useId();
+  const asking = item.state === 'pending';
+
+  const decide = (choice: ApprovalChoice): void => {
+    if (busy) return;
+    setBusy(true);
+    setNotice(null);
+    void answerRequest(item, choice).then((answered) => {
+      setBusy(false);
+      // An answer that was taken makes the request leave the list, and this card with it.
+      if (!answered.accepted) setNotice(answered.notice);
+    });
+  };
+
+  const keys = useCardKeys(item, busy, decide, newest);
+
+  return (
+    <div
+      ref={keys.ref}
+      className="inline-approval"
+      data-testid="inline-approval"
+      data-approval-id={item.id}
+      data-approval-state={item.state}
+      data-keys={keys.armed ? 'ready' : 'off'}
+      role="group"
+      aria-labelledby={summaryId}
+      {...(asking ? { 'aria-describedby': hintId, 'aria-keyshortcuts': 'Enter Escape' } : {})}
+      tabIndex={0}
+      {...keys.handlers}
+    >
+      <div className="approval-summary" id={summaryId} data-testid="approval-summary">
+        {item.summary}
+      </div>
+      {item.kind === 'command' && <ContainmentNote />}
+      <ApprovalDetails item={item} showSource={false} />
+      {/* Kept in view while a long request scrolls above it: the conversation shows a request from its start. */}
+      <div className="inline-approval-foot">
+        <ApprovalButtons item={item} busy={busy} onDecide={decide} />
+        {notice !== null && (
+          <p className="approvals-notice" role="status" data-testid="inline-approval-notice">
+            {notice}
+          </p>
+        )}
+        {asking && (
+          // Always there for a screen reader, and always taking its room: a line that came and went with the focus
+          // would move the buttons under the pointer between press and release. Seen only while the keys would answer.
+          <p className={keys.armed ? 'approval-keys-hint muted' : 'approval-keys-hint approval-keys-hint-off muted'} id={hintId} data-testid="approval-keys-hint">
+            {KEYS_HINT}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}

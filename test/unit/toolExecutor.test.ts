@@ -83,6 +83,8 @@ function harness(
     grace?: number;
     spillFails?: boolean;
     redeem?: (token: ApprovalToken, payload: unknown) => boolean;
+    /** The main process puts the request to a person, under this id, before it answers. Absent: it answers at once. */
+    waits?: string;
   } = {},
 ): Harness {
   const registry = createToolRegistry();
@@ -118,8 +120,9 @@ function harness(
   const bot: BotDefinition = { ...defaultBot(), tools: specs.map((s) => s.name), ...options.bot };
   const services = {
     approvals: {
-      request: (input: ApprovalRequestInput, signal: AbortSignal) => {
+      request: (input: ApprovalRequestInput, signal: AbortSignal, onWaiting?: (approvalId: string) => void) => {
         requests.push(input);
+        if (options.waits !== undefined) onWaiting?.(options.waits);
         return Promise.resolve((options.decide ?? ((): ApprovalDecision => ({ outcome: 'denied', by: 'policy', reasonCode: 'locked' })))(input, signal));
       },
       redeem: (token: ApprovalToken, payload: unknown) => {
@@ -330,9 +333,9 @@ describe('executor: policy and approval (P-162, P-181, P-183, P-231)', () => {
     expect(r.modelText).not.toBe(refusalText('noPolicy'));
   });
 
-  it('asks with the full payload, announces the wait first, and runs once approved', async () => {
+  it('asks with the full payload, says it waits once main has put the request to a person, and runs once approved', async () => {
     const spec = writer();
-    const h = harness([spec], { decide: approve() });
+    const h = harness([spec], { decide: approve(), waits: 'ap-77' });
     const r = await h.execute('writer', args);
     expect(r).toMatchObject({ status: 'ok', ok: true, summary: 'Wrote a.md' });
     expect(spec.run).toHaveBeenCalledTimes(1);
@@ -342,6 +345,8 @@ describe('executor: policy and approval (P-162, P-181, P-183, P-231)', () => {
       taskId: 'task-1',
       botId: 'assistant',
       sessionId: 's1',
+      // Which call is asking, so the page can put the question beside it. A label only.
+      callId: 'call-1',
       kind: 'tool-call',
       action: 'write',
       ruleKey: 'write_thing',
@@ -350,12 +355,89 @@ describe('executor: policy and approval (P-162, P-181, P-183, P-231)', () => {
       unattended: false,
       alwaysAllowOffered: true,
     });
+    // The wait is announced with the id the request waits under, and only because main said a person is being asked.
     expect(h.events).toEqual([
-      { type: 'tool-run', callId: 'call-1', name: 'writer', phase: 'waiting-approval', summary: 'Write the thing' },
-      { type: 'tool-run', callId: 'call-1', name: 'writer', phase: 'running' },
+      { type: 'tool-run', callId: 'call-1', name: 'writer', phase: 'waiting-approval', approvalId: 'ap-77', summary: 'Write the thing' },
+      { type: 'tool-run', callId: 'call-1', name: 'writer', phase: 'running', summary: 'Write the thing' },
     ]);
     expect(h.audit[0]).toMatchObject({ status: 'ok', action: 'write', resource: 'write_thing', payloadHash: hash({ tool: 'writer', path: 'a.md', content: 'hello' }) });
     expect(h.audit[0]?.detail).toContain('via=user');
+  });
+
+  it('a call that a rule or a standing permission lets through is never announced as waiting', async () => {
+    for (const via of ['rule', 'grant'] as const) {
+      const spec = writer();
+      // Main answers at once: it never says the request is waiting for a person.
+      const h = harness([spec], { decide: approve(via) });
+      expect((await h.execute('writer', args)).status).toBe('ok');
+      expect(h.events).toEqual([{ type: 'tool-run', callId: 'call-1', name: 'writer', phase: 'running', summary: 'Write the thing' }]);
+      expect(h.events.some((event) => event.type === 'tool-run' && event.phase === 'waiting-approval')).toBe(false);
+    }
+  });
+
+  it('anything but a yes tells the conversation at once that the call will not run, and why', async () => {
+    const cases: [ApprovalDecision, string | undefined, string][] = [
+      // Put to a person, who said no.
+      [{ outcome: 'denied', by: 'user', reasonCode: 'user-denied' }, 'ap-5', 'Not done: you said no'],
+      // Put to a person, who never answered.
+      [{ outcome: 'expired' }, 'ap-6', 'Skipped: nobody answered'],
+      // Refused by the settings, and left for later by a run with nobody there: neither was ever waiting.
+      [{ outcome: 'denied', by: 'policy', reasonCode: 'locked' }, undefined, 'Not done: the settings for this bot do not allow it'],
+      [{ outcome: 'queued', approvalId: 'ap-9' }, undefined, 'Waiting in the approvals list; not done'],
+    ];
+    for (const [decision, waits, summary] of cases) {
+      const spec = writer();
+      const h = harness([spec], { decide: () => decision, ...(waits !== undefined ? { waits } : {}) });
+      const r = await h.execute('writer', args);
+      expect(spec.run).not.toHaveBeenCalled();
+      expect(r.summary).toBe(summary);
+      const waiting = { type: 'tool-run', callId: 'call-1', name: 'writer', phase: 'waiting-approval', approvalId: waits, summary: 'Write the thing' };
+      const notRun = { type: 'tool-run', callId: 'call-1', name: 'writer', phase: 'not-run', summary };
+      expect(h.events).toEqual(waits !== undefined ? [waiting, notRun] : [notRun]);
+    }
+  });
+
+  it('a call id too long to be a label is left out of the request, which is asked all the same', async () => {
+    const spec = writer();
+    const h = harness([spec], { decide: approve() });
+    const long = 'c'.repeat(201);
+    expect((await h.execute('writer', args, { id: long })).status).toBe('ok');
+    expect(h.requests).toHaveLength(1);
+    expect('callId' in (h.requests[0] ?? {})).toBe(false);
+    const edge = 'c'.repeat(200);
+    expect((await h.execute('writer', args, { id: edge })).status).toBe('ok');
+    expect(h.requests[1]?.callId).toBe(edge);
+  });
+
+  it('a question a tool puts while it runs is labelled with its call, and the call is shown as waiting only while a person is asked', async () => {
+    const asks = (id: string) =>
+      tool(id, {
+        run: async (_args: unknown, ctx: ToolRunContext) => {
+          const decision = await ctx.services.approvals.request(
+            { runId: ctx.runId, taskId: ctx.taskId, botId: ctx.botId, sessionId: ctx.sessionId, kind: 'browser', action: 'browser-navigate', ruleKey: 'browser:example.test', summary: 'Open example.test', payload: { host: 'example.test' }, reason: '', unattended: false, alwaysAllowOffered: true },
+            ctx.signal,
+          );
+          return { ok: decision.outcome === 'approved', modelText: decision.outcome, summary: decision.outcome };
+        },
+      });
+    const approved = approve()({ botId: 'assistant', payload: { host: 'example.test' } } as ApprovalRequestInput, new AbortController().signal) as ApprovalDecision;
+
+    // Put to a person: waiting under the request's id, then running again once it is answered, whatever the answer.
+    for (const answer of [approved, { outcome: 'denied', by: 'user', reasonCode: 'user-denied' } as ApprovalDecision]) {
+      const h = harness([asks('opener')], { decide: () => answer, waits: 'ap-31' });
+      await h.execute('opener', {});
+      expect(h.requests[0]).toMatchObject({ callId: 'call-1', kind: 'browser', sessionId: 's1' });
+      expect(h.events).toEqual([
+        { type: 'tool-run', callId: 'call-1', name: 'opener', phase: 'waiting-approval', approvalId: 'ap-31' },
+        { type: 'tool-run', callId: 'call-1', name: 'opener', phase: 'running' },
+      ]);
+    }
+
+    // Answered by a rule: the call was never waiting, so nothing says it was.
+    const quiet = harness([asks('opener')], { decide: () => approved });
+    await quiet.execute('opener', {});
+    expect(quiet.requests[0]?.callId).toBe('call-1');
+    expect(quiet.events).toEqual([]);
   });
 
   it('asks nothing when a tool that changes nothing says there is nothing to ask', async () => {

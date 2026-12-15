@@ -6,6 +6,7 @@ import { ATTACH_COPY } from '../attachments/copy';
 import { LONG_PASTE_CHARS } from '../onboarding/attachments';
 import type { Attachment } from '../onboarding/attachments';
 import { copy } from '../onboarding/copy';
+import { noteComposing, noteTyping, registerChatInput } from './chatInput';
 import { addInsertedText } from './chatLogic';
 import { pictureAccept } from './pictures';
 import type { Picture } from './pictures';
@@ -88,6 +89,8 @@ export function Composer({
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
+    // An approval card that appears while somebody is typing here must leave the keyboard alone (chatInput.ts).
+    noteTyping();
     // Enter that confirms an input-method candidate is not a send.
     if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
     const modified = e.ctrlKey || e.metaKey;
@@ -175,6 +178,7 @@ export function Composer({
         </div>
       )}
       <textarea
+        ref={registerChatInput}
         data-testid="chat-input"
         aria-label="Message"
         spellCheck
@@ -185,6 +189,8 @@ export function Composer({
           setText(e.target.value);
         }}
         onKeyDown={onKeyDown}
+        onCompositionStart={() => noteComposing(true)}
+        onCompositionEnd={() => noteComposing(false)}
         onPaste={(e) => {
           if (onPasteText === undefined) return;
           const pasted = e.clipboardData.getData('text');

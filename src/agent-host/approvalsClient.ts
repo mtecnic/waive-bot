@@ -11,7 +11,7 @@ export function createApprovalsClient(
   link: Pick<MainLink, 'requestApproval' | 'redeemApproval' | 'cancelApprovalsForRun'>,
 ): HostServices['approvals'] {
   return {
-    request: (input, signal) => link.requestApproval(input, signal),
+    request: (input, signal, onWaiting) => link.requestApproval(input, signal, onWaiting),
     redeem: (token, payload) => link.redeemApproval(token, payload),
     cancelRun: (runId) => link.cancelApprovalsForRun(runId),
   };

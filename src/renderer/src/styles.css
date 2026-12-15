@@ -164,7 +164,15 @@ textarea {
 }
 
 .app {
+  display: flex;
+  flex-direction: column;
+}
+
+/* The pages, with the menu beside them. Settings opens over this part only, so the bar below it stays in reach. */
+.app-body {
   position: relative;
+  flex: 1;
+  min-height: 0;
   display: flex;
 }
 

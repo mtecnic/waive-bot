@@ -155,6 +155,68 @@ async function start(initial: unknown, over: Partial<AgentHostSupervisorOptions>
 
 const OPENAI = { id: 'openai', label: 'OpenAI', adapter: 'openai-chat', baseUrl: 'https://api.openai.com/v1', auth: 'bearer', local: false };
 
+describe('the supervisor and a request that has to wait for a person', () => {
+  const input = {
+    runId: 'run-1',
+    taskId: 'task-1',
+    botId: 'assistant',
+    sessionId: 'chat-1',
+    callId: 'call-1',
+    kind: 'tool-call',
+    action: 'write',
+    ruleKey: 'tool:write_file',
+    summary: 'Write notes.txt',
+    payload: { path: 'notes.txt', content: 'hello' },
+    reason: 'Saving the notes',
+    unattended: false,
+    alwaysAllowOffered: true,
+  };
+
+  it('tells the host that asked when its request starts waiting, before the answer and under the same request id', async () => {
+    let answer: ((decision: unknown) => void) | undefined;
+    const asked: unknown[] = [];
+    const w = await start({}, {
+      approvals: {
+        cancel: () => undefined,
+        cancelRun: () => undefined,
+        request: (request: unknown, _ref: string, onWaiting?: (approvalId: string) => void) => {
+          asked.push(request);
+          onWaiting?.('ap-9');
+          return new Promise((resolve) => {
+            answer = resolve;
+          });
+        },
+      } as never,
+    });
+    w.child.say({ type: 'approval.request', requestId: 'a1', input });
+    await settle();
+    expect(asked).toEqual([input]);
+    expect(w.child.of('approval.waiting')).toEqual([{ type: 'approval.waiting', requestId: 'a1', approvalId: 'ap-9' }]);
+    expect(w.child.of('approval.decided')).toEqual([]);
+    answer?.({ outcome: 'denied', by: 'user', reasonCode: 'user-denied' });
+    await settle();
+    expect(w.child.of('approval.decided')).toEqual([{ type: 'approval.decided', requestId: 'a1', decision: { outcome: 'denied', by: 'user', reasonCode: 'user-denied' } }]);
+    // The notice is not an answer and carries nothing of one.
+    expect(Object.keys(w.child.of('approval.waiting')[0] ?? {}).sort()).toEqual(['approvalId', 'requestId', 'type']);
+    w.stop();
+  });
+
+  it('sends no such notice for a request the inbox answers at once', async () => {
+    const w = await start({}, {
+      approvals: {
+        cancel: () => undefined,
+        cancelRun: () => undefined,
+        request: () => Promise.resolve({ outcome: 'denied', by: 'policy', reasonCode: 'preset-locked' }),
+      } as never,
+    });
+    w.child.say({ type: 'approval.request', requestId: 'a2', input });
+    await settle();
+    expect(w.child.of('approval.waiting')).toEqual([]);
+    expect(w.child.of('approval.decided')).toHaveLength(1);
+    w.stop();
+  });
+});
+
 describe('the supervisor and the credential broker', () => {
   it('answers a request for a handle with a handle, and nothing main posts to the host then holds the secret', async () => {
     const w = await start({ providers: [OPENAI], search: { providers: [{ id: 'brave', kind: 'brave', label: 'Brave' }] } });
