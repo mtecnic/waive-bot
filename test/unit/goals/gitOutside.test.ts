@@ -18,6 +18,7 @@ import { Settings } from '../../../src/shared/settings';
 import { removeTempDir, removeTempDirAsync } from '../../fixtures/platform';
 import { gate, goalRig, handOut } from './rig';
 import type { Asked } from './rig';
+import { WAIT_MS } from '../../fixtures/waits';
 
 vi.mock('../../../src/agent-host/context/requestRenderer', async () => {
   const h = await import('../../fixtures/loopHarness');
@@ -262,13 +263,14 @@ async function inboxFor(bots: Record<string, unknown>[]): Promise<{ inbox: Appro
   return { inbox, audit };
 }
 
+/** Waits for the list to hold that many. The limit is for a failure: it returns the moment the list does. */
 async function waiting(inbox: ApprovalInbox, count: number): Promise<ApprovalItem[]> {
-  for (let i = 0; i < 200; i += 1) {
+  for (const deadline = Date.now() + WAIT_MS; ; ) {
     const items = inbox.list();
     if (items.length === count) return items;
+    if (Date.now() > deadline) throw new Error(`expected ${String(count)} waiting, have ${String(items.length)}`);
     await new Promise((r) => setTimeout(r, 5));
   }
-  throw new Error(`expected ${String(count)} waiting, have ${String(inbox.list().length)}`);
 }
 
 describe('approvals inbox: a Git command outside the container, asked for by a task of a goal', () => {

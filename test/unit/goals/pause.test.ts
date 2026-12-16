@@ -12,6 +12,7 @@ import type { Goal } from '../../../src/shared/goals';
 import type { ScriptStep } from '../../fixtures/loopHarness';
 import { gate, goalRig, handOut } from './rig';
 import type { Asked, GoalRig } from './rig';
+import { quiet } from '../../fixtures/waits';
 
 vi.mock('../../../src/agent-host/context/requestRenderer', async () => {
   const h = await import('../../fixtures/loopHarness');
@@ -60,7 +61,11 @@ function started(rig: GoalRig): string {
   return result.goal.id;
 }
 
-const settle = (ms = 40): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ * Only before a check that no model was asked. A real wait: a goal that wrongly went on would ask after reading
+ * and writing its file, and a goal on hold offers nothing later to wait for that would show it did not.
+ */
+const settle = (): Promise<void> => quiet();
 
 describe('starting and continuing while all bots are paused', () => {
   it('a goal is not started, no model is asked, and the refusal names the pause and no limit', () => {
@@ -119,6 +124,8 @@ describe('"Pause all bots" while a goal is going', () => {
     ]);
     // The one that was waiting its turn never started.
     expect(held.tasks[2]?.startedAt).toBeUndefined();
+    // The two calls that were under way end when their tasks are stopped: wait for that by name.
+    await rig.until(() => rig.inFlight.now === 0);
     await settle();
     expect(rig.h.requests).toHaveLength(asked);
     expect(rig.inFlight.now).toBe(0);

@@ -124,6 +124,8 @@ async function main(): Promise<void> {
   const otherRequestsBefore = other.requests.length;
   findings.redirect = await browser.command('assistant', { op: 'open', url: `${site.origin}/redirect?to=${encodeURIComponent(`${other.origin}/article`)}` });
   findings.scriptLeave = await browser.command('assistant', { op: 'open', url: `${site.origin}/leave?to=${encodeURIComponent(`${other.origin}/article`)}` });
+  // A real wait, because the thing checked is that the page did NOT get away: its script tries to leave 30 ms
+  // after loading, and a real browser offers nothing later to wait for that would show the try was refused.
   await new Promise((resolve) => setTimeout(resolve, 600));
   findings.afterScriptLeave = browser.status().find((entry) => entry.botId === 'assistant')?.url;
   findings.otherReachedWhileUnapproved = other.requests.length - otherRequestsBefore;
@@ -136,8 +138,15 @@ async function main(): Promise<void> {
   findings.popup = text(await browser.command('assistant', { op: 'open', url: `${site.origin}/popup` }));
   findings.windowsAfterPopup = browser.status().length;
   findings.geo = text(await browser.command('assistant', { op: 'open', url: `${site.origin}/geo` }));
+  // The page is told "refused" a moment after it has loaded. The pause is for what must NOT turn up (a grant);
+  // after it the page is read until it says which answer it got, however long a slow machine takes over that.
   await new Promise((resolve) => setTimeout(resolve, 300));
-  findings.geoLater = text(await browser.command('assistant', { op: 'read' }));
+  let geoLater = text(await browser.command('assistant', { op: 'read' }));
+  for (const deadline = Date.now() + 10_000; !/location (refused|given)/.test(geoLater) && Date.now() < deadline; ) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    geoLater = text(await browser.command('assistant', { op: 'read' }));
+  }
+  findings.geoLater = geoLater;
   findings.alert = text(await browser.command('assistant', { op: 'open', url: `${site.origin}/alert` }));
   findings.fileScheme = await browser.command('assistant', { op: 'open', url: 'file:///etc/passwd' });
   findings.slow = await browser.command('assistant', { op: 'open', url: `${site.origin}/slow` });

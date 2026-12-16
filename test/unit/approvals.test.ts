@@ -13,6 +13,7 @@ import { describeVerify, statusWords } from '../../src/renderer/src/features/act
 import { actionFields, describeContainment, describeExpiry, describeGrant, describeSource, FINDING_LABELS, offersAlways, payloadFields, SAFETY_GATE_LABEL, warningLabels } from '../../src/renderer/src/features/approvals/describe';
 import type { RunnerCapabilities } from '../../src/shared/sandbox';
 import { removeTempDirAsync } from '../fixtures/platform';
+import { WAIT_MS } from '../fixtures/waits';
 
 /**
  * The behaviours of a request that gets no answer, ported from the earlier
@@ -81,13 +82,14 @@ async function rig(dir: string, over: Partial<ApprovalInboxDeps> = {}): Promise<
 }
 
 /** Waits until the inbox shows `count` items. */
+/** Waits for the list to hold that many. The limit is for a failure: it returns the moment the list does. */
 async function waiting(inbox: ApprovalInbox, count: number): Promise<ApprovalItem[]> {
-  for (let i = 0; i < 200; i++) {
+  for (const deadline = Date.now() + WAIT_MS; ; ) {
     const items = inbox.list();
     if (items.length === count) return items;
+    if (Date.now() > deadline) throw new Error(`expected ${count} waiting, have ${items.length}`);
     await new Promise((r) => setTimeout(r, 5));
   }
-  throw new Error(`expected ${count} waiting, have ${inbox.list().length}`);
 }
 
 /** How the tool executor reports each outcome to the model; mirrors src/agent-host/tools/executor.ts. */
@@ -172,7 +174,8 @@ describe('approvals: no answer, cancel and what they mean (P-226, P-227)', () =>
     const pending = inbox.request(request(), '2:r1');
     await waiting(inbox, 1);
     inbox.cancel('1:r1');
-    await new Promise((r) => setTimeout(r, 20));
+    // The cancel is a step in the inbox's own queue: when the queue has run, it has done whatever it does.
+    await inbox.settled();
     expect(inbox.list()).toHaveLength(1);
     inbox.cancel('2:r1');
     expect(await pending).toEqual({ outcome: 'cancelled' });

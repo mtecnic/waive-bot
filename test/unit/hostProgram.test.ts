@@ -81,7 +81,9 @@ describe.runIf(posix)('runHostProgram', () => {
     const running = runHostProgram({ file: spawner, args: [], cwd: dir, env: { PATH: process.env.PATH ?? '' }, timeoutMs: 20_000, signal: stop.signal });
     setTimeout(() => stop.abort(), 100);
     expect(await running).toMatchObject({ exitCode: null, cancelled: true });
-    // The background child of both runs was ended before it could write.
+    // The background child of both runs was ended before it could write. A real wait, because the thing checked is
+    // that nothing is written: the child writes one second after its start, and this ends at least 1.4 seconds
+    // after the later of the two started. A slow machine can only make the check weaker, never fail it.
     await new Promise((resolve) => setTimeout(resolve, 1300));
     expect(existsSync(marker)).toBe(false);
   });

@@ -13,6 +13,7 @@ import type { CompatFlags } from '../../src/shared/settings';
 import corpus from '../fixtures/reasoningCorpus.json';
 import { MOCK_TOOL_CALLS, MOCK_USAGE, sendSse, startMockLlmServer } from '../fixtures/mockLlmServer';
 import type { MockLlmServer, SseFrame } from '../fixtures/mockLlmServer';
+import { WAIT } from '../fixtures/waits';
 
 let server: MockLlmServer;
 
@@ -322,7 +323,7 @@ describe('openaiChatAdapter.stream', () => {
     expect(events[events.length - 1]).toEqual({ type: 'finish', reason: 'aborted' });
     expect(finishes(events)).toHaveLength(1);
     expect(events.some((event) => event.type === 'error')).toBe(false);
-    await expect.poll(() => server.requests[0]?.clientDisconnected, { timeout: 1000 }).toBe(true);
+    await expect.poll(() => server.requests[0]?.clientDisconnected, WAIT).toBe(true);
   });
 
   it('aborts a stalled stream and a signal that is already aborted', async () => {
@@ -335,7 +336,7 @@ describe('openaiChatAdapter.stream', () => {
     expect(textOf(events)).toBe('You said: hello there world');
     expect(events[events.length - 1]).toEqual({ type: 'finish', reason: 'aborted' });
     expect(events.some((event) => event.type === 'error')).toBe(false);
-    await expect.poll(() => server.requests[0]?.clientDisconnected, { timeout: 1000 }).toBe(true);
+    await expect.poll(() => server.requests[0]?.clientDisconnected, WAIT).toBe(true);
 
     const before = AbortSignal.abort();
     expect(await collect(ctx(), hello, before)).toEqual([{ type: 'finish', reason: 'aborted' }]);
@@ -653,8 +654,8 @@ describe('stream hardening', () => {
       const done = (async () => {
         for await (const event of openaiChatAdapter.stream(ctx(), hello, abort.signal)) events.push(event);
       })();
-      await expect.poll(() => server.requests.length, { timeout: 1_000 }).toBe(1);
-      if (hang === 'mid-stream') await expect.poll(() => events.length, { timeout: 1_000 }).toBeGreaterThan(0);
+      await expect.poll(() => server.requests.length, WAIT).toBe(1);
+      if (hang === 'mid-stream') await expect.poll(() => events.length, WAIT).toBeGreaterThan(0);
       const stopped = Date.now();
       abort.abort();
       await done;
@@ -870,7 +871,7 @@ describe('stream hardening', () => {
     expect(textOf(events)).toBe('');
     // The request was ended, not read to its end.
     expect(reasoningOf(events).length).toBeLessThan(endless.length);
-    await expect.poll(() => server.requests[0]?.clientDisconnected, { timeout: 1_000 }).toBe(true);
+    await expect.poll(() => server.requests[0]?.clientDisconnected, WAIT).toBe(true);
   });
 
   it('does not call it a runaway once an answer or a tool call has started, or without a limit', async () => {

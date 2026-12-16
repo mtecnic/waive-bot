@@ -6,7 +6,7 @@
 import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFolderWatcher } from '../../../src/agent-host/connectors/files/index';
 import { noteOwnWrite } from '../../../src/agent-host/connectors/files/ownWrites';
 import { folderEventKey, WATCH_STATE_FILE, WATCH_STATE_VERSION } from '../../../src/agent-host/connectors/files/watcher';
@@ -15,6 +15,7 @@ import { Routine, RoutineEvent } from '../../../src/shared/routines';
 import type { FireResult } from '../../../src/shared/routines';
 import { Settings } from '../../../src/shared/settings';
 import { NO_SYMLINKS } from '../../fixtures/platform';
+import { WAIT } from '../../fixtures/waits';
 
 let root: string;
 let inbox: string;
@@ -279,13 +280,13 @@ describe('the folder watcher', () => {
     r.watcher.start();
     r.watcher.start();
     await r.watcher.scanNow();
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(r.timers.pending).toHaveLength(1);
+    // The next look is put on the timer when the first one has ended: wait for the timer to be set, not for a length of time.
+    await vi.waitFor(() => expect(r.timers.pending).toHaveLength(1), WAIT);
     await writeFile(join(inbox, 'a.csv'), 'a\n');
     for (let i = 0; i < 2; i += 1) {
       r.timers.pending.shift()?.();
       await r.watcher.scanNow();
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await vi.waitFor(() => expect(r.timers.pending).toHaveLength(1), WAIT);
     }
     expect(r.fired.length).toBeGreaterThanOrEqual(1);
     r.watcher.stop();

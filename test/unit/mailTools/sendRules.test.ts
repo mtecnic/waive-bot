@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm, writeFile, mkdir } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -9,6 +9,7 @@ import type { MailSendPayload } from '../../../src/shared/mail';
 import { Settings } from '../../../src/shared/settings';
 import { FULL_GRANT, SHOP, createRig, settle } from './rig';
 import type { Rig } from './rig';
+import { removeTempDirAsync } from '../../fixtures/platform';
 
 const RULE = { id: 'replies', botId: 'assistant', mailboxId: 'shop', replyInThread: true, recipientsKnown: true, recipientsOwnDomain: false, dailyCap: 20 };
 
@@ -44,8 +45,8 @@ beforeEach(async () => {
   mail = { mailboxes: [{ ...SHOP, ownDomains: ['shop-group.test'] }], knownContacts: ['dana@supplier.test', 'Bo@Supplier.test'], sendRules: [RULE] };
 });
 afterEach(async () => {
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  await rm(dir, { recursive: true, force: true });
+  // A write the rules started by themselves may still be landing: the removal is tried again until the folder is gone.
+  await removeTempDirAsync(dir);
 });
 
 const settings = (): Settings => Settings.parse({ bots: [defaultBot(), { ...defaultBot(), id: 'clerk', name: 'Clerk' }], mail });

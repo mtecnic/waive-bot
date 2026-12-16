@@ -71,7 +71,8 @@ describe('fuzzing: the classifier never throws on text, whatever shape it is in 
       }
     }
     expect(count).toBeGreaterThan(20_000);
-  });
+    // Every cut of every line: 2 to 5 seconds on the hosted Windows machine, close to half of the usual 10.
+  }, 30_000);
 
   it('lines with characters dropped, doubled and swapped for shell punctuation', () => {
     // A fixed sequence, so a failure can be reproduced.

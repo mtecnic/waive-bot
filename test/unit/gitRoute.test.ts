@@ -27,6 +27,7 @@ import { commandsAreContained } from '../../src/shared/sandbox';
 import type { CommandRequest, CommandResult, RunnerCapabilities, SandboxPolicy } from '../../src/shared/sandbox';
 import { Settings } from '../../src/shared/settings';
 import { removeTempDir, removeTempDirAsync, WINDOWS as ON_WINDOWS } from '../fixtures/platform';
+import { WAIT_MS } from '../fixtures/waits';
 
 /**
  * Git on Windows where the container may not open the NUL device: a Git command is put to the owner every
@@ -462,13 +463,14 @@ describe('approvals inbox: a command that runs outside the container', () => {
     return { inbox, audit };
   }
 
+  /** Waits for the list to hold that many. The limit is for a failure: it returns the moment the list does. */
   async function waiting(inbox: ApprovalInbox, count: number): Promise<ApprovalItem[]> {
-    for (let i = 0; i < 200; i++) {
+    for (const deadline = Date.now() + WAIT_MS; ; ) {
       const items = inbox.list();
       if (items.length === count) return items;
+      if (Date.now() > deadline) throw new Error(`expected ${count} waiting, have ${items.length}`);
       await new Promise((r) => setTimeout(r, 5));
     }
-    throw new Error(`expected ${count} waiting, have ${inbox.list().length}`);
   }
 
   it('asks the owner, records that it runs outside the container on their approval, and remembers nothing whatever the page sends', async () => {

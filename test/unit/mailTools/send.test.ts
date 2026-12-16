@@ -1,6 +1,6 @@
 import { appendFile, mkdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hashPayload } from '../../../src/agent-host/mail/payload';
 import { MailConnectorError } from '../../../src/agent-host/mail/types';
 import { MailSendPayload } from '../../../src/shared/mail';
@@ -8,6 +8,7 @@ import type { MailDraft } from '../../../src/shared/mail';
 import { FULL_GRANT, SHOP, SUMMARY, createRig, meta, settle, sha } from './rig';
 import type { Rig } from './rig';
 import { NO_SYMLINKS } from '../../fixtures/platform';
+import { WAIT } from '../../fixtures/waits';
 
 let rig: Rig;
 beforeEach(async () => {
@@ -416,7 +417,8 @@ describe('sending: a request that waited for the owner (deferred approval)', () 
     await rig.outbox.discard(draft.id);
     expect(await rig.outbox.get(draft.id)).toBeNull();
     await rig.inbox.decide(item?.id as string, { decision: 'allow' });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // The yes starts the deferred send; when that has run to its end, it has sent whatever it was going to.
+    await rig.quiet();
     expect(rig.mail.sent).toEqual([]);
   });
 
@@ -451,9 +453,8 @@ describe('sending: "Ask to send" from the Mail page', () => {
     const [item] = await rig.waiting(1);
     await rig.inbox.decide(item?.id as string, { decision: 'deny' });
     await settle(() => rig.inbox.list().length === 0);
-    await settle(() => true);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(await rig.outbox.get(draft.id)).toMatchObject({ state: 'draft', note: expect.stringContaining('said no') as string });
+    // The note is written by what follows the answer: wait for the note, not for a length of time.
+    await vi.waitFor(async () => expect(await rig.outbox.get(draft.id)).toMatchObject({ state: 'draft', note: expect.stringContaining('said no') as string }), WAIT);
     expect(await rig.outbox.requestSendAsOwner('d-nope')).toMatchObject({ state: 'refused' });
     expect(rig.mail.sent).toEqual([]);
   });

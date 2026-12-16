@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openaiChatAdapter } from '../../src/providers/adapters/openaiChat';
 import { anthropicMessagesAdapter } from '../../src/providers/adapters/anthropicMessages';
 import type { AdapterContext } from '../../src/providers/types';
 import type { ModelStreamEvent } from '../../src/shared/events';
 import { startMockLlmServer } from '../fixtures/mockLlmServer';
 import type { MockLlmServer, MockStep } from '../fixtures/mockLlmServer';
+import { WAIT } from '../fixtures/waits';
 
 let server: MockLlmServer;
 
@@ -191,8 +192,7 @@ describe('scripted mock model server', () => {
     server.setScript([{ hang: 'before-headers' }]);
     const controller = new AbortController();
     const pending = run(openai(), 'hello', controller.signal);
-    await new Promise((r) => setTimeout(r, 100));
-    expect(server.requests).toHaveLength(1);
+    await vi.waitFor(() => expect(server.requests).toHaveLength(1), WAIT);
     controller.abort();
     expect(finishOf(await pending)).toBe('aborted');
   });

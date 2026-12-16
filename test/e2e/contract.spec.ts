@@ -123,8 +123,8 @@ test('system info, the network scan, the health check and Discord status answer 
     const progress = [];
     const off = window.waivebot.providers.onScanProgress((p) => progress.push(p));
     const runtimes = await window.waivebot.providers.scanNetwork();
-    // Progress is pushed on a different channel from the result; give it a moment to land.
-    await new Promise((r) => setTimeout(r, 200));
+    // Progress is pushed on a different channel from the result: wait for its last word, not for a length of time.
+    for (const deadline = Date.now() + 10000; progress.at(-1)?.phase !== 'done' && Date.now() < deadline; ) await new Promise((r) => setTimeout(r, 20));
     off();
     return { runtimes, progress };
   })()`)) as { runtimes: unknown[]; progress: { phase: string }[] };

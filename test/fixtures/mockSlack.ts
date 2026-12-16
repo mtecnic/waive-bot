@@ -3,6 +3,7 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { decodeWsFrames, encodeWsFrame, wsAcceptKey } from './mockDiscord';
+import { WAIT_MS } from './waits';
 
 /**
  * A stand-in for Slack in Socket Mode, written from Slack's public
@@ -95,8 +96,9 @@ export class MockSlack {
     return [...this.connections].some((c) => c.open);
   }
 
+  /** Polls until `check` returns something truthy; rejects when it has not by the limit, which is at least WAIT_MS (a limit for a failure, not a delay). */
   async waitFor<T>(check: () => T | undefined | null | false, timeoutMs = 4000, what = 'condition'): Promise<T> {
-    const deadline = Date.now() + timeoutMs;
+    const deadline = Date.now() + Math.max(timeoutMs, WAIT_MS);
     for (;;) {
       const value = check();
       if (value !== undefined && value !== null && value !== false) return value;
