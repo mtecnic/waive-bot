@@ -3,15 +3,16 @@
 .gw-cards {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  margin-top: 4px;
+  gap: var(--space-4);
+  margin-top: var(--space-1);
 }
 
 .gw-card {
-  padding: 14px 16px;
+  padding: var(--space-4) var(--space-5);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   background: var(--surface);
+  box-shadow: var(--shadow-1);
 }
 
 .gw-card-head {
@@ -23,4 +24,21 @@
 
 .gw-card-head h3 {
   margin: 0;
+}
+
+/* How the platform stands, beside its name. */
+.gw-card-head .pill[data-state='error'] {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+/* Who answers there and who may write, in one quiet line under the name. */
+.gw-card-facts {
+  margin: 0;
+}
+
+.gw-card[data-open='true'] .gw-card-facts {
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--border);
 }

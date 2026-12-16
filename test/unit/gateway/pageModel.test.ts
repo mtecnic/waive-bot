@@ -14,6 +14,7 @@ import {
   PLATFORMS,
   PRESETS,
   recapNeedsOwner,
+  cardFacts,
   summaryLine,
   withAllowTools,
   withApprovalsInDm,
@@ -62,6 +63,8 @@ describe.each(PLATFORMS)('the Messaging page on %s', (platform) => {
     expect(allowToolsOf(settings, platform)).toBe(false);
     expect(peopleOf(settings, platform)).toMatchObject([{ userId: PERSON, name: 'Olivia', policy: { tier: 'chat', tools: [] }, effective: { tier: 'chat' } }]);
     expect(summaryLine(settings, platform, 'X')).toBe(`X: on, answered by ${settings.bots[0]?.name ?? ''}; 1 person allowed; tools for people there off`);
+    // The platform's own card says the same without its name and the on or off, which the card shows beside it.
+    expect(cardFacts(settings, platform)).toBe(`Answered by ${settings.bots[0]?.name ?? ''}; 1 person allowed; tools for people there off`);
   });
 
   it('the owner chooses which bot answers there, and the host answers with that bot and offers only its tools', () => {

@@ -2,7 +2,7 @@ import { link, mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { OUTBOX_MIGRATIONS, OUTBOX_SCHEMA_VERSION, OutboxSchemaError, localDayKey, openOutboxStore, safeFileName } from '../../../src/agent-host/mail/outbox';
+import { OUTBOX_MIGRATIONS, OUTBOX_SCHEMA_VERSION, OutboxSchemaError, localDayKey, mirrorTimeoutMs, openOutboxStore, safeFileName } from '../../../src/agent-host/mail/outbox';
 import type { StoredDraft } from '../../../src/agent-host/mail/outbox';
 import { buildSendPayload, canonicalAddresses, hashPayload } from '../../../src/agent-host/mail/payload';
 import { openSqlite as openSqliteFile } from '../../../src/agent-host/storage/sqlite';
@@ -317,6 +317,26 @@ describe('drafts and outgoing files (E15, E18)', () => {
     await rig.outbox.idle();
     expect(rig.logs.join('\n')).toContain('Drafts folder');
     expect((await rig.outbox.get(draft.id))?.state).toBe('draft');
+  });
+
+  it('the copy is handed over with the parts it was composed from, and a large one is given longer to arrive', async () => {
+    const seen: { bytes: number; source: unknown }[] = [];
+    const real = rig.mail.service.connector;
+    rig.mail.service.connector = (id) => ({
+      ...real(id),
+      saveDraft: (raw, _existing, _signal, source) => {
+        seen.push({ bytes: raw.byteLength, source });
+        return Promise.resolve({ draftId: 'srv-1' });
+      },
+    });
+    await rig.outbox.save(EDIT, 'owner');
+    await rig.outbox.idle();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.source).toMatchObject({ subject: EDIT.subject, text: EDIT.text, attachments: [] });
+    // Twenty seconds for a small one; a second more for every 64 KiB; never more than ten minutes more.
+    expect(mirrorTimeoutMs(0)).toBe(20_000);
+    expect(mirrorTimeoutMs(8 * 1024 * 1024)).toBe(20_000 + 128_000);
+    expect(mirrorTimeoutMs(10 ** 12)).toBe(20_000 + 600_000);
   });
 
   it('keeps a released file\'s name safe for any folder', () => {

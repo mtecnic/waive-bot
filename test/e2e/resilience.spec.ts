@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { closeCurrent, launch } from './harness';
-import { chatBodies, openPlace, send, transcriptRecords, turnOver, waitForPicker, wireText } from './helpers';
+import { chatBodies, openPlace, pickModel, send, transcriptRecords, turnOver, waitForPicker, wireText } from './helpers';
 
 test.afterEach(closeCurrent);
 
@@ -79,7 +79,7 @@ test('with a backup model the reply comes from the backup and says so; a model p
 
   // Picked by hand for this conversation: its failure is reported, and nothing else is called.
   server.setScript([{ when: modelIs('mock-small'), ...refuse, repeat: 5 }]);
-  await page.getByTestId('model-picker').selectOption('mock/mock-small');
+  await pickModel(page, 'mock/mock-small');
   const before = chatBodies(server).length;
   await send(page, 'again');
   await expect(page.getByTestId('chat-error')).toBeVisible();

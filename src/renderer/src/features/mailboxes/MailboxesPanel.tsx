@@ -5,6 +5,7 @@ import type { MailServerSuggestion } from '../../../../shared/mailPresets';
 import type { OAuthClientSource } from '../../../../shared/oauth';
 import type { MailboxConfig, MailboxStatus, MailConnectResult, MailFeatures, MailFolderInfo } from '../../../../shared/mail';
 import type { OAuthFlowResult } from '../../../../shared/oauth';
+import { EmptyHint } from '../../shell/EmptyHint';
 import { useAppStore } from '../../state/appStore';
 import {
   CALENDAR_GRANT_COPY,
@@ -935,13 +936,30 @@ export function MailboxesPanel(props: MailboxesPanelProps) {
     };
   }, []);
 
+  const addButton = (
+    <button
+      type="button"
+      className="primary"
+      data-testid="mailbox-add"
+      disabled={vaultAvailable === false || mailboxes.length >= 16}
+      onClick={() => {
+        setAdding(true);
+        setChoice(null);
+      }}
+    >
+      Connect a mailbox
+    </button>
+  );
+
   return (
     <section className="mb-panel" data-testid="mailboxes-panel">
       <h3>Mailboxes</h3>
       {mailboxes.length === 0 && (
-        <p className="muted" data-testid="mailbox-none">
-          No mailbox is connected. Bots cannot read or send any mail.
-        </p>
+        <EmptyHint icon="mail" action={adding ? undefined : addButton}>
+          <p className="muted" data-testid="mailbox-none">
+            No mailbox is connected. Bots cannot read or send any mail.
+          </p>
+        </EmptyHint>
       )}
       <ul className="mb-list">
         {mailboxes.map((mailbox) => (
@@ -954,20 +972,8 @@ export function MailboxesPanel(props: MailboxesPanelProps) {
         </p>
       )}
       {!adding ? (
-        <div className="row">
-          <button
-            type="button"
-            className="primary"
-            data-testid="mailbox-add"
-            disabled={vaultAvailable === false || mailboxes.length >= 16}
-            onClick={() => {
-              setAdding(true);
-              setChoice(null);
-            }}
-          >
-            Connect a mailbox
-          </button>
-        </div>
+        // With no mailbox yet, the button sits in the panel above that says so.
+        mailboxes.length > 0 && <div className="row">{addButton}</div>
       ) : (
         <div className="card mb-add" data-testid="mailbox-add-panel">
           <div className="card-head">

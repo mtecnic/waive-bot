@@ -8,7 +8,7 @@ import { maxInFlight } from '../fixtures/mockLlmServer';
 import type { MockStep } from '../fixtures/mockLlmServer';
 import { removeTempDir } from '../fixtures/platform';
 import { closeApp, closeCurrent, launch, onClose } from './harness';
-import { auditLines, chatBodies, openPlace, readSettings, transcriptRecords, waitForPicker, wireText } from './helpers';
+import { auditOnce, chatBodies, openPlace, readSettings, transcriptRecords, waitForPicker, wireText } from './helpers';
 import type { WireBody } from './helpers';
 
 /**
@@ -147,7 +147,11 @@ test('a bot is marked as the lead on the Bots page; a goal is split into three t
   expect(copyTools).not.toContain('delegate_tasks');
 
   // Every hand-off is in the activity log, and every task has a conversation of its own.
-  const audit = auditLines(dir);
+  const audit = await auditOnce(
+    dir,
+    (lines) => lines.filter((line) => line.action === 'goal.handoff' && line.status === 'handed-out').length >= 3 && lines.some((line) => line.action === 'goal.end' && line.status === 'done'),
+    'three hand-offs and the end of the goal',
+  );
   expect(audit.filter((line) => line.action === 'goal.handoff' && line.status === 'handed-out')).toHaveLength(3);
   expect(audit.some((line) => line.action === 'goal.start')).toBe(true);
   expect(audit.some((line) => line.action === 'goal.end' && line.status === 'done')).toBe(true);

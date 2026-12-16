@@ -276,7 +276,19 @@ export function withAnswersInPlaces(settings: Settings, platform: GatewayPlatfor
   return withIntegration(settings, 'discord', (d) => ({ ...d, respondToMentions: on }));
 }
 
-/** One line per platform for the top of the page. */
+/**
+ * What a platform's card says under its name: who answers there, how many people may write to it, and whether
+ * they may use tools. The same facts as `summaryLine`, without the name and the on or off the card already shows.
+ */
+export function cardFacts(settings: Settings, platform: GatewayPlatform): string {
+  const people = peopleOf(settings, platform);
+  const more = people.some((p) => p.effective.tier !== 'chat');
+  const bot = platformBot(settings, platform);
+  const allowed = `${people.length} ${people.length === 1 ? 'person' : 'people'} allowed; tools for people there ${allowToolsOf(settings, platform) ? 'on' : 'off'}${more ? ' (some may do more than chat)' : ''}`;
+  return bot === undefined ? allowed : `Answered by ${bot.name}; ${allowed}`;
+}
+
+/** One line per platform, with its name and whether it is switched on. */
 export function summaryLine(settings: Settings, platform: GatewayPlatform, name: string): string {
   const people = peopleOf(settings, platform);
   const more = people.some((p) => p.effective.tier !== 'chat');

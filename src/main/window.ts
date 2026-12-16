@@ -25,6 +25,14 @@ function devServerUrl(): string | undefined {
   return url === undefined || url === '' ? undefined : url;
 }
 
+/**
+ * The app's own icon (build/icon.png, made from build/icon.svg), for the window and the taskbar where the system
+ * does not take it from the program file. It ships beside `out` in the packaged app (electron-builder.yml).
+ */
+export function appIconPath(): string {
+  return join(__dirname, '../../build/icon.png');
+}
+
 function rendererDir(): string {
   return join(__dirname, '../renderer');
 }
@@ -226,6 +234,7 @@ export function createMainWindow(options: MainWindowOptions = {}): BrowserWindow
     minHeight: 480,
     show: false,
     title: 'Waivebot',
+    icon: appIconPath(),
     webPreferences: {
       preload: join(__dirname, '../preload/index.cjs'),
       sandbox: true,

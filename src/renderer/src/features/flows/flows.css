@@ -2,18 +2,19 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--space-3);
 }
 
 .flows-new {
   display: flex;
   flex-wrap: wrap;
   align-items: end;
-  gap: 12px;
-  padding: 12px;
+  gap: var(--space-3);
+  padding: var(--space-3);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   background: var(--surface);
+  box-shadow: var(--shadow-1);
 }
 
 .flows-new-blurb {
@@ -24,9 +25,14 @@
 .flows-layout {
   display: grid;
   grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);
-  gap: 16px;
+  gap: var(--space-4);
   align-items: start;
-  margin-top: 12px;
+  margin-top: var(--space-3);
+}
+
+/* With no workflow yet there is no list: the panel that says so takes the page's width. */
+.flows-layout:has(> .flows-list .empty-hint) {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .flows-list,
@@ -35,7 +41,7 @@
 .flows-run-steps {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -46,11 +52,12 @@
   flex-direction: column;
   gap: 2px;
   width: 100%;
-  padding: 10px 12px;
+  padding: 10px var(--space-3);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   background: var(--surface);
   text-align: left;
+  box-shadow: var(--shadow-1);
 }
 
 .flows-item[aria-current='true'] {
@@ -65,14 +72,14 @@
 .flows-main {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--space-3);
   min-width: 0;
 }
 
 .flows-editor {
   display: grid;
   grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-  gap: 16px;
+  gap: var(--space-4);
   align-items: start;
 }
 
@@ -91,29 +98,29 @@
 .flows-new label {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
 }
 
 .flows-form label.flows-check {
   flex-direction: row;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .flows-json textarea {
   width: 100%;
   font-family: var(--mono, ui-monospace, monospace);
-  font-size: 12px;
+  font-size: var(--text-xs);
   white-space: pre;
 }
 
 .flows-limits {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: var(--space-3);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 10px 12px;
+  padding: 10px var(--space-3);
 }
 
 .flows-limits p {
@@ -128,18 +135,19 @@
 .flows-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: var(--space-3);
 }
 
 .flows-step,
 .flows-run-step {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
+  gap: var(--space-2);
+  padding: 10px var(--space-3);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   background: var(--surface);
+  box-shadow: var(--shadow-1);
 }
 
 .flows-step p,
@@ -153,7 +161,7 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .flows-step-buttons,
@@ -162,7 +170,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .flows-problem {
@@ -171,19 +179,19 @@
 }
 
 .flows-estimate {
-  padding: 10px 12px;
+  padding: 10px var(--space-3);
   border: 1px solid var(--border);
   border-radius: var(--radius);
 }
 
 .flows-estimate p {
-  margin: 0 0 4px;
+  margin: 0 0 var(--space-1);
 }
 
 .flows-run {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .flows-run-step[data-status='failed'] {
@@ -203,7 +211,7 @@
 
 .flows-report pre {
   margin: 0;
-  padding: 10px 12px;
+  padding: 10px var(--space-3);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);

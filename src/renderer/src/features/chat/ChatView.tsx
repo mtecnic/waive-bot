@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
 import type { ChatControlsPatch } from '../../../../shared/sessions';
 import type { Settings } from '../../../../shared/settings';
+import { BrandMark } from '../../shell/BrandMark';
+import { Icon } from '../../shell/icons';
 import { useAppStore } from '../../state/appStore';
 import { placeInChat } from '../approvals/placement';
 import { ChecklistPill, Guide } from '../onboarding';
@@ -46,6 +48,7 @@ function EmptyState() {
   const updateOnboarding = useAppStore((s) => s.updateOnboarding);
   return (
     <div className="empty-state" data-testid="empty-state">
+      <BrandMark size={44} />
       <h2>{copy.emptyTitle}</h2>
       <p>{copy.emptyBody}</p>
       <div className="empty-actions">
@@ -401,7 +404,6 @@ export function ChatView({ settings }: { settings: Settings }) {
         </div>
       )}
       <header className="chat-header">
-        <span className="brand">waivebot</span>
         <ModelPicker
           settings={settings}
           pinned={pinnedModel}
@@ -415,16 +417,19 @@ export function ChatView({ settings }: { settings: Settings }) {
         />
         <span className="spacer" />
         <ChecklistPill settings={settings} />
-        <button type="button" data-testid="new-chat" onClick={newChat} disabled={messages.length === 0 && !readOnly}>
+        <button type="button" className="with-icon" data-testid="new-chat" onClick={newChat} disabled={messages.length === 0 && !readOnly}>
+          <Icon name="plus" size={16} />
           New chat
         </button>
         <button
           type="button"
+          className="with-icon"
           data-testid="open-settings"
           onClick={() => {
             setSettingsOpen(true);
           }}
         >
+          <Icon name="settings" size={16} />
           Settings
         </button>
       </header>
@@ -460,6 +465,9 @@ export function ChatView({ settings }: { settings: Settings }) {
         <EmptyState />
       ) : messages.length === 0 ? (
         <div className="empty-state">
+          <span className="empty-icon" aria-hidden="true">
+            <Icon name="chat" size={22} />
+          </span>
           <p className="muted">
             {loading ? 'Opening the conversation…' : model === undefined ? 'Choose a model above to begin.' : 'Send a message to begin.'}
           </p>

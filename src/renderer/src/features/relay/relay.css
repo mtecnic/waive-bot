@@ -2,8 +2,9 @@
 .relay-test-build {
   margin: 10px 0;
   padding: 10px 14px;
-  border-left: 4px solid var(--warn-text, #b7791f);
-  background: var(--warn-bg, rgba(183, 121, 31, 0.08));
+  border-left: 4px solid var(--warn-text);
+  background: var(--warn-bg);
+  border-radius: 0 var(--radius) var(--radius) 0;
 }
 
 .relay-status {
@@ -14,30 +15,32 @@
 .relay-switch {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   margin: 6px 0;
 }
 
 .relay-features,
 .relay-plan,
 .relay-peers {
-  margin: 8px 0;
+  margin: var(--space-2) 0;
   padding: 0;
   list-style: none;
 }
 
 .relay-plan li {
-  padding: 4px 0;
+  padding: var(--space-1) 0;
 }
 
 .relay-peers li {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 8px 12px;
-  border: 1px solid var(--border, #d0d4da);
-  border-radius: 8px;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
 }
 
 .relay-peers li + li {
@@ -49,14 +52,16 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  margin: 8px 0;
+  margin: var(--space-2) 0;
 }
 
 .relay-pairing {
-  margin: 12px 0;
-  padding: 12px 14px;
-  border: 1px solid var(--border, #d0d4da);
-  border-radius: 8px;
+  margin: var(--space-3) 0;
+  padding: var(--space-3) 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
 }
 
 .relay-code,
@@ -68,9 +73,9 @@
 }
 
 .relay-ok {
-  color: var(--ok-text, #2f855a);
+  color: var(--ok-text);
 }
 
 .relay-problem {
-  color: var(--danger-text, #c53030);
+  color: var(--danger-text);
 }

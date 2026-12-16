@@ -4,7 +4,7 @@ import { createHash, createHmac } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { closeApp, closeCurrent, launch, onClose, scanTargets } from './harness';
-import { answerApproval, assistantText, auditLines, chatBodies, choice, openPlace, readSettings, send, transcriptRecords, turnOver, waitForPicker } from './helpers';
+import { answerApproval, assistantText, auditLines, auditOnce, chatBodies, choice, openPlace, readSettings, send, transcriptRecords, turnOver, waitForPicker } from './helpers';
 import { makeTempDir, removeTempDir } from '../fixtures/platform';
 
 /**
@@ -161,7 +161,7 @@ test('O7: the preview names every file and every secret; without the tick no sec
   expect(readFileSync(join(dir, 'settings.json'), 'utf8')).not.toContain('fake-not-real');
   expect(JSON.stringify(auditLines(dir))).not.toContain('fake-not-real');
   expect(await page.content()).not.toContain('fake-not-real');
-  expect(auditLines(dir).some((line) => line['kind'] === 'import')).toBe(true);
+  await auditOnce(dir, (lines) => lines.some((line) => line['kind'] === 'import'), 'a row for the import');
   await page.getByTestId('importer-close').click();
 
   // OpenClaw: daily notes are listed, and its allowlists are suggestions that switch nothing on.
@@ -255,7 +255,8 @@ test('C6: a task another app can start needs a secret that never reaches the pag
   await page.evaluate(`window.waivebot.webhooks.setSecret(${JSON.stringify(hook.id)}, 'another-secret-of-enough-length')`);
   expect((await hookCall(url, secret, body)).status).toBe(401);
 
-  const refusals = auditLines(dir).filter((line) => line['kind'] === 'webhook' && line['status'] !== 'ok' && line['status'] !== 'accepted');
+  const refused = (lines: Record<string, unknown>[]): Record<string, unknown>[] => lines.filter((line) => line['kind'] === 'webhook' && line['status'] !== 'ok' && line['status'] !== 'accepted');
+  const refusals = refused(await auditOnce(dir, (lines) => refused(lines).length >= 6, 'the six refused deliveries'));
   expect(refusals.length).toBeGreaterThanOrEqual(6);
   // No body and no secret in the log.
   expect(JSON.stringify(auditLines(dir))).not.toContain('Delete every file');

@@ -16,6 +16,7 @@ import type { FileChange, UndoTaskResult } from '../shared/files';
 import type { DetectedRuntime, HealthReport, LocalRuntimeKind } from '../shared/models';
 import type { ContextFixOffer, ContextFixResult, SelfCheckRow } from '../shared/providersExtra';
 import type { SandboxPolicy } from '../shared/sandbox';
+import { MANAGED_PROVIDER_ID } from '../shared/runtime';
 import { discordModel, slackModel, telegramModel } from '../shared/settings';
 import type { ModelRef, ProviderConfig, Settings } from '../shared/settings';
 import { sameEndpoint } from '../shared/url';
@@ -190,6 +191,8 @@ const HEALTH_CONTEXT_LOOKUP_TIMEOUT_MS = 5_000;
 /** Below main's own limit for the call. */
 const SELF_CHECK_TIMEOUT_MS = 110_000;
 const SCHEDULER_TICK_MS = 30_000;
+/** How long "ready" and "stopped" wait for the model runner's provider entry to follow in the settings before they are said anyway. */
+const RUNNER_ENTRY_WAIT_MS = 5_000;
 /** Below main's own limits for these calls. */
 const CONTEXT_FIX_TIMEOUT_MS = 110_000;
 const DB_SCHEMA_TIMEOUT_MS = 40_000;
@@ -1039,7 +1042,10 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       hardware: () => link.hardware(),
       startProcess: (spec) => startLongProcess(spec),
       fetch: plainFetch,
-      reportProvider: (info) => link.reportRuntimeProvider(info),
+      reportProvider: (info) => {
+        link.reportRuntimeProvider(info);
+        return runnerEntryInForce('remove' in info ? null : info);
+      },
       onStatus: (status) => link.notify({ type: 'event', event: 'runtime.status', status }),
       audit: (entry) => note('runtime', entry),
       ...(testOverrides.managedRuntime !== undefined ? { overrides: testOverrides.managedRuntime } : {}),
@@ -2087,6 +2093,26 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
     });
 
     port.start();
+  }
+
+  /**
+   * Waits until the settings this process holds agree with what was just reported to main about the model
+   * runner: its provider entry for this port and model is there (only then does a message for the runner's model
+   * have somewhere to go), or, for null, no entry for the runner is left. Bounded: when the change does not come
+   * (main could not save it), the wait is given up and things are as they were before this wait existed.
+   */
+  async function runnerEntryInForce(runner: { port: number; model: string } | null): Promise<void> {
+    const address = runner === null ? '' : `http://127.0.0.1:${String(runner.port)}/v1`;
+    const inForce = (): boolean => {
+      const entry = settings?.providers.find((provider) => provider.id === MANAGED_PROVIDER_ID);
+      if (runner === null) return entry === undefined;
+      return entry !== undefined && entry.baseUrl === address && entry.contextOverrides?.[runner.model] !== undefined;
+    };
+    const deadline = Date.now() + RUNNER_ENTRY_WAIT_MS;
+    while (!inForce()) {
+      if (Date.now() >= deadline) return log('the model runner changed, but its provider entry has not followed');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
   }
 
   async function handleRpc(request: HostRpcRequest): Promise<unknown> {

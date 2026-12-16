@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ApprovalChoice, ApprovalItem, Grant } from '../../../../shared/approvals';
 import type { RunnerCapabilities } from '../../../../shared/sandbox';
+import { EmptyHint } from '../../shell/EmptyHint';
 import { useAppStore } from '../../state/appStore';
 import { watchRunnerStatus } from '../../state/runnerStatus';
 import { FailedSendNotices } from '../mail/FailedSends';
@@ -111,9 +112,11 @@ export function ApprovalsView() {
       <FailedSendNotices />
 
       {waiting.length === 0 ? (
-        <p className="approvals-empty" data-testid="approvals-empty">
-          Nothing is waiting for you.
-        </p>
+        <EmptyHint icon="done">
+          <p className="approvals-empty" data-testid="approvals-empty">
+            Nothing is waiting for you.
+          </p>
+        </EmptyHint>
       ) : (
         <ul className="approvals-list">
           {waiting.map((item) => (

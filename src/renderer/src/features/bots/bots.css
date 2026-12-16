@@ -1,9 +1,10 @@
 /* Styles for the bots feature. */
 
 .bots-view {
+  --view-gap: var(--space-4);
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--view-gap);
 }
 
 .bots-view h2,
@@ -16,7 +17,7 @@
   display: grid;
   /* minmax(0, …): the editor may shrink below the width of its widest field instead of pushing the page sideways. */
   grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);
-  gap: 16px;
+  gap: var(--space-4);
   align-items: start;
 }
 
@@ -30,7 +31,7 @@
 .bots-list-pane {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .bots-list,
@@ -52,17 +53,13 @@ button.bot-row {
   text-align: left;
 }
 
-button.bot-row-open {
-  border-color: var(--accent);
-}
-
 .bot-row-name {
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 
 .bot-row-hint {
-  font-size: 12px;
+  font-size: var(--text-xs);
 }
 
 .bot-editor {
@@ -70,16 +67,17 @@ button.bot-row-open {
   flex-direction: column;
   gap: 14px;
   min-width: 0;
-  padding: 14px 16px;
+  padding: 14px var(--space-4);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   background: var(--surface);
+  box-shadow: var(--shadow-1);
 }
 
 .bot-field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
 }
 
 .bot-field textarea {
@@ -96,11 +94,11 @@ button.bot-row-open {
 .bot-group {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
   margin: 0;
   /* A fieldset is as wide as its content unless told otherwise. */
   min-width: 0;
-  padding: 10px 12px;
+  padding: var(--space-3) var(--space-4) var(--space-4);
   border: 1px solid var(--border);
   border-radius: var(--radius);
 }
@@ -108,13 +106,13 @@ button.bot-row-open {
 .bot-tools {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
-  gap: 6px 16px;
+  gap: 6px var(--space-4);
 }
 
 .bot-check {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .bot-check input {
@@ -125,7 +123,7 @@ button.bot-row-open {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .bot-credential-saved,
@@ -138,7 +136,7 @@ button.bot-row-open {
   display: flex;
   align-items: flex-end;
   flex-wrap: wrap;
-  gap: 8px 12px;
+  gap: var(--space-2) var(--space-3);
 }
 
 .bot-error {
@@ -149,10 +147,10 @@ button.bot-row-open {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 12px 14px;
-  border: 1px solid var(--accent);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--accent-border);
   border-radius: var(--radius);
-  background: var(--surface-2);
+  background: var(--accent-soft);
 }
 
 .bot-persona-tones {
@@ -164,9 +162,9 @@ button.bot-row-open {
 /* Why a ticked tool does nothing yet: on its own line under the tool, in the app's warning colours. */
 .bot-tool-warning {
   display: block;
-  margin-top: 4px;
-  padding: 4px 8px;
-  border-radius: var(--radius);
+  margin-top: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
   background: var(--warn-bg);
   color: var(--warn-text);
 }
@@ -179,8 +177,8 @@ button.bot-row-open {
   position: sticky;
   bottom: 0;
   z-index: 1;
-  padding: 8px 0;
-  background: var(--bg);
+  padding: var(--space-3) 0;
+  background: var(--surface);
   border-top: 1px solid var(--border);
 }
 
@@ -188,10 +186,10 @@ button.bot-row-open {
 .bot-level-confirm {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
   max-width: 640px;
-  padding: 8px 12px;
-  border: 1px solid var(--warn-text);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--warn-border);
   border-radius: var(--radius);
   background: var(--warn-bg);
   color: var(--warn-text);

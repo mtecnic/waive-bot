@@ -4,7 +4,7 @@ import { parseDiscordApprovalCustomId } from '../../src/shared/discordApprovals'
 import { MOCK_DISCORD_TOKEN, startMockDiscord } from '../fixtures/mockDiscord';
 import type { BotMessage, MockDiscord, MockUser } from '../fixtures/mockDiscord';
 import { closeCurrent, launch, onClose } from './harness';
-import { answerApprovalInline, auditLines, HOST_TAP_ENV, openPlace, profileText, readSettings, readWorkspaceFile, send, sentToHost, settingsReachedHost, toolCard, turnOver, waitForPicker } from './helpers';
+import { answerApprovalInline, auditLines, auditOnce, HOST_TAP_ENV, openPlace, profileText, readSettings, readWorkspaceFile, send, sentToHost, settingsReachedHost, toolCard, turnOver, waitForPicker } from './helpers';
 import { grantMail, hasTools, launchWithMail, sendLatestDraft, signIn, startMailWorld, waitForMail, widen } from './mailWorld';
 
 /**
@@ -25,6 +25,11 @@ const latest = (message: BotMessage): string => message.edits.at(-1) ?? message.
 const asked = (mock: MockDiscord, nth: number): Promise<BotMessage> =>
   mock.waitFor(() => mock.messagesIn(OWNER_DM).filter((message) => message.sentButtons !== undefined)[nth], 20_000, `approval message ${nth + 1} in the owner's direct messages`);
 const approvalRows = (dir: string): Record<string, unknown>[] => auditLines(dir).filter((line) => line['kind'] === 'approval');
+/** A row of the activity log that is expected: waited for, then returned. */
+const rowOnce = async (dir: string, status: string, kinds: string[] = ['approval']): Promise<Record<string, unknown> | undefined> => {
+  const is = (line: Record<string, unknown>): boolean => kinds.includes(String(line['kind'])) && line['status'] === status;
+  return (await auditOnce(dir, (lines) => lines.some(is), `a row "${status}"`)).find(is);
+};
 
 async function connect(page: Page, mock: MockDiscord): Promise<void> {
   await waitForPicker(page, 'mock/mock-model');
@@ -95,7 +100,7 @@ test('a bot asks, the owner switches approvals on for their own direct messages,
   expect(message.buttons).toEqual([]);
   expect(mock.interactionCallbacks.filter((callback) => callback.interactionId === press.id).map((callback) => callback.type)).toEqual([6]);
   // The record: asked, then allowed once, and it says where the answer was given.
-  const allowed = approvalRows(dir).find((line) => line['status'] === 'allowed-once');
+  const allowed = await rowOnce(dir, 'allowed-once');
   expect(String(allowed?.['detail'])).toMatch(/^approval ap-[0-9a-f-]{36}; answered from Discord$/);
 
   // The single-use code was in the buttons and nowhere the app keeps, shows or sends anything else.
@@ -141,7 +146,8 @@ test('the app answers first: the Discord message says so and its buttons answer 
 
   // An old button of that message, pressed by the owner themselves: nothing is allowed a second time.
   mock.emitButton({ channelId: OWNER_DM, user: OWNER, messageId: first.id, customId: first.sentButtons?.find((button) => button.label === 'Always')?.customId ?? '' });
-  await expect.poll(() => approvalRows(dir).filter((line) => line['status'] === 'discord-answer-refused').length).toBe(1);
+  await rowOnce(dir, 'discord-answer-refused');
+  expect(approvalRows(dir).filter((line) => line['status'] === 'discord-answer-refused')).toHaveLength(1);
   expect(approvalRows(dir).filter((line) => String(line['status']).startsWith('allowed')).map((line) => line['detail'])).toEqual([expect.not.stringContaining('Discord')]);
   expect((await page.evaluate('window.waivebot.approvals.grants()')) as unknown[]).toEqual([]);
 
@@ -157,7 +163,7 @@ test('the app answers first: the Discord message says so and its buttons answer 
   await turnOver(page);
   expect(readWorkspaceFile(workspaceDir, 'b.txt')).toBeNull();
   await expect(page.getByTestId('approvals-badge')).toHaveCount(0);
-  const denied = approvalRows(dir).find((line) => line['status'] === 'denied-by-user');
+  const denied = await rowOnce(dir, 'denied-by-user');
   expect(String(denied?.['detail'])).toContain('answered from Discord');
 });
 
@@ -201,6 +207,7 @@ test('the owner asks in their own direct messages: the bot needs a yes, sends th
   await expect.poll(() => latest(message)).toContain('**Approved.**');
   expect(message.buttons).toEqual([]);
   await expect(page.getByTestId('approvals-badge')).toHaveCount(0);
+  await rowOnce(dir, 'allowed-once');
   const rows = approvalRows(dir);
   expect(rows.filter((line) => String(line['status']).startsWith('allowed')).map((line) => [line['status'], String(line['detail']).endsWith('; answered from Discord')])).toEqual([['allowed-once', true]]);
   // The word typed meanwhile was answered afterwards, as the conversation it is.
@@ -260,10 +267,11 @@ test('a scheduled task of a helper bot, not the bot on Discord, wants to send a 
   await expect.poll(() => latest(message)).toContain('**Approved: it was sent.**');
   expect(message.buttons).toEqual([]);
   await expect.poll(async () => ((await page.evaluate('window.waivebot.approvals.list()')) as unknown[]).length).toBe(0);
-  const allowed = approvalRows(dir).concat(auditLines(dir).filter((line) => line['kind'] === 'grant')).find((line) => line['status'] === 'allowed-next-run');
+  const allowed = await rowOnce(dir, 'allowed-next-run', ['approval', 'grant']);
   expect(String(allowed?.['detail'])).toContain('answered from Discord');
   // A second press of the old button sends nothing more.
   mock.emitButton({ channelId: OWNER_DM, user: OWNER, messageId: message.id, customId: message.sentButtons?.[0]?.customId ?? '' });
-  await expect.poll(() => approvalRows(dir).filter((line) => line['status'] === 'discord-answer-refused').length).toBe(1);
+  await rowOnce(dir, 'discord-answer-refused');
+  expect(approvalRows(dir).filter((line) => line['status'] === 'discord-answer-refused')).toHaveLength(1);
   expect(world.google.sent).toHaveLength(1);
 });

@@ -23,7 +23,7 @@
 }
 
 .dc-compact .dc-title {
-  font-size: 14px;
+  font-size: var(--text-md);
 }
 
 .dc-guide {
@@ -31,14 +31,15 @@
   padding-left: 22px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
 }
 
 .dc-note {
-  padding: 8px 10px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface-2);
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .dc-compact .dc-note {
@@ -54,7 +55,7 @@
   min-height: 34px;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   flex-wrap: wrap;
 }
 
@@ -67,7 +68,7 @@
   display: inline-block;
   width: 14px;
   height: 14px;
-  border: 2px solid var(--border);
+  border: 2px solid var(--surface-3);
   border-top-color: var(--accent);
   border-radius: 50%;
   vertical-align: -2px;
@@ -89,7 +90,7 @@
 .dc-status {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   flex-wrap: wrap;
 }
 
@@ -111,7 +112,7 @@
 }
 
 .dc-dot-connecting {
-  background: #d99a00;
+  background: var(--warn-border);
 }
 
 .dc-dot-error {
@@ -151,7 +152,7 @@
 .dc-channel {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 2px 0;
   cursor: pointer;
 }
@@ -166,7 +167,7 @@
 }
 
 .dc-pairing {
-  padding: 8px 10px;
+  padding: var(--space-2) 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
@@ -174,7 +175,7 @@
 
 .dc-links button {
   padding: 2px 6px;
-  font-size: 13px;
+  font-size: var(--text-sm);
   color: var(--accent);
 }
 
@@ -187,7 +188,7 @@
 .dc-toggle {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
+  gap: var(--space-2);
   cursor: pointer;
 }
 
@@ -199,7 +200,7 @@
 .dc-field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
   margin: 6px 0;
 }
 
@@ -210,9 +211,9 @@
 .dc-tools {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin-top: 8px;
-  padding-left: 4px;
+  gap: var(--space-1);
+  margin-top: var(--space-2);
+  padding-left: var(--space-1);
 }
 
 .dc-tools p {

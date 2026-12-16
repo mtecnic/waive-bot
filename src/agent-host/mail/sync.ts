@@ -37,6 +37,8 @@ import type { MailboxConnector, MimeCodec, ParsedMail, RawMailRef } from './type
 /** Messages asked for per request to the mailbox, and requests per pass. A pass is bounded; a big mailbox takes several. */
 export const SYNC_PAGE = 50;
 export const SYNC_MAX_PAGES = 6;
+/** New messages are written to the store this many at a time (see MailStore.insertMany). */
+export const STORE_BATCH = 25;
 const MAIL_PARTS_KEPT = 30;
 /** Kept files are re-put after expired ones are released; above this much the step is skipped (see releaseExpiredFiles). */
 const REPUT_MAX_BYTES = 150 * 1024 * 1024;
@@ -291,38 +293,77 @@ async function syncFolder(deps: SyncDeps, mailbox: MailboxConfig, connector: Mai
     const cursor = state().cursor;
     const result = await connector.sync(cursor, { sinceIso, max: SYNC_PAGE, ...(inbox ? {} : { folder }) }, signal);
     const fresh = [...result.added, ...result.changed.filter((ref) => !store.has(mailbox.id, ref.id))];
-    for (const ref of fresh) {
-      if (signal.aborted) throw new MailConnectorError('timeout', 'The fetch was stopped.');
-      // Delivered again by a re-sync: it is already here, and nothing happens a second time.
-      if (kept(ref)) continue;
-      let fetched;
-      try {
-        fetched = await connector.fetchRaw(ref, signal);
-      } catch (err) {
-        // Gone between the listing and the fetch: not an error of the mailbox.
-        if (err instanceof MailConnectorError && err.kind === 'not-found') continue;
-        throw err;
+    // New messages are written a batch at a time, not one write each. A message that waits to be written is not
+    // in the store yet, and one thing looks there for a message of the same page: a reply looks up the thread of
+    // the message it answers. So that lookup is given the waiting ones too. Nothing else differs: a message is
+    // otherwise only compared with what other folders hold, or with this folder under another version, and
+    // neither can be in the same page.
+    const waiting: { message: StoredMessage; attachments: StoredAttachment[] }[] = [];
+    const waitingIds = new Set<string>();
+    const waitingThreads = new Map<string, string>();
+    const batched: SyncDeps = {
+      ...deps,
+      store: { ...store, threadKeyOf: (mailboxId, rfcMessageId) => store.threadKeyOf(mailboxId, rfcMessageId) ?? (mailboxId === mailbox.id ? waitingThreads.get(rfcMessageId) : undefined) },
+    };
+    const storeWaiting = (): void => {
+      if (waiting.length === 0) return;
+      const batch = waiting.splice(0);
+      waitingIds.clear();
+      waitingThreads.clear();
+      pass.added.push(...store.insertMany(batch));
+    };
+    let stored = false;
+    try {
+      for (const ref of fresh) {
+        if (signal.aborted) throw new MailConnectorError('timeout', 'The fetch was stopped.');
+        // Delivered again by a re-sync: it is already here, and nothing happens a second time.
+        if (kept(ref)) continue;
+        let fetched;
+        try {
+          fetched = await connector.fetchRaw(ref, signal);
+        } catch (err) {
+          // Gone between the listing and the fetch: not an error of the mailbox.
+          if (err instanceof MailConnectorError && err.kind === 'not-found') continue;
+          throw err;
+        }
+        const receivedAt = isoOrFallback(fetched.receivedAt, deps.now().toISOString());
+        if (receivedAt < sinceIso) continue;
+        let parsed: ParsedMail | null = null;
+        try {
+          parsed = deps.mime.parse(fetched.raw);
+        } catch (err) {
+          deps.log('a message could not be parsed', err);
+        }
+        const seen = await sighting(deps, mailbox, connector, folder, ref, parsed === null ? '' : normaliseMessageId(parsed.messageId), signal);
+        if (seen.kind === 'copy') continue;
+        if (seen.kind === 'same') {
+          // Moved or renumbered: where it is now is noted, and that is all. No second summary, no second routine.
+          const labels = fetched.labels.slice(0, 50).map((label) => oneLine(label, 100)).filter((label) => label !== '');
+          if (store.relocate(mailbox.id, seen.messageId, { folder: inbox ? ref.folder : folder, providerRef: ref.id }, { labels, unread: fetched.unread })) pass.changed += 1;
+          continue;
+        }
+        // The same path for every folder: parsed, filtered, quarantined, stored. A code or a reset is withheld wherever it lies.
+        const built = await ingest(batched, mailbox, inbox ? ref : { ...ref, id: folderMessageId(folder, ref.id), folder }, fetched, backfill, parsed);
+        if (!inbox) built.message.providerRef = ref.id;
+        // Listed twice in one page: once is enough, as it was when the first was already in the store.
+        if (waitingIds.has(built.message.messageId)) continue;
+        waitingIds.add(built.message.messageId);
+        if (built.message.rfcMessageId !== '' && !waitingThreads.has(built.message.rfcMessageId)) waitingThreads.set(built.message.rfcMessageId, built.message.threadKey);
+        waiting.push(built);
+        if (waiting.length >= STORE_BATCH) storeWaiting();
       }
-      const receivedAt = isoOrFallback(fetched.receivedAt, deps.now().toISOString());
-      if (receivedAt < sinceIso) continue;
-      let parsed: ParsedMail | null = null;
-      try {
-        parsed = deps.mime.parse(fetched.raw);
-      } catch (err) {
-        deps.log('a message could not be parsed', err);
+      storeWaiting();
+      stored = true;
+    } finally {
+      // Stopped half way (the owner stopped it, the server went away): what was fetched is kept all the same,
+      // as it was when every message was written on its own. A failure to store must not hide why it stopped.
+      if (!stored) {
+        try {
+          storeWaiting();
+        } catch (err) {
+          deps.log('messages fetched before the stop could not be stored', err);
+        }
       }
-      const seen = await sighting(deps, mailbox, connector, folder, ref, parsed === null ? '' : normaliseMessageId(parsed.messageId), signal);
-      if (seen.kind === 'copy') continue;
-      if (seen.kind === 'same') {
-        // Moved or renumbered: where it is now is noted, and that is all. No second summary, no second routine.
-        const labels = fetched.labels.slice(0, 50).map((label) => oneLine(label, 100)).filter((label) => label !== '');
-        if (store.relocate(mailbox.id, seen.messageId, { folder: inbox ? ref.folder : folder, providerRef: ref.id }, { labels, unread: fetched.unread })) pass.changed += 1;
-        continue;
-      }
-      // The same path for every folder: parsed, filtered, quarantined, stored. A code or a reset is withheld wherever it lies.
-      const built = await ingest(deps, mailbox, inbox ? ref : { ...ref, id: folderMessageId(folder, ref.id), folder }, fetched, backfill, parsed);
-      if (!inbox) built.message.providerRef = ref.id;
-      if (store.insert(built.message, built.attachments)) pass.added.push(built.message);
     }
     for (const ref of result.changed) {
       if (fresh.includes(ref) || !store.has(mailbox.id, ref.id)) continue;

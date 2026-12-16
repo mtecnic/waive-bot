@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { startMockSearch } from '../fixtures/mockSearch';
 import { startMockSite } from '../fixtures/mockSite';
 import { closeCurrent, launch, onClose } from './harness';
-import { answerApproval, auditLines, brokerStats, chatBodies, HOST_TAP_ENV, openPlace, profileText, readSettings, send, sentToHost, transcriptRecords, turnOver, waitForPicker, settingsReachedHost } from './helpers';
+import { answerApproval, auditLines, auditOnce, brokerStats, chatBodies, HOST_TAP_ENV, openPlace, profileText, readSettings, send, sentToHost, settingsReachedHost, transcriptRecords, turnOver, waitForPicker } from './helpers';
 
 /**
  * The bot's own browser window (S5) and web search (M13). The "web" here is
@@ -203,7 +203,8 @@ test('S5: an allowed site opens and is read as data; a link to another site stop
   expect(results[11]!.modelText).toMatch(/^FAILED: The site .* answered with an error \(HTTP 404\)/);
   expect(results[11]!.modelText).not.toContain('approve access');
   // The log has the refusal and the two decisions, by site.
-  const browserLines = auditLines(dir).filter((line) => line['kind'] === 'browser' || line['kind'] === 'approval');
+  const ofBrowser = (lines: Record<string, unknown>[]): Record<string, unknown>[] => lines.filter((line) => line['kind'] === 'browser' || line['kind'] === 'approval');
+  const browserLines = ofBrowser(await auditOnce(dir, (lines) => JSON.stringify(ofBrowser(lines)).includes(other.host), 'the other site by name'));
   expect(JSON.stringify(browserLines)).toContain(other.host);
 
   await page.getByTestId('nav-tools').click();

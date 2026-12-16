@@ -32,7 +32,7 @@ export function ApprovalsInDm({ settings, scope = 'gateway' }: { settings: Setti
   return (
     <div className="dc-block" data-testid={`${scope}-approvals-in-dm`} data-on={on && owner !== undefined ? 'true' : 'false'}>
       <h4 className="dc-block-title">{APPROVALS_IN_DM_COPY.title}</h4>
-      <p className="muted">{APPROVALS_IN_DM_COPY.intro}</p>
+      {/* As everywhere on this card: the switch and how it stands first, what it means under it. */}
       {owner === undefined ? (
         <p className="dc-note" data-testid={`${scope}-approvals-in-dm-needs-owner`}>
           {APPROVALS_IN_DM_COPY.needsOwner}
@@ -45,6 +45,7 @@ export function ApprovalsInDm({ settings, scope = 'gateway' }: { settings: Setti
           </p>
         </>
       )}
+      <p className="muted">{APPROVALS_IN_DM_COPY.intro}</p>
       <p className="muted">{APPROVALS_IN_DM_COPY.limits}</p>
       {failed && <p className="inline-error">{gatewayCopy.saveFailed}</p>}
     </div>

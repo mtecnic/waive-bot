@@ -508,7 +508,7 @@ This is the single reference for the state of every feature. The tour sections a
 | Traces and the friction report | Works (tested here) | Sending traces out was tried against a stand-in only |
 | A Windows service, or anything that runs while the app does not | Not built | The app stays in the notification area instead; when it quits, everything stops |
 | Windows sandbox | Built in stage 3; checked on the hosted Windows CI job only | Release-blocking until tried on real desktops (Windows 10 and 11, arm64, per-user tool installs, security products) |
-| Windows installer | Built unsigned by the `windows-installer` CI job, and the packaged app started once there | Never installed on a PC; not signed; no auto-update; the default Electron icon |
+| Windows installer | Built unsigned by the `windows-installer` CI job, and the packaged app started once there | Never installed on a PC; not signed; no auto-update; the app's own icon is in the build but nobody has looked at it on an installed copy |
 
 </details>
 
@@ -519,7 +519,7 @@ Each line was checked against the code when this was written (2026-12-07).
 **Not built**
 
 - **Downloading a model or a model runner for you.** The catalogue the download code reads is empty. You point the app at a `llama-server` program and a model file you already have, or at a model server that is already running.
-- **A signed installer, auto-update, and an icon of its own.** The installer is built unsigned and carries the default Electron icon; no update feed is configured.
+- **A signed installer and auto-update.** The installer is built unsigned; no update feed is configured. The app has an icon of its own (`build/icon.ico` and `build/icon.png`, rendered from `build/icon.svg` by `node scripts/make-icons.mjs`), which nobody has yet looked at on an installed copy.
 - **A Windows service.** Nothing runs while the app is not running or before you sign in to Windows, and the app does not wake the computer for a scheduled time.
 - **Text recognition (OCR) on this computer.** A scanned page is read only when the PDF holds a picture of it, and then by the model you chose for pictures; if that model is online, the picture leaves your computer.
 - **Desktop control and driving your own signed-in browser.** The rules and approvals exist; no part that reads or clicks in another app exists for any system, so neither is offered.
@@ -621,7 +621,7 @@ Notes:
 These need the owner. None can be done from the Linux machine this was built on.
 
 1. **The Windows sandbox on real desktops.** The app and its command container (an AppContainer set up by the app's own helper, stage 3) have run on the hosted Windows Server CI machine only. Before a release they need trying on real Windows 10 and 11 PCs, on arm64, with tools installed per user, and beside common security products. Git has proved unusable inside the AppContainer on the CI machine (it cannot open the NUL device there), so a Git command runs outside it on a per-command approval and never unattended; that needs trying on real PCs too. If PowerShell proves unusable inside an AppContainer, the agreed fallback is a low-integrity container, which is not built (the earlier candidates are in [docs/PLAN.md](docs/PLAN.md), section 13.1). The same goes for the icon in the notification area, the notifications and starting with Windows (stage 4), which have only met stand-ins.
-2. **Code signing and the installer.** The installer is built by CI and is unsigned; nobody has installed it. A signing identity is needed, then an installed copy tried on real PCs, an icon of its own and an update channel.
+2. **Code signing and the installer.** The installer is built by CI and is unsigned; nobody has installed it. A signing identity is needed, then an installed copy tried on real PCs (its icon included) and an update channel.
 3. **Google and Microsoft app registration.** Gmail and Microsoft 365 sign-in work only with an app registration. Today each user must make their own, unless whoever packaged their copy put a registration into it (the source code holds none); the steps for both are in [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md). Whether Google's verification or Microsoft's publisher check applies to a shipped app is not settled.
 4. **OpenAI's sign-in programme.** "Sign in with ChatGPT" needs enrolment in the programme and its real details. A way to switch the route off remotely is also not built.
 5. **A first run against real services.** A real model on a real runtime, a real mailbox, a real Discord, Telegram or Slack bot, a real MCP server, a hosted database, real `safeStorage`. Expect surprises: scopes, error wording, rate limits and server quirks were taken from documentation.

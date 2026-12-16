@@ -72,7 +72,7 @@ export async function makeRig(options: { settings?: Partial<ManagedRuntimeSettin
       return proc;
     },
     fetch: (input, init) => fetch(input, init),
-    reportProvider: (info) => reported.push(info),
+    reportProvider: (info) => void reported.push(info),
     onStatus: (status) => statuses.push(status),
     audit: (entry) => audits.push(entry),
     overrides: { nodeBinary: true },
