@@ -14,7 +14,10 @@ import type { PreviewSource } from '../attachments/PreviewPane';
 import { MAX_ATTACHMENT_BYTES, budgetProblem, byteLength, withAttachments } from '../onboarding/attachments';
 import type { Attachment } from '../onboarding/attachments';
 import { copy } from '../onboarding/copy';
+import { withTrustConfirmed } from '../bots/botCopy';
+import type { ConfirmedLevel } from '../bots/botCopy';
 import { ChatControls } from './ChatControls';
+import { chatLevel } from './levelModel';
 import { canSendPictures, turnWithoutTask } from './chatLogic';
 import { Composer } from './Composer';
 import { ContextWarning } from './ContextWarning';
@@ -110,6 +113,7 @@ export function ChatView({ settings }: { settings: Settings }) {
   const queuedSteers = useChatStore((s) => s.queuedSteers);
   const meter = useChatStore((s) => s.meter);
   const controls = useChatStore((s) => s.controls);
+  const modeChosen = useChatStore((s) => s.modeChosen);
   const botId = useChatStore((s) => s.botId);
   const pinnedModel = useChatStore((s) => s.pinnedModel);
   const readOnly = useChatStore((s) => s.readOnly);
@@ -263,9 +267,21 @@ export function ChatView({ settings }: { settings: Settings }) {
   };
 
   const changeControls = (patch: ChatControlsPatch): void => {
-    const changed = chatStore.getState().setControls(patch);
+    const state = chatStore.getState();
+    // What the "Asking" picker showed when the owner chose: for a conversation with no level of its own that is
+    // its bot's, so choosing anything else is a change even when it is the level the store starts with.
+    const shown = chatLevel({ modeChosen: state.modeChosen, mode: state.controls.permissionMode, bot: settings.bots.find((entry) => entry.id === state.botId), group: state.groupId !== null }).shown;
+    const changed = state.setControls(patch, shown);
     // Sent even between turns: the host keeps it with the conversation and a running task reads it before its next step.
     if (changed !== null) window.waivebot.chat.setControls(chatStore.getState().sessionId, changed);
+  };
+
+  /** The owner confirmed "Trusted" or "Full auto" for a bot from a chat: kept with the bot, so it is asked once. */
+  const rememberLevelConfirmed = (id: string, level: ConfirmedLevel): void => {
+    const current = useAppStore.getState().settings;
+    if (current === null) return;
+    const bots = current.bots.map((entry) => (entry.id === id ? { ...entry, trustConfirmed: withTrustConfirmed(entry.trustConfirmed, level) } : entry));
+    void useAppStore.getState().saveSettings({ ...current, bots });
   };
 
   const addAttachment = (name: string, text: string, pasted = false): void => {
@@ -470,12 +486,14 @@ export function ChatView({ settings }: { settings: Settings }) {
         <ChatControls
           settings={settings}
           controls={controls}
+          modeChosen={modeChosen}
           botId={botId}
           botChangeable={messages.length === 0 && sideOf === null}
           {...(group !== undefined ? { groupName: group.name } : {})}
           planFirst={planFirst}
           disabled={elsewhere !== undefined}
           onControls={changeControls}
+          onLevelConfirmed={rememberLevelConfirmed}
           onBot={(id) => {
             chatStore.getState().setBot(id);
           }}

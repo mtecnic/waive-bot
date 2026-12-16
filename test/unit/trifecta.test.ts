@@ -8,7 +8,8 @@ import { createElement } from 'react';
 import type { FunctionComponent } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { HELD_BACK, OVERRIDE_LABEL, trifectaCardModel } from '../../src/renderer/src/features/safety/cardModel';
+import { GATE_RISK_COPY } from '../../src/renderer/src/features/bots/botCopy';
+import { HELD_BACK, HELD_BACK_AFTER_ACCEPTING, HELD_BACK_LEVELS, OVERRIDE_LABEL, trifectaCardModel } from '../../src/renderer/src/features/safety/cardModel';
 import { defaultBot } from '../../src/shared/bots';
 import type { BotDefinition } from '../../src/shared/bots';
 import { mcpToolName } from '../../src/shared/mcp';
@@ -23,6 +24,7 @@ interface CardProps {
   bot: BotDefinition;
   settings: Settings;
   onChange(allow: boolean): void;
+  onAcceptRisk?(accept: boolean): void;
 }
 const SAFETY = join(__dirname, '..', '..', 'src', 'renderer', 'src', 'features', 'safety');
 const { TrifectaCard } = (await import(join(SAFETY, 'TrifectaCard.tsx'))) as { TrifectaCard: FunctionComponent<CardProps> };
@@ -209,6 +211,92 @@ describe('SEC5: what gives each leg', () => {
     expect(held(settings, 'b')).toEqual(legs);
   });
 
+  // What a level runs without asking is a way out the owner no longer sees each use of (shared/trifecta.ts).
+  const CRM = { kind: 'http-api', id: 'crm', name: 'CRM', baseUrl: 'https://crm.example', operations: [{ name: 'find', description: 'Find', method: 'GET', path: '/find', access: 'read' }, { name: 'update', description: 'Update', method: 'POST', path: '/update', access: 'write' }] };
+  const LEDGER = { ...BOOKS, allowWrites: true };
+  const levelRows: { name: string; bot: BotPatch; rest?: Record<string, unknown>; byLevel: Record<'auto' | 'trusted' | 'full', TrifectaLeg[]> }[] = [
+    {
+      name: 'a web search sends words out once nobody is asked about it',
+      bot: { tools: ['web_search'], network: online },
+      byLevel: { auto: ['untrusted-content'], trusted: ['outbound', 'untrusted-content'], full: ['outbound', 'untrusted-content'] },
+    },
+    {
+      name: 'an add-on tool that is not marked as only reading runs unasked from "Trusted" up',
+      bot: { tools: [mcpToolName('crm', 'update')] },
+      rest: { mcp: { servers: [addOn()] } },
+      byLevel: { auto: ['untrusted-content'], trusted: ['outbound', 'untrusted-content'], full: ['outbound', 'untrusted-content'] },
+    },
+    {
+      name: 'a change through a connection runs unasked at "Full auto" only',
+      bot: { tools: ['crm__update'] },
+      rest: { connectors: [CRM] },
+      byLevel: { auto: ['private-data'], trusted: ['private-data'], full: ['outbound', 'private-data'] },
+    },
+    {
+      name: 'a connection the bot can only read from is not a way out at any level',
+      bot: { tools: ['crm__find'] },
+      rest: { connectors: [CRM] },
+      byLevel: { auto: ['private-data'], trusted: ['private-data'], full: ['private-data'] },
+    },
+    {
+      name: 'a database the bot may change',
+      bot: { tools: ['books__query', 'books__execute'] },
+      rest: { connectors: [LEDGER] },
+      byLevel: { auto: ['private-data'], trusted: ['private-data'], full: ['outbound', 'private-data'] },
+    },
+    {
+      name: 'a database it may only read, whatever the bot has ticked',
+      bot: { tools: ['books__query', 'books__execute'] },
+      rest: { connectors: [BOOKS] },
+      byLevel: { auto: ['private-data'], trusted: ['private-data'], full: ['private-data'] },
+    },
+    {
+      name: 'a coding program started without asking',
+      bot: { tools: ['run_engine'] },
+      rest: { engines: { entries: { codex: { enabled: true, command: '/usr/bin/codex' } } } },
+      byLevel: { auto: ['untrusted-content'], trusted: ['untrusted-content'], full: ['outbound', 'untrusted-content'] },
+    },
+    {
+      name: 'steps in another app',
+      bot: { tools: ['desktop_look', 'desktop_act'] },
+      rest: { desktop: { enabled: true, apps: [{ appId: 'notes', access: 'interact' }] } },
+      byLevel: { auto: ['private-data', 'untrusted-content'], trusted: ['private-data', 'untrusted-content'], full: ['outbound', 'private-data', 'untrusted-content'] },
+    },
+    {
+      name: 'invitations in the owner\'s name',
+      bot: { tools: ['calendar_events', 'calendar_create'] },
+      rest: { mail: { mailboxes: [grant({ calendar: 'write' })] } },
+      byLevel: { auto: ['private-data'], trusted: ['private-data'], full: ['outbound', 'private-data'] },
+    },
+  ];
+
+  it.each(levelRows)('by level: $name', ({ bot: patch, rest, byLevel }) => {
+    for (const preset of ['ask', 'auto', 'trusted', 'full'] as const) {
+      const settings = withBots([bot({ id: 'b', name: 'B', ...patch, preset })], rest);
+      expect(held(settings, 'b'), preset).toEqual(byLevel[preset === 'ask' ? 'auto' : preset]);
+    }
+  });
+
+  it('a bot that is safe at "Auto inside its folder" can become one that is held back by its level alone', () => {
+    // Mail in (strangers' content, private data) and a connection it may change: every change asks below "Full auto".
+    const make = (preset: BotDefinition['preset']): Settings =>
+      withBots([bot({ id: 'b', name: 'B', tools: ['mail_search', 'crm__update'], preset })], { connectors: [CRM], mail: { mailboxes: [grant({ read: true })] } });
+    for (const preset of ['ask', 'auto', 'trusted'] as const) expect(assessTrifecta(make(preset), 'b'), preset).toMatchObject({ risky: false, gated: false });
+    expect(assessTrifecta(make('full'), 'b')).toMatchObject({ risky: true, gated: true });
+    expect(trifectaGate(make('full'), 'b')).toEqual(ALL_ON);
+  });
+
+  it('the owner\'s "I accept this risk" is not read by the rule: it changes nothing about who is held back', () => {
+    const settings = withBots([
+      bot({ id: 'b', name: 'B', tools: ['web_fetch', 'read_file', 'delegate'], network: online, preset: 'full', acceptsGateRisk: true, delegateTo: ['c'] }),
+      bot({ id: 'c', name: 'C', tools: ['read_file'], preset: 'full' }),
+    ]);
+    expect(assessTrifecta(settings, 'b')).toMatchObject({ risky: true, gated: true, overridden: false });
+    // The bot it may hand work to is held back all the same.
+    expect(assessTrifecta(settings, 'c')).toMatchObject({ gated: true, heldBy: ['b'] });
+    expect(trifectaGate(settings, 'b')).toEqual(ALL_ON);
+  });
+
   it('the default bot answers on a platform when none is named', () => {
     const settings = Settings.parse({ integrations: { discord: { enabled: true, allowTools: true } } });
     expect(assessTrifecta(settings, 'assistant').risky).toBe(true);
@@ -358,6 +446,63 @@ describe('SEC5: the notice on a bot\'s page', () => {
     // A third bot outside the group is not drawn in.
     const outsider = withBots([reader, clerk, bot({ id: 'other', name: 'Other', tools: ['read_file'] })], { groups: [{ id: 'office', name: 'Office', members: ['reader', 'clerk'], createdAt: '2026-12-06T00:00:00.000Z' }] });
     expect(assessTrifecta(outsider, 'other').risky).toBe(false);
+  });
+
+  describe('at the two loosest levels', () => {
+    const at = (preset: BotDefinition['preset'], more: Partial<BotDefinition> = {}): Settings => Settings.parse({ bots: [{ ...defaultBot(), network: { mode: 'unrestricted' }, preset, ...more }] });
+    const renderRisk = (settings: Settings): string => {
+      const found = settings.bots[0];
+      if (found === undefined) throw new Error('no bot');
+      return renderToStaticMarkup(createElement(TrifectaCard, { bot: found, settings, onChange: () => undefined, onAcceptRisk: () => undefined }));
+    };
+
+    it('says that "Trusted" and "Full auto" add nothing that reaches outside while the bot is held back', () => {
+      for (const preset of ['trusted', 'full'] as const) {
+        const model = trifectaCardModel(at(preset), 'assistant');
+        expect(model.held).toBe(true);
+        expect(model.heldBack).toEqual([...HELD_BACK, HELD_BACK_LEVELS]);
+      }
+      for (const preset of ['ask', 'auto'] as const) expect(trifectaCardModel(at(preset), 'assistant').heldBack).toEqual(HELD_BACK);
+    });
+
+    it('offers "I accept this risk for this bot" at "Full auto" only, with the warning beside it', () => {
+      for (const preset of ['locked', 'ask', 'auto', 'trusted'] as const) {
+        expect(trifectaCardModel(at(preset), 'assistant').riskOffered, preset).toBe(false);
+        expect(renderRisk(at(preset))).not.toContain('bot-gate-risk');
+      }
+      expect(trifectaCardModel(at('full'), 'assistant')).toMatchObject({ riskOffered: true, riskAccepted: false });
+      const html = renderRisk(at('full'));
+      expect(html).toContain('data-testid="bot-gate-risk"');
+      expect(html).toContain(GATE_RISK_COPY.label);
+      expect(html).toContain(GATE_RISK_COPY.warning);
+      expect(html).toMatch(/<input type="checkbox" data-testid="bot-gate-risk-accept"\/>/);
+      // A page that cannot store the answer is not offered the box.
+      expect(render(at('full'))).not.toContain('bot-gate-risk');
+    });
+
+    it('once accepted, it says what is still held back, and the box is ticked', () => {
+      const settings = at('full', { acceptsGateRisk: true });
+      const model = trifectaCardModel(settings, 'assistant');
+      expect(model).toMatchObject({ held: true, riskOffered: true, riskAccepted: true });
+      expect(model.heldBack).toEqual(HELD_BACK_AFTER_ACCEPTING);
+      const html = renderRisk(settings);
+      expect(html).toContain('data-testid="bot-gate-risk-accept" checked=""');
+      expect(html).toContain('What is still held back for this bot');
+    });
+
+    it('a ticked box on a bot that is not at "Full auto" counts for nothing and is not shown', () => {
+      const model = trifectaCardModel(at('trusted', { acceptsGateRisk: true }), 'assistant');
+      expect(model).toMatchObject({ held: true, riskOffered: false, riskAccepted: false });
+      expect(model.heldBack).toEqual([...HELD_BACK, HELD_BACK_LEVELS]);
+    });
+
+    it('a ticked box on a bot that is no longer held back can still be seen and unticked', () => {
+      const settings = Settings.parse({ bots: [{ ...defaultBot(), preset: 'full', acceptsGateRisk: true }] });
+      expect(trifectaCardModel(settings, 'assistant')).toMatchObject({ shown: true, held: false, riskOffered: true, riskAccepted: false });
+      const html = renderRisk(settings);
+      expect(html).toContain(GATE_RISK_COPY.notHeld);
+      expect(html).toContain('data-testid="bot-trifecta-not-held"');
+    });
   });
 
   it('the name the Bots page mounts renders the same notice', () => {

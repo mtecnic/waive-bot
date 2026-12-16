@@ -320,6 +320,38 @@ describe('P-237: per-chat controls', () => {
     expect(store.getState().activeTurnId).not.toBeNull();
   });
 
+  it('a chat with no level of its own runs at its bot\'s: choosing anything but the level shown is a change, the store\'s starting value included', () => {
+    const { store } = setup();
+    expect(store.getState().modeChosen).toBe(false);
+    // The bot is at "Trusted", so that is what the picker showed. Choosing it again changes nothing.
+    expect(store.getState().setControls({ permissionMode: 'trusted' }, 'trusted')).toBeNull();
+    expect(store.getState().modeChosen).toBe(false);
+    // "Ask for everything" is what the store starts with, and for this chat it is a change that must reach the host.
+    expect(store.getState().setControls({ permissionMode: 'ask' }, 'trusted')).toEqual({ permissionMode: 'ask' });
+    expect(store.getState().modeChosen).toBe(true);
+    expect(store.getState().controls.permissionMode).toBe('ask');
+    // A group shows no level until one is chosen: whatever is chosen is a change.
+    store.getState().newGroupChat('office');
+    expect(store.getState().modeChosen).toBe(false);
+    expect(store.getState().setControls({ permissionMode: 'ask' }, null)).toEqual({ permissionMode: 'ask' });
+    expect(store.getState().modeChosen).toBe(true);
+    // Thinking alone never makes the level the chat's own.
+    store.getState().newChat();
+    expect(store.getState().setControls({ thinking: 'on' }, 'trusted')).toEqual({ thinking: 'on' });
+    expect(store.getState().modeChosen).toBe(false);
+  });
+
+  it('a stored conversation says whether its level is its own', () => {
+    const { store } = setup();
+    const view = { id: 's-own', botId: 'assistant', title: 'T', items: [], controls: { permissionMode: 'full' as const, thinking: 'auto' as const } };
+    store.getState().openSession('s-own');
+    store.getState().acceptView('s-own', { ...view, ownMode: true });
+    expect(store.getState()).toMatchObject({ modeChosen: true, controls: { permissionMode: 'full' } });
+    store.getState().openSession('s-bot');
+    store.getState().acceptView('s-bot', { ...view, id: 's-bot', controls: { permissionMode: 'ask', thinking: 'auto' } });
+    expect(store.getState().modeChosen).toBe(false);
+  });
+
   it('starts a new chat with the usual switches again', () => {
     const { store } = setup();
     store.getState().setControls({ permissionMode: 'auto' });

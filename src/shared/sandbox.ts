@@ -1,8 +1,39 @@
 import { z } from 'zod';
 import { BotId } from './ids';
 
-export const PermissionPreset = z.enum(['locked', 'ask', 'auto']);
+/**
+ * How much a bot may do without asking, from least to most. The stored values are part of the settings file:
+ * 'locked', 'ask' and 'auto' are the three an earlier build wrote, and 'trusted' and 'full' were added beside
+ * them, so a file written before they existed reads as it always did. What each level lets through is one
+ * table in the main process (main/approvals/rules.ts); nothing here decides anything.
+ */
+export const PermissionPreset = z.enum(['locked', 'ask', 'auto', 'trusted', 'full']);
 export type PermissionPreset = z.infer<typeof PermissionPreset>;
+
+/** The levels from strictest to loosest. The order is what "stricter" means everywhere. */
+export const TRUST_ORDER: readonly PermissionPreset[] = ['locked', 'ask', 'auto', 'trusted', 'full'];
+
+function trustRank(level: string): number {
+  // A level this build does not know counts as the strictest.
+  return Math.max(0, (TRUST_ORDER as readonly string[]).indexOf(level));
+}
+
+/** The stricter of two levels. An unknown one counts as the strictest. */
+export function stricterLevel(a: PermissionPreset, b: PermissionPreset): PermissionPreset {
+  return TRUST_ORDER[Math.min(trustRank(a), trustRank(b))] ?? 'locked';
+}
+
+/** Whether `level` lets through at least what `floor` does. */
+export function levelAtLeast(level: PermissionPreset, floor: PermissionPreset): boolean {
+  return trustRank(level) >= trustRank(floor);
+}
+
+/**
+ * The level a bot's own setting is read as: one of the five, and "ask for everything" for anything else (a value
+ * typed by hand, or one written by a later build). A bot whose level cannot be read is asked about everything;
+ * it is never a reason to set the whole settings file aside.
+ */
+export const BotTrustLevel = PermissionPreset.catch('ask');
 
 /** What a command (or a bot's own fetches) may reach. Hosts are exact names, lower case, no wildcards. */
 export const NetworkPolicy = z.discriminatedUnion('mode', [
@@ -134,6 +165,18 @@ export function programsHeldOffline(capabilities: RunnerCapabilities | null | un
  */
 export function commandsAreContained(capabilities: RunnerCapabilities | null | undefined): boolean {
   return capabilities !== null && capabilities !== undefined && capabilities.available && capabilities.fsWriteConfined && capabilities.verifiedHere;
+}
+
+/**
+ * Whether the container holds a command in every way a level relies on when it lets one run without asking:
+ * what it can change AND what it can read. From "Auto inside its folder" up, a command with no warning sign
+ * runs unasked, and the labeller cannot see a path a command puts together while it runs; the container is then
+ * the only thing between such a command and the protected places of this computer. Both containers this app
+ * has report all of their claims or none, so today this is the same answer as `commandsAreContained`; it is
+ * asked separately so that a runner which one day confines writes only never lets a command through by level.
+ */
+export function commandsFullyContained(capabilities: RunnerCapabilities | null | undefined): boolean {
+  return commandsAreContained(capabilities) && capabilities?.fsReadDenied === true;
 }
 
 /** What every child process may see of the host's environment, before a policy adds to it. */

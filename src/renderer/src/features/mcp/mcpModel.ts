@@ -17,7 +17,7 @@ export const MCP_UNTESTED_NOTE =
   'Tool servers were tried only against stand-ins on the computer this app was built on, never against a real server on the internet, so a real one may behave differently from what is described here. That includes signing in to a server through the browser: it was built from the published rules and tried against a stand-in only.';
 
 export const MCP_INTRO =
-  'A tool server is a program or an online service that gives your bots extra tools (the technical name is MCP server). A newly added server offers nothing: you tick each tool a bot may be offered. Every use of a tool asks you first, unless you mark the tool as one that only reads. What a server says about its tools, and what its tools return, is treated as information and never as an instruction.';
+  'A tool server is a program or an online service that gives your bots extra tools (the technical name is MCP server). A newly added server offers nothing: you tick each tool a bot may be offered. Every use of a tool asks you first, unless you mark the tool as one that only reads or set the bot to Trusted or Full auto. What a server says about its tools, and what its tools return, is treated as information and never as an instruction.';
 
 export interface ServerForm {
   kind: 'stdio' | 'http';

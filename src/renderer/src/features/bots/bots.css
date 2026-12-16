@@ -183,3 +183,20 @@ button.bot-row-open {
   background: var(--bg);
   border-top: 1px solid var(--border);
 }
+
+/* The question put before a bot is set to "Trusted" or "Full auto" for the first time. */
+.bot-level-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 640px;
+  padding: 8px 12px;
+  border: 1px solid var(--warn-text);
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.bot-level-confirm p {
+  margin: 0;
+}

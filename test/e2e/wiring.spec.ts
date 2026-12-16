@@ -191,14 +191,18 @@ test('full-run secret scan: a provider key and a bot login appear in no file the
   await page.evaluate(`window.waivebot.botSecrets.set('assistant', 'crm', 'https://crm.example.test', '${LOGIN}')`);
 
   await send(page, 'Run through everything');
-  // The page and the command each ask: under this bot's "auto" mode opening a page and running a command ask on
-  // every computer, whether or not commands are held in a container. The fetch then fails (there is no such site),
-  // which is fine: the login was resolved for it. Each answer is complete before the next request is looked for
-  // (see answerApproval): the command's request only arrives after the fetch has failed, which takes a while
-  // where looking up a name that does not exist is slow.
+  // The page asks: under this bot's "Auto inside its folder" level opening a page asks on every computer. The fetch
+  // then fails (there is no such site), which is fine: the login was resolved for it. Each answer is complete
+  // before the next request is looked for (see answerApproval): the command only comes up after the fetch has
+  // failed, which takes a while where looking up a name that does not exist is slow.
   await answerApproval(page, 'allow-once');
-  await expect(toolCard(page, 'run_command')).toHaveCount(1, { timeout: 30_000 });
-  await answerApproval(page, 'allow-once');
+  const command = toolCard(page, 'run_command');
+  await expect(command).toHaveCount(1, { timeout: 30_000 });
+  // The command asks only where nothing holds commands in a container, or where the labeller put a warning sign
+  // on it; held in a container and without one, it runs by itself at this level. Either way it has to run.
+  const badge = page.getByTestId('approvals-badge');
+  await expect.poll(async () => (await badge.count()) > 0 || (await command.getAttribute('data-tool-status')) === 'done', { timeout: 30_000 }).toBe(true);
+  if ((await badge.count()) > 0) await answerApproval(page, 'allow-once');
   await expect(page.getByTestId('message-assistant').last()).toContainText('Everything was tried.', { timeout: 30_000 });
   await turnOver(page);
   // Both secrets were really in use during the run.

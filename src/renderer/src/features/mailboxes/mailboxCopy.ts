@@ -29,7 +29,7 @@ export const UNTESTED_NOTE: Readonly<Record<ProviderChoice, string>> = {
 export const FEATURE_COPY: Readonly<Record<FeatureName, { label: string; help: string }>> = {
   organise: { label: 'Tidy up', help: 'Label messages, mark them read and move them. Also lets drafts be saved in the mailbox itself.' },
   send: { label: 'Send', help: 'Send messages from this address. Every message still waits for your approval unless you make a sending rule.' },
-  calendar: { label: 'Calendar', help: 'Read the calendar, add new entries, and change or cancel existing ones. Changing and cancelling ask you first every time and show you the entry as it is; adding asks you first, and always when someone is invited.' },
+  calendar: { label: 'Calendar', help: 'Read the calendar, add new entries, and change or cancel existing ones. Each of these asks you first and shows you the entry as it is, unless the bot is set to Trusted or Full auto; when someone is invited or would be told, it asks at every level except Full auto.' },
 };
 
 /**
@@ -41,7 +41,7 @@ export function featureCaveat(provider: ProviderChoice, feature: FeatureName): s
     return 'Google has no permission for tidying up that leaves sending out: allowing this also lets the sign-in send mail. What stops a message being sent is this app, which sends nothing without your approval or a sending rule you made.';
   }
   if (provider !== 'imap' && feature === 'calendar') {
-    return 'The provider has one permission for the whole calendar, with nothing narrower. What stops an entry being added, changed or cancelled is this app: each of those waits for your approval, and a change or a cancellation is asked about every time.';
+    return 'The provider has one permission for the whole calendar, with nothing narrower. What stops an entry being added, changed or cancelled is this app: each of those waits for your approval unless you set the bot to Trusted or Full auto, and one that tells other people waits at every level except Full auto.';
   }
   if (provider === 'imap' && feature === 'calendar') return 'A mailbox connected with a password has no calendar the app can reach.';
   return null;

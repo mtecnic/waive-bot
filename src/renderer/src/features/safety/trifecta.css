@@ -19,3 +19,10 @@
 .trifecta-legs > li {
   margin-bottom: 4px;
 }
+
+/* The "I accept this risk" box, offered at Full auto only: set apart from the notice above it. */
+.trifecta-risk {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--warn-text);
+}

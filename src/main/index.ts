@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { isAllowedExternalUrl } from '../shared/externalLinks';
 import { IPC } from '../shared/ipc';
 import type { FireResult, Routine } from '../shared/routines';
-import { commandsAreContained, programsHeldOffline, RunnerCapabilities } from '../shared/sandbox';
+import { commandsAreContained, commandsFullyContained, programsHeldOffline, RunnerCapabilities } from '../shared/sandbox';
 import type { TrifectaFacts } from '../shared/trifecta';
 import type { Settings } from '../shared/settings';
 import { SignInRouteId } from '../shared/signin';
@@ -34,6 +34,7 @@ import { createGuardedFetch } from './oauth/guardedFetch';
 import { createMcpAuth } from './oauth/mcpAuth';
 import { createSignInRoutes } from './oauth/signInRoutes';
 import { mailAccessChanges } from './audit/mailAccessChanges';
+import { trustChanges } from './audit/trustChanges';
 import { createQuickEntry, electronQuickEntrySeam } from './quickEntry';
 import { createRelayClient } from './relay/client';
 import { botsUseBrowser, startupBrowserCheck } from './startupChecks';
@@ -131,6 +132,8 @@ async function main(): Promise<void> {
    * command asks first is the default, not the exception.
    */
   let commandsContained = false;
+  /** The same, and the container also keeps a command from reading protected places: what a level relies on. */
+  let commandsHeld = false;
   /**
    * What the runner reported, for SEC5: whether a program started here with its network off is really kept
    * offline (the Linux namespace container or the Windows AppContainer, tried on this computer). Unknown, and
@@ -145,6 +148,7 @@ async function main(): Promise<void> {
     // Commands sent to a container are never counted as contained by this build: its container backend was only
     // ever run against a stand-in for Docker, so each of them asks.
     commandsContained: () => commandsContained && store.get().agent.executionBackend === 'local',
+    commandsFullyContained: () => commandsHeld && store.get().agent.executionBackend === 'local',
     trifectaFacts,
     now: () => new Date(),
     // The standing send rules are judged here, in the main process, on the exact message about to leave.
@@ -365,11 +369,16 @@ async function main(): Promise<void> {
   // The microphone may be used by the app's own page only while the owner has voice switched on.
   setVoiceSwitch(() => store.get().voice.enabled);
   // Who may use which mailbox is part of the settings; every change of it is written to the activity log (E18).
+  // So is how much each bot may do without asking, and the owner's "I accept this risk" for a bot at Full auto.
   let mailBefore = store.get().mail;
+  let botsBefore = store.get().bots;
   store.onChange((settings) => {
     const changes = mailAccessChanges(mailBefore, settings.mail);
     mailBefore = settings.mail;
     for (const entry of changes) void audit.append(entry).catch((err: unknown) => log('a change of mailbox access could not be written to the activity log', err));
+    const trust = trustChanges(botsBefore, settings.bots);
+    botsBefore = settings.bots;
+    for (const entry of trust) void audit.append(entry).catch((err: unknown) => log('a change of a bot\'s level could not be written to the activity log', err));
     webhooks.onSettingsChanged(settings.webhooks);
     for (const tell of [() => desktop.onSettingsChanged(), () => relay.onSettingsChanged(), () => quickEntry.sync(), () => background?.onSettingsChanged()]) {
       try {
@@ -468,6 +477,7 @@ async function main(): Promise<void> {
     onRoutineRunFinished: (run) => background?.onRoutineRunFinished(run),
     onHostState: (state) => {
       commandsContained = false;
+      commandsHeld = false;
       heldOffline = false;
       runnerAsked += 1;
       if (state !== 'ready') return;
@@ -480,6 +490,7 @@ async function main(): Promise<void> {
     // looked at: until the new answer is in, every command asks. Then the host is asked afresh.
     onRunnerChanged: () => {
       commandsContained = false;
+      commandsHeld = false;
       heldOffline = false;
       askRunner();
     },
@@ -494,11 +505,13 @@ async function main(): Promise<void> {
         // the Windows AppContainer are treated alike, and so is their absence. While the container is still
         // being checked the answer claims nothing, and the host says so again when the check has ended.
         commandsContained = parsed.success && commandsAreContained(parsed.data);
+        commandsHeld = parsed.success && commandsFullyContained(parsed.data);
         heldOffline = parsed.success && programsHeldOffline(parsed.data);
       },
       () => {
         if (asked !== runnerAsked) return;
         commandsContained = false;
+        commandsHeld = false;
         heldOffline = false;
       },
     );

@@ -31,8 +31,23 @@ export function askedEveryTime(item: Pick<ApprovalItem, 'kind' | 'facts'>): bool
 const MANY_FILES = 200;
 const MANY_BYTES = 500 * 1024 * 1024;
 
-/** Why the app is asking, as a list of fixed labels: one per finding, plus what makes a delete special. */
+/**
+ * Said on the card of a request that this bot's level would have run without asking, and that is put to the
+ * owner only because the rule on risky combinations holds the bot back. The main process sets the fact; the
+ * words are the app's own.
+ */
+export const SAFETY_GATE_LABEL =
+  'It asks because this bot reads things written by strangers, can see your private information and has a way to send things out. While it can do all three, nothing that reaches outside this PC runs without your OK, whatever level the bot is set to';
+
+/** Why the app is asking, as a list of fixed labels: one per finding, what makes a delete special, and the rule on risky combinations. */
 export function warningLabels(item: Pick<ApprovalItem, 'findings' | 'facts'>): string[] {
+  const labels = cautionLabels(item);
+  if (item.facts?.safetyGate === true) labels.push(SAFETY_GATE_LABEL);
+  return labels;
+}
+
+/** The labels that are about this one action: what the command classifier noticed, and what makes a delete special. */
+function cautionLabels(item: Pick<ApprovalItem, 'findings' | 'facts'>): string[] {
   const labels: string[] = [];
   for (const finding of item.findings ?? []) {
     const label = FINDING_LABELS[finding];
@@ -56,7 +71,9 @@ export function warningLabels(item: Pick<ApprovalItem, 'findings' | 'facts'>): s
 export function offersAlways(item: Pick<ApprovalItem, 'alwaysAllowOffered' | 'findings' | 'facts' | 'state'>): boolean {
   // Also on a request a scheduled task left behind: "next time" is for exactly the content shown, and a task
   // that writes something new on every run would otherwise wait for the owner for ever.
-  return (item.state === 'pending' || item.state === 'queued') && item.alwaysAllowOffered && warningLabels(item).length === 0;
+  // The rule on risky combinations is a reason for asking, not a warning about this action: where the main
+  // process still offers "always" for a request it holds, so does the card.
+  return (item.state === 'pending' || item.state === 'queued') && item.alwaysAllowOffered && cautionLabels(item).length === 0;
 }
 
 /** Where the request came from, in words. Session ids say which kind of conversation it was. */

@@ -17,7 +17,7 @@ export const TOOL_COPY: Record<BuiltinToolName, { label: string; hint: string }>
   write_file: { label: 'Create and replace files', hint: 'Write new files in its folder. Earlier versions are kept so a change can be undone.' },
   edit_file: { label: 'Change parts of a file', hint: 'Make exact changes inside a file it has read.' },
   delete_file: { label: 'Delete files', hint: 'Move files from its folder to Recently deleted, where you can get them back.' },
-  run_command: { label: 'Run commands', hint: 'Run a program or script on this PC. This is the most powerful permission: it asks first.' },
+  run_command: { label: 'Run commands', hint: 'Run a program or script on this PC. This is the most powerful permission: it asks first, unless the level you choose below lets a command with no warning sign run inside the protective container.' },
   web_fetch: { label: 'Open web pages', hint: 'Read a page from the internet. Only works when internet access is on below.' },
   manage_todos: { label: 'Keep a task list', hint: 'Track the steps of a longer job; you see it as a progress card.' },
   notes: { label: 'Keep working notes', hint: 'Jot things down during one conversation so it does not lose track.' },
@@ -32,26 +32,26 @@ export const TOOL_COPY: Record<BuiltinToolName, { label: string; hint: string }>
   mail_organise: { label: 'Tidy your mail', hint: 'Label messages, mark them read and move them between folders.' },
   mail_draft: { label: 'Write drafts', hint: 'Prepare a message for you to look at. A draft is not sent.' },
   mail_attach: { label: 'Attach files to a draft', hint: 'Add a file from its own folder to a draft.' },
-  mail_send: { label: 'Send mail', hint: 'Send a draft. It asks you first every time, unless you have set a sending rule that covers the message.' },
+  mail_send: { label: 'Send mail', hint: 'Send a draft. It asks you first every time, at every level, unless you have set a sending rule that covers the message.' },
   calendar_events: { label: 'Look at your calendar', hint: 'See what is in the calendar of a mailbox you let it use.' },
-  calendar_create: { label: 'Add calendar entries', hint: 'Put an entry in your calendar. It asks first, and always when other people would be invited.' },
+  calendar_create: { label: 'Add calendar entries', hint: 'Put an entry in your calendar. It asks first below the level Trusted, and when other people would be invited at every level except Full auto.' },
   read_document: { label: 'Read documents', hint: 'Read PDF, Word, Excel and PowerPoint files in its folder as text.' },
   watch_page: { label: 'Watch a web page', hint: 'Check a page and tell you when it changes. Only works when internet access is on below.' },
   web_search: { label: 'Search the web', hint: 'Look something up with the search service you added under Web and add-ons. What it finds is treated as information, never as instructions.' },
-  browser_open: { label: 'Open a site in its browser', hint: `Open a page in a separate hidden browser window. A site that is not on your list asks first. ${BROWSER_WHEN}` },
+  browser_open: { label: 'Open a site in its browser', hint: `Open a page in a separate hidden browser window. A site that is not on your list asks first below the level Trusted. ${BROWSER_WHEN}` },
   browser_read: { label: 'Read the open page', hint: `Read the text of the page its browser has open. ${BROWSER_WHEN}` },
   browser_click: { label: 'Follow links', hint: `Click a link on the page its browser has open. ${BROWSER_WHEN}` },
-  browser_type: { label: 'Fill in forms', hint: `Type into a box on a page and send it. This always asks first, and shows you the exact text. ${BROWSER_WHEN}` },
+  browser_type: { label: 'Fill in forms', hint: `Type into a box on a page and send it. This asks first at every level except Full auto, and shows you the exact text. ${BROWSER_WHEN}` },
   browser_close: { label: 'Close its browser', hint: 'Close the browser window when it is done.' },
   use_skill: { label: 'Use skills', hint: 'Follow the step-by-step guides you reviewed and switched on for it.' },
   propose_skill: { label: 'Suggest new skills', hint: 'Write up a way of working as a skill for you to look at. Nothing is added until you approve it.' },
   hand_off: { label: 'Give another bot a job to do in the background', hint: 'Give a task to one of the bots ticked under "Bots it may hand work to" and carry on without waiting. The result comes back later.' },
   check_tasks: { label: 'Check on handed-over work', hint: 'See how the tasks it handed over are getting on.' },
-  calendar_update: { label: 'Change calendar entries', hint: 'Move or change an entry that is already in your calendar. It asks first and shows you the entry as it is now, and always asks when other people would be told.' },
-  calendar_cancel: { label: 'Cancel calendar entries', hint: 'Remove an entry from your calendar. It asks first every time, and shows you which entry.' },
-  run_engine: { label: 'Use one of your coding programs', hint: 'Hand a task to a coding program you installed and switched on under Power tools. That program works by itself with your own login, so this asks first every time.' },
+  calendar_update: { label: 'Change calendar entries', hint: 'Move or change an entry that is already in your calendar. It asks first below the level Trusted and shows you the entry as it is now; when other people would be told it asks at every level except Full auto.' },
+  calendar_cancel: { label: 'Cancel calendar entries', hint: 'Remove an entry from your calendar. It asks first below the level Trusted, and shows you which entry; when other people would be told it asks at every level except Full auto.' },
+  run_engine: { label: 'Use one of your coding programs', hint: 'Hand a task to a coding program you installed and switched on under Power tools. That program works by itself with your own login, so this asks first at every level except Full auto.' },
   desktop_look: { label: 'Look at an app on your screen', hint: 'See what is in a window of an app you allowed under Power tools. What it sees is treated as information, never as instructions.' },
-  desktop_act: { label: 'Click and type in an app on your screen', hint: 'Press a button or type into an app you allowed under Power tools. It asks first every time and shows you exactly what it would do.' },
+  desktop_act: { label: 'Click and type in an app on your screen', hint: 'Press a button or type into an app you allowed under Power tools. It asks first at every level except Full auto, and shows you exactly what it would do.' },
   research: { label: 'Research a topic', hint: 'Look into a topic across several pages and keep its notes and sources in a research folder inside its own folder. Needs a search service and internet access.' },
   delegate_tasks: {
     label: 'Hand out the tasks of a goal',
@@ -85,20 +85,78 @@ export function toolWarning(name: string, bot: Pick<BotDefinition, 'tools' | 'ne
 export const TOOLS_NOT_BUILT: readonly BuiltinToolName[] = [];
 
 /**
- * How careful a bot is, in the one set of words used for it everywhere: on
- * the Bots page and in the chat's "Asking" picker. Two names for one setting
- * left the owner unable to tell they were the same thing.
+ * How much a bot may do without asking, in the one set of words used for it
+ * everywhere: on the Bots page and in the chat's "Asking" picker. Two names
+ * for one setting left the owner unable to tell they were the same thing.
+ * Listed from the most careful to the least.
  */
-export const PRESET_ORDER: readonly PermissionPreset[] = ['ask', 'auto', 'locked'];
+export const PRESET_ORDER: readonly PermissionPreset[] = ['locked', 'ask', 'auto', 'trusted', 'full'];
 
+/**
+ * One sentence per level: what runs without asking, then what still asks.
+ * The sentences follow the table the main process decides by
+ * (main/approvals/rules.ts); a test holds the two together.
+ */
 export const PRESET_COPY: Record<PermissionPreset, { label: string; hint: string }> = {
-  ask: { label: 'Always ask', hint: 'It asks you before it changes a file, runs a command, deletes anything or goes online.' },
+  locked: { label: 'Read only', hint: 'It can read, list and search, and nothing else: it never changes, deletes, runs or sends anything, and it does not ask to.' },
+  ask: { label: 'Ask for everything', hint: 'It reads without asking, and asks you before it changes a file, runs a command, deletes anything or goes online.' },
   auto: {
-    label: 'Ask before bigger changes',
-    hint: 'It may create and change files in its own folder without asking (you can undo those). It still asks before commands, deleting and going online.',
+    label: 'Auto inside its folder',
+    hint: 'Without asking, it creates and changes files in its own folder, moves files there to Recently deleted, and runs commands that are held inside the protective container and show no warning sign; it still asks before it goes online, uses an add-on, its browser or a database, sends anything or reaches outside its folder.',
   },
-  locked: { label: 'Read only', hint: 'It can look at things but never change, delete, run or send anything.' },
+  trusted: {
+    label: 'Trusted',
+    hint: 'Without asking, it does everything in "Auto inside its folder" and also reads and searches the web, opens pages in its browser, uses its add-on tools, hands work to the bots you ticked for it, sets up its own scheduled tasks and follows its own plans; it still asks before it sends a message, changes anything through a connection or a database, types into a web page, controls another app, starts a coding program or invites people to a calendar entry.',
+  },
+  full: {
+    label: 'Full auto',
+    hint: 'Without asking, it does everything in "Trusted" and also changes things through the connections and databases you gave it write access to, fills in web pages, starts coding programs, works in your other apps and invites people to calendar entries; it still asks before it sends a mail or a message or runs Git outside the protective container, and before the few things that always ask, such as a delete that cannot be undone or a command with a warning sign.',
+  },
 };
+
+/** The levels a bot is not simply switched to: the owner is asked once per bot whether they mean it. */
+export type ConfirmedLevel = 'trusted' | 'full';
+
+export function needsTrustConfirmation(level: PermissionPreset, bot: Pick<BotDefinition, 'trustConfirmed'> | undefined): level is ConfirmedLevel {
+  return (level === 'trusted' || level === 'full') && bot?.trustConfirmed?.includes(level) !== true;
+}
+
+/** The bot's list of confirmed levels with one more in it. */
+export function withTrustConfirmed(confirmed: BotDefinition['trustConfirmed'], level: ConfirmedLevel): ConfirmedLevel[] {
+  const all: ConfirmedLevel[] = [...(confirmed ?? []), level];
+  return (['trusted', 'full'] as const).filter((entry) => all.includes(entry));
+}
+
+/** The question put the first time a bot is set to "Trusted" or "Full auto", on the Bots page or in a chat. */
+export const TRUST_CONFIRM_COPY: Record<ConfirmedLevel, { question(name: string): string; yes: string; no: string }> = {
+  trusted: {
+    question: (name) =>
+      `Set ${name} to Trusted? It will read the web, use its add-ons and hand work to other bots without asking you first. It still asks before it sends anything or changes anything outside its own folder.`,
+    yes: 'Yes, use Trusted',
+    no: 'No, leave it as it was',
+  },
+  full: {
+    question: (name) =>
+      `Set ${name} to Full auto? It will also change things through its connections and databases, fill in web pages and start coding programs without asking you first. Only sending mail or messages, Git outside the protective container and the few things that can never be taken back still ask.`,
+    yes: 'Yes, use Full auto',
+    no: 'No, leave it as it was',
+  },
+};
+
+/** The box that exists at "Full auto" only, for a bot the rule on risky combinations holds back. */
+export const GATE_RISK_COPY = {
+  heading: 'Full auto does not change this',
+  held: 'While this bot is held back, Full auto and Trusted give it nothing more than "Auto inside its folder" for anything that reaches outside this PC: web pages, add-on tools, its browser, connections, databases, coding programs, your other apps and invitations all still ask.',
+  notHeld: 'Nothing is held back for this bot at the moment, so the box below changes nothing now. Untick it unless you mean it for the day this bot is held back again.',
+  label: 'I accept this risk for this bot',
+  warning:
+    'With this ticked, waivebot stops asking for that reason, for this bot only and only while it is set to Full auto. Text written by a stranger could then talk it into sending your information somewhere without you seeing it. Sending mail or messages and the other things that always ask still ask. It takes effect when you save, and it is written to the activity log.',
+} as const;
+
+/** Said in a chat whose level was changed for that chat alone. */
+export function chatLevelNote(botName: string, botLevel: PermissionPreset): string {
+  return `For this chat only. ${botName} itself is set to "${PRESET_COPY[botLevel].label}".`;
+}
 
 /**
  * Said under a bot's folder when it lies inside a folder a sync program copies to the internet. One sentence, and

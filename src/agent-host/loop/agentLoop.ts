@@ -1877,6 +1877,7 @@ function planDecision(decision: ApprovalDecision): 'approved' | 'rejected' | 'qu
 }
 
 async function askForPlanApproval(t: Turn, steps: PlanStep[]): Promise<Next> {
+  const chatLevel = t.state.get().controls.permissionMode;
   let decision: ApprovalDecision;
   try {
     decision = await t.deps.services.approvals.request(
@@ -1893,6 +1894,8 @@ async function askForPlanApproval(t: Turn, steps: PlanStep[]): Promise<Next> {
         reason: 'The bot wrote this plan and will start on it once you approve.',
         unattended: t.req.unattended === true,
         alwaysAllowOffered: false,
+        // The level chosen for this chat decides here as it does for every tool call.
+        ...(chatLevel !== undefined && chatLevel !== t.bot.preset ? { chatPreset: chatLevel } : {}),
       },
       t.signal,
       // The run counts as waiting for the owner only once the main process says a person is being asked.
@@ -2406,6 +2409,8 @@ export async function runAgentTurn(
                 plan,
                 ...(budget.window !== undefined ? { windowTokens: budget.window } : {}),
                 profile: profile.kind,
+                // As the main process reads it: a read-only bot stays read only, otherwise the chat's own level counts.
+                level: bot.preset === 'locked' ? 'locked' : (state.get().controls.permissionMode ?? policy?.preset ?? bot.preset),
                 ...(req.goal !== undefined ? { goalTools: specs.map((spec) => spec.name) } : {}),
               }) ?? Promise.resolve({}),
             live.signal,

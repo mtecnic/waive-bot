@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { BudgetLimitsPatch } from './budgets';
 import { BotId, ID_PATTERN, ModelRef } from './ids';
-import { NetworkPolicy, PermissionPreset } from './sandbox';
+import { BotTrustLevel, NetworkPolicy } from './sandbox';
 import { SkillName } from './skills';
 import type { BuiltinToolName } from './tools';
 
@@ -44,7 +44,11 @@ export const BotDefinition = z.object({
     .default([]),
   credentials: z.array(BotCredentialRef).max(64).default([]),
   limits: BudgetLimitsPatch.optional(),
-  preset: PermissionPreset.default('ask'),
+  /**
+   * How much it may do without asking (shared/sandbox.ts). Absent, or a value this build does not know, reads
+   * as 'ask'.
+   */
+  preset: BotTrustLevel,
   network: NetworkPolicy.default({ mode: 'off' }),
   /** Bots this one may hand work to. Empty means it cannot delegate. */
   delegateTo: z.array(BotId).max(32).default([]),
@@ -60,6 +64,18 @@ export const BotDefinition = z.object({
    * out, all at once (SEC5). While false, such a bot's unasked outbound channels go back to asking.
    */
   allowRiskyCombination: z.boolean().default(false),
+  /**
+   * Full auto only: the owner's "I accept this risk for this bot". While the bot is set to Full auto, its own
+   * requests are no longer asked about because of the rule on risky combinations (SEC5). It changes nothing for
+   * any other bot, and nothing at any other level. Optional, so a file written before it existed is read
+   * unchanged; absent means false.
+   */
+  acceptsGateRisk: z.boolean().optional(),
+  /**
+   * The looser levels the owner has already been asked to confirm for this bot, so the question is put once per
+   * bot and level. Only what the page shows depends on it; it gives no right. Optional; absent means none.
+   */
+  trustConfirmed: z.array(z.enum(['trusted', 'full'])).max(2).optional(),
   /**
    * The lead bot: given a goal, it splits the work into tasks, hands them to the bots in `delegateTo` (or to
    * copies of itself) and writes the final answer (shared/goals.ts). Optional, so a file written before goals

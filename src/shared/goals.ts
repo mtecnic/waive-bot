@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { BotId, OpaqueId } from './ids';
+import { stricterLevel } from './sandbox';
+import type { PermissionPreset } from './sandbox';
 
 /**
  * Contract for goals: one bot, marked as the lead, is given a goal by the
@@ -206,12 +208,13 @@ export function markLead<B extends { id: string; lead?: boolean | undefined; too
   });
 }
 
-const PRESET_ORDER = ['locked', 'ask', 'auto'] as const;
-
-/** The stricter of two permission modes. An unknown one counts as the strictest. */
-export function stricterPreset(a: (typeof PRESET_ORDER)[number], b: (typeof PRESET_ORDER)[number]): (typeof PRESET_ORDER)[number] {
-  const rank = (preset: string): number => Math.max(0, (PRESET_ORDER as readonly string[]).indexOf(preset));
-  return PRESET_ORDER[Math.min(rank(a), rank(b))] ?? 'locked';
+/**
+ * The stricter of two levels: read only, then ask for everything, then auto inside its folder, then trusted,
+ * then full auto. An unknown one counts as the strictest. Work on a goal runs at the strictest level of the
+ * asking bot and every bot above it.
+ */
+export function stricterPreset(a: PermissionPreset, b: PermissionPreset): PermissionPreset {
+  return stricterLevel(a, b);
 }
 
 export function emptyCost(): GoalCost {

@@ -194,6 +194,16 @@ describe('folders, network and permission mode of a task', () => {
     expect(stricterPreset('auto', 'ask')).toBe('ask');
     expect(stricterPreset('ask', 'locked')).toBe('locked');
     expect(stricterPreset('auto', 'auto')).toBe('auto');
+    // The five levels in order: read only, ask for everything, auto inside its folder, trusted, full auto.
+    const order = ['locked', 'ask', 'auto', 'trusted', 'full'] as const;
+    for (let a = 0; a < order.length; a += 1) {
+      for (let b = 0; b < order.length; b += 1) {
+        const expected = order[Math.min(a, b)];
+        expect(stricterPreset(order[a] as (typeof order)[number], order[b] as (typeof order)[number]), `${String(order[a])}/${String(order[b])}`).toBe(expected);
+      }
+    }
+    // A level this build does not know counts as the strictest.
+    expect(stricterPreset('full', 'everything' as never)).toBe('locked');
     const shared = { workspaceRoot: '/work/shared' };
     const narrowed = narrowPolicy(policy('clerk', { ...shared, preset: 'auto', network: { mode: 'unrestricted' } }), policy('lead', { ...shared, preset: 'ask', network: { mode: 'off' }, webNetwork: { mode: 'allowlist', hosts: ['a.example'] } }), 'linux').policy;
     expect(narrowed.preset).toBe('ask');

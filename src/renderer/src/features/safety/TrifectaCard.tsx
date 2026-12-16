@@ -3,6 +3,7 @@ import type { BotDefinition } from '../../../../shared/bots';
 import { programsHeldOffline } from '../../../../shared/sandbox';
 import type { Settings } from '../../../../shared/settings';
 import { watchRunnerStatus } from '../../state/runnerStatus';
+import { GATE_RISK_COPY } from '../bots/botCopy';
 import { OVERRIDE_LABEL, trifectaCardModel } from './cardModel';
 import './trifecta.css';
 
@@ -12,6 +13,8 @@ export interface TrifectaCardProps {
   /** Settings with the edited bot in the place of the saved one, so the rule is judged on what would be saved. */
   settings: Settings;
   onChange(allow: boolean): void;
+  /** The owner ticked or unticked "I accept this risk for this bot" (Full auto only). Absent: the box is not offered. */
+  onAcceptRisk?(accept: boolean): void;
 }
 
 /**
@@ -22,7 +25,7 @@ export interface TrifectaCardProps {
  * notice is not a power feature. A bot that does not hold all three (every
  * bot as shipped) shows nothing.
  */
-export function TrifectaCard({ bot, settings, onChange }: TrifectaCardProps) {
+export function TrifectaCard({ bot, settings, onChange, onAcceptRisk }: TrifectaCardProps) {
   // What the command runner measured on this PC. Until it has answered, nothing counts as measured, which is
   // the stricter reading (the card may show for a moment where it then goes away).
   const [heldOffline, setHeldOffline] = useState(false);
@@ -61,7 +64,7 @@ export function TrifectaCard({ bot, settings, onChange }: TrifectaCardProps) {
       {model.held ? (
         <div data-testid="bot-trifecta-held">
           <p>
-            <strong>What is held back for this bot now</strong>
+            <strong>{model.riskAccepted ? 'What is still held back for this bot' : 'What is held back for this bot now'}</strong>
           </p>
           <ul>
             {model.heldBack.map((line) => (
@@ -70,8 +73,10 @@ export function TrifectaCard({ bot, settings, onChange }: TrifectaCardProps) {
           </ul>
           <p className="muted">To avoid this without allowing it, take away one of the three: for example its internet access, or its mail and files.</p>
         </div>
-      ) : (
+      ) : model.overridden ? (
         <p data-testid="bot-trifecta-allowed">You allowed this for this bot. Nothing is held back; sending mail and the other things that always ask still ask.</p>
+      ) : (
+        <p data-testid="bot-trifecta-not-held">Nothing is held back for this bot at the moment.</p>
       )}
       {model.overrideOffered && (
         <label className="bot-check">
@@ -81,6 +86,25 @@ export function TrifectaCard({ bot, settings, onChange }: TrifectaCardProps) {
             <span className="muted"> Only tick this if you trust everything this bot reads. It takes effect when you save.</span>
           </span>
         </label>
+      )}
+      {model.riskOffered && onAcceptRisk !== undefined && (
+        // Full auto only. One bot's yes: it is read for this bot's own requests and for nothing else.
+        <div className="trifecta-risk" data-testid="bot-gate-risk">
+          <p>
+            <strong>{GATE_RISK_COPY.heading}</strong>
+          </p>
+          <p>{model.held ? GATE_RISK_COPY.held : GATE_RISK_COPY.notHeld}</p>
+          <label className="bot-check">
+            <input type="checkbox" data-testid="bot-gate-risk-accept" checked={bot.acceptsGateRisk === true} onChange={(e) => onAcceptRisk(e.target.checked)} />
+            <span>
+              <strong>{GATE_RISK_COPY.label}</strong>
+              <span className="muted" data-testid="bot-gate-risk-warning">
+                {' '}
+                {GATE_RISK_COPY.warning}
+              </span>
+            </span>
+          </label>
+        </div>
       )}
     </fieldset>
   );

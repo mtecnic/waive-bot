@@ -36,6 +36,11 @@ export interface SessionStateContext {
    * on which the turn was not given.
    */
   goalTools?: readonly string[];
+  /**
+   * The level this turn runs at (the chat's own, or else the bot's), when it is one of the two that run things
+   * without asking which the tools' own descriptions say the owner is asked about. Absent for every other level.
+   */
+  level?: 'trusted' | 'full';
 }
 
 /** Names and summaries are typed by the owner; they are kept to one plain line so they cannot pose as a new section. */
@@ -100,6 +105,17 @@ export function sessionStateBlock(bot: BotDefinition, ctx: SessionStateContext):
     lines.push('- Routines: OFF. You cannot set up work that runs later.');
   } else {
     lines.push(has('schedule_task') ? '- Routines: ON. You can set up work that runs later.' : '- Routines: OFF.');
+  }
+
+  // Said only at the two loosest levels, and never to a turn on a messaging platform (which is held to less): a
+  // model that believes the owner looks at every step first is less careful than one that knows nobody does.
+  // It states what is so; it gives no right. What runs is decided by the main process, whatever is written here.
+  if (!bot.chatOnly && offered.length > 0 && ctx.runKind !== 'gateway' && ctx.level !== undefined) {
+    lines.push(
+      ctx.level === 'full'
+        ? '- Asking: the owner set you to "Full auto". Most of what you do runs without the owner being asked first, even where a tool says the owner is asked: nobody looks at a change, a form or a program before it happens. Be sure of every step that cannot be taken back. Sending mail or a message still waits for the owner.'
+        : '- Asking: the owner set you to "Trusted". Reading the web, using your add-on tools and handing work to other bots run without the owner being asked first, even where a tool says the owner is asked. Sending anything, and changing anything outside your own folder, still waits for the owner.',
+    );
   }
 
   const delegates = has('delegate') ? ctx.delegates : [];

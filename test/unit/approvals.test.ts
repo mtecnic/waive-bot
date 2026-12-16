@@ -10,7 +10,7 @@ import type { AuditInput } from '../../src/shared/audit';
 import { Settings } from '../../src/shared/settings';
 import { NEUTRAL_STATUSES, ShellFinding } from '../../src/shared/tools';
 import { describeVerify, statusWords } from '../../src/renderer/src/features/activity/describe';
-import { actionFields, describeContainment, describeExpiry, describeGrant, describeSource, FINDING_LABELS, offersAlways, payloadFields, warningLabels } from '../../src/renderer/src/features/approvals/describe';
+import { actionFields, describeContainment, describeExpiry, describeGrant, describeSource, FINDING_LABELS, offersAlways, payloadFields, SAFETY_GATE_LABEL, warningLabels } from '../../src/renderer/src/features/approvals/describe';
 import type { RunnerCapabilities } from '../../src/shared/sandbox';
 import { removeTempDirAsync } from '../fixtures/platform';
 
@@ -416,6 +416,23 @@ describe('approvals page: what the user is shown (P-221, P-236, X-28)', () => {
     expect(offersAlways(item({ findings: ['destructive'] }))).toBe(false);
     expect(offersAlways(item({ facts: { fileCount: 5000 } }))).toBe(false);
     expect(offersAlways(item({ state: 'expired' }))).toBe(false);
+  });
+
+  it('says plainly when a request asks only because the rule on risky combinations holds the bot back', () => {
+    const held = item({ kind: 'network-request', action: 'network', ruleKey: 'net:example.com', facts: { safetyGate: true }, alwaysAllowOffered: false });
+    expect(warningLabels(held)).toEqual([SAFETY_GATE_LABEL]);
+    // In plain words: the three things, and that the bot's level does not change it.
+    expect(SAFETY_GATE_LABEL).toMatch(/written by strangers/);
+    expect(SAFETY_GATE_LABEL).toMatch(/private information/);
+    expect(SAFETY_GATE_LABEL).toMatch(/whatever level the bot is set to/);
+    expect(SAFETY_GATE_LABEL).not.toMatch(/SEC5|trifecta|gate/i);
+    expect(warningLabels(item({ facts: { safetyGate: false } }))).toEqual([]);
+    // It is said after what the command classifier noticed, never in its place.
+    expect(warningLabels(item({ kind: 'command', action: 'shell', findings: ['network'], facts: { safetyGate: true } }))).toEqual([FINDING_LABELS.network, SAFETY_GATE_LABEL]);
+    // A reason for asking is not a warning about the action: "always" follows what the main process offered.
+    expect(offersAlways(held)).toBe(false);
+    expect(offersAlways(item({ kind: 'mcp-call', action: 'mcp-call', ruleKey: 'mcp:notes/add', facts: { safetyGate: true } }))).toBe(true);
+    expect(offersAlways(item({ kind: 'mcp-call', action: 'mcp-call', ruleKey: 'mcp:notes/add', facts: { safetyGate: true, fileCount: 5000 } }))).toBe(false);
   });
 
   it('names the bot\'s chat or routine and when the request expires', () => {

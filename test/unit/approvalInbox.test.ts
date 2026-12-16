@@ -129,6 +129,152 @@ describe('ApprovalInbox', () => {
     });
   });
 
+  describe('the five levels', () => {
+    const fetch = (over: Partial<ApprovalRequestInput> = {}): ApprovalRequestInput =>
+      request({ kind: 'network-request', action: 'network', ruleKey: 'net:example.com', summary: 'Fetch example.com', payload: { url: 'https://example.com/' }, ...over });
+    const change = (over: Partial<ApprovalRequestInput> = {}): ApprovalRequestInput =>
+      request({ kind: 'connector-call', action: 'connector-write', ruleKey: 'connector:crm__update', summary: 'Update a customer', payload: { id: 7 }, alwaysAllowOffered: false, ...over });
+    const clean = (over: Partial<ApprovalRequestInput> = {}): ApprovalRequestInput => command('ls -la', { findings: [], ...over });
+    const small = (over: Partial<ApprovalRequestInput> = {}): ApprovalRequestInput =>
+      request({ kind: 'delete', action: 'delete', ruleKey: 'tool:delete_file', summary: 'Delete old.txt', payload: { path: 'old.txt' }, facts: { fileCount: 1, totalBytes: 12, isWorkspaceRoot: false, isTrash: false, trashFailed: false }, ...over });
+    const at = (preset: string, more: Record<string, unknown> = {}): Settings => Settings.parse({ bots: [{ ...defaultBot(), preset, ...more }] });
+    /** Whether the request is answered at once by the level's own rule; otherwise it is left waiting and withdrawn. */
+    async function runs(inbox: ApprovalInbox, input: ApprovalRequestInput): Promise<boolean> {
+      const before = inbox.list().length;
+      const ref = `ref-${Math.random()}`;
+      const pending = inbox.request(input, ref);
+      const first = await Promise.race([pending, waiting(inbox, before + 1).then(() => null)]);
+      if (first !== null) return first.outcome === 'approved' && first.via === 'rule';
+      inbox.cancel(ref);
+      await pending;
+      return false;
+    }
+
+    it('"auto" runs file changes, small moves to the trash and clean contained commands, and asks before going online', async () => {
+      const { inbox, state } = await rig(dir);
+      state.settings = at('auto');
+      expect(await runs(inbox, request())).toBe(true);
+      expect(await runs(inbox, small())).toBe(true);
+      expect(await runs(inbox, clean())).toBe(true);
+      expect(await runs(inbox, fetch())).toBe(false);
+      expect(await runs(inbox, change())).toBe(false);
+      // The same command with a warning sign, without a container, or never classified: asked.
+      expect(await runs(inbox, clean({ findings: ['network'] }))).toBe(false);
+      expect(await runs(inbox, command('ls -la'))).toBe(false);
+      state.contained = false;
+      expect(await runs(inbox, clean())).toBe(false);
+      // A delete past the limits is asked about whatever the level.
+      expect(await runs(inbox, small({ facts: { fileCount: 201, totalBytes: 12 } }))).toBe(false);
+    });
+
+    it('lets a command run by its level only where the container also keeps it from reading protected places', async () => {
+      const held = { value: false };
+      const { inbox, state } = await rig(dir, { commandsFullyContained: () => held.value });
+      state.settings = at('full');
+      expect(await runs(inbox, clean())).toBe(false);
+      held.value = true;
+      expect(await runs(inbox, clean())).toBe(true);
+      // Never without the container itself, whatever the second answer says.
+      state.contained = false;
+      expect(await runs(inbox, clean())).toBe(false);
+    });
+
+    it('"ask" runs none of those, as before', async () => {
+      const { inbox } = await rig(dir);
+      for (const input of [request(), small(), clean(), fetch(), change()]) expect(await runs(inbox, input), input.ruleKey).toBe(false);
+    });
+
+    it('"trusted" also goes online and uses add-ons, and still asks before it changes something outside', async () => {
+      const { inbox, state, audit } = await rig(dir);
+      state.settings = at('trusted');
+      expect(await runs(inbox, fetch())).toBe(true);
+      expect(await runs(inbox, request({ kind: 'mcp-call', action: 'mcp-call', ruleKey: 'mcp:notes/add' }))).toBe(true);
+      expect(await runs(inbox, request({ action: 'handoff', ruleKey: 'tool:hand_off' }))).toBe(true);
+      expect(await runs(inbox, change())).toBe(false);
+      expect(await runs(inbox, request({ kind: 'mail-send', action: 'send', ruleKey: 'mail:send:shop', alwaysAllowOffered: false }))).toBe(false);
+      // The record of a yes given by a level names the level.
+      expect(audit.find((entry) => entry.status === 'allowed-by-rule')?.detail).toMatch(/^preset trusted; approval /);
+    });
+
+    it('"full" also changes things through a connection, and still asks before a message is sent', async () => {
+      const { inbox, state } = await rig(dir);
+      state.settings = at('full');
+      expect(await runs(inbox, change())).toBe(true);
+      expect(await runs(inbox, request({ kind: 'db-statement', action: 'db-write', ruleKey: 'db:books', alwaysAllowOffered: false }))).toBe(true);
+      expect(await runs(inbox, request({ kind: 'mail-send', action: 'send', ruleKey: 'mail:send:shop', alwaysAllowOffered: false }))).toBe(false);
+      expect(await runs(inbox, clean({ ruleKey: 'shell:outside-container:git push', facts: { outsideContainer: true }, alwaysAllowOffered: false }))).toBe(false);
+    });
+
+    it('the level in force is the chat\'s own when one was chosen there, looser or stricter, and a read-only bot stays read only', async () => {
+      const { inbox, state } = await rig(dir);
+      // The bot asks for everything; this chat was set to "Trusted".
+      expect(await runs(inbox, fetch({ chatPreset: 'trusted' }))).toBe(true);
+      expect(await runs(inbox, fetch())).toBe(false);
+      // The bot is at "Full auto"; this chat was turned down.
+      state.settings = at('full');
+      expect(await runs(inbox, change())).toBe(true);
+      expect(await runs(inbox, change({ chatPreset: 'trusted' }))).toBe(false);
+      expect(await runs(inbox, request({ chatPreset: 'ask' }))).toBe(false);
+      state.settings = at('locked');
+      expect(await inbox.request(request({ chatPreset: 'full' }), 'r-locked')).toEqual({ outcome: 'denied', by: 'policy', reasonCode: 'preset-locked' });
+    });
+
+    it('an unattended run follows the bot\'s level for what it allows, and whatever would ask is queued as before', async () => {
+      const { inbox, state } = await rig(dir);
+      const night = { runId: 'routine-run-1', taskId: 'routine-task-1', sessionId: 'routine-1', unattended: true } as const;
+      state.settings = at('trusted');
+      expect(await inbox.request(fetch(night), 'a')).toMatchObject({ outcome: 'approved', via: 'rule' });
+      expect(await inbox.request(clean(night), 'b')).toMatchObject({ outcome: 'approved', via: 'rule' });
+      expect(await inbox.request(change(night), 'c')).toMatchObject({ outcome: 'queued' });
+      expect(inbox.list().map((item) => item.state)).toEqual(['queued']);
+      state.settings = at('full');
+      expect(await inbox.request(change({ ...night, runId: 'routine-run-2' }), 'd')).toMatchObject({ outcome: 'approved', via: 'rule' });
+      // A message still waits for the owner, and a command outside the container is refused, not left waiting.
+      expect(await inbox.request(request({ ...night, kind: 'mail-send', action: 'send', ruleKey: 'mail:send:shop', alwaysAllowOffered: false }), 'e')).toMatchObject({ outcome: 'queued' });
+      expect(await inbox.request(clean({ ...night, ruleKey: 'shell:outside-container:git push', facts: { outsideContainer: true } }), 'f')).toEqual({ outcome: 'denied', by: 'policy', reasonCode: 'outside-container-unattended' });
+    });
+
+    it('a level gives a turn on a messaging platform nothing it did not have before', async () => {
+      const { inbox, state, audit } = await rig(dir);
+      state.settings = at('full');
+      for (const sessionId of ['discord-123', 'telegram-123', 'slack-123']) {
+        const there = { sessionId, runId: `run-${sessionId}`, unattended: true } as const;
+        // A file change in the folder ran before the levels, at "auto", and still does.
+        expect(await inbox.request(request(there), 'a')).toMatchObject({ outcome: 'approved', via: 'rule' });
+        // Everything the levels added waits for the owner: the web, a connection, a command, a delete.
+        for (const input of [fetch(there), change(there), clean(there), small(there)]) expect((await inbox.request(input, 'b')).outcome, `${sessionId}: ${input.ruleKey}`).toBe('queued');
+      }
+      expect(audit.find((entry) => entry.status === 'allowed-by-rule')?.detail).toMatch(/^preset full \(messaging\); approval /);
+      // The same bot in its own chat is at "Full auto".
+      expect(await inbox.request(change({ runId: 'run-chat' }), 'c')).toMatchObject({ outcome: 'approved', via: 'rule' });
+    });
+
+    it('"always allow" and "for this task" answer as before at every level', async () => {
+      const { inbox, state } = await rig(dir);
+      state.settings = at('auto');
+      const first = await ask(inbox, fetch(), { decision: 'allow', scope: 'always-allow' });
+      expect(first.decision).toMatchObject({ outcome: 'approved', via: 'user', token: { scope: 'always-allow' } });
+      expect(await inbox.request(fetch({ runId: 'run-2' }), 'r2')).toMatchObject({ outcome: 'approved', via: 'grant' });
+      const task = await ask(inbox, request({ action: 'handoff', ruleKey: 'tool:hand_off' }), { decision: 'allow', scope: 'allow-for-task' });
+      expect(task.decision).toMatchObject({ outcome: 'approved', token: { scope: 'allow-for-task' } });
+      expect(await inbox.request(request({ action: 'handoff', ruleKey: 'tool:hand_off', payload: { to: 'other' } }), 'r3')).toMatchObject({ outcome: 'approved', via: 'grant' });
+      // At "full" a change through a connection runs by the level; no "always" is ever stored for one.
+      state.settings = at('trusted');
+      const asked = await ask(inbox, change({ alwaysAllowOffered: true }), { decision: 'allow', scope: 'always-allow' });
+      expect(asked.decision).toMatchObject({ outcome: 'approved', token: { scope: 'allow-once' } });
+      expect(inbox.grants().some((grant) => grant.ruleKey === 'connector:crm__update')).toBe(false);
+    });
+
+    it('drops a "held by the rule on risky combinations" mark the asker put on its own request', async () => {
+      const { inbox } = await rig(dir);
+      const pending = inbox.request(request({ facts: { safetyGate: true, fileCount: 2 } }), 'r1');
+      const [item] = await waiting(inbox, 1);
+      expect(item?.facts).toEqual({ fileCount: 2 });
+      inbox.cancel('r1');
+      await pending;
+    });
+  });
+
   describe('scopes', () => {
     it('allow once: a token for this request and no grant', async () => {
       const { inbox } = await rig(dir);

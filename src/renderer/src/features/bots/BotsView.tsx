@@ -9,7 +9,28 @@ import type { Routine } from '../../../../shared/routines';
 import { useAppStore } from '../../state/appStore';
 import { chatStore } from '../chat/store';
 import { LimitsEditor } from '../meters/LimitsEditor';
-import { badSitesMessage, credentialNameFor, credentialSiteFor, LEAD_COPY, MEMORY_COPY, newBotDraft, parseSites, savedBotId, PRESET_COPY, PRESET_ORDER, syncedFolderNote, TOOL_COPY, toggleToolName, toolsListedFor, toolWarning, withoutBot } from './botCopy';
+import {
+  badSitesMessage,
+  credentialNameFor,
+  credentialSiteFor,
+  LEAD_COPY,
+  MEMORY_COPY,
+  needsTrustConfirmation,
+  newBotDraft,
+  parseSites,
+  savedBotId,
+  PRESET_COPY,
+  PRESET_ORDER,
+  syncedFolderNote,
+  TOOL_COPY,
+  toggleToolName,
+  toolsListedFor,
+  toolWarning,
+  TRUST_CONFIRM_COPY,
+  withoutBot,
+  withTrustConfirmed,
+} from './botCopy';
+import type { ConfirmedLevel } from './botCopy';
 import { WorkflowGallery } from '../workflows/WorkflowGallery';
 import { PersonaHelper } from './PersonaHelper';
 import { BotReviewToggle } from '../review/BotReviewToggle';
@@ -176,6 +197,8 @@ export function BotsView() {
   const [confirmDelete, setConfirmDelete] = useState(false);
   /** The scheduled tasks of the bot about to be deleted; null while that is being looked up or could not be. */
   const [botTasks, setBotTasks] = useState<Routine[] | null>(null);
+  /** "Trusted" or "Full auto" was picked for a bot that was never set to it: the question is on screen, nothing is changed yet. */
+  const [levelAsked, setLevelAsked] = useState<ConfirmedLevel | null>(null);
 
   const load = (bot: BotDefinition, fresh: boolean): void => {
     setDraft({ ...bot, tools: [...bot.tools], delegateTo: [...bot.delegateTo] });
@@ -190,6 +213,7 @@ export function BotsView() {
     });
     setPersonaOpen(false);
     setConfirmDelete(false);
+    setLevelAsked(null);
   };
 
   // The first time settings arrive, open the default bot.
@@ -228,6 +252,32 @@ export function BotsView() {
     setNote(null);
   };
 
+  /**
+   * Sets the bot's level in the form. Leaving "Full auto" takes the owner's "I accept this risk" with it: that
+   * box exists at Full auto only, and a yes given there is not kept for a later return to it.
+   */
+  const applyLevel = (level: PermissionPreset, confirmed?: ConfirmedLevel): void => {
+    setDraft((d) => {
+      if (d === null) return d;
+      const { acceptsGateRisk: accepted, ...rest } = d;
+      return {
+        ...rest,
+        preset: level,
+        ...(level === 'full' && accepted === true ? { acceptsGateRisk: true } : {}),
+        ...(confirmed !== undefined ? { trustConfirmed: withTrustConfirmed(d.trustConfirmed, confirmed) } : {}),
+      };
+    });
+    setLevelAsked(null);
+    setNote(null);
+  };
+
+  /** The level picker. The two loosest levels are confirmed once per bot before the form takes them. */
+  const chooseLevel = (level: PermissionPreset): void => {
+    if (draft === null) return;
+    if (needsTrustConfirmation(level, draft)) setLevelAsked(level);
+    else applyLevel(level);
+  };
+
   const select = (bot: BotDefinition): void => {
     setSelectedId(bot.id);
     load(bot, false);
@@ -257,10 +307,12 @@ export function BotsView() {
     const network: NetworkPolicy = draft.network.mode === 'allowlist' ? { mode: 'allowlist', hosts: sites.hosts } : draft.network;
     // Logins are saved by their own form; the copy in settings is the truth for them.
     const credentials = settings.bots.find((b) => b.id === draft.id)?.credentials ?? [];
-    const { limits: _old, lead: _lead, ...rest } = draft;
+    const { limits: _old, lead: _lead, acceptsGateRisk: _risk, ...rest } = draft;
     const parsed = BotDefinition.safeParse({
       // Written only when it is set, so a bot that is not the lead is stored as it always was.
       ...(draft.lead === true && !draft.chatOnly ? { lead: true } : {}),
+      // "I accept this risk" exists at Full auto only; at any other level it is not stored at all.
+      ...(draft.acceptsGateRisk === true && draft.preset === 'full' ? { acceptsGateRisk: true } : {}),
       ...rest,
       // A new bot gets its id from the name it has now, not from the placeholder it was opened with.
       id: savedBotId(draft.id, draft.name, isNew, settings.bots.map((b) => b.id)),
@@ -518,19 +570,42 @@ export function BotsView() {
               </div>
             </fieldset>
 
-            <label className="bot-field">
-              How careful it is
-              <select data-testid="bot-preset" value={draft.preset} onChange={(e) => patch({ preset: e.target.value as PermissionPreset })}>
-                {PRESET_ORDER.map((preset) => (
-                  <option key={preset} value={preset}>
-                    {PRESET_COPY[preset].label}
-                  </option>
-                ))}
-              </select>
+            <div className="bot-field">
+              <label className="bot-field">
+                How much it does without asking
+                <select
+                  data-testid="bot-preset"
+                  value={draft.preset}
+                  onChange={(e) => {
+                    const level = PRESET_ORDER.find((preset) => preset === e.target.value);
+                    if (level !== undefined) chooseLevel(level);
+                  }}
+                >
+                  {PRESET_ORDER.map((preset) => (
+                    <option key={preset} value={preset}>
+                      {PRESET_COPY[preset].label}
+                    </option>
+                  ))}
+                </select>
+              </label>
               <span className="muted" data-testid="bot-preset-hint">
                 {PRESET_COPY[draft.preset].hint}
               </span>
-            </label>
+              {levelAsked !== null && (
+                // Asked once per bot and level. Nothing in the form has changed yet; "No" leaves it exactly as it was.
+                <div className="bot-level-confirm" role="alertdialog" aria-label={`Confirm ${PRESET_COPY[levelAsked].label}`} data-testid="bot-level-confirm" data-level={levelAsked}>
+                  <p data-testid="bot-level-question">{TRUST_CONFIRM_COPY[levelAsked].question(draft.name.trim() === '' ? 'this bot' : draft.name.trim())}</p>
+                  <div className="row">
+                    <button type="button" className="primary" data-testid="bot-level-yes" onClick={() => applyLevel(levelAsked, levelAsked)}>
+                      {TRUST_CONFIRM_COPY[levelAsked].yes}
+                    </button>
+                    <button type="button" data-testid="bot-level-no" onClick={() => setLevelAsked(null)}>
+                      {TRUST_CONFIRM_COPY[levelAsked].no}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
 
             <div className="bot-field">
               <span>Its folder</span>
@@ -645,6 +720,12 @@ export function BotsView() {
               bot={draft}
               settings={{ ...settings, bots: isNew ? [...settings.bots, draft] : settings.bots.map((b) => (b.id === draft.id ? draft : b)) }}
               onChange={(allowRiskyCombination) => patch({ allowRiskyCombination })}
+              onAcceptRisk={(accept) => {
+                // Stored only while it is a yes: a bot that never had the box ticked is saved as it always was.
+                const { acceptsGateRisk: _was, ...rest } = draft;
+                setDraft(accept && draft.preset === 'full' ? { ...rest, acceptsGateRisk: true } : rest);
+                setNote(null);
+              }}
             />
 
             {/* A ticked skill is of no use to a bot that may not open skills, so the first tick also ticks "Use skills". */}

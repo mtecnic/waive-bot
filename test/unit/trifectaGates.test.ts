@@ -167,3 +167,141 @@ describe('SEC5 call site: an add-on tool marked as only looking', () => {
     expect(await broken.request(read(), 'ref-2')).toMatchObject({ outcome: 'queued' });
   });
 });
+
+describe('SEC5 call site: the two loosest levels', () => {
+  const ask = (over: Partial<ApprovalRequestInput>): ApprovalRequestInput =>
+    ApprovalRequestInput.parse({ runId: 'run-1', taskId: 'task-1', botId: 'assistant', sessionId: 'chat-1', kind: 'tool-call', action: 'write', ruleKey: 'tool:write_file', summary: 'Do it', payload: { n: 1 }, reason: '', unattended: true, alwaysAllowOffered: true, ...over });
+  const fetch = (over: Partial<ApprovalRequestInput> = {}): ApprovalRequestInput => ask({ kind: 'network-request', action: 'network', ruleKey: 'net:shop.example', payload: { tool: 'web_fetch', method: 'GET', url: 'https://shop.example/' }, ...over });
+  const read = (over: Partial<ApprovalRequestInput> = {}): ApprovalRequestInput => ask({ kind: 'mcp-call', action: 'mcp-read', ruleKey: mcpGrantKey('files', 'list'), payload: { server: 'files', tool: 'list' }, ...over });
+  const call = (over: Partial<ApprovalRequestInput> = {}): ApprovalRequestInput => ask({ kind: 'mcp-call', action: 'mcp-call', ruleKey: mcpGrantKey('files', 'add'), payload: { server: 'files', tool: 'add' }, ...over });
+  const change = (over: Partial<ApprovalRequestInput> = {}): ApprovalRequestInput => ask({ kind: 'connector-call', action: 'connector-write', ruleKey: 'connector:crm__update', payload: { id: 7 }, alwaysAllowOffered: false, ...over });
+  const OUTSIDE: Partial<ApprovalRequestInput>[] = [
+    { kind: 'browser', action: 'browser-navigate', ruleKey: 'browser:shop.example' },
+    { kind: 'browser', action: 'browser-act', ruleKey: 'browser:shop.example', alwaysAllowOffered: false },
+    { kind: 'db-statement', action: 'db-write', ruleKey: 'db:books', alwaysAllowOffered: false },
+    { kind: 'engine-run', action: 'engine-run', ruleKey: 'engine:codex', alwaysAllowOffered: false },
+    { kind: 'desktop', action: 'desktop-act', ruleKey: 'desktop:notes', alwaysAllowOffered: false },
+    { kind: 'calendar-event', action: 'calendar-write', ruleKey: 'calendar:office', facts: { hasAttendees: true }, alwaysAllowOffered: false },
+  ];
+
+  let made = 0;
+  async function inboxFor(bots: Record<string, unknown>[]): Promise<{ inbox: ApprovalInbox; audit: { status?: string; detail?: string }[] }> {
+    const audit: { status?: string; detail?: string }[] = [];
+    const settings = Settings.parse({ bots });
+    made += 1;
+    const box = new ApprovalInbox({
+      dir: join(dir, `approvals-levels-${String(made)}`),
+      settings: () => settings,
+      audit: { append: (entry) => (audit.push(entry), Promise.resolve({ ...entry, seq: audit.length, at: '', prevHash: '', hash: '' })) },
+      commandsContained: () => true,
+      now: () => NOW,
+      onChange: () => undefined,
+    });
+    await box.load();
+    return { inbox: box, audit };
+  }
+  const bot = (preset: string, more: Record<string, unknown> = {}): Record<string, unknown> => ({ ...defaultBot(), preset, ...more });
+  const byRule = { outcome: 'approved', via: 'rule' };
+
+  it.each(['trusted', 'full'] as const)('at "%s" everything the level adds runs while the gate is open', async (preset) => {
+    const { inbox: open } = await inboxFor([bot(preset)]);
+    for (const input of [fetch(), read(), call()]) expect(await open.request(input, 'ref'), input.ruleKey).toMatchObject(byRule);
+    if (preset === 'full') for (const over of [change(), ...OUTSIDE.map((entry) => ask(entry))]) expect(await open.request(over, 'ref'), over.ruleKey).toMatchObject(byRule);
+  });
+
+  it.each(['trusted', 'full'] as const)('at "%s" the gate is on by default: a web request and an add-on tool ask, and the request says why', async (preset) => {
+    gate.value = ON;
+    const { inbox: held, audit } = await inboxFor([bot(preset)]);
+    expect(await held.request(fetch(), 'a')).toMatchObject({ outcome: 'queued' });
+    expect(await held.request(read(), 'b')).toMatchObject({ outcome: 'queued' });
+    expect(await held.request(call(), 'c')).toMatchObject({ outcome: 'queued' });
+    const [web, marked, tool] = held.list();
+    // Asked every time, with no standing answer offered, as at every other level.
+    expect(web).toMatchObject({ action: 'network', alwaysAllowOffered: false, facts: { safetyGate: true } });
+    expect(marked).toMatchObject({ action: 'mcp-call', alwaysAllowOffered: false, facts: { safetyGate: true } });
+    // An add-on tool that is not marked is judged as at "Auto inside its folder": it asks, and says why.
+    expect(tool).toMatchObject({ action: 'mcp-call', alwaysAllowOffered: true, facts: { safetyGate: true } });
+    expect(audit.filter((entry) => entry.status === 'queued').every((entry) => entry.detail?.includes('held by the rule on risky combinations') === true)).toBe(true);
+    // What stays on this computer is not touched by the gate.
+    expect(await held.request(ask({}), 'd')).toMatchObject(byRule);
+    expect(await held.request(ask({ action: 'handoff', ruleKey: 'tool:hand_off' }), 'e')).toMatchObject(byRule);
+  });
+
+  it('at "full" the gate takes back every change that reaches outside, and an earlier "always" for a site does not answer', async () => {
+    gate.value = ON;
+    const { inbox: held } = await inboxFor([bot('full')]);
+    (held as unknown as { grantList: unknown[] }).grantList.push({ id: 'g1', botId: 'assistant', ruleKey: 'net:shop.example', scope: 'always-allow', createdAt: NOW.toISOString() });
+    expect(await held.request(fetch(), 'a')).toMatchObject({ outcome: 'queued' });
+    for (const input of [change(), ...OUTSIDE.map((entry) => ask(entry))]) expect(await held.request(input, 'b'), input.ruleKey).toMatchObject({ outcome: 'queued' });
+    for (const item of held.list()) expect(item.facts?.safetyGate, item.ruleKey).toBe(true);
+  });
+
+  it('below "trusted" the gate marks only what it holds: a request the level asks about anyway carries no mark', async () => {
+    gate.value = ON;
+    const { inbox: held } = await inboxFor([bot('auto')]);
+    expect(await held.request(call(), 'a')).toMatchObject({ outcome: 'queued' });
+    expect(await held.request(fetch(), 'b')).toMatchObject({ outcome: 'queued' });
+    const [tool, web] = held.list();
+    expect(tool?.facts?.safetyGate).toBeUndefined();
+    expect(web?.facts?.safetyGate).toBe(true);
+  });
+
+  it('"I accept this risk for this bot" stops the asking at "Full auto", and only there', async () => {
+    gate.value = ON;
+    const accepted = await inboxFor([bot('full', { acceptsGateRisk: true })]);
+    for (const input of [fetch(), read(), call(), change(), ...OUTSIDE.map((entry) => ask(entry))]) expect(await accepted.inbox.request(input, 'ref'), input.ruleKey).toMatchObject(byRule);
+    // A message still waits for the owner.
+    expect(await accepted.inbox.request(ask({ kind: 'mail-send', action: 'send', ruleKey: 'mail:send:shop', alwaysAllowOffered: false }), 'send')).toMatchObject({ outcome: 'queued' });
+
+    // The same box on a bot that is not at "Full auto" means nothing.
+    for (const preset of ['trusted', 'auto', 'ask'] as const) {
+      const lower = await inboxFor([bot(preset, { acceptsGateRisk: true })]);
+      expect(await lower.inbox.request(fetch(), 'a'), preset).toMatchObject({ outcome: 'queued' });
+      expect(await lower.inbox.request(read(), 'b'), preset).toMatchObject({ outcome: 'queued' });
+    }
+    // Nor does it count in a chat that was turned down from "Full auto", or in one turned up to it on a lesser bot.
+    expect(await accepted.inbox.request(fetch({ chatPreset: 'trusted' }), 'c')).toMatchObject({ outcome: 'queued' });
+    const lifted = await inboxFor([bot('trusted', { acceptsGateRisk: true })]);
+    expect(await lifted.inbox.request(fetch({ chatPreset: 'full' }), 'd')).toMatchObject({ outcome: 'queued' });
+  });
+
+  it('one bot\'s yes is not another bot\'s', async () => {
+    gate.value = ON;
+    const other = { ...defaultBot(), id: 'clerk', name: 'Clerk', preset: 'full' };
+    const { inbox: box } = await inboxFor([bot('full', { acceptsGateRisk: true }), other]);
+    expect(await box.request(fetch(), 'a')).toMatchObject(byRule);
+    expect(await box.request(fetch({ botId: 'clerk' }), 'b')).toMatchObject({ outcome: 'queued' });
+    expect(await box.request(change({ botId: 'clerk' }), 'c')).toMatchObject({ outcome: 'queued' });
+  });
+
+  it('work on a goal uses the gate unless every bot of the chain accepted the risk', async () => {
+    gate.value = ON;
+    const chain = { goalId: 'g1', goalTitle: 'March', taskId: 't1', taskTitle: 'Look it up', chain: ['assistant'] };
+    const clerk = (more: Record<string, unknown> = {}): Record<string, unknown> => ({ ...defaultBot(), id: 'clerk', name: 'Clerk', preset: 'full', ...more });
+    const task = (over: Partial<ApprovalRequestInput> = {}): ApprovalRequestInput => fetch({ botId: 'clerk', sessionId: 'sub-g1-t1', delegated: chain, ...over });
+
+    // Only the helper accepted it: the lead did not, so the gate holds the work.
+    const helperOnly = await inboxFor([bot('full'), clerk({ acceptsGateRisk: true })]);
+    expect(await helperOnly.inbox.request(task(), 'a')).toMatchObject({ outcome: 'queued' });
+    expect(helperOnly.inbox.list()[0]?.facts?.safetyGate).toBe(true);
+    // By itself the helper is not asked.
+    expect(await helperOnly.inbox.request(fetch({ botId: 'clerk' }), 'b')).toMatchObject(byRule);
+    // Only the lead accepted it.
+    const leadOnly = await inboxFor([bot('full', { acceptsGateRisk: true }), clerk()]);
+    expect(await leadOnly.inbox.request(task(), 'a')).toMatchObject({ outcome: 'queued' });
+    // Both did.
+    const both = await inboxFor([bot('full', { acceptsGateRisk: true }), clerk({ acceptsGateRisk: true })]);
+    expect(await both.inbox.request(task(), 'a')).toMatchObject(byRule);
+    expect(await both.inbox.request(task({ kind: 'connector-call', action: 'connector-write', ruleKey: 'connector:crm__update', payload: { id: 7 }, alwaysAllowOffered: false }), 'b')).toMatchObject(byRule);
+    // Both did, but the lead is only "Trusted": the work runs at "Trusted", where the box means nothing.
+    const lower = await inboxFor([bot('trusted', { acceptsGateRisk: true }), clerk({ acceptsGateRisk: true })]);
+    expect(await lower.inbox.request(task(), 'a')).toMatchObject({ outcome: 'queued' });
+  });
+
+  it('a rule that throws is the strict answer at these levels too', async () => {
+    gate.throws = true;
+    const { inbox: broken } = await inboxFor([bot('trusted')]);
+    expect(await broken.request(fetch(), 'a')).toMatchObject({ outcome: 'queued' });
+    expect(await broken.request(call(), 'b')).toMatchObject({ outcome: 'queued' });
+  });
+});

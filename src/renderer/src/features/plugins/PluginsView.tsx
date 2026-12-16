@@ -80,7 +80,7 @@ function Preview({ preview, onInstalled, onCancel }: { preview: PluginInstallPre
             <p className="muted">It lists no tools, so none of its tools would be offered to a bot.</p>
           ) : (
             <>
-              <p>Tools it brings (each still asks before it is used, whatever the package says about it):</p>
+              <p>Tools it brings (each still asks before it is used, whatever the package says about it, unless you set the bot to Trusted or Full auto):</p>
               <ul>
                 {manifest.tools.map((tool) => (
                   <li key={tool.name} style={{ overflowWrap: 'anywhere' }}>

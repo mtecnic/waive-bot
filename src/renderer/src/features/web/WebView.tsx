@@ -289,7 +289,7 @@ function BrowserSection({ settings, save }: { settings: Settings; save(next: Set
       <h4>A browser for your bots</h4>
       <p className="muted">
         A bot that may use the internet can open web pages in a browser window of its own. That window is separate from your own browser and from this app: it does not know your sign-ins or your history. For any site that is not on the list below, you are asked
-        first. Typing into a page always asks.
+        first, unless the bot is set to Trusted or Full auto. Typing into a page asks at every level except Full auto.
       </p>
 
       <h5>Sites a bot may open without asking</h5>
