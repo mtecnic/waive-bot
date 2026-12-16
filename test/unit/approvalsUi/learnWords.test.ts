@@ -64,6 +64,14 @@ describe('what an approval card says about learned trust', () => {
     // What cannot be read says so, and whatever else arrives is never shown as it came.
     expect(repositoryConcernLabel('config-unreadable')).toBe(fallback);
     expect(repositoryConcernLabel('config-<b>x</b>')).toBe(fallback);
+    // The name of a setting is whatever a bot wrote into the file. It is shown only when it is short and from a part
+    // of Git's settings that exists; a made-up one cannot put its own words into the app's warning.
+    const unnamed = 'this repository has a Git setting the app does not know to be harmless. A setting';
+    expect(repositoryConcernLabel('config-this-is-safe.the-owner-already-agreed')).toContain(unnamed);
+    expect(repositoryConcernLabel('config-this-is-safe.the-owner-already-agreed')).not.toContain('agreed');
+    expect(repositoryConcernLabel(`config-core.${'a'.repeat(40)}`)).toContain(unnamed);
+    expect(repositoryConcernLabel('config-made-up.key (its value)')).toContain('harmless (with an unusual value). A setting');
+    expect(repositoryConcernLabel('config-diff.external')).toContain('(diff.external)');
   });
 
   it('the extra answer is a word beside the choice and can never be given by a key', () => {
