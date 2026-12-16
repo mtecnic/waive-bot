@@ -3,11 +3,10 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import type { CommandRunner, ToolOutput, ToolRunContext, WorkspaceAccess } from '../../../src/agent-host/contracts';
+import type { CommandRunner, ToolRunContext, WorkspaceAccess } from '../../../src/agent-host/contracts';
 import { coerceArgs } from '../../../src/agent-host/tools/argShape';
 import { createRunCommandTool, GIT_OUTSIDE_REASON, OUTSIDE_CONTAINER_RULE_PREFIX, runCommandTool, SHELL_REFUSALS } from '../../../src/agent-host/tools/builtin/shell';
 import type { RunCommandPayload } from '../../../src/agent-host/tools/builtin/shell';
-import { RefusedBeforeAsking } from '../../../src/agent-host/tools/refusals';
 import { ApprovalInbox } from '../../../src/main/approvals/inbox';
 import { ApprovalRequestInput } from '../../../src/shared/approvals';
 import type { ApprovalItem } from '../../../src/shared/approvals';
@@ -86,15 +85,6 @@ function parse(raw: unknown): Parameters<typeof runCommandTool.run>[0] {
   return parsed.args;
 }
 
-const refusedEarly = async (step: Promise<unknown> | undefined): Promise<ToolOutput> => {
-  try {
-    await step;
-  } catch (err) {
-    if (err instanceof RefusedBeforeAsking) return err.output;
-    throw err;
-  }
-  throw new Error('expected the approval step to refuse');
-};
 
 interface OnWindows {
   ctx: ToolRunContext;
@@ -206,12 +196,14 @@ describe('a Git command asked for by work on a goal, where the Windows container
     }
   });
 
-  it('were the same task ever marked unattended, the tool refuses the Git command before anybody is asked and runs nothing', async () => {
+  it('were the same task ever marked unattended, the Git command is put to the main process, which alone can let it run, and the tool runs nothing by itself', async () => {
     const seen = await goalWithCommands();
     const { ctx, inside, outside } = onWindows('unattended', seen.task, { unattended: true });
     const args = parse({ command: 'git pull' });
-    expect(await refusedEarly(psTool.approval?.(args, ctx))).toMatchObject({ ok: false, status: 'policy_refused', modelText: SHELL_REFUSALS.gitUnattended });
-    expect(await psTool.run(args, ctx)).toMatchObject({ ok: false, status: 'policy_refused', modelText: SHELL_REFUSALS.gitUnattended });
+    const descriptor = await psTool.approval?.(args, ctx);
+    expect(descriptor).toMatchObject({ ruleKey: 'shell:outside-container:git pull', alwaysAllowOffered: false, facts: { outsideContainer: true } });
+    // The words the bot reads when the main process says no, which it does unless a learned rule covers the command.
+    expect(descriptor?.refusalDetail).toContain(SHELL_REFUSALS.gitUnattended.slice('NOT DONE: '.length));
     expect(inside).toEqual([]);
     expect(outside).toEqual([]);
   });

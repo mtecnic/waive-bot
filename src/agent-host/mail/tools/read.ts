@@ -130,6 +130,8 @@ export function mailSearchTool(deps: { mail: MailReadApi }): ToolSpec<SearchArgs
         modelText: lines.join('\n'),
         summary: rows.length === 0 ? 'No mail matched' : `Found ${rows.length} message${rows.length === 1 ? '' : 's'}`,
         ui: { kind: 'mail', mailboxId: mailbox.id, change: 'read' },
+        // Whose words this result holds: the senders of the rows that were returned, and nobody else's.
+        meta: { outside: { mailFrom: rows.map((row) => row.from.address) } },
       };
     },
   };
@@ -234,6 +236,8 @@ export function mailReadTool(deps: { mail: MailReadApi }): ToolSpec<ReadArgs> {
         modelText: lines.join('\n'),
         summary: `Read a thread of ${messages.length} message${messages.length === 1 ? '' : 's'}`,
         ui: { kind: 'mail', mailboxId: mailbox.id, messageId: args.message_id, change: 'read' },
+        // Whose words this result holds: the writers of the messages shown.
+        meta: { outside: { mailFrom: messages.map((message) => message.from.address) } },
       };
     },
   };

@@ -133,6 +133,7 @@ import type { OAuthFlowResult } from '../shared/oauth';
 import type { Settings } from '../shared/settings';
 import type { AgentHostSupervisor } from './agentHostSupervisor';
 import type { ApprovalInbox } from './approvals/inbox';
+import type { LearnedTrust } from './approvals/learned';
 import type { AuditLog } from './audit/auditLog';
 import type { BotSecrets } from './botSecrets';
 import type { BrowserService } from './browser/browserService';
@@ -166,6 +167,8 @@ export interface IpcDeps {
   vault: Vault;
   supervisor: AgentHostSupervisor;
   approvals: ApprovalInbox;
+  /** The learned rules (approvals/learned.ts): read and taken back from the page, never made by it. */
+  learned: Pick<LearnedTrust, 'rules' | 'revoke'>;
   audit: AuditLog;
   botSecrets: BotSecrets;
   oauth: OAuthService;
@@ -619,6 +622,12 @@ export function registerIpc(deps: IpcDeps): () => void {
   handle(IPC.approvalsGrants, () => approvals.grants());
   handle(IPC.approvalsRevokeGrant, async (payload) => {
     await approvals.revokeGrant(GrantIdReq.parse(payload).id);
+  });
+  // Learned rules are listed and taken back here. There is no call that makes one or adds to a count: those
+  // come about only inside `approvals.decide`, from the owner's answer to a stored request.
+  handle(IPC.approvalsLearned, () => deps.learned.rules());
+  handle(IPC.approvalsRevokeLearned, async (payload) => {
+    await deps.learned.revoke(GrantIdReq.parse(payload).id);
   });
   handle(IPC.auditList, (payload) => audit.read(AuditListReq.parse(payload)));
   handle(IPC.auditVerify, () => audit.verify());

@@ -28,7 +28,17 @@ export const MAX_DRAFT_ATTACHMENTS = 10;
 export type OutgoingRefusal = 'outside' | 'not-a-file' | 'too-large' | 'quarantined' | 'unreadable';
 
 export type OutgoingFile =
-  | { ok: true; abs: string; rel: string; name: string; sizeBytes: number; sha256: string; bytes: Uint8Array }
+  | {
+      ok: true;
+      abs: string;
+      rel: string;
+      name: string;
+      sizeBytes: number;
+      sha256: string;
+      bytes: Uint8Array;
+      /** The file lies in the bot's own folder (not in one it was merely given access to) and is not a file that arrived by mail. */
+      own: boolean;
+    }
   | { ok: false; code: OutgoingRefusal; message: string };
 
 export interface OutgoingCheck {
@@ -82,5 +92,5 @@ export async function readOutgoingFile(input: OutgoingCheck): Promise<OutgoingFi
   if (quarantined && !released) {
     return no('quarantined', 'That file arrived by mail and the owner has not given it to this bot, so it cannot be sent on.');
   }
-  return { ok: true, abs: resolved.abs, rel: resolved.rel, name: basename(resolved.abs), sizeBytes: size, sha256, bytes };
+  return { ok: true, abs: resolved.abs, rel: resolved.rel, name: basename(resolved.abs), sizeBytes: size, sha256, bytes, own: resolved.insideWorkspace && !quarantined };
 }

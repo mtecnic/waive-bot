@@ -244,7 +244,14 @@ export interface MailReadApi {
     mailboxId: string,
     inReplyTo: string | undefined,
     recipients: string[],
-  ): { replyInThread: boolean; autoSubmittedThread: boolean; references: string[]; providerThreadId?: string };
+  ): {
+    replyInThread: boolean;
+    autoSubmittedThread: boolean;
+    references: string[];
+    providerThreadId?: string;
+    /** Who wrote the last message of that thread that did not come from the mailbox itself; null when none did. Left out when the thread is not known. */
+    latestInboundFrom?: string | null;
+  };
   attachmentRef(ref: MailAttachmentRef): Promise<{ sha256: string; filename: string; sniff: SniffResult; state: MailAttachmentState } | null>;
   /** Throws a MailConnectorError('unavailable') for a mailbox that is unknown or switched off. */
   connector(mailboxId: string): MailboxConnector;

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ApprovalChoice, type ApprovalDecision, ApprovalKind, ApprovalRequestInput, ApprovalToken } from './approvals';
 import type { ApprovalItem, Grant } from './approvals';
+import type { LearnedNotice, LearnedRule } from './learnedTrust';
 import { ParserJob, Sha256Hex } from './attachments';
 import type { ExtractionResult, ParserReply, PreviewResult } from './attachments';
 import { AuditInput, type AuditListReq } from './audit';
@@ -118,6 +119,12 @@ export const IPC = {
   approvalsRevokeGrant: 'approvals:revokeGrant',
   /** main -> renderer: ApprovalItem[] (everything still waiting) whenever the inbox changes. */
   approvalsChanged: 'approvals:changed',
+  approvalsLearned: 'approvals:learned',
+  approvalsRevokeLearned: 'approvals:revokeLearned',
+  /** main -> renderer: the list of learned rules changed. No payload. */
+  approvalsLearnedChanged: 'approvals:learnedChanged',
+  /** main -> renderer: LearnedNotice, when a rule was made without a button at Full auto. */
+  approvalsLearnedNotice: 'approvals:learnedNotice',
   auditList: 'audit:list',
   auditVerify: 'audit:verify',
   botSecretsSet: 'botSecrets:set',
@@ -844,6 +851,13 @@ export interface WaivebotApi {
     grants(): Promise<Grant[]>;
     revokeGrant(id: string): Promise<void>;
     onChanged(cb: (items: ApprovalItem[]) => void): () => void;
+    /** The learned rules in force (shared/learnedTrust.ts), oldest first. */
+    learned(): Promise<LearnedRule[]>;
+    /** Takes a learned rule back. The bot asks again from the next request on. */
+    revokeLearned(id: string): Promise<void>;
+    onLearnedChanged(cb: () => void): () => void;
+    /** A rule was made by the app itself, at Full auto, after the owner's last counted yes. */
+    onLearnedNotice(cb: (notice: LearnedNotice) => void): () => void;
   };
   audit: {
     /** Newest first. */

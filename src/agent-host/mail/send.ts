@@ -42,6 +42,8 @@ export interface LoadedFile {
   sha256: string;
   bytes: Uint8Array;
   mime: string;
+  /** The file lies in the bot's own folder and did not arrive by mail (outgoingAttachments.ts). Absent means not known, which counts as no. */
+  own?: boolean;
 }
 
 export type LoadedFiles = { ok: true; files: LoadedFile[] } | { ok: false; message: string };
@@ -150,7 +152,7 @@ export function createSender(parts: SenderParts): Sender {
       if (!file.ok) return { ok: false, message: `The attached file "${entry.name}" cannot be sent. ${file.message}` };
       total += file.sizeBytes;
       if (total > MAX_MESSAGE_ATTACHMENT_BYTES) return { ok: false, message: 'Together the files on this message are larger than 25 MB, which most mail servers refuse.' };
-      files.push({ name: entry.name, sizeBytes: file.sizeBytes, sha256: file.sha256, bytes: file.bytes, mime: mimeOf(entry.name) });
+      files.push({ name: entry.name, sizeBytes: file.sizeBytes, sha256: file.sha256, bytes: file.bytes, mime: mimeOf(entry.name), own: file.own });
     }
     return { ok: true, files };
   };
@@ -598,7 +600,8 @@ export function createMailSendTool(deps: { outbox: MailOutbox }): ToolSpec<SendA
         modelText: `Sent from mailbox ${draft.mailboxId}. ${result.message}${result.messageId !== undefined ? ` Message id: ${result.messageId}` : ''}`,
         summary: `Sent "${draft.subject.slice(0, 80)}"`,
         ui: { kind: 'mail', mailboxId: draft.mailboxId, draftId: draft.id, change: 'sent' },
-        meta: { spillExempt: true },
+        // That the bot's own message went out: nothing anybody else wrote.
+        meta: { spillExempt: true, outside: 'none' },
       };
     },
   };

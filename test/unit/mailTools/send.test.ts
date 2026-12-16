@@ -5,7 +5,7 @@ import { hashPayload } from '../../../src/agent-host/mail/payload';
 import { MailConnectorError } from '../../../src/agent-host/mail/types';
 import { MailSendPayload } from '../../../src/shared/mail';
 import type { MailDraft } from '../../../src/shared/mail';
-import { FULL_GRANT, SHOP, createRig, settle, sha } from './rig';
+import { FULL_GRANT, SHOP, SUMMARY, createRig, meta, settle, sha } from './rig';
 import type { Rig } from './rig';
 import { NO_SYMLINKS } from '../../fixtures/platform';
 
@@ -229,7 +229,8 @@ describe('sending: the message sent is the message approved (E9, X-28, P-318)', 
     const draft = await rig.outbox.save({ ...EDIT, inReplyTo: 'b@shop.test' }, 'bot', 'assistant');
     const pending = rig.call('mail_send', { draft_id: draft.id });
     const item = await rig.answer('allow');
-    expect(item.facts).toEqual({ mail: { replyInThread: true, autoSubmittedThread: false } });
+    // With them goes what this run has taken in from outside so far, as the executor counted it: nothing.
+    expect(item.facts).toEqual({ mail: { replyInThread: true, autoSubmittedThread: false }, untrusted: { other: false, mailFrom: [] } });
     expect(rig.mail.factsAsked.at(-1)).toEqual({ mailboxId: 'shop', inReplyTo: 'b@shop.test', recipients: ['bo@supplier.test', 'dana@supplier.test', 'accounts@shop.test'] });
     expect((await pending).ok).toBe(true);
     expect(rig.mail.sent[0]?.message).toMatchObject({ inReplyTo: 'b@shop.test', references: ['a@supplier.test', 'b@shop.test'] });
@@ -241,6 +242,44 @@ describe('sending: the message sent is the message approved (E9, X-28, P-318)', 
     // A draft that answers nothing is never "a reply", whatever the store would say.
     const fresh = await draftWith({ subject: 'New' });
     expect((await rig.outbox.payloadFor(fresh.id)).facts).toEqual({ mail: { replyInThread: false, autoSubmittedThread: false } });
+  });
+});
+
+describe('sending: what the run has read goes along with the request, as the executor counted it (learned trust)', () => {
+  const askedWith = async (runId: string, before: () => Promise<unknown>): Promise<unknown> => {
+    await before();
+    const draft = await draftWith({ subject: `From ${runId}` });
+    const pending = rig.call('mail_send', { draft_id: draft.id }, { runId });
+    const item = await rig.answer('deny');
+    await pending;
+    return item.facts?.untrusted;
+  };
+
+  it('mail that was read is named by its senders; the bot\'s own draft, tidy-up and attached file count for nothing', async () => {
+    rig.mail.rows = [meta(), meta({ messageId: 'm2', from: { address: 'bo@supplier.test' } })];
+    rig.mail.thread = [{ ...meta(), summary: SUMMARY, attachments: [] }];
+    const untrusted = await askedWith('run-reads-mail', async () => {
+      expect((await rig.call('mail_search', { mailbox: 'shop' }, { runId: 'run-reads-mail' })).ok).toBe(true);
+      expect((await rig.call('mail_read', { mailbox: 'shop', message_id: 'm1' }, { runId: 'run-reads-mail' })).ok).toBe(true);
+    });
+    expect(untrusted).toEqual({ other: false, mailFrom: ['bo@supplier.test', 'dana.order@supplier.test'] });
+    // The note the executor counts by is not passed on with the result.
+    const result = await rig.call('mail_search', { mailbox: 'shop' }, { runId: 'run-x' });
+    expect(result.meta?.outside).toBeUndefined();
+  });
+
+  it('a run that read nothing from outside says so, and one run\'s reading is not another\'s', async () => {
+    rig.mail.rows = [meta()];
+    await rig.call('mail_search', { mailbox: 'shop' }, { runId: 'run-other' });
+    expect(await askedWith('run-clean', async () => undefined)).toEqual({ other: false, mailFrom: [] });
+    // Writing a draft, and sending one, are the bot's own doing: a second request of the same run still reports nothing read.
+    expect(await askedWith('run-clean', async () => undefined)).toEqual({ other: false, mailFrom: [] });
+  });
+
+  it('a search that failed, or found nothing, brought nothing in', async () => {
+    rig.mail.rows = [];
+    expect(await askedWith('run-empty', async () => void (await rig.call('mail_search', { mailbox: 'shop' }, { runId: 'run-empty' })))).toEqual({ other: false, mailFrom: [] });
+    expect(await askedWith('run-missing', async () => void (await rig.call('mail_read', { mailbox: 'shop', message_id: 'nope' }, { runId: 'run-missing' })))).toEqual({ other: false, mailFrom: [] });
   });
 });
 

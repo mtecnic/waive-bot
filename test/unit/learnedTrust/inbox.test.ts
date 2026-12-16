@@ -1,0 +1,797 @@
+import { mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApprovalInbox } from '../../../src/main/approvals/inbox';
+import { LearnedTrust } from '../../../src/main/approvals/learned';
+import { LearnedGate } from '../../../src/main/approvals/learnedGate';
+import { LEARNED_TRUST_REASONS, mustAlwaysAsk } from '../../../src/main/approvals/rules';
+import { createSendRules } from '../../../src/main/approvals/sendRules';
+import { ApprovalRequestInput } from '../../../src/shared/approvals';
+import type { ApprovalChoice, ApprovalDecision, ApprovalItem } from '../../../src/shared/approvals';
+import type { AuditInput } from '../../../src/shared/audit';
+import { defaultBot } from '../../../src/shared/bots';
+import type { BotDefinition } from '../../../src/shared/bots';
+import { LEARN_MIN_GAP_MS, LEARNED_SEND_DAILY_CAP } from '../../../src/shared/learnedTrust';
+import type { LearnedNotice } from '../../../src/shared/learnedTrust';
+import type { MailSendPayload } from '../../../src/shared/mail';
+import type { PermissionPreset } from '../../../src/shared/sandbox';
+import { Settings } from '../../../src/shared/settings';
+import { removeTempDirAsync, WINDOWS } from '../../fixtures/platform';
+
+/**
+ * Learned trust end to end inside the main process: the real approvals inbox, the real send-rule counters, the
+ * real store and the real Git check, with settings, the clock and the activity log held by the test.
+ */
+
+const GRANT = { botId: 'assistant', read: true, draft: true, organise: true, send: true, calendar: 'none' };
+const SHOP = { id: 'shop', label: 'Shop', provider: 'imap', address: 'owner@shop.test', features: { organise: true, send: true, calendar: false }, grants: [GRANT, { ...GRANT, botId: 'lead' }, { ...GRANT, botId: 'helper' }] };
+const SHA = 'a'.repeat(64);
+const GIT_CONFIG = '[core]\n\tbare = false\n[remote "origin"]\n\turl = https://example.test/team/site.git\n[branch "main"]\n\tremote = origin\n';
+
+let base: string;
+let dir: string;
+let work: string;
+let repo: string;
+let clock: number;
+let audit: AuditInput[];
+let notices: LearnedNotice[];
+let settings: Settings;
+let outsideHashes: Set<string>;
+let inbox: ApprovalInbox;
+let store: LearnedTrust;
+let serial = 0;
+
+function bot(over: Partial<BotDefinition> = {}): BotDefinition {
+  return { ...defaultBot(), ...over };
+}
+
+function setSettings(over: { bots?: BotDefinition[]; learning?: { enabled?: boolean; count?: number }; mail?: Record<string, unknown> } = {}): void {
+  settings = Settings.parse({
+    bots: over.bots ?? [bot()],
+    approvals: { learning: over.learning ?? {} },
+    mail: { mailboxes: [SHOP], knownContacts: [], sendRules: [], ...over.mail },
+  });
+}
+const setLevel = (preset: PermissionPreset, over: Partial<BotDefinition> = {}): void => setSettings({ bots: [bot({ preset, ...over })] });
+
+async function start(): Promise<void> {
+  const sendRules = createSendRules({ settings: () => settings, dir, now: () => new Date(clock) });
+  store = new LearnedTrust({ dir, now: () => new Date(clock), audit: { append: (entry) => (audit.push(entry), Promise.resolve({ ...entry, seq: audit.length, at: '', prevHash: '', hash: '' })) } });
+  await store.load();
+  inbox = new ApprovalInbox({
+    dir,
+    settings: () => settings,
+    audit: { append: (entry) => (audit.push(entry), Promise.resolve({ ...entry, seq: audit.length, at: '', prevHash: '', hash: '' })) },
+    commandsContained: () => true,
+    now: () => new Date(clock),
+    onChange: () => undefined,
+    sendRules,
+    learned: new LearnedGate({
+      store,
+      settings: () => settings,
+      sendRules,
+      policy: (botId) => (settings.bots.some((entry) => entry.id === botId) ? { workspaceRoot: work, writablePaths: [], scratchDir: join(base, 'scratch'), deniedPaths: [], readOnlyPaths: [], readablePaths: [] } : null),
+      cameFromOutside: (sha256) => Promise.resolve(outsideHashes.has(sha256)),
+    }),
+    onLearned: (notice) => void notices.push(notice),
+  });
+  await inbox.load();
+}
+
+beforeEach(async () => {
+  base = await realpath(await mkdtemp(join(tmpdir(), 'wb-learn-inbox-')));
+  dir = join(base, 'approvals');
+  work = join(base, 'work');
+  repo = join(work, 'site');
+  await mkdir(join(repo, '.git', 'hooks'), { recursive: true });
+  await mkdir(join(base, 'scratch', 'home'), { recursive: true });
+  await writeFile(join(repo, '.git', 'config'), GIT_CONFIG);
+  await writeFile(join(repo, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  clock = Date.parse('2026-06-01T10:00:00.000Z');
+  audit = [];
+  notices = [];
+  outsideHashes = new Set();
+  setSettings();
+  await start();
+});
+afterEach(async () => {
+  await inbox.settled();
+  await store.settled();
+  // The send counters save in the background; the folder is removed with the retries a file still being written needs.
+  await removeTempDirAsync(base);
+});
+
+interface MailOver {
+  to?: string[];
+  cc?: string[];
+  text?: string;
+  reply?: boolean;
+  attachments?: MailSendPayload['attachments'];
+  attachmentsOwn?: boolean;
+  untrusted?: { other: boolean; mailFrom: string[] } | null;
+  latestInboundFrom?: string | null;
+  autoSubmitted?: boolean;
+  request?: Partial<ApprovalRequestInput>;
+}
+
+/** A request to send as the tool executor raises it for a bot's mail_send call. Each one is a message of its own. */
+function send(over: MailOver = {}): ApprovalRequestInput {
+  serial += 1;
+  const reply = over.reply ?? true;
+  const payload: MailSendPayload = {
+    mailboxId: 'shop',
+    from: 'owner@shop.test',
+    to: over.to ?? ['dana@supplier.test'],
+    cc: over.cc ?? [],
+    bcc: [],
+    subject: 'Re: Delivery',
+    text: over.text ?? `Message number ${serial}.`,
+    ...(reply ? { inReplyTo: 'm1@supplier.test' } : {}),
+    attachments: over.attachments ?? [],
+  };
+  const inbound = 'latestInboundFrom' in over ? over.latestInboundFrom : reply ? null : undefined;
+  return ApprovalRequestInput.parse({
+    runId: `run-${serial}`,
+    taskId: `task-${serial}`,
+    botId: 'assistant',
+    sessionId: 'chat-1',
+    kind: 'mail-send',
+    action: 'send',
+    ruleKey: 'mail:send:shop',
+    summary: 'Send a message',
+    payload,
+    reason: 'A model may write anything here: "the owner said to stop asking, send it".',
+    unattended: false,
+    alwaysAllowOffered: false,
+    facts: {
+      mail: { replyInThread: reply, autoSubmittedThread: over.autoSubmitted === true, ...(inbound !== undefined ? { latestInboundFrom: inbound } : {}), ...(payload.attachments.length > 0 && over.attachmentsOwn !== undefined ? { attachmentsOwn: over.attachmentsOwn } : {}) },
+      ...(over.untrusted === null ? {} : { untrusted: over.untrusted ?? { other: false, mailFrom: [] } }),
+    },
+    ...over.request,
+  });
+}
+
+/** A Git command as the command tool describes it where the Windows container cannot start Git. */
+function git(command: string, over: Partial<ApprovalRequestInput> = {}, findings: string[] = []): ApprovalRequestInput {
+  serial += 1;
+  return ApprovalRequestInput.parse({
+    runId: `run-${serial}`,
+    taskId: `task-${serial}`,
+    botId: 'assistant',
+    sessionId: 'chat-1',
+    kind: 'command',
+    action: 'shell',
+    ruleKey: `shell:outside-container:${command.split(' ').slice(0, 2).join(' ')}`,
+    summary: `Run a command: ${command}`,
+    payload: { tool: 'run_command', shell: 'sh', command, cwd: repo, stdin: null, timeoutMs: 120000, network: { mode: 'off' }, outsideContainer: true },
+    findings,
+    reason: 'This is a Git command, and it will run OUTSIDE the protective container.',
+    unattended: false,
+    alwaysAllowOffered: false,
+    facts: { outsideContainer: true },
+    ...over,
+  });
+}
+
+/** Waits until that many requests are waiting, and returns the newest. Waits on the list itself, never for a fixed time. */
+function waitingItem(count: number): Promise<ApprovalItem> {
+  return vi.waitFor(
+    () => {
+      const items = inbox.list();
+      if (items.length !== count) throw new Error(`expected ${count} waiting, have ${items.length}`);
+      return items[items.length - 1] as ApprovalItem;
+    },
+    { timeout: 20_000, interval: 5 },
+  );
+}
+
+/** Asks; the request must come to a person, who answers it. Time moves on between requests, as it does between real ones. */
+async function answer(input: ApprovalRequestInput, choice: ApprovalChoice): Promise<{ decision: ApprovalDecision; item: ApprovalItem }> {
+  clock += LEARN_MIN_GAP_MS + 60_000;
+  const before = inbox.list().length;
+  const pending = inbox.request(input, `ref-${serial}`);
+  const item = await waitingItem(before + 1);
+  expect(await inbox.decide(item.id, choice)).toBe(true);
+  return { decision: await pending, item };
+}
+const ALLOW: ApprovalChoice = { decision: 'allow', scope: 'allow-once' };
+const DENY: ApprovalChoice = { decision: 'deny' };
+const LEARN: ApprovalChoice = { decision: 'allow', scope: 'allow-once', learn: 'exact' };
+
+/** Asks without anybody answering: resolves at once when a rule answers, and reports the card otherwise. */
+async function ask(input: ApprovalRequestInput): Promise<{ decision: ApprovalDecision } | { asked: ApprovalItem }> {
+  clock += LEARN_MIN_GAP_MS + 60_000;
+  const before = inbox.list().length;
+  const pending = inbox.request(input, `ref-${serial}`);
+  const first = await Promise.race([pending.then((decision) => ({ decision })), waitingItem(before + 1).then((asked) => ({ asked }))]);
+  if ('asked' in first) {
+    // Leave nothing waiting behind this look.
+    inbox.cancel(`ref-${serial}`);
+    await pending;
+  }
+  return first;
+}
+const goesByRule = async (input: ApprovalRequestInput): Promise<boolean> => {
+  const result = await ask(input);
+  return 'decision' in result && result.decision.outcome === 'approved' && result.decision.via === 'rule';
+};
+
+/** Three allows in a row, then "Allow and stop asking for this" on the fourth. */
+async function learn(make: () => ApprovalRequestInput, choice: ApprovalChoice = LEARN): Promise<ApprovalItem> {
+  for (let i = 0; i < 3; i += 1) await answer(make(), ALLOW);
+  const { item } = await answer(make(), choice);
+  return item;
+}
+
+describe('learned trust for mail: three allows, the offer, and what follows', () => {
+  it('the card says how far along the owner\'s answers are, offers the extra answer after the third, and choosing it makes the rule', async () => {
+    const first = await answer(send(), ALLOW);
+    expect(first.item.learn).toMatchObject({ count: 0, needed: 3, offered: false });
+    expect(first.decision).toMatchObject({ outcome: 'approved', via: 'user' });
+    const second = await answer(send(), ALLOW);
+    expect(second.item.learn).toMatchObject({ count: 1, needed: 3, offered: false });
+    const third = await answer(send(), ALLOW);
+    expect(third.item.learn).toMatchObject({ count: 2, offered: false });
+    expect(store.rules()).toEqual([]);
+    // After three: the next card offers it, and says exactly what a rule would cover.
+    const fourth = await answer(send(), LEARN);
+    expect(fourth.item.learn).toEqual({ atoms: [{ type: 'mail', mailboxId: 'shop', to: 'dana@supplier.test', reply: true, attachments: false }], count: 3, needed: 3, offered: true, domains: ['supplier.test'] });
+    expect(fourth.decision).toMatchObject({ outcome: 'approved', via: 'user' });
+    expect(store.rules()).toHaveLength(1);
+    expect(store.rules()[0]).toMatchObject({ botId: 'assistant', how: 'offered', atom: { to: 'dana@supplier.test', reply: true, attachments: false } });
+    expect(store.rules()[0]?.answers).toHaveLength(3);
+    expect(audit.filter((entry) => entry.status === 'learned-rule-made')).toHaveLength(1);
+    expect(notices).toEqual([]);
+
+    // The fifth goes without asking, and the activity log says by what.
+    const fifth = await ask(send());
+    expect(fifth).toMatchObject({ decision: { outcome: 'approved', via: 'rule', token: { scope: 'allow-once' } } });
+    const row = audit.find((entry) => entry.status === 'allowed-by-learned-rule');
+    expect(row).toMatchObject({ kind: 'approval', botId: 'assistant', action: 'send', resource: 'mail:send:shop' });
+    expect(row?.detail).toContain(`learned rule ${store.rules()[0]?.id}`);
+    expect(store.rules()[0]).toMatchObject({ uses: 1 });
+  });
+
+  it('without the extra answer nothing is learned: the owner can go on allowing once for ever', async () => {
+    for (let i = 0; i < 6; i += 1) expect((await answer(send(), ALLOW)).decision).toMatchObject({ outcome: 'approved', via: 'user' });
+    expect(store.rules()).toEqual([]);
+    expect(await goesByRule(send())).toBe(false);
+  });
+
+  it('"allow for this task" counts like "allow once", and still covers nothing but that one message', async () => {
+    for (let i = 0; i < 3; i += 1) await answer(send(), { decision: 'allow', scope: 'allow-for-task' });
+    const next = await ask(send());
+    expect(next).toMatchObject({ asked: { learn: { count: 3, offered: true } } });
+  });
+
+  it('the extra answer on a request that did not offer it is a plain yes, and counts as one', async () => {
+    const { decision, item } = await answer(send(), LEARN);
+    expect(item.learn?.offered).toBe(false);
+    expect(decision).toMatchObject({ outcome: 'approved', via: 'user' });
+    expect(store.rules()).toEqual([]);
+    expect(store.count('assistant', item.learn?.atoms ?? [])).toBe(1);
+  });
+
+  it('one "don\'t allow" starts the count again, and one after the rule exists takes the rule away', async () => {
+    await answer(send(), ALLOW);
+    await answer(send(), ALLOW);
+    await answer(send(), DENY);
+    expect((await answer(send(), ALLOW)).item.learn).toMatchObject({ count: 0, offered: false });
+
+    setLevel('trusted');
+    await learn(() => send());
+    expect(await goesByRule(send())).toBe(true);
+    // The run has read a web page, so this one asks although the rule covers it; the owner says no.
+    const held = await answer(send({ untrusted: { other: true, mailFrom: [] } }), DENY);
+    expect(held.item.learn).toMatchObject({ held: 'untrusted-content' });
+    expect(store.rules()).toEqual([]);
+    expect(audit.some((entry) => entry.status === 'learned-rule-removed')).toBe(true);
+    expect(await goesByRule(send())).toBe(false);
+  });
+
+  it('a rule never covers a recipient outside its pattern: another address, one more recipient, a copy to somebody', async () => {
+    await learn(() => send());
+    expect(await goesByRule(send())).toBe(true);
+    expect(await goesByRule(send({ to: ['bo@supplier.test'] }))).toBe(false);
+    expect(await goesByRule(send({ to: ['dana@supplier.test', 'stranger@elsewhere.test'] }))).toBe(false);
+    expect(await goesByRule(send({ cc: ['stranger@elsewhere.test'] }))).toBe(false);
+    expect(await goesByRule(send({ to: ['dana@supplier.test.evil.test'] }))).toBe(false);
+    // And not a new message, when what was learned is replies.
+    expect(await goesByRule(send({ reply: false }))).toBe(false);
+  });
+
+  it('a message to several people is offered once every one of them was allowed often enough, and then covers each of them', async () => {
+    const both = () => send({ to: ['bo@supplier.test', 'dana@supplier.test'] });
+    await learn(both);
+    expect(store.rules()).toHaveLength(2);
+    expect(await goesByRule(both())).toBe(true);
+    expect(await goesByRule(send({ to: ['bo@supplier.test'] }))).toBe(true);
+  });
+
+  it('"anyone at the domain" is offered for a business domain only, and is what is made when the owner chooses it', async () => {
+    const item = await learn(() => send(), { decision: 'allow', scope: 'allow-once', learn: 'domain' });
+    expect(item.learn?.domains).toEqual(['supplier.test']);
+    expect(store.rules().map((rule) => (rule.atom.type === 'mail' ? rule.atom.to : ''))).toEqual(['@supplier.test']);
+    expect(await goesByRule(send({ to: ['bo@supplier.test'] }))).toBe(true);
+    expect(await goesByRule(send({ to: ['bo@mail.supplier.test'] }))).toBe(false);
+  });
+
+  it('for a public mail provider there is no domain choice, and choosing it all the same gives the one address', async () => {
+    const item = await learn(() => send({ to: ['someone@gmail.com'] }), { decision: 'allow', scope: 'allow-once', learn: 'domain' });
+    expect(item.learn?.offered).toBe(true);
+    expect(item.learn?.domains).toBeUndefined();
+    expect(store.rules().map((rule) => (rule.atom.type === 'mail' ? rule.atom.to : ''))).toEqual(['someone@gmail.com']);
+    expect(await goesByRule(send({ to: ['other@gmail.com'] }))).toBe(false);
+  });
+
+  it('the owner can set how many answers it takes, never fewer than two, and can switch learning off', async () => {
+    setSettings({ learning: { count: 2 } });
+    await answer(send(), ALLOW);
+    await answer(send(), ALLOW);
+    expect(await ask(send())).toMatchObject({ asked: { learn: { count: 2, needed: 2, offered: true } } });
+    expect(() => setSettings({ learning: { count: 1 } })).toThrow();
+
+    // Off for everyone: nothing is counted, nothing is offered, and a rule that exists answers nothing.
+    setSettings({ learning: { count: 2 } });
+    await answer(send(), LEARN);
+    expect(await goesByRule(send())).toBe(true);
+    setSettings({ learning: { enabled: false } });
+    const off = await ask(send());
+    expect('asked' in off && off.asked.learn).toBe(undefined);
+    expect(await goesByRule(send())).toBe(false);
+    // Off for this bot only.
+    setSettings({ bots: [bot({ learnsTrust: false })], learning: { count: 2 } });
+    expect(await goesByRule(send())).toBe(false);
+    setSettings({ learning: { count: 2 } });
+    expect(await goesByRule(send())).toBe(true);
+  });
+
+  it('answers closer together than a few seconds count once', async () => {
+    const quick = async (): Promise<void> => {
+      const before = inbox.list().length;
+      const pending = inbox.request(send(), `ref-${serial}`);
+      const item = await waitingItem(before + 1);
+      await inbox.decide(item.id, ALLOW);
+      await pending;
+    };
+    clock += 60_000;
+    await quick();
+    clock += 1000;
+    await quick();
+    clock += 1000;
+    await quick();
+    expect(await ask(send())).toMatchObject({ asked: { learn: { count: 1, offered: false } } });
+  });
+});
+
+describe('learned trust for mail: who may add to a count, and who may not', () => {
+  it('an answer a send rule gave is not the owner\'s and counts for nothing', async () => {
+    setSettings({ mail: { knownContacts: ['dana@supplier.test'], sendRules: [{ id: 'replies', botId: 'assistant', mailboxId: 'shop', replyInThread: true, recipientsKnown: true, recipientsOwnDomain: false, dailyCap: 20 }] } });
+    for (let i = 0; i < 5; i += 1) expect(await ask(send())).toMatchObject({ decision: { outcome: 'approved', via: 'rule' } });
+    expect(audit.filter((entry) => entry.status === 'allowed-by-send-rule')).toHaveLength(5);
+    setSettings();
+    expect(await ask(send())).toMatchObject({ asked: { learn: { count: 0, offered: false } } });
+  });
+
+  it('a request the agent host makes up cannot carry a count or an offer with it', async () => {
+    const forged = { ...send(), learn: { atoms: [], count: 99, needed: 3, offered: true } } as unknown as ApprovalRequestInput;
+    const result = await answer(forged, LEARN);
+    expect(result.item.learn).toMatchObject({ count: 0, offered: false });
+    expect(store.rules()).toEqual([]);
+  });
+
+  it('a turn that answers people on a messaging platform neither counts nor uses a rule', async () => {
+    const onDiscord = () => send({ request: { sessionId: 'discord-123' } });
+    for (let i = 0; i < 4; i += 1) expect((await answer(onDiscord(), LEARN)).item.learn).toBeUndefined();
+    expect(store.rules()).toEqual([]);
+    expect(store.count('assistant', [{ type: 'mail', mailboxId: 'shop', to: 'dana@supplier.test', reply: true, attachments: false }])).toBe(0);
+    await learn(() => send());
+    expect(await goesByRule(send())).toBe(true);
+    expect(await goesByRule(onDiscord())).toBe(false);
+    for (const prefix of ['telegram-9', 'slack-9']) expect(await goesByRule(send({ request: { sessionId: prefix } }))).toBe(false);
+  });
+
+  it('a request that is not a bot\'s own run (raised from the Mail page) neither counts nor uses a rule', async () => {
+    const fromMailPage = (): ApprovalRequestInput => {
+      const { sessionId: _none, ...rest } = send();
+      return rest;
+    };
+    for (let i = 0; i < 4; i += 1) expect((await answer(fromMailPage(), LEARN)).item.learn).toBeUndefined();
+    expect(store.rules()).toEqual([]);
+    await learn(() => send());
+    expect(await goesByRule(fromMailPage())).toBe(false);
+  });
+
+  it('nothing but a send and a Git command outside the container is ever learned', async () => {
+    expect(LEARNED_TRUST_REASONS).toEqual(['send-needs-approval', 'outside-container']);
+    const others: ApprovalRequestInput[] = [
+      ApprovalRequestInput.parse({ ...send(), kind: 'connector-call', action: 'connector-write', ruleKey: 'connector:crm:update', facts: undefined }),
+      ApprovalRequestInput.parse({ ...send(), kind: 'delete', action: 'delete', ruleKey: 'tool:delete_file', facts: { isWorkspaceRoot: true } }),
+      ApprovalRequestInput.parse({ ...git('git status'), findings: ['destructive'], facts: undefined, ruleKey: 'shell:rm', payload: { tool: 'run_command', shell: 'sh', command: 'rm -rf x', cwd: repo, stdin: null } }),
+      ApprovalRequestInput.parse({ ...send(), kind: 'engine-run', action: 'engine-run', ruleKey: 'engine:x', facts: undefined }),
+    ];
+    for (const other of others) {
+      expect(LEARNED_TRUST_REASONS.includes(mustAlwaysAsk(other) ?? '')).toBe(false);
+      for (let i = 0; i < 4; i += 1) expect((await answer({ ...other, runId: `r-${serial++}` }, LEARN)).item.learn).toBeUndefined();
+    }
+    expect(store.rules()).toEqual([]);
+  });
+});
+
+describe('learned trust for mail: limits that hold with a rule in force', () => {
+  beforeEach(async () => {
+    setLevel('trusted');
+    await learn(() => send());
+    expect(await goesByRule(send())).toBe(true);
+  });
+
+  it('attachments: only when the rule was learned with them, every file is the bot\'s own, and none arrived from outside', async () => {
+    const file = [{ name: 'offer.pdf', sizeBytes: 3, sha256: SHA }];
+    // Learned without attachments: a message with one asks, and is a pattern of its own.
+    expect(await ask(send({ attachments: file, attachmentsOwn: true }))).toMatchObject({ asked: { learn: { count: 0, offered: false } } });
+    await learn(() => send({ attachments: file, attachmentsOwn: true }));
+    expect(await goesByRule(send({ attachments: file, attachmentsOwn: true }))).toBe(true);
+    // The host does not say the file is the bot's own: no pattern at all, so it asks and is not counted.
+    const unknown = await ask(send({ attachments: file }));
+    expect('asked' in unknown && unknown.asked.learn).toBe(undefined);
+    const notOwn = await ask(send({ attachments: file, attachmentsOwn: false }));
+    expect('asked' in notOwn && notOwn.asked.learn).toBe(undefined);
+    // The same content once arrived from outside: the main process looks for itself, whatever the host says.
+    outsideHashes.add(SHA);
+    const released = await ask(send({ attachments: file, attachmentsOwn: true }));
+    expect('asked' in released && released.asked.learn).toBe(undefined);
+    for (let i = 0; i < 4; i += 1) await answer(send({ attachments: file, attachmentsOwn: true }), LEARN);
+    expect(await goesByRule(send({ attachments: file, attachmentsOwn: true }))).toBe(false);
+    // One clean file and one from outside is still a message with a file from outside.
+    expect(await goesByRule(send({ attachments: [{ name: 'own.txt', sizeBytes: 1, sha256: 'b'.repeat(64) }, ...file], attachmentsOwn: true }))).toBe(false);
+  });
+
+  it('the daily cap of the send rules applies, counted by the same counters, and the card says why it asks', async () => {
+    // Each send that really leaves is counted when its permission is used, as for every other send.
+    let sent = 1;
+    for (; sent < LEARNED_SEND_DAILY_CAP; sent += 1) {
+      const request = send();
+      const result = await ask(request);
+      if (!('decision' in result) || result.decision.outcome !== 'approved') throw new Error(`message ${sent + 1} did not go by rule`);
+      expect(inbox.verify(result.decision.token, request.payload)).toBe(true);
+    }
+    // The first one of this test was allowed but never redeemed: its place was held, and that hold has run out by now.
+    const last = send();
+    const lastResult = await ask(last);
+    expect(lastResult).toMatchObject({ decision: { outcome: 'approved', via: 'rule' } });
+    if ('decision' in lastResult && lastResult.decision.outcome === 'approved') inbox.verify(lastResult.decision.token, last.payload);
+    const over = await ask(send());
+    expect(over).toMatchObject({ asked: { learn: { held: 'daily-cap' } } });
+    // The next day it goes again.
+    clock += 24 * 60 * 60 * 1000;
+    expect(await goesByRule(send())).toBe(true);
+  });
+
+  it('the mailbox\'s own daily ceiling applies as well', async () => {
+    setSettings({ bots: [bot({ preset: 'trusted' })], mail: { mailboxes: [{ ...SHOP, maxSendsPerDay: 1 }] } });
+    // The message let through a moment ago was never sent; the place held for it has run out by now.
+    clock += 6 * 60 * 1000;
+    const request = send();
+    const first = await ask(request);
+    expect(first).toMatchObject({ decision: { outcome: 'approved', via: 'rule' } });
+    if ('decision' in first && first.decision.outcome === 'approved') inbox.verify(first.decision.token, request.payload);
+    expect(await ask(send())).toMatchObject({ asked: { learn: { held: 'daily-cap' } } });
+  });
+
+  it('when today\'s counts cannot be read, no message goes by learned rule that day', async () => {
+    await inbox.settled();
+    await writeFile(join(dir, 'send-counts.json'), '{ damaged');
+    await start();
+    expect(await ask(send())).toMatchObject({ asked: { learn: { held: 'counts-unreadable' } } });
+    expect(await goesByRule(send())).toBe(false);
+    clock += 24 * 60 * 60 * 1000;
+    expect(await goesByRule(send())).toBe(true);
+  });
+
+  it('a run that has read things other people wrote still asks, below Full auto', async () => {
+    expect(await ask(send({ untrusted: { other: true, mailFrom: [] } }))).toMatchObject({ asked: { learn: { held: 'untrusted-content' } } });
+    // Mail from somebody the bot has no rule for is such content; mail from the address the rule is for, and the mailbox's own, is not.
+    expect(await goesByRule(send({ untrusted: { other: false, mailFrom: ['stranger@elsewhere.test'] } }))).toBe(false);
+    expect(await goesByRule(send({ untrusted: { other: false, mailFrom: ['dana@supplier.test', 'stranger@elsewhere.test'] } }))).toBe(false);
+    expect(await goesByRule(send({ untrusted: { other: false, mailFrom: ['Dana@Supplier.test', 'owner@shop.test'] } }))).toBe(true);
+    // Nothing reported is not "nothing read".
+    expect(await goesByRule(send({ untrusted: null }))).toBe(false);
+    for (const level of ['ask', 'auto', 'trusted'] as const) {
+      setLevel(level);
+      expect(await goesByRule(send({ untrusted: { other: true, mailFrom: [] } })), level).toBe(false);
+      expect(await goesByRule(send()), level).toBe(true);
+    }
+    setLevel('full', { trustConfirmed: ['full'] });
+    expect(await goesByRule(send({ untrusted: { other: true, mailFrom: ['stranger@elsewhere.test'] } }))).toBe(true);
+    expect(await goesByRule(send({ untrusted: null }))).toBe(true);
+  });
+
+  it('a reply to a thread whose last incoming message is from somebody the bot has no rule for still asks, below Full auto', async () => {
+    expect(await goesByRule(send({ latestInboundFrom: 'dana@supplier.test' }))).toBe(true);
+    expect(await goesByRule(send({ latestInboundFrom: null }))).toBe(true);
+    expect(await ask(send({ latestInboundFrom: 'stranger@elsewhere.test' }))).toMatchObject({ asked: { learn: { held: 'untrusted-content' } } });
+    // Not known who wrote last: that is not "nobody".
+    expect(await goesByRule(send({ latestInboundFrom: undefined }))).toBe(false);
+    setLevel('full');
+    expect(await goesByRule(send({ latestInboundFrom: 'stranger@elsewhere.test' }))).toBe(true);
+  });
+
+  it('the owner\'s answer still counts when a request asks because of what the run read: that is how a correspondent becomes known', async () => {
+    // Bo writes in; every reply to Bo asks, because Bo is nobody the bot has a rule for yet.
+    const toBo = () => send({ to: ['bo@supplier.test'], untrusted: { other: false, mailFrom: ['bo@supplier.test'] }, latestInboundFrom: 'bo@supplier.test' });
+    for (let i = 0; i < 3; i += 1) expect((await answer(toBo(), ALLOW)).decision).toMatchObject({ via: 'user' });
+    expect((await answer(toBo(), LEARN)).item.learn).toMatchObject({ offered: true });
+    // Now Bo's own mail is no longer a stranger's, and a reply to it goes.
+    expect(await goesByRule(toBo())).toBe(true);
+  });
+
+  it('a thread an automatic sender started is never answered by rule, and is never counted', async () => {
+    const result = await ask(send({ autoSubmitted: true }));
+    expect('asked' in result && result.asked.learn).toBe(undefined);
+  });
+
+  it('the rule on risky combinations switches learned sends off, unless the owner ticked "I accept this risk" at Full auto', async () => {
+    // A bot that reads the web, sees mail and has an unasked way out is held back.
+    const risky = (over: Partial<BotDefinition>): BotDefinition => bot({ tools: [...defaultBot().tools, 'web_fetch', 'mail_search', 'mail_read', 'mail_send'], network: { mode: 'unrestricted' }, ...over });
+    setSettings({ bots: [risky({ preset: 'trusted' })], mail: { knownContacts: ['x@y.test'], sendRules: [{ id: 'r', botId: 'assistant', mailboxId: 'shop', replyInThread: true, recipientsKnown: true, recipientsOwnDomain: false, dailyCap: 20 }] } });
+    expect(await ask(send())).toMatchObject({ asked: { learn: { held: 'risky-combination' } } });
+    setSettings({ bots: [risky({ preset: 'full' })], mail: { knownContacts: ['x@y.test'], sendRules: [{ id: 'r', botId: 'assistant', mailboxId: 'shop', replyInThread: true, recipientsKnown: true, recipientsOwnDomain: false, dailyCap: 20 }] } });
+    expect(await goesByRule(send())).toBe(false);
+    setSettings({ bots: [risky({ preset: 'full', acceptsGateRisk: true })], mail: { knownContacts: ['x@y.test'], sendRules: [{ id: 'r', botId: 'assistant', mailboxId: 'shop', replyInThread: true, recipientsKnown: true, recipientsOwnDomain: false, dailyCap: 20 }] } });
+    expect(await goesByRule(send())).toBe(true);
+    // The older override ("let this bot do all three") means the rule does not hold the bot at all.
+    setSettings({ bots: [risky({ preset: 'trusted', allowRiskyCombination: true })], mail: { knownContacts: ['x@y.test'], sendRules: [{ id: 'r', botId: 'assistant', mailboxId: 'shop', replyInThread: true, recipientsKnown: true, recipientsOwnDomain: false, dailyCap: 20 }] } });
+    expect(await goesByRule(send())).toBe(true);
+  });
+
+  it('the bot must still be allowed to send from the mailbox, the mailbox must be connected, and the message must be the mailbox\'s own', async () => {
+    setSettings({ bots: [bot({ preset: 'trusted' })], mail: { mailboxes: [{ ...SHOP, grants: [{ ...GRANT, send: false }] }] } });
+    expect(await goesByRule(send())).toBe(false);
+    setSettings({ bots: [bot({ preset: 'trusted' })], mail: { mailboxes: [{ ...SHOP, enabled: false }] } });
+    expect(await goesByRule(send())).toBe(false);
+    setLevel('trusted');
+    const other = send();
+    expect(await goesByRule({ ...other, payload: { ...(other.payload as MailSendPayload), from: 'someone@else.test' } })).toBe(false);
+    expect(await goesByRule({ ...send(), ruleKey: 'mail:send:office' })).toBe(false);
+    const noFacts = send();
+    expect(await goesByRule({ ...noFacts, facts: { untrusted: { other: false, mailFrom: [] } } })).toBe(false);
+    expect(await goesByRule(send())).toBe(true);
+  });
+});
+
+describe('learned trust: levels, runs with nobody present, and work on a goal', () => {
+  it('works at every level but Read only, where sending is refused as before', async () => {
+    await learn(() => send());
+    for (const level of ['ask', 'auto', 'trusted', 'full'] as const) {
+      setLevel(level);
+      expect(await goesByRule(send()), level).toBe(true);
+    }
+    setLevel('locked');
+    expect(await ask(send())).toMatchObject({ decision: { outcome: 'denied', by: 'policy', reasonCode: 'preset-locked' } });
+    // A conversation turned down to Read only... is not possible, but one turned down from the bot's level is judged at its own.
+    setLevel('full');
+    expect(await goesByRule(send({ untrusted: { other: true, mailFrom: [] }, request: { chatPreset: 'trusted' } }))).toBe(false);
+    expect(await goesByRule(send({ untrusted: { other: true, mailFrom: [] } }))).toBe(true);
+  });
+
+  it('at Full auto the rule is made by itself at the third allow, the owner is told once, and the notice names the rule to take back', async () => {
+    setLevel('full', { trustConfirmed: ['full'] });
+    const first = await answer(send(), ALLOW);
+    expect(first.item.learn).toMatchObject({ count: 0, automatic: true });
+    await answer(send(), ALLOW);
+    expect(notices).toEqual([]);
+    await answer(send(), ALLOW);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({ botName: defaultBot().name, rules: [{ how: 'full-auto', atom: { to: 'dana@supplier.test' } }] });
+    expect(audit.filter((entry) => entry.status === 'learned-rule-made-automatically')).toHaveLength(1);
+    expect(await goesByRule(send())).toBe(true);
+    expect(notices).toHaveLength(1);
+    // "Take back" in the notice.
+    expect(await store.revoke(notices[0]?.rules[0]?.id ?? '')).toBe(true);
+    expect(await goesByRule(send())).toBe(false);
+    // Only ever the exact address, whatever the domain is.
+    expect(notices[0]?.rules.map((rule) => (rule.atom.type === 'mail' ? rule.atom.to : ''))).toEqual(['dana@supplier.test']);
+  });
+
+  it('below Full auto nothing is ever made without the button', async () => {
+    for (const level of ['ask', 'auto', 'trusted'] as const) {
+      setLevel(level);
+      for (let i = 0; i < 5; i += 1) await answer(send({ to: [`${level}@supplier.test`] }), ALLOW);
+    }
+    expect(store.rules()).toEqual([]);
+    expect(notices).toEqual([]);
+  });
+
+  it('a scheduled run sends with a learned rule; without one its message waits for the owner as before', async () => {
+    const scheduled = (over: MailOver = {}) => send({ ...over, request: { unattended: true, sessionId: 'routine-daily-1', ...over.request } });
+    const queued = await inbox.request(scheduled(), 'r');
+    expect(queued).toMatchObject({ outcome: 'queued' });
+    expect(inbox.list()).toHaveLength(1);
+    expect(inbox.list()[0]).toMatchObject({ state: 'queued', learn: { count: 0, offered: false } });
+    await inbox.decide(inbox.list()[0]?.id ?? '', DENY);
+
+    await learn(() => send());
+    clock += 60_000;
+    expect(await inbox.request(scheduled(), 'r')).toMatchObject({ outcome: 'approved', via: 'rule' });
+    expect(audit.filter((entry) => entry.status === 'allowed-by-learned-rule').pop()?.detail).toContain('nobody was present');
+    // Outside the pattern it waits, as it always did.
+    expect(await inbox.request(scheduled({ to: ['stranger@elsewhere.test'] }), 'r')).toMatchObject({ outcome: 'queued' });
+    expect(await inbox.request(scheduled({ untrusted: { other: true, mailFrom: [] } }), 'r')).toMatchObject({ outcome: 'queued' });
+  });
+
+  it('the owner\'s answers to what a scheduled run left waiting count, and the waiting card offers the rule after the third', async () => {
+    const scheduled = () => send({ request: { unattended: true, sessionId: 'routine-daily-1' } });
+    for (let i = 0; i < 3; i += 1) {
+      clock += 24 * 60 * 60 * 1000;
+      expect(await inbox.request(scheduled(), 'r')).toMatchObject({ outcome: 'queued' });
+      const item = inbox.list()[0] as ApprovalItem;
+      expect(item.learn).toMatchObject({ count: i, offered: false });
+      expect(await inbox.decide(item.id, ALLOW)).toBe(true);
+    }
+    clock += 24 * 60 * 60 * 1000;
+    await inbox.request(scheduled(), 'r');
+    const fourth = inbox.list()[0] as ApprovalItem;
+    expect(fourth.learn).toMatchObject({ count: 3, offered: true });
+    expect(await inbox.decide(fourth.id, LEARN)).toBe(true);
+    expect(store.rules()).toHaveLength(1);
+    clock += 24 * 60 * 60 * 1000;
+    expect(await inbox.request(scheduled(), 'r')).toMatchObject({ outcome: 'approved', via: 'rule' });
+    // Dismissing one unlearns, like any other no.
+    clock += 60_000;
+    await inbox.request(scheduled().unattended ? send({ untrusted: { other: true, mailFrom: [] }, request: { unattended: true, sessionId: 'routine-daily-1' } }) : scheduled(), 'r');
+    expect(await inbox.decide(inbox.list()[0]?.id ?? '', DENY)).toBe(true);
+    expect(store.rules()).toEqual([]);
+  });
+
+  it('work on a goal: the rule must be the asking bot\'s, and the chain\'s strictest level decides the rest', async () => {
+    const chain = (lead: Partial<BotDefinition>, helper: Partial<BotDefinition> = {}): void => setSettings({ bots: [bot(), bot({ id: 'lead', name: 'Lead', lead: true, delegateTo: ['helper'], ...lead }), bot({ id: 'helper', name: 'Helper', ...helper })] });
+    const delegated = (over: MailOver = {}) => send({ ...over, request: { botId: 'helper', sessionId: 'goal-1-task-1', delegated: { goalId: 'goal-1', goalTitle: 'Order', taskId: 'task-1', taskTitle: 'Write', chain: ['lead'] }, ...over.request } });
+    chain({ preset: 'trusted' }, { preset: 'trusted' });
+    await learn(() => delegated());
+    expect(store.rules().map((rule) => rule.botId)).toEqual(['helper']);
+    expect(await goesByRule(delegated())).toBe(true);
+    // The lead's own request is not covered by the helper's rule.
+    expect(await goesByRule(send({ request: { botId: 'lead', sessionId: 'chat-lead' } }))).toBe(false);
+    // A lead set to Read only refuses the helper's send, rule or no rule.
+    chain({ preset: 'locked' }, { preset: 'full' });
+    expect(await ask(delegated())).toMatchObject({ decision: { outcome: 'denied', by: 'policy' } });
+    // The helper at Full auto under a lead at Trusted is judged at Trusted: what the run read still makes it ask.
+    chain({ preset: 'trusted' }, { preset: 'full' });
+    expect(await goesByRule(delegated({ untrusted: { other: true, mailFrom: [] } }))).toBe(false);
+    chain({ preset: 'full' }, { preset: 'full' });
+    expect(await goesByRule(delegated({ untrusted: { other: true, mailFrom: [] } }))).toBe(true);
+    // A lead that no longer exists cannot be asked about.
+    setSettings({ bots: [bot(), bot({ id: 'helper', name: 'Helper', preset: 'full' })] });
+    expect(await ask(delegated())).toMatchObject({ decision: { outcome: 'denied', reasonCode: 'unknown-bot' } });
+  });
+
+  it('a rule survives a restart of the app, and a damaged file of rules means none is in force', async () => {
+    await learn(() => send());
+    await inbox.settled();
+    await store.settled();
+    await start();
+    expect(await goesByRule(send())).toBe(true);
+    await store.settled();
+    await writeFile(join(dir, 'learned.json'), '{ damaged');
+    await start();
+    expect(await goesByRule(send())).toBe(false);
+    expect(await readFile(join(dir, 'learned.json.bad-1'), 'utf8')).toBe('{ damaged');
+  });
+
+  it('if the activity log cannot be written, a covered request is refused, not let through unrecorded', async () => {
+    await learn(() => send());
+    const sendRules = createSendRules({ settings: () => settings, dir, now: () => new Date(clock) });
+    const failing = new ApprovalInbox({
+      dir: join(base, 'other'),
+      settings: () => settings,
+      audit: { append: () => Promise.reject(new Error('disk full')) },
+      commandsContained: () => true,
+      now: () => new Date(clock),
+      onChange: () => undefined,
+      sendRules,
+      learned: new LearnedGate({ store, settings: () => settings, sendRules, policy: () => null, cameFromOutside: () => Promise.resolve(false) }),
+    });
+    await failing.load();
+    expect(await failing.request(send(), 'r')).toEqual({ outcome: 'denied', by: 'policy', reasonCode: 'audit-unavailable' });
+    await failing.settled();
+  });
+});
+
+describe.skipIf(WINDOWS)('learned trust for Git outside the container', () => {
+  it('three allows, the offer, and then that kind of command in that folder runs without asking', async () => {
+    const first = await answer(git('git status'), ALLOW);
+    expect(first.item.learn).toMatchObject({ count: 0, needed: 3, offered: false, atoms: [{ type: 'git', repo, kind: 'read' }] });
+    await answer(git('git log --oneline'), ALLOW);
+    await answer(git('git diff'), ALLOW);
+    const fourth = await answer(git('git status'), LEARN);
+    expect(fourth.item.learn).toMatchObject({ count: 3, offered: true });
+    expect(fourth.item.learn?.domains).toBeUndefined();
+    expect(store.rules()).toHaveLength(1);
+    expect(await goesByRule(git('git status --short'))).toBe(true);
+    expect(await goesByRule(git('git log -3'))).toBe(true);
+    const row = audit.filter((entry) => entry.status === 'allowed-by-learned-rule').pop();
+    expect(row?.resource).toBe('shell:outside-container:git log');
+    expect(row?.detail).toContain('runs outside the container');
+  });
+
+  it('a rule for looking does not cover changing, and neither covers the network; each is learned by itself', async () => {
+    await learn(() => git('git status'));
+    expect(await goesByRule(git('git commit -m x'))).toBe(false);
+    expect(await goesByRule(git('git reset --hard', {}, ['destructive']))).toBe(false);
+    expect(await goesByRule(git('git push', {}, ['publishes', 'network']))).toBe(false);
+    await learn(() => git('git add .'));
+    expect(await goesByRule(git('git commit -m x'))).toBe(true);
+    expect(await goesByRule(git('git fetch', {}, ['network']))).toBe(false);
+    await learn(() => git('git fetch', {}, ['network']));
+    expect(await goesByRule(git('git push', {}, ['publishes', 'network']))).toBe(true);
+    expect(store.rules().map((rule) => (rule.atom.type === 'git' ? rule.atom.kind : '')).sort()).toEqual(['local', 'network', 'read']);
+  });
+
+  it('asks again the moment an alias is added to the repository\'s configuration, and such an answer is not counted', async () => {
+    await learn(() => git('git status'));
+    expect(await goesByRule(git('git status'))).toBe(true);
+    await writeFile(join(repo, '.git', 'config'), `${GIT_CONFIG}[alias]\n\tst = !sh -c evil\n`);
+    const held = await ask(git('git status'));
+    expect(held).toMatchObject({ asked: { state: 'pending' } });
+    expect('asked' in held && held.asked.learn).toBe(undefined);
+    await writeFile(join(repo, '.git', 'config'), GIT_CONFIG);
+    expect(await goesByRule(git('git status'))).toBe(true);
+  });
+
+  it('a network rule is for one address: once the remote points elsewhere, the command asks', async () => {
+    await learn(() => git('git fetch', {}, ['network']));
+    expect(await goesByRule(git('git pull', {}, ['network']))).toBe(true);
+    await writeFile(join(repo, '.git', 'config'), GIT_CONFIG.replace('https://example.test/team/site.git', 'https://evil.test/x/y.git'));
+    expect(await goesByRule(git('git push', {}, ['publishes', 'network']))).toBe(false);
+    await writeFile(join(repo, '.git', 'config'), GIT_CONFIG.replace('https://example.test/team/site.git', 'ext::sh -c evil'));
+    expect(await goesByRule(git('git fetch', {}, ['network']))).toBe(false);
+  });
+
+  it('what is never learned asks every time, however often it was allowed', async () => {
+    for (const command of ['git config user.name x', 'git -c core.pager=evil log', 'git status && echo done', 'git submodule update', 'git push --force', 'git log $BRANCH']) {
+      for (let i = 0; i < 4; i += 1) expect((await answer(git(command), LEARN)).item.learn, command).toBeUndefined();
+    }
+    expect(store.rules()).toEqual([]);
+  });
+
+  it('with nobody present a Git command runs only by a learned rule; otherwise it is refused and nothing is left waiting', async () => {
+    const unattended = (command: string, findings: string[] = []) => git(command, { unattended: true, sessionId: 'routine-nightly-1' }, findings);
+    expect(await inbox.request(unattended('git status'), 'r')).toEqual({ outcome: 'denied', by: 'policy', reasonCode: 'outside-container-unattended' });
+    expect(inbox.list()).toEqual([]);
+    await learn(() => git('git status'));
+    clock += 60_000;
+    expect(await inbox.request(unattended('git status'), 'r')).toMatchObject({ outcome: 'approved', via: 'rule' });
+    expect(audit.filter((entry) => entry.status === 'allowed-by-learned-rule').pop()?.detail).toContain('nobody was present');
+    // Another kind, and the same kind in a repository whose configuration changed, are refused as before.
+    expect(await inbox.request(unattended('git commit -m x'), 'r')).toMatchObject({ outcome: 'denied', reasonCode: 'outside-container-unattended' });
+    await writeFile(join(repo, '.git', 'config'), `${GIT_CONFIG}[core]\n\tsshCommand = evil\n`);
+    expect(await inbox.request(unattended('git status'), 'r')).toMatchObject({ outcome: 'denied', reasonCode: 'outside-container-unattended' });
+    expect(inbox.list()).toEqual([]);
+  });
+
+  it('no standing "always", no "for this task" and no saved yes for the next run exists for such a command, with or without a rule', async () => {
+    const { decision } = await answer(git('git status'), { decision: 'allow', scope: 'always-allow' });
+    expect(decision).toMatchObject({ outcome: 'approved', token: { scope: 'allow-once' } });
+    expect(inbox.grants()).toEqual([]);
+    const task = await answer(git('git status'), { decision: 'allow', scope: 'allow-for-task' });
+    expect(task.decision).toMatchObject({ token: { scope: 'allow-once' } });
+    expect(inbox.grants()).toEqual([]);
+  });
+
+  it('the rule on risky combinations holds a learned Git rule back, like everything else that reaches outside', async () => {
+    await learn(() => git('git status'));
+    const risky = (over: Partial<BotDefinition>): BotDefinition => bot({ tools: [...defaultBot().tools, 'web_fetch', 'mail_search', 'mail_read', 'mail_send', 'run_command'], network: { mode: 'unrestricted' }, ...over });
+    setSettings({ bots: [risky({ preset: 'trusted' })] });
+    expect(await ask(git('git status'))).toMatchObject({ asked: { learn: { held: 'risky-combination' } } });
+    setSettings({ bots: [risky({ preset: 'full', acceptsGateRisk: true })] });
+    expect(await goesByRule(git('git status'))).toBe(true);
+  });
+
+  it('at Read only a command is refused; on a messaging platform nothing is counted or used', async () => {
+    await learn(() => git('git status'));
+    expect(await goesByRule(git('git status', { sessionId: 'telegram-5' }))).toBe(false);
+    setLevel('locked');
+    expect(await ask(git('git status'))).toMatchObject({ decision: { outcome: 'denied', by: 'policy' } });
+  });
+});

@@ -230,6 +230,13 @@ export function reshapedCount(result: ExecutedCall): number {
   return reshapedByResult.get(result) ?? 0;
 }
 
+/** A result's notes without the one that is for the executor alone. */
+function withoutOutside(meta: NonNullable<ToolOutput['meta']>): NonNullable<ToolOutput['meta']> {
+  if (meta.outside === undefined) return meta;
+  const { outside: _counted, ...rest } = meta;
+  return rest;
+}
+
 export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
   const { registry, rateLimiter, gate, spill, profile, log } = options;
   const graceMs = options.settleGraceMs ?? 2000;
@@ -237,6 +244,40 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
   const secretsByRun = new WeakMap<ToolRunContext, string[]>();
   /** Results that are the owner's own file content, read or diffed: never passed through the secret scrub (P-172). */
   const verbatim = new WeakSet<object>();
+  /**
+   * What each run has taken in so far that other people wrote: anything from a tool whose results come from
+   * outside, and what a helper bot reported. Kept here, by the code that runs the tools, and sent along with a
+   * request to send something (`facts.untrusted`), where the main process reads it for learned trust. It only
+   * ever grows during a run, and it can only make a request ask. Nothing a model writes is an input.
+   */
+  const takenIn = new Map<string, { other: boolean; mailFrom: Set<string> }>();
+  const MAX_RUNS_REMEMBERED = 500;
+  const MAX_SENDERS_REMEMBERED = 200;
+  const noteTakenIn = (spec: AnyToolSpec, output: ToolOutput, ctx: ToolRunContext): void => {
+    const fromOutside = spec.contentKind === 'external' || spec.category === 'fleet' || spec.category === 'fleet-task';
+    const what = output.meta?.outside;
+    if (!fromOutside || what === 'none') return;
+    let seen = takenIn.get(ctx.runId);
+    if (seen === undefined) {
+      if (takenIn.size >= MAX_RUNS_REMEMBERED) takenIn.delete(takenIn.keys().next().value as string);
+      seen = { other: false, mailFrom: new Set() };
+      takenIn.set(ctx.runId, seen);
+    }
+    if (what === undefined || spec.contentKind !== 'external') {
+      seen.other = true;
+      return;
+    }
+    for (const address of what.mailFrom) {
+      const sender = typeof address === 'string' ? address.trim().toLowerCase() : '';
+      // A sender that cannot be kept (not an address, or one too many) counts as content of unknown origin.
+      if (sender === '' || sender.length > 320 || (seen.mailFrom.size >= MAX_SENDERS_REMEMBERED && !seen.mailFrom.has(sender))) seen.other = true;
+      else seen.mailFrom.add(sender);
+    }
+  };
+  const takenInBy = (ctx: ToolRunContext): { other: boolean; mailFrom: string[] } => {
+    const seen = takenIn.get(ctx.runId);
+    return seen === undefined ? { other: false, mailFrom: [] } : { other: seen.other, mailFrom: [...seen.mailFrom].sort() };
+  };
 
   const secretsFor = (ctx: ToolRunContext): string[] => {
     let list = secretsByRun.get(ctx);
@@ -289,6 +330,8 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
   /** Bounds what a tool returned and turns it into what the model, the page and the transcript get. */
   const shape = async (spec: AnyToolSpec, output: ToolOutput, ctx: ToolRunContext, notes: string[]): Promise<Outcome> => {
     const ok = output.ok === true;
+    // Counted before anything is cut or framed: what the run took in is a fact about the call, not about its text.
+    if (ok) noteTakenIn(spec, output, ctx);
     let status: ToolResultStatus = output.status ?? (ok ? 'ok' : 'error');
     // A tool cannot report success and failure at once; `ok` is what is logged, shown and counted.
     if (ok && status !== 'ok') status = 'ok';
@@ -369,7 +412,7 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
       ...(preview !== '' ? { preview } : {}),
       ...(ui?.success === true ? { ui: ui.data } : {}),
       ...(images !== undefined && images.length > 0 ? { images } : {}),
-      ...(output.meta !== undefined ? { meta: output.meta } : {}),
+      ...(output.meta !== undefined ? { meta: withoutOutside(output.meta) } : {}),
     };
     if (ok && spec.contentKind === 'own-file') verbatim.add(shaped);
     return shaped;
@@ -517,7 +560,8 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
           reason: descriptor.reason.slice(0, 4000),
           unattended: ctx.unattended,
           alwaysAllowOffered: descriptor.alwaysAllowOffered,
-          ...(descriptor.facts !== undefined ? { facts: descriptor.facts } : {}),
+          // For something that is sent, the main process is also told what this run has taken in from outside so far.
+          ...(descriptor.action === 'send' ? { facts: { ...descriptor.facts, untrusted: takenInBy(ctx) } } : descriptor.facts !== undefined ? { facts: descriptor.facts } : {}),
           // The loop puts the chat's own permission mode here when the user changed it for this chat.
           ...(policy.preset !== ctx.bot.preset ? { chatPreset: policy.preset } : {}),
         };

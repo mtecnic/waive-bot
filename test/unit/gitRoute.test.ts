@@ -3,7 +3,7 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import type { CommandRunner, ToolOutput, ToolRunContext, WorkspaceAccess } from '../../src/agent-host/contracts';
+import type { CommandRunner, ToolRunContext, WorkspaceAccess } from '../../src/agent-host/contracts';
 import { buildSystemPrompt, NUL_CLOSED_LINE } from '../../src/agent-host/context/systemPrompt';
 import type { SystemPromptInput } from '../../src/agent-host/context/systemPrompt';
 import { findProgram, gitHardeningConfigEnv } from '../../src/agent-host/sandbox/hostProgram';
@@ -14,7 +14,6 @@ import { botWritableRoots, commandLineUsesGit, commandUsesGit, gitNeedsOutside, 
 import { createRunCommandTool, GIT_OUTSIDE_REASON, OUTSIDE_CONTAINER_RULE_PREFIX, runCommandTool, SHELL_REFUSALS } from '../../src/agent-host/tools/builtin/shell';
 import type { RunCommandPayload } from '../../src/agent-host/tools/builtin/shell';
 import { classifyCommand } from '../../src/agent-host/tools/builtin/shellClassifier';
-import { RefusedBeforeAsking } from '../../src/agent-host/tools/refusals';
 import { ApprovalInbox } from '../../src/main/approvals/inbox';
 import { payloadHash } from '../../src/main/approvals/hash';
 import { mustAlwaysAsk, OUTSIDE_CONTAINER_RULE_PREFIX as MAIN_PREFIX, resolveRequest, resolveRule, runsOutsideContainer } from '../../src/main/approvals/rules';
@@ -230,15 +229,6 @@ function parse(raw: unknown): Parameters<typeof runCommandTool.run>[0] {
   return parsed.args;
 }
 
-const refusedEarly = async (step: Promise<unknown> | undefined): Promise<ToolOutput> => {
-  try {
-    await step;
-  } catch (err) {
-    if (err instanceof RefusedBeforeAsking) return err.output;
-    throw err;
-  }
-  throw new Error('expected the approval step to refuse');
-};
 
 describe('run_command: a Git command where the Windows container may not open NUL', () => {
   it('asks, says on the card that it runs outside the container and what that means, offers no "always", and binds the yes to that route', async () => {
@@ -322,16 +312,27 @@ describe('run_command: a Git command where the Windows container may not open NU
     }
   });
 
-  it('refuses a Git command in unattended work with a plain reason, before anybody is asked, and runs nothing', async () => {
+  it('puts a Git command in unattended work to the main process, with the plain reason the bot reads when the answer is no, and runs nothing by itself', async () => {
+    // Whether a learned rule covers the command is the main process's to say (learnedTrust/inbox.test.ts: without
+    // one it refuses, and nothing is left waiting). The tool describes the command as it does with somebody there.
     const { ctx, inside, outside } = fixture('unattended', WINDOWS_NUL_CLOSED, { unattended: true });
     const args = parse({ command: 'git pull' });
-    const output = await refusedEarly(psTool.approval?.(args, ctx));
-    expect(output).toMatchObject({ ok: false, status: 'policy_refused', modelText: SHELL_REFUSALS.gitUnattended });
+    const descriptor = await psTool.approval?.(args, ctx);
+    expect(descriptor).toMatchObject({ kind: 'command', action: 'shell', ruleKey: 'shell:outside-container:git pull', alwaysAllowOffered: false, facts: { outsideContainer: true }, payload: { command: 'git pull', outsideContainer: true } });
+    // What the executor hands the bot after the main process's no: the same words as before, with the one exception named.
+    expect(descriptor?.refusalDetail).toContain(SHELL_REFUSALS.gitUnattended.slice('NOT DONE: '.length));
     expect(SHELL_REFUSALS.gitUnattended).toMatch(/Git commands are not run in scheduled or unattended work/);
     expect(SHELL_REFUSALS.gitUnattended).toMatch(/cannot start inside the protective container/);
-    expect(await psTool.run(args, ctx)).toMatchObject({ ok: false, status: 'policy_refused', modelText: SHELL_REFUSALS.gitUnattended });
+    expect(SHELL_REFUSALS.gitUnattended).toMatch(/except for a kind of Git command the user has chosen to stop being asked about, which this one is not/);
+    // With somebody there the bot is told nothing of the kind.
+    const attended = fixture('attended-detail', WINDOWS_NUL_CLOSED);
+    expect((await psTool.approval?.(args, attended.ctx))?.refusalDetail).toBeUndefined();
     expect(inside).toEqual([]);
     expect(outside).toEqual([]);
+    // Once the main process has said yes, which with nobody there it says for a learned rule only, the command runs outside like any other allowed one.
+    expect(await psTool.run(args, ctx)).toMatchObject({ ok: true });
+    expect(inside).toEqual([]);
+    expect(outside).toHaveLength(1);
     // Other commands of the same unattended run are untouched: they are contained.
     const other = fixture('unattended-other', WINDOWS_NUL_CLOSED, { unattended: true });
     expect((await psTool.approval?.(parse({ command: 'Get-ChildItem' }), other.ctx))?.facts).toBeUndefined();

@@ -116,7 +116,14 @@ describe('the canonical payload (E9)', () => {
   it('the host hashes a payload exactly as the approvals inbox does', () => {
     const built = buildSendPayload({ draft: { ...draft, inReplyTo: 'm1' }, from: 'owner@shop.test', attachments: [{ name: 'a.pdf', sizeBytes: 3, sha256: 'a'.repeat(64) }], threadFacts: facts });
     expect(hashPayload(built.payload)).toBe(payloadHash(built.payload));
-    expect(built.facts).toEqual({ mail: { replyInThread: true, autoSubmittedThread: false } });
+    // A file nobody said is the bot's own counts as not its own (read by learned trust only).
+    expect(built.facts).toEqual({ mail: { replyInThread: true, autoSubmittedThread: false, attachmentsOwn: false } });
+    const own = buildSendPayload({ draft: { ...draft, inReplyTo: 'm1' }, from: 'owner@shop.test', attachments: [{ name: 'a.pdf', sizeBytes: 3, sha256: 'a'.repeat(64), own: true }], threadFacts: () => ({ ...facts(), latestInboundFrom: ' Dana@Supplier.test ' }) });
+    expect(own.facts).toEqual({ mail: { replyInThread: true, autoSubmittedThread: false, attachmentsOwn: true, latestInboundFrom: 'dana@supplier.test' } });
+    // Neither is part of what the approval is bound to.
+    expect(hashPayload(own.payload)).toBe(hashPayload(built.payload));
+    const nobody = buildSendPayload({ draft: { ...draft, inReplyTo: 'm1' }, from: 'owner@shop.test', attachments: [], threadFacts: () => ({ ...facts(), latestInboundFrom: null }) });
+    expect(nobody.facts).toEqual({ mail: { replyInThread: true, autoSubmittedThread: false, latestInboundFrom: null } });
   });
 
   it('every part of the message changes the hash', () => {

@@ -872,8 +872,13 @@ export function createMailService(deps: MailServiceDeps): MailService {
       }
       // "In the thread" means to people already in it. A reply that adds someone new is a new conversation as far as rules go.
       const replyInThread = recipients.length > 0 && recipients.every((address) => people.has(address.trim().toLowerCase()));
+      // The last message on the thread that somebody else wrote. A reply is, before anything else, an answer to that person.
+      const own = configOf(mailboxId)?.address.trim().toLowerCase();
+      const incoming = thread.filter((message) => message.from.address.trim().toLowerCase() !== own).sort((a, b) => a.receivedAt.localeCompare(b.receivedAt));
+      const last = incoming[incoming.length - 1];
       return {
         replyInThread,
+        latestInboundFrom: last === undefined ? null : last.from.address.trim().toLowerCase(),
         autoSubmittedThread: thread.some((message) => message.autoSubmitted),
         references: referencesForReply(parent),
         ...(parent.providerThreadId !== undefined ? { providerThreadId: parent.providerThreadId } : {}),

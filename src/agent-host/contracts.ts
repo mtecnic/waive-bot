@@ -369,6 +369,14 @@ export interface ToolOutput {
      * so the executor does not add a second one. A flag, because the content itself must never be able to say so.
      */
     dataFramed?: boolean;
+    /**
+     * For a tool whose results count as coming from outside (`contentKind: 'external'`): what this one result
+     * really brought in. 'none': nothing other people wrote (the tool only did something and says that it did).
+     * `mailFrom`: mail, from these senders and from nobody else. Left out, the result counts as content from
+     * outside without further detail. The executor keeps count of this per run for learned trust
+     * (shared/learnedTrust.ts) and does not pass it on; a tool sets it from what it did, never from its text.
+     */
+    outside?: 'none' | { mailFrom: string[] };
   };
 }
 
