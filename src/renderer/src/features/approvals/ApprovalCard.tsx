@@ -6,6 +6,7 @@ import { watchRunnerStatus } from '../../state/runnerStatus';
 import { goalChainLine, goalLabelLine } from '../goals/goalsModel';
 import { actionFields, askedEveryTime, describeApproval, describeAsker, describeContainment, describeExpiry, fromBackgroundTask, offersAlways, payloadFields, warningLabels } from './describe';
 import type { DescribeContext } from './describers';
+import { KindIcon } from './KindIcon';
 import './approvals.css';
 
 /**
@@ -190,6 +191,7 @@ export function ApprovalCard({ item, titles, busy, onDecide }: CardProps) {
   return (
     <li className="approval-item" data-testid="approval-item" data-approval-state={item.state} data-approval-id={item.id}>
       <h3 className="approval-summary" data-testid="approval-summary">
+        <KindIcon kind={item.kind} />
         {item.summary}
       </h3>
       <ApprovalDetails item={item} titles={titles} showSource />

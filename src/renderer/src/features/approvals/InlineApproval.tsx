@@ -2,6 +2,7 @@ import { useId, useState } from 'react';
 import type { ApprovalChoice, ApprovalItem } from '../../../../shared/approvals';
 import { answerRequest } from './answer';
 import { ApprovalButtons, ApprovalDetails, ContainmentNote } from './ApprovalCard';
+import { KindIcon } from './KindIcon';
 import { useCardKeys } from './useCardKeys';
 
 /** Said on a focused card, and read out with it. */
@@ -60,6 +61,7 @@ export function InlineApproval({ item, newest }: InlineApprovalProps) {
       {...keys.handlers}
     >
       <div className="approval-summary" id={summaryId} data-testid="approval-summary">
+        <KindIcon kind={item.kind} />
         {item.summary}
       </div>
       {item.kind === 'command' && <ContainmentNote />}

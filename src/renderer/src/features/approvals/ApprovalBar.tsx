@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ApprovalChoice, ApprovalItem } from '../../../../shared/approvals';
+import { Icon } from '../../shell/icons';
 import { useAppStore } from '../../state/appStore';
 import type { ChatItem } from '../chat/model';
 import { useChatStore } from '../chat/store';
@@ -162,7 +163,10 @@ function BarRequest({ item, more, offerChat, said, onSaid }: BarRequestProps) {
       )}
       <div className="approval-bar-row">
         <div className="approval-bar-what">
-          <span className="approval-label">{BAR_COPY.label}</span>
+          <span className="approval-label">
+            <Icon name="approvals" size={14} />
+            {BAR_COPY.label}
+          </span>
           <span className="approval-bar-summary" id={summaryId} data-testid="approval-bar-summary">
             {item.botName}: {item.summary}
           </span>
