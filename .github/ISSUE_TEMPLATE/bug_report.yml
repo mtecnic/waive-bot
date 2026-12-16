@@ -53,7 +53,7 @@ body:
     id: version
     attributes:
       label: Version or commit
-      description: The version on the Settings page, or the commit you built from.
+      description: The version in package.json (0.1.0 at the moment), or the commit you built from (git rev-parse --short HEAD).
   - type: textarea
     id: more
     attributes:

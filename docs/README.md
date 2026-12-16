@@ -11,7 +11,8 @@ Start with the [README](../README.md): it says what the app is, how to start it,
 | Every requirement by its ID, whether it is done, and what was not verified | [REQUIREMENTS.md](REQUIREMENTS.md) |
 | The behaviours the app set out to have, each with its status and the test that shows it | [PORTING.md](PORTING.md) |
 | Which packages the app loads, and why there are so few | [DEPENDENCIES.md](DEPENDENCIES.md) |
-| What the app is for and the order it was built in | [PLAN.md](PLAN.md) |
+| Who the app is for, what it set out to be, and the phases it was built in, each with a dated note of what was really built | [PLAN.md](PLAN.md) |
+| What version 0.1.0 holds, one sentence per feature, and what is not in it | [../CHANGELOG.md](../CHANGELOG.md) |
 | How to build from source, run the tests and send a change | [../CONTRIBUTING.md](../CONTRIBUTING.md) |
 
-The pictures under [screenshots/](screenshots/) are made by a test (`test/e2e/screenshots.spec.ts`) from the running app, not drawn by hand.
+The pictures under [screenshots/](screenshots/) are made by a test (`test/e2e/screenshots.spec.ts`) from the running app, not drawn by hand. They show made-up shops and people, reserved example addresses and a scripted stand-in for the model.
