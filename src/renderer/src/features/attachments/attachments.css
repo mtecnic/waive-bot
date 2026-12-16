@@ -4,10 +4,10 @@
   display: flex;
   flex-direction: column;
   max-height: 60vh;
-  margin: 8px 0;
-  border: 1px solid var(--border, #d0d4da);
-  border-radius: 8px;
-  background: var(--surface, #fff);
+  margin: var(--space-2) 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
   overflow: hidden;
 }
 
@@ -15,9 +15,9 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border, #d0d4da);
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border);
 }
 
 .preview-title {
@@ -29,7 +29,7 @@
 }
 
 .preview-body {
-  padding: 12px;
+  padding: var(--space-3);
   overflow: auto;
 }
 
@@ -59,7 +59,7 @@
 }
 
 .preview-table caption {
-  padding-bottom: 4px;
+  padding-bottom: var(--space-1);
   font-weight: 600;
   text-align: left;
   /* A caption is only as wide as its table; a sheet name must not be folded to fit a two-column sheet. */
@@ -67,8 +67,8 @@
 }
 
 .preview-table td {
-  padding: 3px 8px;
-  border: 1px solid var(--border, #d0d4da);
+  padding: 3px var(--space-2);
+  border: 1px solid var(--border);
   vertical-align: top;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -78,19 +78,19 @@
 .preview-note {
   margin: 0.4em 0;
   font-size: 0.85rem;
-  color: var(--muted, #5b6470);
+  color: var(--muted);
 }
 
 .preview-slide {
   margin: 0.8em 0;
-  padding: 10px 12px;
-  border: 1px solid var(--border, #d0d4da);
-  border-radius: 6px;
+  padding: 10px var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
 }
 
 .preview-slide-number {
   font-size: 0.8rem;
-  color: var(--muted, #5b6470);
+  color: var(--muted);
 }
 
 .preview-slide-title {
@@ -106,7 +106,7 @@
 .preview-slide-notes {
   margin: 0.6em 0 0;
   font-size: 0.85rem;
-  color: var(--muted, #5b6470);
+  color: var(--muted);
 }
 
 .preview-slide-notes-label {

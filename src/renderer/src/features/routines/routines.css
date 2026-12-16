@@ -2,7 +2,7 @@
 .routines {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--space-4);
   max-width: 860px;
 }
 
@@ -10,7 +10,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--space-3);
 }
 
 .routines-head h2 {
@@ -19,33 +19,42 @@
 
 .routines-note {
   margin: 0;
+  max-width: 78ch;
   color: var(--muted);
+}
+
+.routines-head + .routines-note {
+  margin-top: calc(-1 * var(--space-2));
 }
 
 .routines-banner {
   margin: 0;
-  padding: 10px 12px;
+  padding: 10px var(--space-3);
   border-radius: var(--radius);
   border: 1px solid var(--border);
 }
 
 .routines-banner.warn {
+  border-color: var(--warn-border);
   background: var(--warn-bg);
   color: var(--warn-text);
 }
 
 .routines-banner.danger {
+  border-color: var(--danger-border);
   background: var(--danger-bg);
   color: var(--danger);
 }
 
 .routines-banner.ok {
+  border-color: var(--ok-border);
+  background: var(--ok-bg);
   color: var(--ok);
 }
 
 .routines-banner ul {
   margin: 6px 0;
-  padding-left: 20px;
+  padding-left: var(--space-5);
 }
 
 .routines-list,
@@ -55,24 +64,30 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .routine-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 12px;
+  padding: 10px var(--space-3);
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-1);
 }
 
 .routine-row.selected {
   border-color: var(--accent);
+  box-shadow:
+    inset 3px 0 0 var(--accent),
+    var(--shadow-1);
 }
 
-.routine-main {
+.routine-main,
+.routine-main:hover:not(:disabled),
+.routine-main:active:not(:disabled) {
   flex: 1;
   min-width: 0;
   display: flex;
@@ -83,6 +98,7 @@
   border: none;
   background: none;
   padding: 0;
+  font-weight: 400;
 }
 
 .routine-title {
@@ -106,11 +122,12 @@
 .routine-editor {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 14px;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-1);
 }
 
 .routine-editor h3,
@@ -121,13 +138,13 @@
 .routine-editor label {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
 }
 
 .routine-editor label.routine-check {
   flex-direction: row;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .routine-editor textarea {
@@ -141,23 +158,27 @@
 
 .routine-editor-actions {
   display: flex;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .routine-run {
-  padding: 8px 12px;
+  padding: var(--space-2) var(--space-3);
   background: var(--surface);
   border: 1px solid var(--border);
   border-left-width: 4px;
   border-radius: var(--radius);
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 12px;
+  gap: var(--space-1) var(--space-3);
   align-items: baseline;
 }
 
 .routine-run-label {
   font-weight: 600;
+}
+
+.routine-run {
+  border-left-color: var(--control-border);
 }
 
 .routine-run.status-success {
@@ -191,7 +212,7 @@
 }
 
 .routine-run-waiting {
-  margin: 4px 0 0;
+  margin: var(--space-1) 0 0;
   color: var(--warn-text);
 }
 
@@ -201,7 +222,7 @@
   flex-direction: column;
   gap: 10px;
   margin: 0;
-  padding: 12px;
+  padding: var(--space-3);
   border: 1px solid var(--border);
   border-radius: var(--radius);
 }
@@ -214,7 +235,7 @@
 .routine-mail-trusted {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
   padding-top: 10px;
   border-top: 1px solid var(--border);
 }
@@ -222,7 +243,7 @@
 .routine-mail-tools {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 4px 12px;
+  gap: var(--space-1) var(--space-3);
   margin: 0;
   padding: 0;
   list-style: none;

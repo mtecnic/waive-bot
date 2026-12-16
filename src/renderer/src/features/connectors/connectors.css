@@ -1,9 +1,10 @@
 /* The "Your data" page: connections to the owner's own web services and databases. */
 
 .connectors-view {
+  --view-gap: var(--space-4);
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--view-gap);
 }
 
 .connectors-view h2,
@@ -17,8 +18,13 @@
   display: grid;
   /* minmax(0, …): the form may shrink below its widest field instead of pushing the page sideways. */
   grid-template-columns: minmax(180px, 260px) minmax(0, 1fr);
-  gap: 16px;
+  gap: var(--space-4);
   align-items: start;
+}
+
+/* With nothing connected yet there is no list: the panel that says so takes the page's width. */
+.connectors-columns:has(> .connectors-list-pane > .empty-hint) {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 /* At the window's smallest size the list goes above the form. */
@@ -32,7 +38,7 @@
 .connectors-detail {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
   min-width: 0;
 }
 
@@ -58,54 +64,47 @@ button.connector-choice {
   text-align: left;
 }
 
-button.connector-choice {
-  padding: 10px 12px;
-}
-
-button.connector-row-open {
-  border-color: var(--accent);
-}
-
 .connector-row-name {
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 
 .connector-row-hint {
-  font-size: 12px;
+  font-size: var(--text-xs);
 }
 
 .connector-editor {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--space-4);
   min-width: 0;
-  padding: 14px 16px;
+  padding: var(--space-4) var(--space-5);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   background: var(--surface);
+  box-shadow: var(--shadow-1);
 }
 
 .connector-group {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
   min-width: 0;
   margin: 0;
-  padding: 10px 12px;
+  padding: var(--space-3) var(--space-4) var(--space-4);
   border: 1px solid var(--border);
   border-radius: var(--radius);
 }
 
 .connector-group legend {
-  padding: 0 4px;
+  padding: 0 var(--space-1);
   font-weight: 600;
 }
 
 .connector-field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
   min-width: 0;
 }
 
@@ -130,7 +129,7 @@ button.connector-row-open {
 }
 
 .connector-ops td {
-  padding: 8px 6px;
+  padding: var(--space-2) 6px;
   border-top: 1px solid var(--border);
   vertical-align: top;
 }
@@ -142,7 +141,7 @@ button.connector-row-open {
 .connector-op-description {
   width: 100%;
   box-sizing: border-box;
-  margin: 4px 0;
+  margin: var(--space-1) 0;
 }
 
 .connector-op-buttons {
@@ -151,7 +150,7 @@ button.connector-row-open {
 }
 
 .connector-mark-write {
-  font-size: 12px;
+  font-size: var(--text-xs);
   font-weight: 600;
 }
 
@@ -160,9 +159,9 @@ button.connector-row-open {
 .connector-secret-box {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  border: 1px dashed var(--border);
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: 1px dashed var(--control-border);
   border-radius: var(--radius);
 }
 
@@ -170,19 +169,19 @@ button.connector-row-open {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 8px 10px;
+  padding: var(--space-2) 10px;
   border: 1px solid var(--danger);
   border-radius: var(--radius);
 }
 
 .connector-result-ok {
-  border-color: var(--border);
+  border-color: var(--ok-border);
 }
 
 .connector-result pre {
   max-height: 260px;
   margin: 0;
-  padding: 8px;
+  padding: var(--space-2);
   overflow: auto;
   white-space: pre-wrap;
   background: var(--surface-2);
@@ -194,18 +193,19 @@ button.connector-row-open {
 }
 
 .connector-warning {
-  padding: 8px 10px;
+  padding: var(--space-2) var(--space-3);
   border-left: 3px solid var(--danger);
-  background: var(--surface-2);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--danger-bg);
 }
 
 .connector-warning-inline {
   color: var(--danger);
-  font-size: 12px;
+  font-size: var(--text-xs);
 }
 
 .connector-ok {
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--muted);
 }
 
@@ -219,5 +219,5 @@ p.connector-ok {
 }
 
 .connector-actions {
-  padding-top: 4px;
+  padding-top: var(--space-1);
 }

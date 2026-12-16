@@ -5,10 +5,12 @@ directories:
   output: release
   buildResources: build
 
-# Only the electron-vite bundle ships; sources, tests and docs stay out of the installer.
+# Only the electron-vite bundle ships; sources, tests and docs stay out of the installer. The one picture is the
+# app's own icon, which the window shows where the system does not take it from the program file (Linux).
 files:
   - out/**
   - package.json
+  - build/icon.png
 
 asar: true
 
@@ -22,6 +24,9 @@ npmRebuild: false
 publish: null
 
 win:
+  # The program's icon, and with it the installer's and the shortcuts'. Made from build/icon.svg by
+  # `node scripts/make-icons.mjs` and committed.
+  icon: build/icon.ico
   target:
     - target: nsis
       arch:
@@ -42,6 +47,7 @@ nsis:
 
 # Unpacked directory only: used for sanity builds on CI and dev machines.
 linux:
+  icon: build/icon.png
   target:
     - dir
 

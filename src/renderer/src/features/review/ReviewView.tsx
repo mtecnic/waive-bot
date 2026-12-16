@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { UndoTaskResult } from '../../../../shared/files';
 import type { ReviewApplyReport, ReviewAvailability, ReviewDetail, ReviewFile } from '../../../../shared/review';
+import { EmptyHint } from '../../shell/EmptyHint';
 import { useAppStore } from '../../state/appStore';
 import { describeUndo } from '../files/describe';
 import { parsePatch } from './parsePatch';
@@ -181,9 +182,11 @@ export function ReviewView() {
       )}
 
       {reviews.length === 0 ? (
-        <p className="muted" data-testid="review-empty">
-          No changes are waiting. When a bot that has &quot;Review its changes first&quot; switched on changes files, they show up here before they touch your folder.
-        </p>
+        <EmptyHint icon="review">
+          <p className="muted" data-testid="review-empty">
+            No changes are waiting. When a bot that has &quot;Review its changes first&quot; switched on changes files, they show up here before they touch your folder.
+          </p>
+        </EmptyHint>
       ) : (
         <div className="review-layout">
           <ul className="review-list" aria-label="Waiting reviews">

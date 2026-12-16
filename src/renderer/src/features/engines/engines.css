@@ -1,30 +1,31 @@
 .engines-view {
-  margin-top: 24px;
+  margin-top: var(--space-6);
 }
 
 .engines-statement {
-  margin: 12px 0;
-  padding: 12px 16px 12px 32px;
-  border: 1px solid var(--border, #d0d4da);
-  border-radius: 8px;
+  margin: var(--space-3) 0;
+  padding: var(--space-3) var(--space-4) var(--space-3) var(--space-8);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
 }
 
 .engines-statement li {
-  margin: 4px 0;
+  margin: var(--space-1) 0;
 }
 
 .engines-untested {
-  margin: 12px 0;
+  margin: var(--space-3) 0;
   padding: 10px 14px;
-  border-left: 4px solid var(--warn-text, #b7791f);
-  background: var(--warn-bg, rgba(183, 121, 31, 0.08));
+  border-left: 4px solid var(--warn-text);
+  background: var(--warn-bg);
+  border-radius: 0 var(--radius) var(--radius) 0;
 }
 
 .engines-cards {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: 12px;
-  margin: 12px 0;
+  gap: var(--space-3);
+  margin: var(--space-3) 0;
   padding: 0;
   list-style: none;
 }
@@ -32,10 +33,12 @@
 .engine-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 14px;
-  border: 1px solid var(--border, #d0d4da);
-  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
 }
 
 .engine-card h4 {
@@ -52,22 +55,22 @@
 .engine-card-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-2);
   align-items: center;
 }
 
 .engine-card label {
   display: flex;
-  gap: 8px;
+  gap: var(--space-2);
   align-items: center;
 }
 
 .engines-review {
-  margin: 12px 0;
+  margin: var(--space-3) 0;
 }
 
 .engines-warning {
-  color: var(--danger, #b42318);
+  color: var(--danger);
 }
 
 /* A long option must not push the card, and the page with it, wider than the window. */
@@ -90,11 +93,12 @@
 
 /* What a bot still needs once a program is switched on: on another page, so it is said here. */
 .engines-bot-steps {
-  margin: 12px 0;
-  padding: 10px 12px;
+  margin: var(--space-3) 0;
+  padding: 10px var(--space-3);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   background: var(--surface);
+  box-shadow: var(--shadow-1);
 }
 
 .engines-bot-steps p {

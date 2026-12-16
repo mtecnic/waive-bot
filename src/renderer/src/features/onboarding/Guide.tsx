@@ -9,6 +9,7 @@ import type { ModelRef, ProviderLocation, Settings } from '../../../../shared/se
 import { providerLocation, splitModelRef } from '../../../../shared/settings';
 import { providerFromDraft } from '../settings/presets';
 import { applyWorkflow, GOALS_BUILT } from '../../../../shared/workflows';
+import { BrandMark } from '../../shell/BrandMark';
 import { useAppStore } from '../../state/appStore';
 import { chatStore, useChatStore } from '../chat/store';
 import { FolderCard } from './FolderCard';
@@ -72,7 +73,10 @@ const HELPER_GOAL_CARDS: readonly { goal: HelperGoal; label: string; hint: strin
 function GuideMessage({ children }: { children: ReactNode }) {
   return (
     <div className="ob-message" data-testid="guide-message">
-      <div className="ob-from">{copy.guideName}</div>
+      <div className="ob-from">
+        <BrandMark size={18} />
+        {copy.guideName}
+      </div>
       {children}
     </div>
   );
