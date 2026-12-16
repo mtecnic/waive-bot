@@ -5,6 +5,7 @@ import { MOCK_DISCORD_TOKEN, startMockDiscord } from '../fixtures/mockDiscord';
 import type { BotMessage, MockDiscord, MockUser } from '../fixtures/mockDiscord';
 import { closeCurrent, launch, onClose } from './harness';
 import { answerApprovalInline, auditLines, HOST_TAP_ENV, openPlace, profileText, readSettings, readWorkspaceFile, send, sentToHost, settingsReachedHost, toolCard, turnOver, waitForPicker } from './helpers';
+import { grantMail, hasTools, launchWithMail, sendLatestDraft, signIn, startMailWorld, waitForMail, widen } from './mailWorld';
 
 /**
  * Answering a waiting request from the owner's own direct messages on Discord, in the built app: the page, the
@@ -158,4 +159,107 @@ test('the app answers first: the Discord message says so and its buttons answer 
   await expect(page.getByTestId('approvals-badge')).toHaveCount(0);
   const denied = approvalRows(dir).find((line) => line['status'] === 'denied-by-user');
   expect(String(denied?.['detail'])).toContain('answered from Discord');
+});
+
+test('the owner asks in their own direct messages: the bot needs a yes, sends the buttons into that conversation and waits, the button is pressed, the action runs and the reply arrives there', async () => {
+  const mock = await startMockDiscord();
+  onClose(() => mock.stop());
+  const { page, dir, workspaceDir } = await launch({
+    // The owner gave themselves tools on Discord, and said yes to a bot that reads messages, keeps notes and answers outside.
+    bot: { allowRiskyCombination: true },
+    settings: {
+      integrations: {
+        discord: { allowedUserIds: [OWNER.id], allowedUserNames: { [OWNER.id]: 'Sam' }, ownerUserId: OWNER.id, approvalsInDm: true, allowTools: true, userPolicies: { [OWNER.id]: { tier: 'act', tools: ['read_file', 'write_file'] } } },
+      },
+    },
+    env: { WAIVEBOT_TEST_DISCORD_API: mock.apiBase },
+    server: { script: [{ toolCalls: [write('from-dm.txt', FILE_BODY)] }, { text: 'I wrote the note you asked for.' }] },
+  });
+  await connect(page, mock);
+
+  mock.emitDm(OWNER, 'please write the note', OWNER_DM);
+  // The request is a waiting one, in the app as well: its card can be answered there too.
+  const message = await asked(mock, 0);
+  expect(message.channelId).toBe(OWNER_DM);
+  expect(message.content.split('\n').slice(0, 2)).toEqual(['**Assistant** wants to write a file.', 'Asked in your own direct messages with it on Discord.']);
+  expect(message.content).toContain('from-dm.txt');
+  expect(message.content).not.toContain('SECRET-FILE-BODY-77');
+  expect(message.buttons.map((button) => button.label)).toEqual(['Approve', 'Always', 'Auto for this task', 'Decline']);
+  await expect(page.getByTestId('approvals-badge')).toHaveText('1');
+  expect(((await page.evaluate('window.waivebot.approvals.list()')) as { state: string; sessionId: string }[]).map((item) => [item.state, item.sessionId])).toEqual([['pending', `discord-${OWNER_DM}`]]);
+  // Nothing is written and nothing is said in words while it waits; the bot shows that it is busy.
+  expect(readWorkspaceFile(workspaceDir, 'from-dm.txt')).toBeNull();
+  expect(mock.messagesIn(OWNER_DM).filter((m) => m.sentButtons === undefined)).toEqual([]);
+  expect(mock.typing).toContain(OWNER_DM);
+
+  // A typed word is not an answer and does not end the wait.
+  mock.emitDm(OWNER, 'approve', OWNER_DM);
+  mock.pressButton(message, 'Approve', OWNER);
+  await expect.poll(() => readWorkspaceFile(workspaceDir, 'from-dm.txt'), { timeout: 20_000 }).toBe(FILE_BODY);
+  // The turn carries on with the answer, and its reply arrives in the conversation the owner asked in.
+  await mock.waitFor(() => mock.messagesIn(OWNER_DM).some((m) => latest(m) === 'I wrote the note you asked for.'), 20_000, "the bot's reply in the owner's direct messages");
+  await expect.poll(() => latest(message)).toContain('**Approved.**');
+  expect(message.buttons).toEqual([]);
+  await expect(page.getByTestId('approvals-badge')).toHaveCount(0);
+  const rows = approvalRows(dir);
+  expect(rows.filter((line) => String(line['status']).startsWith('allowed')).map((line) => [line['status'], String(line['detail']).endsWith('; answered from Discord')])).toEqual([['allowed-once', true]]);
+  // The word typed meanwhile was answered afterwards, as the conversation it is.
+  await mock.waitFor(() => mock.messagesIn(OWNER_DM).some((m) => latest(m).startsWith('You said: approve')), 20_000, 'the reply to the typed word');
+  expect(approvalRows(dir).filter((line) => String(line['status']).startsWith('allowed'))).toHaveLength(1);
+});
+
+test('a scheduled task wants to send a mail with nobody at the app: the owner gets it on Discord with Approve and Decline only, and Approve sends it', async () => {
+  const mock = await startMockDiscord();
+  onClose(() => mock.stop());
+  const world = await startMailWorld();
+  const MAIL_TOOLS = ['mail_search', 'mail_read', 'mail_attachment', 'mail_draft', 'mail_attach', 'mail_send'];
+  const { page, server, dir } = await launchWithMail(world, { server: { script: [] }, env: { WAIVEBOT_TEST_DISCORD_API: mock.apiBase }, hostOverrides: { schedulerTickMs: 200 } });
+  await expect(page.getByTestId('chat-input')).toBeVisible();
+  const mailboxId = await signIn(page, 'gmail');
+  await widen(page, mailboxId, 'send');
+  await waitForMail(page, mailboxId, 0);
+  await grantMail(page, mailboxId, 'assistant', { read: true, draft: true, send: true }, MAIL_TOOLS);
+  await page.getByTestId('nav-chat').click();
+  await connect(page, mock);
+  // The owner is approved and marked, and then, in a save of its own, switches answering from Discord on.
+  const setDiscord = (change: Record<string, unknown>): Promise<unknown> =>
+    page.evaluate(`window.waivebot.settings.get().then((s) => window.waivebot.settings.set({ ...s, integrations: { ...s.integrations, discord: { ...s.integrations.discord, ...${JSON.stringify(change)} } } }))`);
+  await setDiscord({ allowedUserIds: [OWNER.id], allowedUserNames: { [OWNER.id]: 'Sam' }, ownerUserId: OWNER.id });
+  await setDiscord({ approvalsInDm: true });
+  await settingsReachedHost(page, `(s) => s.integrations.discord.approvalsInDm === true && s.integrations.discord.ownerUserId === '${OWNER.id}'`);
+
+  // The task runs by itself: it writes a message and asks to send it. Nobody is there, so it is left for later.
+  server.setScript([
+    { when: hasTools, toolCalls: [{ name: 'mail_draft', args: { to: ['ada@customer.example'], subject: 'Your weekly report', text: 'REPORT-BODY-55: all is well.' } }] },
+    sendLatestDraft(),
+    { when: hasTools, text: 'The report is ready to go.' },
+  ]);
+  await page.evaluate(
+    `window.waivebot.routines.save(${JSON.stringify({ id: 'report', name: 'Weekly report', enabled: true, botId: 'assistant', rateCap: { maxRuns: 20, perMs: 3_600_000 }, tokenBudget: 200_000, heartbeat: false, trigger: { kind: 'once', at: new Date(Date.now() + 1500).toISOString() }, prompt: 'Send the weekly report to the customer.' })})`,
+  );
+  const message = await mock.waitFor(() => mock.messagesIn(OWNER_DM).find((m) => m.sentButtons !== undefined), 60_000, "the request in the owner's direct messages");
+  expect(world.google.sent).toHaveLength(0);
+  const lines = message.content.split('\n');
+  expect(lines.slice(0, 2)).toEqual(['**Assistant** wants to send a mail.', 'Asked by a scheduled or mail-started task.']);
+  expect(message.content).toContain('ada@customer.example');
+  expect(message.content).toContain('Your weekly report');
+  expect(message.content).not.toContain('REPORT-BODY-55');
+  expect(message.content).toContain('Nobody was there to ask, so nothing was done. "Approve" sends it now, as shown in waivebot.');
+  expect(message.buttons.map((button) => button.label)).toEqual(['Approve', 'Decline']);
+  // The same request waits on the Approvals page, as left for later.
+  await expect.poll(async () => ((await page.evaluate('window.waivebot.approvals.list()')) as { state: string }[]).map((item) => item.state)).toEqual(['queued']);
+
+  mock.pressButton(message, 'Approve', OWNER);
+  // What "Allow" on the Approvals page does for a message that waited: it goes out, exactly as it was shown there.
+  await expect.poll(() => world.google.sent.length, { timeout: 30_000 }).toBe(1);
+  expect(world.google.sent[0]!.raw).toContain('REPORT-BODY-55: all is well.');
+  await expect.poll(() => latest(message)).toContain('**Approved: it is sent now.**');
+  expect(message.buttons).toEqual([]);
+  await expect.poll(async () => ((await page.evaluate('window.waivebot.approvals.list()')) as unknown[]).length).toBe(0);
+  const allowed = approvalRows(dir).concat(auditLines(dir).filter((line) => line['kind'] === 'grant')).find((line) => line['status'] === 'allowed-next-run');
+  expect(String(allowed?.['detail'])).toContain('answered from Discord');
+  // A second press of the old button sends nothing more.
+  mock.emitButton({ channelId: OWNER_DM, user: OWNER, messageId: message.id, customId: message.sentButtons?.[0]?.customId ?? '' });
+  await expect.poll(() => approvalRows(dir).filter((line) => line['status'] === 'discord-answer-refused').length).toBe(1);
+  expect(world.google.sent).toHaveLength(1);
 });

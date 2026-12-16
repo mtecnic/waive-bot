@@ -33,11 +33,11 @@ export function outcomeWords(item: Pick<ApprovalItem, 'state' | 'kind'>, choice:
 
 /**
  * The same sentence for an answer the owner gave outside this window, with where. The main process says what
- * the answer was (shared/approvals.ts, ApprovalAnsweredElsewhere); only a request somebody was waiting on can be
- * answered there, so it is worded as one.
+ * the answer was (shared/approvals.ts, ApprovalAnsweredElsewhere), and whether the request was being waited on
+ * or had been left for later.
  */
-export function elsewhereWords(answer: Pick<ApprovalAnsweredElsewhere, 'kind' | 'choice'>): string {
-  return `${outcomeWords({ state: 'pending', kind: answer.kind }, answer.choice)} Answered from Discord.`;
+export function elsewhereWords(answer: Pick<ApprovalAnsweredElsewhere, 'kind' | 'choice' | 'state'>): string {
+  return `${outcomeWords({ state: answer.state, kind: answer.kind }, answer.choice)} Answered from Discord.`;
 }
 
 /** Answers are only worth remembering while their conversation can still be on screen. */

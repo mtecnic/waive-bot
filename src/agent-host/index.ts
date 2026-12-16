@@ -1599,7 +1599,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         sessionId: args.sessionId,
         model,
         messages: args.messages,
-        gateway: { platform: args.platform, botId: args.botId, tier, toolNames, ...(args.surfaceRules !== undefined ? { surfaceRules: args.surfaceRules } : {}) },
+        gateway: { platform: args.platform, botId: args.botId, tier, toolNames, ...(args.surfaceRules !== undefined ? { surfaceRules: args.surfaceRules } : {}), ...(args.ownerPresent === true ? { ownerPresent: true } : {}) },
       },
       (event) => args.emit(event),
       args.signal,

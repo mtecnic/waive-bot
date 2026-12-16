@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { discordApprovalMessage, exact, inline } from '../../src/main/approvals/discordWords';
+import { discordApprovalMessage, exact, inline, queuedApprovedWords } from '../../src/main/approvals/discordWords';
 import { mustAlwaysAsk } from '../../src/main/approvals/rules';
 import { describeGrant } from '../../src/renderer/src/features/approvals/describe';
 import { ApprovalRequestInput } from '../../src/shared/approvals';
@@ -240,7 +240,15 @@ describe('where the request came from, and what is left out', () => {
       ['group-abc', 'Asked in a group chat of several bots.'],
       ['flow-abc', 'Asked in a workflow.'],
     ];
-    for (const [sessionId, line] of lines) expect(text(item({ sessionId })).split('\n')[1], sessionId).toBe(line);
+    // A request from a platform, a scheduled task or a background task was left for later; a group chat and a helper's task wait.
+    for (const [sessionId, line] of lines) {
+      const waits = sessionId.startsWith('sub-') || sessionId.startsWith('group-');
+      expect(text({ ...item({ sessionId, unattended: !waits }), state: waits ? 'pending' : 'queued' }).split('\n')[1], sessionId).toBe(line);
+    }
+    // A turn on Discord that is being waited on is the owner's own direct messages: the main process agreed to wait only for that.
+    expect(text(item({ sessionId: 'discord-500000000000000001' })).split('\n')[1]).toBe('Asked in your own direct messages with it on Discord.');
+    // Left for later from a conversation of no particular kind: it still says that nobody was there.
+    expect(text({ ...item({ sessionId: 'chat-9', unattended: true }), state: 'queued' }).split('\n')[1]).toBe('Asked while nobody was at the app.');
     // A goal is named, by a title that is shown as a value.
     expect(text(item({ sessionId: 'goal-1-task-1', delegated: { goalId: 'goal-1', goalTitle: 'Order the parts', taskId: 'task-1', taskTitle: 'Write', chain: ['lead'] } }))).toContain('This is work on the goal `Order the parts`.');
   });
@@ -274,6 +282,25 @@ describe('where the request came from, and what is left out', () => {
     // The kinds whose target is shown say what they leave out in their own words instead.
     expect(text(item())).not.toContain('There is more to read');
     expect(text(command('ls'))).not.toContain('There is more to read');
+  });
+
+  it('a request that was left for later offers "Approve" and "Decline" only, and says what "Approve" does for its kind', () => {
+    const left = (over: Record<string, unknown> = {}, base: ApprovalItem = item({ unattended: true, sessionId: 'routine-daily-1', ...over })): ApprovalItem => ({ ...base, state: 'queued' });
+    // Never "Always" and never "Auto for this task", although the same request would offer both while a run waits on it.
+    expect(answers(item())).toEqual(['once', 'always', 'task', 'deny']);
+    expect(answers(left())).toEqual(['once', 'deny']);
+    expect(text(left())).not.toContain('standing permission');
+    expect(text(left())).toContain('Nobody was there to ask, so nothing was done. "Approve" lets it do exactly this, once, the next time it runs.');
+    expect(text(left({}, mail({}, { unattended: true, sessionId: 'routine-inbox-1' })))).toContain('"Approve" sends it now, as shown in waivebot.');
+    expect(text(left({ kind: 'calendar-event', action: 'calendar-write', ruleKey: 'calendar:event', summary: 'Add an entry', payload: { title: 'x' } }))).toContain('"Approve" carries it out now, as shown in waivebot.');
+    expect(text(left({ sessionId: 'task-abc' }))).toContain('The task has stopped. "Approve" starts it again and lets it do exactly this, once.');
+    // What cannot be shown whole is not approved from here either.
+    expect(answers(left({}, command('x'.repeat(3000), { unattended: true, sessionId: 'routine-daily-1' })))).toEqual(DECLINE_ONLY);
+    // The line a message ends with after an allow, by kind.
+    expect(queuedApprovedWords({ kind: 'mail-send', sessionId: 'routine-1' })).toBe('Approved: it is sent now');
+    expect(queuedApprovedWords({ kind: 'calendar-event', sessionId: 'routine-1' })).toBe('Approved: it is carried out now');
+    expect(queuedApprovedWords({ kind: 'command', sessionId: 'routine-1' })).toBe('Approved: it may do exactly this, once, the next time it runs');
+    expect(queuedApprovedWords({ kind: 'tool-call', sessionId: 'task-1' }, 'started')).toBe('Approved: the task is started again and may now do this');
   });
 
   it('stays inside one Discord message whatever it is given', () => {

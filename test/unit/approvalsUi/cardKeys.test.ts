@@ -109,10 +109,13 @@ describe('how an answer is said where the request was', () => {
   });
 
   it('an answer given on Discord is said in the same words, with where it was given', () => {
-    expect(elsewhereWords({ kind: 'tool-call', choice: { decision: 'allow', scope: 'allow-once' } })).toBe('You allowed this once. Answered from Discord.');
-    expect(elsewhereWords({ kind: 'command', choice: { decision: 'allow', scope: 'allow-for-task' } })).toBe('You allowed this for the rest of this task. Answered from Discord.');
-    expect(elsewhereWords({ kind: 'tool-call', choice: { decision: 'allow', scope: 'always-allow' } })).toBe('You allowed this, and this kind of action from now on. Answered from Discord.');
-    expect(elsewhereWords({ kind: 'plan', choice: { decision: 'deny' } })).toBe('You did not allow this plan. Answered from Discord.');
+    expect(elsewhereWords({ kind: 'tool-call', state: 'pending', choice: { decision: 'allow', scope: 'allow-once' } })).toBe('You allowed this once. Answered from Discord.');
+    expect(elsewhereWords({ kind: 'command', state: 'pending', choice: { decision: 'allow', scope: 'allow-for-task' } })).toBe('You allowed this for the rest of this task. Answered from Discord.');
+    expect(elsewhereWords({ kind: 'tool-call', state: 'pending', choice: { decision: 'allow', scope: 'always-allow' } })).toBe('You allowed this, and this kind of action from now on. Answered from Discord.');
+    expect(elsewhereWords({ kind: 'plan', state: 'pending', choice: { decision: 'deny' } })).toBe('You did not allow this plan. Answered from Discord.');
+    // A request that had been left for later: nothing is said to have been done.
+    expect(elsewhereWords({ kind: 'tool-call', state: 'queued', choice: { decision: 'allow' } })).toBe('You allowed this for the next time it runs. Answered from Discord.');
+    expect(elsewhereWords({ kind: 'tool-call', state: 'queued', choice: { decision: 'deny' } })).toBe('You dismissed this. Nothing was done. Answered from Discord.');
   });
 
   it('names a plan as a plan', () => {

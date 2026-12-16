@@ -1,4 +1,5 @@
 import { askedEveryTime, GRANT_ALWAYS_WORDS, grantWords, offersAlways, warningLabels } from '../../shared/approvalCard';
+import { isDeferredKind } from '../../shared/approvals';
 import type { ApprovalItem } from '../../shared/approvals';
 import { DISCORD_CONTENT_MAX } from '../../shared/discordApprovals';
 import type { DiscordApprovalAnswer } from '../../shared/discordApprovals';
@@ -45,6 +46,16 @@ export const DISCORD_WORDS = {
   declined: 'Declined',
   inApp: 'Answered in the app',
   gone: 'No longer needed',
+  /** The owner did not answer in the time a turn in their direct messages waits. */
+  timeUp: 'The time to answer is up. Nothing was done',
+  /** A request that had been left for later, allowed from here: what that sets in motion, by kind. */
+  approvedSent: 'Approved: it is sent now',
+  approvedCarriedOut: 'Approved: it is carried out now',
+  approvedNextRun: 'Approved: it may do exactly this, once, the next time it runs',
+  approvedTaskAgain: 'Approved: the task is started again and may now do this',
+  approvedTaskWaits: 'Approved. The task has more requests waiting; it starts again when the last one is answered',
+  approvedTaskManual: 'Approved, but the task could not be started again from here: use "Run again" on the Team page of waivebot',
+  dismissed: 'Declined: nothing was done',
   /** Said on a message whose buttons were withdrawn because the owner's settings for this changed. */
   answerInApp: 'This request has to be answered in waivebot',
   waiting: (count: number): string => (count === 1 ? '1 more is waiting in waivebot.' : `${count} more are waiting in waivebot.`),
@@ -264,12 +275,16 @@ const PLATFORM_NAMES: Record<string, string> = { discord: 'Discord', telegram: '
  * conversation's title (`describeAsker`); titles are kept by the page and a model can have written them, so
  * this message has only the kind. Null for an ordinary chat.
  */
-function askedWhere(item: Pick<ApprovalItem, 'sessionId'>): string | null {
+function askedWhere(item: Pick<ApprovalItem, 'sessionId' | 'state'>): string | null {
   const id = item.sessionId;
-  if (id === undefined) return null;
+  if (id === undefined) return item.state === 'queued' ? 'Asked while nobody was at the app.' : null;
   switch (sessionKindOfId(id)) {
-    case 'gateway':
-      return `Asked while answering people on ${PLATFORM_NAMES[id.slice(0, id.indexOf('-'))] ?? 'a chat platform'}.`;
+    case 'gateway': {
+      const platform = PLATFORM_NAMES[id.slice(0, id.indexOf('-'))] ?? 'a chat platform';
+      // A turn on a platform is waited on only where the main process agreed that it is the owner's own direct
+      // messages (the inbox's `ownerAtMessaging`); every other request from a platform was left for later.
+      return item.state === 'pending' ? `Asked in your own direct messages with it on ${platform}.` : `Asked while answering people on ${platform}.`;
+    }
     case 'scheduled':
       return 'Asked by a scheduled or mail-started task.';
     case 'subagent':
@@ -281,8 +296,30 @@ function askedWhere(item: Pick<ApprovalItem, 'sessionId'>): string | null {
     case 'workflow':
       return 'Asked in a workflow.';
     default:
-      return null;
+      return item.state === 'queued' ? 'Asked while nobody was at the app.' : null;
   }
+}
+
+/**
+ * For a request that was left for later: that nothing was done, and what "Approve" does for this kind. The same
+ * as answering it on the Approvals page, said before the button is pressed.
+ */
+function queuedLine(item: Pick<ApprovalItem, 'kind' | 'sessionId'>): string {
+  const nothing = 'Nobody was there to ask, so nothing was done.';
+  if (item.kind === 'mail-send') return `${nothing} "Approve" sends it now, as shown in waivebot.`;
+  if (isDeferredKind(item.kind)) return `${nothing} "Approve" carries it out now, as shown in waivebot.`;
+  if (item.sessionId !== undefined && sessionKindOfId(item.sessionId) === 'background') return `${nothing} The task has stopped. "Approve" starts it again and lets it do exactly this, once.`;
+  return `${nothing} "Approve" lets it do exactly this, once, the next time it runs.`;
+}
+
+/** What an allow from Discord set in motion for a request that had been left for later; `restarted` only for a background task. */
+export function queuedApprovedWords(item: Pick<ApprovalItem, 'kind' | 'sessionId'>, restarted?: 'started' | 'more-waiting' | 'failed'): string {
+  if (item.kind === 'mail-send') return DISCORD_WORDS.approvedSent;
+  if (isDeferredKind(item.kind)) return DISCORD_WORDS.approvedCarriedOut;
+  if (restarted === 'started') return DISCORD_WORDS.approvedTaskAgain;
+  if (restarted === 'more-waiting') return DISCORD_WORDS.approvedTaskWaits;
+  if (restarted === 'failed') return DISCORD_WORDS.approvedTaskManual;
+  return DISCORD_WORDS.approvedNextRun;
 }
 
 /** A bot's name is the owner's own text; it is still kept to one line and free of marks Discord would read as formatting. */
@@ -314,7 +351,12 @@ export function discordApprovalMessage(item: ApprovalItem): DiscordApprovalMessa
   if (warnings.length > WARNINGS_MAX) lines.push('There are more warnings; they are in waivebot.');
 
   const answers: DiscordApprovalAnswer[] = [];
-  if (target.readable) {
+  if (item.state === 'queued') {
+    // Left for later by a run with nobody there. Here it is allowed as exactly what is shown, or dismissed:
+    // never "always", never "for this task" (the task it was asked in is over).
+    lines.push(queuedLine(item));
+    if (target.readable) answers.push('once');
+  } else if (target.readable) {
     // Only what the app's card would offer, and of that only what `decide` gives the meaning its name promises.
     // A request that must always be asked about (a mail, a command with a warning sign or outside the container,
     // and the rest of `mustAlwaysAsk`) has no "always" and no "for this task": `decide` would turn either into

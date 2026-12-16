@@ -41,7 +41,18 @@ export interface ChatTurnRequest {
    * means the default bot, words only. Nothing in here comes from the
    * message itself.
    */
-  gateway?: { platform: GatewayPlatform; botId: string; tier: GatewayTier; toolNames: string[]; surfaceRules?: string };
+  gateway?: {
+    platform: GatewayPlatform;
+    botId: string;
+    tier: GatewayTier;
+    toolNames: string[];
+    surfaceRules?: string;
+    /**
+     * The turn answers the owner's own direct messages, and the owner switched on answering requests from there
+     * (gateway/types.ts, `ownerPresent`). Then a request that needs a yes is waited on, as in the app's own chat.
+     */
+    ownerPresent?: boolean;
+  };
 }
 
 /**
@@ -142,10 +153,12 @@ export async function runChatTurn(
         botId: gateway?.botId ?? defaultBot,
         model: req.model,
         input: { text: textOf(last), ...(images.length > 0 ? { images } : {}) },
-        // What makes this path safe for strangers: no tools unless the owner granted them, and in every case nobody
-        // to approve anything, so whatever needs a yes is queued for the owner and not done.
+        // What makes this path safe for strangers: no tools unless the owner granted them, and nobody to approve
+        // anything, so whatever needs a yes is queued for the owner and not done. The one exception is the
+        // owner's own direct messages, where the owner said they answer requests: there somebody is present, and
+        // the main process agrees or leaves the request for later all the same (the inbox's `ownerAtMessaging`).
         ...(withTools ? { toolNames: [...gateway.toolNames] } : { chatOnly: true }),
-        unattended: true,
+        unattended: gateway?.ownerPresent !== true,
         history: req.messages.slice(0, -1).map((message) => ({ role: message.role, content: message.content })),
         ...(gateway?.surfaceRules !== undefined ? { surfaceRules: gateway.surfaceRules } : {}),
       };

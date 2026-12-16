@@ -8,6 +8,7 @@ import { canonicalJson } from '../../shared/canonical';
 import type { BotDefinition } from '../../shared/bots';
 import type { PermissionPreset } from '../../shared/sandbox';
 import { levelAtLeast } from '../../shared/sandbox';
+import { OWNER_DM_WAIT_MS } from '../../shared/discordApprovals';
 import { isMessagingSession } from '../../shared/sessions';
 import type { Settings } from '../../shared/settings';
 import { stricterPreset } from '../../shared/goals';
@@ -84,6 +85,20 @@ export interface ApprovalInboxDeps {
    * direct messages on Discord, discordApprovals.ts) is only told; it can answer through `decide` and no other way.
    */
   onWaiting?(item: ApprovalItem): void;
+  /**
+   * A request was left for later by a run with nobody present: it is saved, recorded and listed, and nothing
+   * runs. Not called when the same request was already waiting. As with `onWaiting`, whoever listens is only told.
+   */
+  onQueued?(item: ApprovalItem): void;
+  /**
+   * Whether the owner is at the other end of this conversation on a messaging platform, so that a request from
+   * it may be waited on. Asked only for a request that comes from such a conversation and says somebody is
+   * there. The agent host says so for a turn that answers the owner's own direct messages; this is the main
+   * process's own look at its settings (is answering from there switched on, for this bot, on that platform).
+   * False, a fault, or nobody to ask: the request is left for later, as every request from a messaging platform
+   * was before. Absent (tests of the inbox alone): the request is taken as it says.
+   */
+  ownerAtMessaging?(request: ApprovalRequestInput): boolean;
   /** A request left the inbox: how it ended and, for an answer, where it was given. Called after the list was told. */
   onSettled?(item: ApprovalItem, how: Settled): void;
 }
@@ -259,7 +274,18 @@ export class ApprovalInbox {
     return this.enqueue(async (): Promise<ApprovalDecision> => {
       const parsed = ApprovalRequestInput.safeParse(input);
       if (!parsed.success) return denied('malformed-request');
-      const asked = parsed.data;
+      let asked = parsed.data;
+      // A turn on a messaging platform is waited on in one case only: the owner's own direct messages, where
+      // answering from there is switched on. Whatever else says somebody is there is left for later instead.
+      if (!asked.unattended && isMessagingSession(asked.sessionId) && this.deps.ownerAtMessaging !== undefined) {
+        let there = false;
+        try {
+          there = this.deps.ownerAtMessaging(asked);
+        } catch (err) {
+          logFault(err);
+        }
+        if (!there) asked = { ...asked, unattended: true };
+      }
       const settings = this.deps.settings();
       const bot = findBot(settings, asked.botId);
       if (bot === undefined) return this.refuse(asked, '', 'unknown-bot');
@@ -443,7 +469,8 @@ export class ApprovalInbox {
       }
       if (open.length >= MAX_OPEN_ITEMS) return this.refuse(request, hash, 'inbox-full');
 
-      const lifetime = request.unattended ? QUEUED_LIFETIME_MS : this.expiryMs();
+      // The owner's direct-message turn waits for a bounded time; then the turn goes on without an answer.
+      const lifetime = request.unattended ? QUEUED_LIFETIME_MS : messaging ? Math.min(this.expiryMs(), OWNER_DM_WAIT_MS) : this.expiryMs();
       const item: ApprovalItem = {
         ...request,
         id: newId(),
@@ -462,7 +489,14 @@ export class ApprovalInbox {
       this.changed();
 
       // An unattended run never waits: the request stays for the user and the action does not run.
-      if (item.state === 'queued') return { outcome: 'queued', approvalId: item.id };
+      if (item.state === 'queued') {
+        try {
+          this.deps.onQueued?.(item);
+        } catch (err) {
+          logFault(err);
+        }
+        return { outcome: 'queued', approvalId: item.id };
+      }
 
       // Registered before this step of the queue ends, so no decision, cancel or expiry can arrive first.
       // The wait itself happens outside the queue: other requests and decisions go on meanwhile.
@@ -516,19 +550,21 @@ export class ApprovalInbox {
    * is no longer waiting.
    *
    * An answer from Discord goes through every step an answer from the window does (the record first, the
-   * grant, the single-use token). Three things differ, all on the strict side: it exists only for a request
-   * somebody is waiting on now, never for one left for later; it carries no "and stop asking"; and a yes from
-   * there is not counted toward learned trust (see `learnFrom`). The record says where the answer came from.
+   * grant, the single-use token; for a request left for later the permission for its next run, and for a
+   * message or an event the word to the host that it may now be carried out). Three things differ, all on the
+   * strict side: for a request left for later it is "allow this, as shown" or "dismiss" and never "always";
+   * it carries no "and stop asking"; and a yes from there is not counted toward learned trust (see
+   * `learnFrom`). The record says where the answer came from.
    */
   decide(id: string, choice: ApprovalChoice, origin: AnswerOrigin = 'app'): Promise<boolean> {
     return this.enqueue(async () => {
       const item = this.items.get(id);
       if (item === undefined || (item.state !== 'pending' && item.state !== 'queued')) return false;
       if (origin !== 'app') {
-        // No message on Discord is ever sent for a request left for later, so no answer for one can come from there.
-        if (item.state !== 'pending') return false;
         // "Allow and stop asking for this" is never offered there; a word to that effect is dropped, not honoured.
         if (choice.learn !== undefined) choice = { decision: choice.decision, ...(choice.scope !== undefined ? { scope: choice.scope } : {}) };
+        // A request left for later is allowed from there as exactly what was shown, never as a kind of thing from now on.
+        if (item.state === 'queued' && choice.decision === 'allow') choice = { decision: 'allow', scope: 'allow-once' };
       }
       const from = origin === 'discord' ? '; answered from Discord' : '';
       const now = this.deps.now();
@@ -574,12 +610,13 @@ export class ApprovalInbox {
           createdAt: now.toISOString(),
           expiresAt: new Date(now.getTime() + QUEUED_LIFETIME_MS).toISOString(),
         };
-        if (!(await this.recordStrict({ ...auditBase(item, item.payloadHash), kind: 'grant', status: 'allowed-next-run', detail: `approval ${item.id}; grant ${grant.id}` }))) return false;
+        if (!(await this.recordStrict({ ...auditBase(item, item.payloadHash), kind: 'grant', status: 'allowed-next-run', detail: `approval ${item.id}; grant ${grant.id}${from}` }))) return false;
         this.addGrant(grant);
         await this.saveGrants();
-        // The owner read the whole request and said yes to it: that counts for its pattern like any other yes.
-        await this.learnFrom(item, choice, now);
-        await this.settle(item, null);
+        // The owner read the whole request and said yes to it: that counts for its pattern like any other yes
+        // (in the window; a yes from Discord is not counted, see `learnFrom`).
+        await this.learnFrom(item, choice, now, origin);
+        await this.settle(item, null, origin);
         // Only now, with the permission saved: the host asks again for this exact payload and is let through once.
         if (isDeferredKind(item.kind)) this.tellDeferred('approved', item);
         return true;

@@ -1,7 +1,7 @@
 import type { ApprovalItem } from '../../../../shared/approvals';
 import type { BotDefinition } from '../../../../shared/bots';
 import type { BudgetLimits } from '../../../../shared/budgets';
-import { GROUP_MAX_MEMBERS, GROUP_MIN_MEMBERS, GroupChat } from '../../../../shared/fleet';
+import { againRequest, GROUP_MAX_MEMBERS, GROUP_MIN_MEMBERS, GroupChat } from '../../../../shared/fleet';
 import type { FleetBoard, FleetBotCard, FleetInboxItem, FleetTask } from '../../../../shared/fleet';
 import { MIN_ROUTINE_PROMPT_CHARS } from '../../../../shared/routines';
 import type { RunSummary } from '../../../../shared/runs';
@@ -146,10 +146,8 @@ export interface TaskRow {
   again?: { toBotId: string; title: string; prompt: string; originSessionId?: string };
 }
 
-/** The request that starts a task once more, exactly as it was given: same bot, same words, the result back to the same conversation. */
-export function againRequest(task: Pick<FleetTask, 'toBotId' | 'title' | 'prompt' | 'origin'>): { toBotId: string; title: string; prompt: string; originSessionId?: string } {
-  return { toBotId: task.toBotId, title: task.title, prompt: task.prompt, ...(task.origin !== undefined && task.origin.sessionId !== '' ? { originSessionId: task.origin.sessionId } : {}) };
-}
+// Starting a task once more is the same request wherever it is asked for: the main process uses it too, for a yes given on Discord.
+export { againRequest } from '../../../../shared/fleet';
 
 const LIVE_TASK: ReadonlySet<FleetTask['state']> = new Set(['queued', 'running', 'waiting-approval']);
 

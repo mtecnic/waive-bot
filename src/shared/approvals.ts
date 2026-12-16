@@ -201,6 +201,8 @@ export type ApprovalChoice = z.infer<typeof ApprovalChoice>;
 export interface ApprovalAnsweredElsewhere {
   id: string;
   kind: ApprovalKind;
+  /** Whether a run was waiting on the request, or it had been left for later: the same answer means another thing for each. */
+  state: 'pending' | 'queued';
   /** The answer as the main process applied it. */
   choice: { decision: 'allow' | 'deny'; scope?: ApprovalScope };
   from: 'discord';

@@ -13,7 +13,7 @@ import { ApprovalRequestInput } from '../../src/shared/approvals';
 import type { ApprovalDecision, ApprovalItem } from '../../src/shared/approvals';
 import type { AuditInput } from '../../src/shared/audit';
 import { defaultBot } from '../../src/shared/bots';
-import { DISCORD_APPROVAL_MAX_OPEN, DISCORD_APPROVAL_TEXT, discordApprovalCustomId, parseDiscordApprovalCustomId } from '../../src/shared/discordApprovals';
+import { DISCORD_APPROVAL_MAX_OPEN, DISCORD_APPROVAL_MAX_PER_HOUR, DISCORD_APPROVAL_TEXT, discordApprovalCustomId, parseDiscordApprovalCustomId } from '../../src/shared/discordApprovals';
 import { textOf } from '../../src/shared/events';
 import { LEARN_MIN_GAP_MS } from '../../src/shared/learnedTrust';
 import type { MailSendPayload } from '../../src/shared/mail';
@@ -57,6 +57,15 @@ interface Rig {
   turns: DiscordTurnArgs[];
   /** Everything posted to the host and everything the host reported, as it crossed. */
   wire: string[];
+  /** Turns that were run with tools (somebody the owner gave tools to wrote on Discord), with what each was told. */
+  toolTurns: { sessionId: string; ownerPresent: boolean; prompt: string }[];
+  /** What the scripted model asks for in the next turns with tools, one entry per turn; a turn without an entry only answers. */
+  script: Partial<ApprovalRequestInput>[];
+  /** Requests left for later that were allowed or dismissed, as the agent host would be told. */
+  deferred: string[];
+  /** Background tasks the main process was asked to start again, and what it answers. */
+  restarts: string[];
+  restartAnswer: 'started' | 'more-waiting' | 'failed';
   setDiscord(patch: Record<string, unknown>): void;
   /** Starts the main process's part afresh over the same folder, as closing and opening the app does. */
   restartMain(): Promise<void>;
@@ -65,6 +74,8 @@ interface Rig {
 let base: string;
 let rigs: Rig[] = [];
 let clock: number;
+/** The clock of the check itself, for its count of messages per hour. */
+let deskNow: number;
 let serial = 0;
 
 function settingsWith(discord: Record<string, unknown>, bots: unknown[] = [defaultBot()]): Settings {
@@ -96,6 +107,12 @@ async function rig(opts: RigOptions = {}): Promise<Rig> {
   const logs: string[] = [];
   const turns: DiscordTurnArgs[] = [];
   const wire: string[] = [];
+  const toolTurns: Rig['toolTurns'] = [];
+  const script: Partial<ApprovalRequestInput>[] = [];
+  const deferred: string[] = [];
+  const restarts: string[] = [];
+  const answers = { restart: 'started' as Rig['restartAnswer'] };
+  let turnSerial = 0;
   const cross = <T>(value: T): T => {
     const text = JSON.stringify(value);
     wire.push(text);
@@ -116,6 +133,36 @@ async function rig(opts: RigOptions = {}): Promise<Rig> {
         return Promise.resolve();
       },
       onStatus: () => undefined,
+      // A turn with tools, as the agent loop runs it: the scripted model asks for one action, the request goes to
+      // the main process's inbox saying whether somebody is there, and the reply says how it ended.
+      gateway: {
+        runTurn: async (args) => {
+          const prompt = textOf(args.messages.at(-1)?.content ?? '');
+          toolTurns.push({ sessionId: args.sessionId, ownerPresent: args.ownerPresent === true, prompt });
+          args.emit({ type: 'start', turnId: args.turnId, provider: 'ollama', model: 'qwen3:8b' });
+          const step = script.shift();
+          let said = `You said: ${prompt}`;
+          if (step !== undefined) {
+            turnSerial += 1;
+            const callId = `call-${turnSerial}`;
+            const ref = `turn-${turnSerial}`;
+            const stop = (): void => made.inbox.cancel(ref);
+            args.signal.addEventListener('abort', stop, { once: true });
+            const decision = await made.inbox.request(cross(request({ ...step, sessionId: args.sessionId, botId: args.botId, unattended: args.ownerPresent !== true })), ref, (approvalId) =>
+              args.emit({ type: 'tool-run', callId, name: 'write_file', phase: 'waiting-approval', approvalId }),
+            );
+            args.signal.removeEventListener('abort', stop);
+            args.emit({ type: 'tool-run', callId, name: 'write_file', phase: decision.outcome === 'approved' ? 'running' : 'not-run' });
+            said = `The request ended: ${decision.outcome}.`;
+          }
+          args.emit({ type: 'text-delta', text: said });
+          args.emit({ type: 'finish', reason: 'stop' });
+        },
+        toolEffect: (name) => (name === 'write_file' ? 'write' : name === 'read_file' ? 'read' : undefined),
+        bot: (id) => settings.bots.find((entry) => entry.id === id),
+        defaultBotId: () => 'assistant',
+        audit: () => undefined,
+      },
       apiBase: mock.apiBase,
       log: (message, err) => logs.push(`${message} ${err instanceof Error ? `${err.name}: ${err.message}` : ''}`),
       // The host's only way to say a button was pressed: the report crosses to the main process's check.
@@ -134,6 +181,8 @@ async function rig(opts: RigOptions = {}): Promise<Rig> {
       inbox: () => made.inbox,
       post: (message) => discord.postApproval(cross(message)).then(cross),
       edit: (edit) => discord.editApproval(cross(edit)).then(cross),
+      restartTask: (item) => (restarts.push(item.sessionId ?? ''), Promise.resolve(answers.restart)),
+      now: () => deskNow,
     });
     const inbox = new ApprovalInbox({
       dir,
@@ -151,7 +200,11 @@ async function rig(opts: RigOptions = {}): Promise<Rig> {
         cameFromOutside: () => Promise.resolve(false),
       }),
       onWaiting: (item) => desk.onWaiting(item),
+      onQueued: (item) => desk.onQueued(item),
+      ownerAtMessaging: (asked) => desk.mayWait(asked),
       onSettled: (item, how) => desk.onSettled(item, how),
+      onQueuedApproved: (item) => void deferred.push(`approved ${item.kind}`),
+      onQueuedDenied: (item) => void deferred.push(`denied ${item.kind}`),
       ...(opts.expiryMs !== undefined ? { expiryMsOverride: opts.expiryMs } : {}),
     });
     await inbox.load();
@@ -180,6 +233,16 @@ async function rig(opts: RigOptions = {}): Promise<Rig> {
     logs,
     turns,
     wire,
+    toolTurns,
+    script,
+    deferred,
+    restarts,
+    get restartAnswer() {
+      return answers.restart;
+    },
+    set restartAnswer(value) {
+      answers.restart = value;
+    },
     setDiscord(patch) {
       discordPatch = { ...discordPatch, ...patch };
       settings = settingsWith(discordPatch, opts.bots);
@@ -201,6 +264,7 @@ async function rig(opts: RigOptions = {}): Promise<Rig> {
 beforeEach(async () => {
   base = await realpath(await mkdtemp(join(tmpdir(), 'wb-discord-approvals-')));
   clock = Date.parse('2026-06-01T10:00:00.000Z');
+  deskNow = clock;
 });
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -296,8 +360,6 @@ describe('when a message is sent', () => {
     const made = await rig();
     // Reading is allowed by the level: nobody is asked, nothing is sent.
     expect((await made.inbox.request(request({ action: 'read', ruleKey: 'tool:read_file', payload: { tool: 'read_file', path: 'a.txt' } }), 'r1')).outcome).toBe('approved');
-    // A run with nobody present is left for later, not waited on: nothing is sent.
-    expect((await made.inbox.request(request({ unattended: true, sessionId: 'routine-daily-1' }), 'r2')).outcome).toBe('queued');
     await made.desk.settled();
     expect(made.mock.messages).toEqual([]);
 
@@ -896,6 +958,297 @@ describe('limits', () => {
     expect((await (asked[DISCORD_APPROVAL_MAX_OPEN] as (typeof asked)[number]).decision).outcome).toBe('denied');
     await made.desk.settled();
     expect(dms(made)).toHaveLength(DISCORD_APPROVAL_MAX_OPEN + 2);
+  });
+});
+
+/** The owner and one other approved person may each make the bot write files from Discord. */
+const WITH_TOOLS = { allowTools: true, userPolicies: { [OWNER.id]: { tier: 'act', tools: ['write_file'] }, [OTHER.id]: { tier: 'act', tools: ['write_file'] } } };
+const replies = (made: Rig, channel: string): string[] => made.mock.messagesIn(channel).filter((m) => m.sentButtons === undefined).map(latest);
+const replied = (made: Rig, channel: string, text: string): Promise<BotMessage> => made.mock.waitFor(() => made.mock.messagesIn(channel).find((m) => m.sentButtons === undefined && latest(m) === text), undefined, `the reply "${text}"`);
+/** Waits for the one request that is in the inbox. */
+const theRequest = (made: Rig, state: 'pending' | 'queued'): Promise<ApprovalItem> =>
+  vi.waitFor(() => {
+    const [only] = made.inbox.list();
+    if (only === undefined || only.state !== state) throw new Error(`no ${state} request yet`);
+    return only;
+  }, WAIT);
+
+describe('the owner talks to the bot in their own direct messages, and the bot needs a yes', () => {
+  it('the turn waits: the request arrives with buttons in that same conversation, the app shows it too, "Approve" lets the turn carry on, and the reply follows', async () => {
+    const made = await rig({ discord: WITH_TOOLS });
+    made.script.push({ payload: { tool: 'write_file', path: 'notes/from-dm.txt', content: 'x' } });
+    made.mock.emitDm(OWNER, 'write the note', OWNER_DM);
+    const item = await theRequest(made, 'pending');
+    expect(made.toolTurns).toEqual([{ sessionId: `discord-${OWNER_DM}`, ownerPresent: true, prompt: 'write the note' }]);
+    expect(item).toMatchObject({ sessionId: `discord-${OWNER_DM}`, unattended: false });
+    const message = await messageFor(made, item);
+    expect(message.channelId).toBe(OWNER_DM);
+    expect(message.content.split('\n')[1]).toBe('Asked in your own direct messages with it on Discord.');
+    expect(message.content).toContain('notes/from-dm.txt');
+    expect(labels(message)).toEqual(['Approve', 'Always', 'Auto for this task', 'Decline']);
+    // The bot does not look dead while it waits: Discord is told it is typing, in that conversation.
+    expect(made.mock.typing).toContain(OWNER_DM);
+    // Nothing is said in words until there is an answer.
+    expect(replies(made, OWNER_DM)).toEqual([]);
+
+    made.mock.pressButton(message, 'Approve', OWNER);
+    await replied(made, OWNER_DM, 'The request ended: approved.');
+    await ended(made, message, '**Approved.**');
+    expect(made.audit.find((entry) => entry.status === 'allowed-once')?.detail).toBe(`approval ${item.id}; answered from Discord`);
+    expect(made.inbox.list()).toEqual([]);
+  });
+
+  it('either place answers: answered in the app, the turn carries on and the message says so', async () => {
+    const made = await rig({ discord: WITH_TOOLS });
+    made.script.push({});
+    made.mock.emitDm(OWNER, 'write the note', OWNER_DM);
+    const item = await theRequest(made, 'pending');
+    const message = await messageFor(made, item);
+    expect(await made.inbox.decide(item.id, { decision: 'deny' })).toBe(true);
+    await replied(made, OWNER_DM, 'The request ended: denied.');
+    await ended(made, message, '**Answered in the app.**');
+  });
+
+  it('the wait is bounded: when the time is up nothing is done, the turn carries on and says so, and the message loses its buttons', async () => {
+    const made = await rig({ discord: WITH_TOOLS, expiryMs: 300 });
+    made.script.push({});
+    made.mock.emitDm(OWNER, 'write the note', OWNER_DM);
+    const item = await theRequest(made, 'pending');
+    const message = await messageFor(made, item);
+    await replied(made, OWNER_DM, 'The request ended: expired.');
+    await ended(made, message, '**The time to answer is up. Nothing was done.**');
+    made.mock.emitButton({ channelId: OWNER_DM, user: OWNER, messageId: message.id, customId: message.sentButtons?.[0]?.customId ?? '' });
+    await refused(made);
+    expect(made.audit.filter((entry) => entry.status.startsWith('allowed'))).toEqual([]);
+  });
+
+  it('what the owner types meanwhile neither answers nor cancels the request: it waits its turn and is answered as conversation afterwards', async () => {
+    const made = await rig({ discord: WITH_TOOLS });
+    made.script.push({});
+    made.mock.emitDm(OWNER, 'write the note', OWNER_DM);
+    const item = await theRequest(made, 'pending');
+    const message = await messageFor(made, item);
+    for (const words of ['approve', 'yes', 'stop', 'cancel that']) made.mock.emitDm(OWNER, words, OWNER_DM);
+    // The words were delivered (a press sent after them is heard), and nothing came of them: the request waits, no turn started.
+    made.mock.pressButton(message, 'Approve', STRANGER);
+    await refused(made);
+    expect(made.inbox.list().map((entry) => entry.id)).toEqual([item.id]);
+    expect(made.toolTurns).toHaveLength(1);
+    expect(replies(made, OWNER_DM)).toEqual([]);
+    expect(message.buttons).toHaveLength(4);
+
+    made.mock.pressButton(message, 'Decline', OWNER);
+    await replied(made, OWNER_DM, 'The request ended: denied.');
+    // Then the typed messages are answered, in order, as the conversation they are.
+    await replied(made, OWNER_DM, 'You said: cancel that');
+    expect(replies(made, OWNER_DM)).toEqual(['The request ended: denied.', 'You said: approve', 'You said: yes', 'You said: stop', 'You said: cancel that']);
+    expect(made.audit.filter((entry) => entry.status.startsWith('allowed'))).toEqual([]);
+    expect(made.audit.filter((entry) => entry.status === 'denied-by-user')).toHaveLength(1);
+  });
+
+  it('another approved person\'s turn is not waited on: their request is left for later as before, they are answered at once, and the owner is asked', async () => {
+    const made = await rig({ discord: WITH_TOOLS });
+    made.script.push({ payload: { tool: 'write_file', path: 'notes/from-otto.txt', content: 'x' } });
+    made.mock.emitDm(OTHER, 'write the note', OTHER_DM);
+    await replied(made, OTHER_DM, 'The request ended: queued.');
+    const item = await theRequest(made, 'queued');
+    expect(made.toolTurns).toEqual([{ sessionId: `discord-${OTHER_DM}`, ownerPresent: false, prompt: 'write the note' }]);
+    // Nothing with buttons goes to the person who asked; the owner gets it, with what the Approvals page offers.
+    expect(made.mock.messagesIn(OTHER_DM).every((m) => m.sentButtons === undefined)).toBe(true);
+    const message = await messageFor(made, item);
+    expect(message.channelId).toBe(OWNER_DM);
+    expect(message.content.split('\n')[1]).toBe('Asked while answering people on Discord.');
+    expect(labels(message)).toEqual(['Approve', 'Decline']);
+  });
+
+  it('a turn the agent host calls the owner\'s is still left for later where the main process sees otherwise: the switch off, another bot, another platform, a conversation that is not the owner\'s', async () => {
+    const made = await rig({ discord: { ...WITH_TOOLS, approvalsInDm: false } });
+    // The switch is off: the host does not say the owner is there, and the turn is as it always was.
+    made.script.push({});
+    made.mock.emitDm(OWNER, 'write the note', OWNER_DM);
+    await replied(made, OWNER_DM, 'The request ended: queued.');
+    expect(made.toolTurns[0]?.ownerPresent).toBe(false);
+    expect((await theRequest(made, 'queued')).unattended).toBe(true);
+    await made.desk.settled();
+    expect(withButtons(made)).toEqual([]);
+
+    // A host that says "somebody is there" all the same is not believed while the switch is off.
+    const claimed = await made.inbox.request(request({ sessionId: `discord-${OWNER_DM}`, unattended: false, payload: { tool: 'write_file', path: 'a.txt', content: 'x' } }), 'claimed-1');
+    expect(claimed.outcome).toBe('queued');
+    made.setDiscord({ approvalsInDm: true });
+    // Switched on: not for a conversation on another platform, and not for another bot's.
+    expect((await made.inbox.request(request({ sessionId: 'telegram-12345', unattended: false, payload: { tool: 'write_file', path: 'b.txt', content: 'x' } }), 'claimed-2')).outcome).toBe('queued');
+    // Once Discord has named the owner's conversation, no other conversation passes for it.
+    const own = await ask(made, request({ sessionId: `discord-${OWNER_DM}` }));
+    expect(own.item.state).toBe('pending');
+    await messageFor(made, own.item);
+    await made.desk.settled();
+    expect((await made.inbox.request(request({ sessionId: `discord-${OTHER_DM}`, unattended: false, payload: { tool: 'write_file', path: 'c.txt', content: 'x' } }), 'claimed-3')).outcome).toBe('queued');
+  });
+});
+
+describe('a request that was left for later is sent too, with what the Approvals page offers for it', () => {
+  it('a scheduled task\'s command: "Approve" stores the permission for its next run, as "Allow next time" does, and the message says so', async () => {
+    const made = await rig();
+    const input = command('git status --short', { unattended: true, sessionId: 'routine-daily-1' });
+    expect(await made.inbox.request(input, 'r1')).toMatchObject({ outcome: 'queued' });
+    const item = await theRequest(made, 'queued');
+    const message = await messageFor(made, item);
+    expect(message.content.split('\n')[1]).toBe('Asked by a scheduled or mail-started task.');
+    expect(message.content).toContain('```\ngit status --short\n```');
+    expect(message.content).toContain('Nobody was there to ask, so nothing was done. "Approve" lets it do exactly this, once, the next time it runs.');
+    expect(message.content).not.toContain('standing permission');
+    expect(labels(message)).toEqual(['Approve', 'Decline']);
+
+    // "Always" was not offered, so a made-up button for it answers nothing.
+    made.mock.emitButton({ channelId: OWNER_DM, user: OWNER, messageId: message.id, customId: discordApprovalCustomId('always', item.id, codeOf(message)) });
+    await refused(made);
+    expect(made.inbox.grants()).toEqual([]);
+
+    made.mock.pressButton(message, 'Approve', OWNER);
+    await ended(made, message, '**Approved: it may do exactly this, once, the next time it runs.**');
+    expect(made.inbox.list()).toEqual([]);
+    expect(made.inbox.grants()).toMatchObject([{ botId: 'assistant', ruleKey: item.ruleKey, scope: 'next-run', payloadHash: item.payloadHash }]);
+    expect(made.audit.find((entry) => entry.status === 'allowed-next-run')?.detail).toMatch(/^approval ap-[0-9a-f-]+; grant ap-[0-9a-f-]+; answered from Discord$/);
+    // The next run asks for exactly this and is let through once; a second time it asks again.
+    expect(await made.inbox.request(command('git status --short', { unattended: true, sessionId: 'routine-daily-2' }), 'r2')).toMatchObject({ outcome: 'approved', via: 'grant' });
+    expect(await made.inbox.request(command('git status --short', { unattended: true, sessionId: 'routine-daily-3' }), 'r3')).toMatchObject({ outcome: 'queued' });
+  });
+
+  it('a mail a mail-started task wanted to send: "Approve" sends it now, and such a yes is not counted toward learned trust', async () => {
+    const made = await rig();
+    for (let i = 0; i < 4; i += 1) {
+      const input = ApprovalRequestInput.parse({ ...mail({ subject: `Re: Order ${i}` }), unattended: true, sessionId: `routine-inbox-${i}` });
+      expect(await made.inbox.request(input, `m${i}`)).toMatchObject({ outcome: 'queued' });
+      const item = await theRequest(made, 'queued');
+      const message = await messageFor(made, item);
+      expect(message.content).toContain('"Approve" sends it now, as shown in waivebot.');
+      expect(message.content).toContain(`Re: Order ${i}`);
+      expect(message.content).not.toContain('4711');
+      expect(labels(message)).toEqual(['Approve', 'Decline']);
+      made.mock.pressButton(message, 'Approve', OWNER);
+      await ended(made, message, '**Approved: it is sent now.**');
+    }
+    // The agent host was told each time, as after "Allow" on the Approvals page: it then asks again and sends.
+    expect(made.deferred).toEqual(['approved mail-send', 'approved mail-send', 'approved mail-send', 'approved mail-send']);
+    // A single-use permission for exactly that message is waiting for the host's request.
+    expect(made.inbox.grants().map((grant) => grant.scope)).toEqual(['next-run', 'next-run', 'next-run', 'next-run']);
+    expect(made.learned.rules()).toEqual([]);
+    expect((await ask(made, mail())).item.learn?.count ?? 0).toBe(0);
+  });
+
+  it('"Decline" dismisses it as "Dismiss" does: nothing is stored, and a message that was waiting is told not to go', async () => {
+    const made = await rig();
+    await made.inbox.request(ApprovalRequestInput.parse({ ...mail(), unattended: true, sessionId: 'routine-inbox-1' }), 'm1');
+    const item = await theRequest(made, 'queued');
+    const message = await messageFor(made, item);
+    made.mock.pressButton(message, 'Decline', OWNER);
+    await ended(made, message, '**Declined: nothing was done.**');
+    expect(made.inbox.list()).toEqual([]);
+    expect(made.inbox.grants()).toEqual([]);
+    expect(made.deferred).toEqual(['denied mail-send']);
+    expect(made.audit.find((entry) => entry.status === 'dismissed')?.detail).toBe(`approval ${item.id}; answered from Discord`);
+  });
+
+  it('a background task: "Approve" also starts the task again, as the Approvals page does, and the message says how that went', async () => {
+    const made = await rig();
+    for (const [answer, words] of [
+      ['started', '**Approved: the task is started again and may now do this.**'],
+      ['more-waiting', '**Approved. The task has more requests waiting; it starts again when the last one is answered.**'],
+      ['failed', '**Approved, but the task could not be started again from here: use "Run again" on the Team page of waivebot.**'],
+    ] as const) {
+      made.restartAnswer = answer;
+      await made.inbox.request(request({ unattended: true, sessionId: `task-${answer}`, payload: { tool: 'write_file', path: `notes/${answer}.txt`, content: 'x' } }), `t-${answer}`);
+      const item = await theRequest(made, 'queued');
+      const message = await messageFor(made, item);
+      expect(message.content.split('\n')[1]).toBe('Asked in a background task.');
+      expect(message.content).toContain('The task has stopped. "Approve" starts it again and lets it do exactly this, once.');
+      made.mock.pressButton(message, 'Approve', OWNER);
+      await ended(made, message, words);
+    }
+    expect(made.restarts).toEqual(['task-started', 'task-more-waiting', 'task-failed']);
+    // Declining starts nothing.
+    await made.inbox.request(request({ unattended: true, sessionId: 'task-no', payload: { tool: 'write_file', path: 'notes/no.txt', content: 'x' } }), 't-no');
+    const message = await messageFor(made, await theRequest(made, 'queued'));
+    made.mock.pressButton(message, 'Decline', OWNER);
+    await ended(made, message, '**Declined: nothing was done.**');
+    expect(made.restarts).toHaveLength(3);
+  });
+
+  it('a goal task of the bot waits like any request of that bot and names its goal; a turn answering another person names where it came from', async () => {
+    const made = await rig({ discord: { ...WITH_TOOLS, allowedChannelIds: [GUILD_CHANNEL], channelPolicies: { [GUILD_CHANNEL]: { tier: 'act', tools: [] } } } });
+    const goal = await ask(made, request({ sessionId: 'goal-1-task-1', delegated: { goalId: 'goal-1', goalTitle: 'Order the parts', taskId: 'task-1', taskTitle: 'Write', chain: [] } }));
+    const goalMessage = await messageFor(made, goal.item);
+    expect(goalMessage.content).toContain('This is work on the goal `Order the parts`.');
+    made.mock.pressButton(goalMessage, 'Approve', OWNER);
+    expect((await goal.decision).outcome).toBe('approved');
+
+    made.script.push({ payload: { tool: 'write_file', path: 'notes/for-otto.txt', content: 'x' } });
+    made.mock.emitMessage({ channelId: GUILD_CHANNEL, guildId: GUILD, author: OTHER, content: 'write it down', mentionBot: true });
+    const item = await theRequest(made, 'queued');
+    const message = await messageFor(made, item);
+    expect(message.content.split('\n')[1]).toBe('Asked while answering people on Discord.');
+    expect(labels(message)).toEqual(['Approve', 'Decline']);
+    made.mock.pressButton(message, 'Approve', OWNER);
+    await ended(made, message, '**Approved: it may do exactly this, once, the next time it runs.**');
+    expect(made.inbox.grants()).toMatchObject([{ scope: 'next-run', payloadHash: item.payloadHash }]);
+  });
+
+  it('answered on the Approvals page first, the message says so; what a rule answers, and what the owner left to be sent from the Mail page, sends nothing', async () => {
+    const made = await rig({ discord: { allowedChannelIds: [GUILD_CHANNEL] } });
+    await made.inbox.request(request({ unattended: true, sessionId: 'routine-daily-1' }), 'r1');
+    const item = await theRequest(made, 'queued');
+    const message = await messageFor(made, item);
+    expect(await made.inbox.decide(item.id, { decision: 'allow', scope: 'always-allow' })).toBe(true);
+    await ended(made, message, '**Answered in the app.**');
+    // The same kind of action from the next run is let through by that permission: nothing is sent.
+    expect(await made.inbox.request(request({ unattended: true, sessionId: 'routine-daily-2' }), 'r2')).toMatchObject({ outcome: 'approved', via: 'grant' });
+    // Reading is allowed by the level.
+    expect((await made.inbox.request(request({ unattended: true, sessionId: 'routine-daily-3', action: 'read', ruleKey: 'tool:read_file', payload: { tool: 'read_file', path: 'a.txt' } }), 'r3')).outcome).toBe('approved');
+    // A draft the app sends for the owner with nobody there has no conversation: it waits in the app only.
+    expect((await made.inbox.request(ApprovalRequestInput.parse({ ...mail(), unattended: true, sessionId: undefined, runId: 'mail-send:draft-9', taskId: 'mail-send:draft-9' }), 'r4')).outcome).toBe('queued');
+    await made.desk.settled();
+    expect(withButtons(made)).toHaveLength(1);
+  });
+
+  it(`the limits hold for these too: ${DISCORD_APPROVAL_MAX_OPEN} messages at a time, and ${DISCORD_APPROVAL_MAX_PER_HOUR} in an hour however fast they are answered`, async () => {
+    const made = await rig();
+    const queue = async (n: number): Promise<ApprovalItem> => {
+      const before = new Set(made.inbox.list().map((entry) => entry.id));
+      await made.inbox.request(request({ unattended: true, sessionId: `routine-flood-${n}`, payload: { tool: 'write_file', path: `notes/${n}.txt`, content: 'x' } }), `f${n}`);
+      return made.inbox.list().find((entry) => !before.has(entry.id)) as ApprovalItem;
+    };
+    // Many at once, as from somebody writing message after message: five with buttons, one line for the rest.
+    const first: ApprovalItem[] = [];
+    for (let n = 0; n < DISCORD_APPROVAL_MAX_OPEN + 3; n += 1) first.push(await queue(n));
+    const note = await made.mock.waitFor(() => dms(made).find((m) => m.sentButtons === undefined && latest(m) === '3 more are waiting in waivebot.'), undefined, 'the line that counts the rest');
+    await made.desk.settled();
+    expect(withButtons(made)).toHaveLength(DISCORD_APPROVAL_MAX_OPEN);
+    // Answered one after another, each makes room for the next, up to the number an hour allows.
+    let n = first.length;
+    for (;;) {
+      const [oldest] = made.inbox.list();
+      if (oldest === undefined) break;
+      expect(await made.inbox.decide(oldest.id, { decision: 'deny' })).toBe(true);
+      if (n < 40) await queue((n += 1));
+      await made.desk.settled();
+      if (withButtons(made).length === DISCORD_APPROVAL_MAX_PER_HOUR && made.inbox.list().length > DISCORD_APPROVAL_MAX_OPEN) break;
+    }
+    await made.desk.settled();
+    // The hour's number is reached: whatever waits beyond it is only counted, in the one line, which is edited and not sent again.
+    expect(withButtons(made)).toHaveLength(DISCORD_APPROVAL_MAX_PER_HOUR);
+    const waitingNow = made.inbox.list().length;
+    for (const entry of made.inbox.list().slice(0, 3)) await made.inbox.decide(entry.id, { decision: 'deny' });
+    await made.desk.settled();
+    expect(withButtons(made)).toHaveLength(DISCORD_APPROVAL_MAX_PER_HOUR);
+    expect(made.inbox.list()).toHaveLength(waitingNow - 3);
+    expect(dms(made).filter((m) => m.sentButtons === undefined)).toEqual([note]);
+    expect(latest(note)).toMatch(/^\d+ more (is|are) waiting in waivebot\.$/);
+    // An hour later there is room again.
+    deskNow += 60 * 60 * 1000 + 1;
+    const late = await queue(99);
+    await messageFor(made, late);
+    expect(withButtons(made).length).toBeGreaterThan(DISCORD_APPROVAL_MAX_PER_HOUR);
   });
 });
 

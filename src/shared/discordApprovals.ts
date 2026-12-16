@@ -20,6 +20,18 @@ export const DISCORD_APPROVAL_PREFIX = 'wba';
 export const DISCORD_APPROVAL_CODE_BYTES = 24;
 /** At most this many requests of the bot have a message with buttons at one time; the rest are counted in one line. */
 export const DISCORD_APPROVAL_MAX_OPEN = 5;
+/**
+ * At most this many approval messages are posted in any one hour, whatever asks. With the limit on open
+ * messages this bounds what can land in the owner's direct messages: five with buttons at a time, twenty new
+ * ones an hour, and one line that counts the rest and is edited, not sent again.
+ */
+export const DISCORD_APPROVAL_MAX_PER_HOUR = 20;
+/**
+ * How long a turn that answers the owner in their own direct messages waits for the owner's answer to one
+ * request. The one number for it: the inbox ends the request when it has passed (nobody answered, nothing is
+ * done, the turn carries on and says so), and the gateway does not count the wait against the turn's own limit.
+ */
+export const OWNER_DM_WAIT_MS = 10 * 60 * 1000;
 /** Discord's limit for the text of one message (resources/message.mdx, Create Message). */
 export const DISCORD_CONTENT_MAX = 2000;
 /** Discord's limit for a button's `custom_id` (components/reference.mdx, Button). */

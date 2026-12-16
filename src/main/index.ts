@@ -3,6 +3,8 @@ import type { BrowserWindow } from 'electron';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ApprovalAnsweredElsewhere } from '../shared/approvals';
+import { againRequest, FleetTaskRequest } from '../shared/fleet';
+import type { FleetBoard } from '../shared/fleet';
 import { isAllowedExternalUrl } from '../shared/externalLinks';
 import { IPC } from '../shared/ipc';
 import type { FireResult, Routine } from '../shared/routines';
@@ -213,18 +215,35 @@ async function main(): Promise<void> {
       const done = await supervisor.rpc({ method: 'discord.approvalEdit', edit });
       return typeof done === 'object' && done !== null && (done as { ok?: unknown }).ok === true;
     },
+    // What the Approvals page does after a yes to a background task's request: the task ran once and ended when
+    // it had to ask, so it is started again, exactly as it was given, once the last of its requests is answered.
+    restartTask: async (item) => {
+      if (supervisor === null || item.sessionId === undefined) return 'failed';
+      if (approvals.list().some((other) => other.sessionId === item.sessionId && other.state === 'queued')) return 'more-waiting';
+      const board = (await supervisor.rpc({ method: 'fleet.board' })) as Partial<FleetBoard> | null;
+      const task = (Array.isArray(board?.tasks) ? board.tasks : []).find((candidate) => candidate.sessionId === item.sessionId);
+      if (task === undefined) return 'failed';
+      const request = FleetTaskRequest.safeParse(againRequest(task));
+      if (!request.success) return 'failed';
+      const started = (await supervisor.rpc({ method: 'fleet.startTask', req: request.data })) as { ok?: unknown } | null;
+      return started?.ok === true ? 'started' : 'failed';
+    },
   });
   // A change of what the switch was given for withdraws what is open on Discord at once.
   store.onChange(() => discordApprovals.onSettingsChanged());
   const approvals: ApprovalInbox = new ApprovalInbox({
     onWaiting: (item) => discordApprovals.onWaiting(item),
+    onQueued: (item) => discordApprovals.onQueued(item),
+    // A turn on a messaging platform is waited on only where answering from Discord is switched on for its bot.
+    ownerAtMessaging: (request) => discordApprovals.mayWait(request),
     onSettled: (item, how) => {
       discordApprovals.onSettled(item, how);
       // An answer given on Discord: the page only saw the request leave its list, so it is told what the answer
       // was and can say so under the call, as it does for an answer given in the window. Only the request that
       // was answered itself, as in the window; one that another answer covered says nothing there either.
-      if (how.origin === 'discord' && (how.outcome === 'denied' || how.scope !== undefined) && mainWindow !== null && !mainWindow.isDestroyed()) {
-        const answer: ApprovalAnsweredElsewhere = { id: item.id, kind: item.kind, choice: how.outcome === 'denied' ? { decision: 'deny' } : { decision: 'allow', ...(how.scope !== undefined ? { scope: how.scope } : {}) }, from: 'discord' };
+      const queued = item.state === 'queued';
+      if (how.origin === 'discord' && (how.outcome === 'denied' || how.scope !== undefined || queued) && mainWindow !== null && !mainWindow.isDestroyed()) {
+        const answer: ApprovalAnsweredElsewhere = { id: item.id, kind: item.kind, state: queued ? 'queued' : 'pending', choice: how.outcome === 'denied' ? { decision: 'deny' } : { decision: 'allow', ...(how.scope !== undefined ? { scope: how.scope } : {}) }, from: 'discord' };
         mainWindow.webContents.send(IPC.approvalsAnsweredElsewhere, answer);
       }
     },

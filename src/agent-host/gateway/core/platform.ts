@@ -562,10 +562,25 @@ export function createPlatformRunner(adapter: GatewayAdapter, deps: PlatformDeps
     const onStop = (): void => controller.abort();
     runAbort.signal.addEventListener('abort', onStop, { once: true });
     let timedOut = false;
-    const timeout = clock.setTimeout(() => {
+    const giveUp = (): void => {
       timedOut = true;
       controller.abort();
-    }, TURN_TIMEOUT_MS);
+    };
+    let timeout: unknown = clock.setTimeout(giveUp, TURN_TIMEOUT_MS);
+    // The owner's own direct messages, with answering requests from there switched on (Discord only): a request
+    // of this turn that needs a yes is waited on. Decided from the settings and the envelope of the message.
+    const ownerPresent =
+      platform === 'discord' &&
+      cfg.integrations.discord.approvalsInDm &&
+      withTools &&
+      direct &&
+      job.inbound.shared !== true &&
+      current.state === 'online' &&
+      cfg.integrations.discord.ownerUserId !== undefined &&
+      job.inbound.sender.id === cfg.integrations.discord.ownerUserId &&
+      approvedPeople(cfg, platform).includes(job.inbound.sender.id);
+    /** Calls of this turn that wait for the owner's answer. While one does, the turn's own time limit stands still. */
+    const waitingCalls = new Set<string>();
 
     let text = '';
     let errorKind: ProviderErrorKind | null = null;
@@ -575,6 +590,15 @@ export function createPlatformRunner(adapter: GatewayAdapter, deps: PlatformDeps
         stream.update(text);
       } else if (event.type === 'error') {
         errorKind = event.error.kind;
+      } else if (event.type === 'tool-run' || event.type === 'tool-result') {
+        // The wait for the owner is bounded by the main process (OWNER_DM_WAIT_MS), not by this turn's limit:
+        // the limit is for a model or a tool that hangs, and is counted again from the moment the answer is in.
+        const waits = event.type === 'tool-run' && event.phase === 'waiting-approval';
+        const was = waitingCalls.size;
+        if (waits) waitingCalls.add(event.callId);
+        else waitingCalls.delete(event.callId);
+        if (was === 0 && waitingCalls.size > 0) clock.clearTimeout(timeout);
+        else if (was > 0 && waitingCalls.size === 0 && !timedOut) timeout = clock.setTimeout(giveUp, TURN_TIMEOUT_MS);
       }
     };
 
@@ -591,6 +615,7 @@ export function createPlatformRunner(adapter: GatewayAdapter, deps: PlatformDeps
         toolNames: policy.toolNames,
         messages,
         ...(adapter.surfaceRules !== undefined ? { surfaceRules: adapter.surfaceRules } : {}),
+        ...(ownerPresent ? { ownerPresent: true } : {}),
         emit,
         signal: controller.signal,
       });

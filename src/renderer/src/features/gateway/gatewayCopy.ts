@@ -139,7 +139,7 @@ export const APPROVALS_IN_DM_COPY = {
   title: 'Approvals in your direct messages',
   label: 'Allow approvals in my DMs',
   intro:
-    'When this bot waits for your OK, it can also send the request to your own direct messages on Discord, with buttons to answer it: Approve, Always, Auto for this task and Decline. You can still answer in waivebot; whichever comes first counts.',
+    'When this bot needs your OK, it can also send the request to your own direct messages on Discord, with buttons to answer it: Approve, Always, Auto for this task and Decline. That includes what it asks while you talk to it there (it then waits for your answer, up to ten minutes) and what a scheduled task or a task in the background asks while nobody is at the app (Approve and Decline only). You can still answer in waivebot; whichever comes first counts.',
   needsOwner: 'Nobody is marked as you yet, so there is nobody to send requests to. Under "People you approved", press "This is me" next to your own name. Then you can switch this on.',
   onFor: (name: string): string => `On. Requests go to ${name} in a direct message, and only that account can answer them there.`,
   offFor: (name: string): string => `Off. Nothing is sent. If you switch it on, requests go to ${name} in a direct message.`,
