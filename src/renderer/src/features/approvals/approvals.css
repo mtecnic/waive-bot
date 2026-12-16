@@ -310,6 +310,17 @@
   max-height: min(260px, 30vh);
 }
 
+/* In a conversation there is little room above the answers, and a warning must never be the part that is scrolled away:
+   the warnings sit side by side, right under what is asked. */
+.inline-approval .approval-findings {
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+
+.inline-approval .approval-findings li {
+  padding: 3px var(--space-2);
+}
+
 /* The answers, and what the keys do, stay in view at the bottom of the conversation while a long request scrolls above them. */
 .inline-approval-foot {
   position: sticky;

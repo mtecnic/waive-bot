@@ -64,8 +64,8 @@ export function InlineApproval({ item, newest }: InlineApprovalProps) {
         <KindIcon kind={item.kind} />
         {item.summary}
       </div>
-      {item.kind === 'command' && <ContainmentNote />}
-      <ApprovalDetails item={item} showSource={false} />
+      {/* The note about where commands run comes after the warnings: in a short window a warning must not be pushed out of view by it. */}
+      <ApprovalDetails item={item} showSource={false} afterWhy={item.kind === 'command' ? <ContainmentNote /> : undefined} />
       {/* Kept in view while a long request scrolls above it: the conversation shows a request from its start. */}
       <div className="inline-approval-foot">
         <ApprovalButtons item={item} busy={busy} onDecide={decide} />
