@@ -2474,6 +2474,15 @@ export async function runAgentTurn(
 
     const ledger = deps.createLedger();
     const records = ownHistory ? [] : await deps.transcripts.read(req.sessionId);
+    // What this conversation has taken in from other people (learned trust). A new conversation starts with
+    // nothing; one that already has a history and no record of it is taken to have read such things, because
+    // nothing says it has not. Words this turn was told that are not the owner's own count from the start: an
+    // event started it, another bot wrote its task, or the caller brought the history along.
+    state.update((s) => {
+      const told = req.outsideInput === true || req.parent !== undefined || ownHistory;
+      if (s.takenIn === undefined) s.takenIn = { other: told || records.length > 0, mailFrom: [] };
+      else if (told && !s.takenIn.other) s.takenIn = { ...s.takenIn, other: true };
+    });
     const t: Turn = {
       toolImages: new Map(),
       deps,

@@ -373,10 +373,12 @@ export interface ToolOutput {
      * For a tool whose results count as coming from outside (`contentKind: 'external'`): what this one result
      * really brought in. 'none': nothing other people wrote (the tool only did something and says that it did).
      * `mailFrom`: mail, from these senders and from nobody else. Left out, the result counts as content from
-     * outside without further detail. The executor keeps count of this per run for learned trust
+     * outside without further detail. 'content': this result holds content from outside although the tool is
+     * not of that kind (a command that ran outside the protective container, where it had the network whatever
+     * the bot's setting says). The executor keeps count of this per conversation for learned trust
      * (shared/learnedTrust.ts) and does not pass it on; a tool sets it from what it did, never from its text.
      */
-    outside?: 'none' | { mailFrom: string[] };
+    outside?: 'none' | 'content' | { mailFrom: string[] };
   };
 }
 

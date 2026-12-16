@@ -272,6 +272,21 @@ describe('run_command: a Git command where the Windows container may not open NU
     expect(outside).toEqual([{ shell: 'powershell', command: 'git init; git add -A; git commit -m "first"', cwd: policy.workspaceRoot, timeoutMs: 30_000 }]);
   });
 
+  it('M2: what a command printed outside the container is marked as content from outside, whatever the bot\'s network setting; inside it is not', async () => {
+    // The bot's own network setting is "off" here (the fixture's policy). Outside the container that setting
+    // holds nothing back: a fetch, a pull or a log of fetched commits prints what somebody else wrote.
+    const { ctx, policy } = fixture('marks', WINDOWS_NUL_CLOSED);
+    expect(policy.network).toEqual({ mode: 'off' });
+    const fetched = await psTool.run(parse({ command: 'git fetch origin' }), ctx);
+    expect(fetched.meta).toMatchObject({ exitCode: 0, outside: 'content' });
+    // The same command line kept inside the container says nothing of the kind.
+    const inside = fixture('marks-inside', WINDOWS);
+    const kept = await psTool.run(parse({ command: 'git fetch origin' }), inside.ctx);
+    expect(kept.meta).toEqual({ exitCode: 0 });
+    const other = await psTool.run(parse({ command: 'Get-ChildItem' }), ctx);
+    expect(other.meta).toEqual({ exitCode: 0 });
+  });
+
   it('one Git part sends the whole command line outside, and the card says so for every part', async () => {
     const { ctx, inside, outside } = fixture('mixed', WINDOWS_NUL_CLOSED);
     const args = parse({ command: 'Get-ChildItem | Out-Null; git status' });

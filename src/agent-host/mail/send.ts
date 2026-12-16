@@ -148,6 +148,7 @@ export function createSender(parts: SenderParts): Sender {
         maxFileBytes,
         isQuarantinedMail: (sha256) => deps.attachments.isQuarantinedMail(sha256),
         isReleased: (sha256, botId) => Promise.resolve(db.isReleased(sha256, botId)),
+        wasHandedOver: (abs, botId) => db.isReleasedPath(abs, botId),
       });
       if (!file.ok) return { ok: false, message: `The attached file "${entry.name}" cannot be sent. ${file.message}` };
       total += file.sizeBytes;

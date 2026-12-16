@@ -7,6 +7,7 @@ import type { AttachmentService } from '../attachments/types';
 import type { HostServices, Log, ScopedSecret } from '../contracts';
 import { openSqlite } from '../storage/sqlite';
 import { keepIdle } from './idle';
+import { isInboxName } from './imap/folders';
 import { isMicrosoftMailHost } from '../../shared/mail';
 import { withheldReason } from './prefilter';
 import { readDocument, readMessage } from './reader';
@@ -23,6 +24,11 @@ import type { MailAttachmentRef, MailboxConnector, MailConnectorErrorKind, MailC
 export interface MailServiceDeps {
   /** mail/ under the profile folder. */
   dir: string;
+  /**
+   * Whether the app's own record of what it sent holds a message with this Message-ID for this mailbox (the
+   * outbox's log). Absent: no message counts as sent here, and every message in a mailbox counts as one that came in.
+   */
+  sentHere?(mailboxId: string, rfcMessageId: string): boolean;
   settings(): Settings;
   /** One factory per kind of mailbox. */
   connectors: { gmail: MailConnectorFactory; microsoft: MailConnectorFactory; imap: MailConnectorFactory };
@@ -504,9 +510,25 @@ export function createMailService(deps: MailServiceDeps): MailService {
     }
   };
 
+  /**
+   * Whether this message is one the mailbox itself sent: the app's own record of what it sent holds its
+   * Message-ID, and the message is not kept in the inbox. Both, because whoever once received a message knows
+   * its Message-ID and can send one in under the same: that one arrives in the inbox, where nothing counts as
+   * sent from here. (A message the mailbox sent to itself is in the inbox too, and counts as having arrived.)
+   * A fault while asking is "no".
+   */
+  const sentHere = (message: Pick<StoredMessage, 'mailboxId' | 'rfcMessageId' | 'folder'>): boolean => {
+    try {
+      return message.rfcMessageId !== '' && !isInboxName(message.folder) && deps.sentHere?.(message.mailboxId, message.rfcMessageId) === true;
+    } catch {
+      return false;
+    }
+  };
+
   const metaForBot = (message: StoredMessage): MailMessageMeta =>
     defuseMark({
       ...toMeta(message),
+      ...(sentHere(message) ? { sentHere: true as const } : {}),
       // Header fields are the sender's text too: one line each, and a subject no longer than a subject.
       subject: oneLine(message.subject, 200),
       from: { ...(message.from.name !== undefined ? { name: oneLine(message.from.name, 80) } : {}), address: oneLine(message.from.address, 320) },
@@ -872,9 +894,11 @@ export function createMailService(deps: MailServiceDeps): MailService {
       }
       // "In the thread" means to people already in it. A reply that adds someone new is a new conversation as far as rules go.
       const replyInThread = recipients.length > 0 && recipients.every((address) => people.has(address.trim().toLowerCase()));
-      // The last message on the thread that somebody else wrote. A reply is, before anything else, an answer to that person.
-      const own = configOf(mailboxId)?.address.trim().toLowerCase();
-      const incoming = thread.filter((message) => message.from.address.trim().toLowerCase() !== own).sort((a, b) => a.receivedAt.localeCompare(b.receivedAt));
+      // The last message on the thread that came in. A reply is, before anything else, an answer to whoever
+      // wrote that. "Came in" is everything the app has no record of having sent itself: a message that names
+      // the mailbox's own address as its sender is not the mailbox's own for that, since anybody can write
+      // that line.
+      const incoming = thread.filter((message) => !sentHere(message)).sort((a, b) => a.receivedAt.localeCompare(b.receivedAt));
       const last = incoming[incoming.length - 1];
       return {
         replyInThread,

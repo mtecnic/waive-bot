@@ -49,6 +49,12 @@ export interface OutgoingCheck {
   maxFileBytes: number;
   isQuarantinedMail(sha256: string): Promise<boolean>;
   isReleased(sha256: string, botId: string): Promise<boolean>;
+  /**
+   * Whether the file at this path is one the owner handed to the bot from a mail, by where it was copied to.
+   * Looked at beside the content, because a file that was handed over and then changed by a byte no longer has
+   * the content that is on record. Left out: not looked at.
+   */
+  wasHandedOver?(abs: string, botId: string): boolean;
 }
 
 const no = (code: OutgoingRefusal, message: string): OutgoingFile => ({ ok: false, code, message });
@@ -92,5 +98,12 @@ export async function readOutgoingFile(input: OutgoingCheck): Promise<OutgoingFi
   if (quarantined && !released) {
     return no('quarantined', 'That file arrived by mail and the owner has not given it to this bot, so it cannot be sent on.');
   }
-  return { ok: true, abs: resolved.abs, rel: resolved.rel, name: basename(resolved.abs), sizeBytes: size, sha256, bytes, own: resolved.insideWorkspace && !quarantined };
+  let handedOver: boolean;
+  try {
+    handedOver = input.wasHandedOver?.(resolved.abs, input.botId) === true;
+  } catch {
+    // Not known whether it came from a mail: not shown to be the bot's own.
+    handedOver = true;
+  }
+  return { ok: true, abs: resolved.abs, rel: resolved.rel, name: basename(resolved.abs), sizeBytes: size, sha256, bytes, own: resolved.insideWorkspace && !quarantined && !handedOver };
 }

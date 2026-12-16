@@ -307,6 +307,8 @@ export interface MailOutbox {
   requestSendAsOwner(id: string): Promise<MailRequestSendResult>;
   /** Whether the owner released this quarantined attachment to this bot's workspace. */
   isReleased(sha256: string, botId: string): Promise<boolean>;
+  /** Whether this mailbox sent a message with this Message-ID through the app (its own record of what it sent). */
+  wasSent?(mailboxId: string, messageId: string): boolean;
   /** Copies a checked attachment into a bot's workspace on the owner's say-so. */
   release(ref: MailAttachmentRef, botId: string): Promise<ReleaseAttachmentResult>;
   purgeMailbox(mailboxId: string): Promise<void>;

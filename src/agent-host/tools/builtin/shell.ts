@@ -384,11 +384,14 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
         }
       }
       const ui = { kind: 'command' as const, command: firstLine(payload.command, 2000), exitCode: result.exitCode, timedOut: result.timedOut };
+      // A command that ran outside the container had the network, whatever the bot's own setting says: what it
+      // printed may be what it fetched, and counts as content from outside (learned trust; tools/executor.ts).
+      const meta = (exitCode: number | null): NonNullable<ToolOutput['meta']> => ({ exitCode, ...(prepared.outside ? { outside: 'content' as const } : {}) });
       const output = [...section('stdout', result.stdout), ...section('stderr', result.stderr)];
       if (result.truncated) output.push('[The output was longer than can be kept and was cut.]');
 
       if (result.cancelled) {
-        return { ok: false, status: 'cancelled', modelText: [refusalText('cancelled'), ...output].join('\n'), summary: 'Stopped', ui, meta: { exitCode: null } };
+        return { ok: false, status: 'cancelled', modelText: [refusalText('cancelled'), ...output].join('\n'), summary: 'Stopped', ui, meta: meta(null) };
       }
       if (result.timedOut) {
         const seconds = Math.round(payload.timeoutMs / 1000);
@@ -404,7 +407,7 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
           modelText: [statusLine(false, `${summary}.${raised} Everything it had started was stopped too. What it did up to then may be incomplete.`), ...output].join('\n'),
           summary,
           ui,
-          meta: { exitCode: null },
+          meta: meta(null),
         };
       }
       if (result.exitCode === null) {
@@ -416,7 +419,7 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
           return { ok: false, status: 'policy_refused', modelText: refusalText('runnerUnavailable'), summary: 'Not run: the command could not be contained', ui };
         }
         const why = result.stderr.trim() === '' ? 'The command could not be started.' : result.stderr.trim().split('\n').pop() ?? '';
-        return { ok: false, status: 'error', modelText: statusLine(false, why), summary: 'The command could not be started', ui, meta: { exitCode: null } };
+        return { ok: false, status: 'error', modelText: statusLine(false, why), summary: 'The command could not be started', ui, meta: meta(null) };
       }
       // The program ran and answered. A non-zero exit code is its answer (a search that found nothing exits 1),
       // not a failure of the tool: counting it as one made the loop guard treat normal results as errors.
@@ -431,7 +434,7 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
         modelText: [head, ...(output.length === 0 ? ['(no output)'] : output)].join('\n'),
         summary,
         ui,
-        meta: { exitCode: result.exitCode },
+        meta: meta(result.exitCode),
       };
     },
   };

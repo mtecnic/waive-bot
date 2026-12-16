@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { normaliseMessageId } from './threading';
 import { existsSync } from 'node:fs';
 import { mkdir, open } from 'node:fs/promises';
 import { dirname, extname, join } from 'node:path';
@@ -175,6 +176,10 @@ export interface OutboxStore {
   isReleased(sha256: string, botId: string): boolean;
   logSend(row: SendLogRow): void;
   sendLog(mailboxId: string): SendLogRow[];
+  /** Whether this mailbox sent a message with this Message-ID through the app. */
+  wasSent(mailboxId: string, messageId: string): boolean;
+  /** Whether a file at this path was handed to this bot from a mail (the path it was copied to), whatever it holds now. */
+  isReleasedPath(path: string, botId: string): boolean;
   /**
    * Counts one message against the mailbox's day, or refuses when the day is
    * full. The window belongs to a local calendar day: it is opened (its day
@@ -302,6 +307,8 @@ export function openOutboxStore(db: SqliteDb): OutboxStore {
       ).run(row.sha256, row.botId, row.ref.mailboxId, row.ref.messageId, row.ref.attachmentId, row.path, row.at);
     },
     isReleased: (sha256, botId) => db.prepare('SELECT 1 AS found FROM releases WHERE sha256 = ? AND bot_id = ?').get(sha256, botId) !== undefined,
+    isReleasedPath: (path, botId) => db.prepare('SELECT 1 AS found FROM releases WHERE path = ? AND bot_id = ?').get(path, botId) !== undefined,
+    wasSent: (mailboxId, messageId) => messageId !== '' && db.prepare('SELECT 1 AS found FROM send_log WHERE mailbox_id = ? AND message_id = ?').get(mailboxId, messageId) !== undefined,
     logSend(row) {
       db.prepare('INSERT INTO send_log (draft_id, mailbox_id, bot_id, payload_hash, message_id, sent_at) VALUES (?, ?, ?, ?, ?, ?)').run(
         row.draftId,
@@ -621,6 +628,7 @@ export function createMailOutbox(deps: MailOutboxDeps): HostMailOutbox {
         maxFileBytes: attachmentLimits(deps.settings()).maxFileBytes,
         isQuarantinedMail: (sha256) => deps.attachments.isQuarantinedMail(sha256),
         isReleased: (sha256, bot) => Promise.resolve(db.isReleased(sha256, bot)),
+        wasHandedOver: (abs, bot) => db.isReleasedPath(abs, bot),
       });
       if (!checked.ok) throw new Error(checked.message);
       if (existing.attachments.some((entry) => entry.sha256 === checked.sha256)) return view(existing);
@@ -658,6 +666,15 @@ export function createMailOutbox(deps: MailOutboxDeps): HostMailOutbox {
 
     isReleased(sha256, botId) {
       return Promise.resolve(openStore()?.isReleased(sha256, botId) ?? false);
+    },
+
+    wasSent(mailboxId, messageId) {
+      try {
+        return openStore()?.wasSent(mailboxId, normaliseMessageId(messageId)) ?? false;
+      } catch {
+        // Not known is not "sent here".
+        return false;
+      }
     },
 
     async release(ref, botId): Promise<ReleaseAttachmentResult> {

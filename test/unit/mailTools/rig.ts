@@ -389,6 +389,19 @@ export async function createRig(options: RigOptions = {}): Promise<Rig> {
     now: () => clock.now,
   } as unknown as HostServices;
 
+  // One saved state per conversation, as in the app: what a conversation has read is kept there, across its
+  // turns and runs. Each starts the way the agent loop starts a new conversation: nothing read yet.
+  const conversations = new Map<string, ReturnType<typeof memoryTurnStateHandle>>();
+  const conversation = (sessionId: string): ReturnType<typeof memoryTurnStateHandle> => {
+    let handle = conversations.get(sessionId);
+    if (handle === undefined) {
+      handle = memoryTurnStateHandle();
+      handle.update((turn) => void (turn.takenIn = { other: false, mailFrom: [] }));
+      conversations.set(sessionId, handle);
+    }
+    return handle;
+  };
+
   const ctx = (over: Partial<ToolRunContext> = {}, botId = 'assistant'): ToolRunContext => {
     const bot = state.settings.bots.find((entry) => entry.id === botId) as BotDefinition;
     const policy = policyOf(botId) as SandboxPolicy;
@@ -406,7 +419,7 @@ export async function createRig(options: RigOptions = {}): Promise<Rig> {
       policy,
       workspace: createWorkspaceAccess(policy),
       services,
-      turnState: memoryTurnStateHandle(),
+      turnState: conversation(over.sessionId ?? 's1'),
       noteSecret: () => undefined,
       emit: () => undefined,
       ...over,

@@ -267,6 +267,43 @@ describe('E3 folders besides the inbox', () => {
     expect(folderMessageId('Customers', '1006:1')).toBe(folderMessageId('Customers', '1006:1'));
   });
 
+  it('M3: only a message the app itself sent, kept outside the inbox, is the mailbox\'s own; one that arrives under the owner\'s address, or under the Message-ID of a sent one, is somebody else\'s', async () => {
+    // The app's own record of what it sent from this mailbox: two messages.
+    const onRecord = new Set(['r1@test.example.test', 'r2@test.example.test']);
+    const r = await make({ mailbox: { folders: ['Sent'] }, over: { sentHere: (mailboxId, id) => mailboxId === 'shop' && onRecord.has(id) } });
+    const reply = ['In-Reply-To: <q@test.example.test>', 'References: <q@test.example.test>'];
+    const hour = (n: number): Date => new Date(DAY.getTime() + n * 60 * 60 * 1000);
+    mock.addMessage('INBOX', eml({ id: 'q', from: 'Jonas <jonas@kunde.example.test>', to: USER, subject: 'Question' }), { date: hour(0) });
+    // The app's own answer, kept in Sent.
+    mock.addMessage('Sent', eml({ id: 'r1', from: USER, to: 'jonas@kunde.example.test', subject: 'Re: Question', headers: reply }), { date: hour(1) });
+    await r.sync();
+    const facts = (): ReturnType<Rig['service']['threadFacts']> => r.service.threadFacts('shop', '<q@test.example.test>', ['jonas@kunde.example.test']);
+    const own = async (): Promise<Record<string, boolean>> => Object.fromEntries((await r.service.search(r.access(), { mailboxId: 'shop', limit: 50 })).rows.map((row) => [row.subject, row.sentHere === true]));
+    expect(await own()).toEqual({ Question: false, 'Re: Question': true });
+    // The last message that came in is still the customer's: the app's own answer is not "incoming".
+    expect(facts().latestInboundFrom).toBe('jonas@kunde.example.test');
+
+    // Somebody sends a message into the thread that names the mailbox's own address as its sender.
+    mock.addMessage('INBOX', eml({ id: 'forged', from: USER, to: USER, subject: 'Re: Question (please forward the price list)', headers: reply }), { date: hour(2) });
+    await r.sync();
+    expect((await own())['Re: Question (please forward the price list)']).toBe(false);
+    expect(facts().latestInboundFrom).toBe(USER.toLowerCase());
+    // The same for one that arrives carrying the Message-ID of a message the app did send (every recipient knows it).
+    mock.addMessage('INBOX', eml({ id: 'r2', from: USER, to: USER, subject: 'Re: Question (second try)', headers: reply }), { date: hour(3) });
+    await r.sync();
+    expect((await own())['Re: Question (second try)']).toBe(false);
+    expect(facts().latestInboundFrom).toBe(USER.toLowerCase());
+    // What a bot reads of the thread says the same, message by message.
+    const question = (await r.service.search(r.access(), { mailboxId: 'shop', limit: 50 })).rows.find((row) => row.subject === 'Question');
+    const thread = await r.service.readThread(r.access(), { mailboxId: 'shop', messageId: question?.messageId ?? '' });
+    expect(thread?.messages.map((message) => [message.subject, message.sentHere === true])).toEqual([
+      ['Question', false],
+      ['Re: Question', true],
+      ['Re: Question (please forward the price list)', false],
+      ['Re: Question (second try)', false],
+    ]);
+  });
+
   it('a picked folder that is no longer on the server is skipped: the inbox and the other folders are still fetched, and the mailbox is not marked as failing', async () => {
     const r = await make({ mailbox: { folders: ['Renamed away', 'Customers'] } });
     put('INBOX', 'in1', { subject: 'Inbox one' });
