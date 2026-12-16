@@ -667,6 +667,65 @@ describe('ApprovalInbox', () => {
     });
   });
 
+  describe('where an answer was given, and telling whoever listens', () => {
+    it('tells a listener when a request starts waiting and how it ended, with where the answer came from', async () => {
+      const waitingIds: string[] = [];
+      const endings: string[] = [];
+      const { inbox, audit } = await rig(dir, {
+        onWaiting: (item) => void waitingIds.push(item.id),
+        onSettled: (item, how) => void endings.push(`${item.summary}: ${how.outcome}${how.origin !== undefined ? ` (${how.origin})` : ''}`),
+        expiryMsOverride: 60_000,
+      });
+      // Answered at once, or left for later: nobody is waited on, so nobody is told.
+      await inbox.request(request({ action: 'read', ruleKey: 'tool:read_file' }), 'r0');
+      await inbox.request(request({ unattended: true, summary: 'left for later' }), 'r0b');
+      expect(waitingIds).toEqual([]);
+
+      const app = await ask(inbox, request({ summary: 'in the app' }), { decision: 'allow', scope: 'allow-once' }, 'r1');
+      expect(waitingIds).toEqual([app.item.id]);
+      const pending = inbox.request(request({ summary: 'on discord' }), 'r2');
+      await vi.waitFor(() => expect(waitingIds).toHaveLength(2), WAIT);
+      expect(await inbox.decide(waitingIds[1] as string, { decision: 'deny' }, 'discord')).toBe(true);
+      expect(await pending).toEqual({ outcome: 'denied', by: 'user', reasonCode: 'user-denied' });
+      const withdrawn = inbox.request(request({ summary: 'withdrawn' }), 'r3');
+      await vi.waitFor(() => expect(waitingIds).toHaveLength(3), WAIT);
+      inbox.cancel('r3');
+      expect((await withdrawn).outcome).toBe('cancelled');
+      expect(endings).toEqual(['in the app: approved (app)', 'on discord: denied (discord)', 'withdrawn: cancelled']);
+      // Only the answer given on Discord says so in the record.
+      expect(audit.filter((entry) => entry.status === 'allowed-once').map((entry) => entry.detail)).toEqual([`approval ${app.item.id}`]);
+      expect(audit.filter((entry) => entry.status === 'denied-by-user').map((entry) => entry.detail)).toEqual([`approval ${waitingIds[1] as string}; answered from Discord`]);
+    });
+
+    it('an answer from Discord never reaches a request that was left for later', async () => {
+      const { inbox, audit } = await rig(dir);
+      expect(await inbox.request(request({ unattended: true }), 'r1')).toMatchObject({ outcome: 'queued' });
+      const [queued] = inbox.list();
+      const before = audit.length;
+      for (const choice of [{ decision: 'allow', scope: 'allow-once' }, { decision: 'allow', scope: 'always-allow' }, { decision: 'deny' }] as const) {
+        expect(await inbox.decide((queued as ApprovalItem).id, choice, 'discord')).toBe(false);
+      }
+      expect(inbox.list()).toHaveLength(1);
+      expect(inbox.grants()).toEqual([]);
+      expect(audit).toHaveLength(before);
+      // The app's own window still answers it.
+      expect(await inbox.decide((queued as ApprovalItem).id, { decision: 'allow' })).toBe(true);
+    });
+
+    it('a listener that throws changes nothing about the request or its answer', async () => {
+      const { inbox } = await rig(dir, {
+        onWaiting: () => {
+          throw new Error('no connection');
+        },
+        onSettled: () => {
+          throw new Error('no connection');
+        },
+      });
+      const { decision } = await ask(inbox, request(), { decision: 'allow', scope: 'allow-once' });
+      expect(decision).toMatchObject({ outcome: 'approved', via: 'user' });
+    });
+  });
+
   it('refuses to hold more than 500 open requests', async () => {
     const { inbox } = await rig(dir);
     for (let i = 0; i < 500; i++) await inbox.request(command(`job ${i}`, { unattended: true, ruleKey: `shell:job-${i}` }), `r${i}`);

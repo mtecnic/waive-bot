@@ -1,0 +1,85 @@
+import type { ApprovalItem } from './approvals';
+import { LEARN_HELD_WORDS } from './learnedTrust';
+import type { ShellFinding } from './tools';
+
+/**
+ * What a request's card says and offers, as far as it follows from the request alone: the warnings and which
+ * answers exist. Pure, and in `shared` because two places must agree on it word for word: the app's own window,
+ * which draws the card, and the main process, which writes the same request into a direct message for the
+ * owner (main/approvals/discordApprovals.ts). Neither decides anything here: the main process judges every
+ * answer again when it arrives.
+ */
+
+/**
+ * Plain labels for what the app noticed about a command. Fixed sentences
+ * chosen by the app: they never contain text from the command or the bot.
+ */
+export const FINDING_LABELS: Record<ShellFinding, string> = {
+  destructive: 'This deletes things',
+  publishes: 'This sends something off this PC',
+  'fetches-and-executes': 'This downloads and runs something',
+  'protected-path': 'This touches a protected place, such as saved passwords or keys',
+  'environment-injection': 'This changes the settings the command runs with',
+  'opaque-shell': 'Part of this command could not be checked',
+  'outside-workspace': "This reaches outside the bot's own folder",
+  network: 'This uses the internet',
+};
+
+/** Said on the card of a command that leaves the container on the owner's yes (a Git command on Windows). */
+export const OUTSIDE_CONTAINER_LABEL = 'This runs outside the protective container, so it can read and change whatever your account can';
+
+/** Whether a request is asked about every single time, with no "for this task" and no "always": the main process honours neither for it. */
+export function askedEveryTime(item: Pick<ApprovalItem, 'kind' | 'facts'>): boolean {
+  return item.kind === 'engine-run' || item.kind === 'desktop' || item.facts?.outsideContainer === true;
+}
+
+const MANY_FILES = 200;
+const MANY_BYTES = 500 * 1024 * 1024;
+
+/**
+ * Said on the card of a request that this bot's level would have run without asking, and that is put to the
+ * owner only because the rule on risky combinations holds the bot back. The main process sets the fact; the
+ * words are the app's own.
+ */
+export const SAFETY_GATE_LABEL =
+  'It asks because this bot reads things written by strangers, can see your private information and has a way to send things out. While it can do all three, nothing that reaches outside this PC runs without your OK, whatever level the bot is set to';
+
+/** Why the app is asking, as a list of fixed labels: one per finding, what makes a delete special, and the rule on risky combinations. */
+export function warningLabels(item: Pick<ApprovalItem, 'findings' | 'facts'> & { learn?: ApprovalItem['learn'] }): string[] {
+  const labels = cautionLabels(item);
+  if (item.facts?.safetyGate === true) labels.push(SAFETY_GATE_LABEL);
+  // A learned rule covers this and it asks all the same: the card says which limit it is.
+  const held = item.learn?.held;
+  if (held !== undefined) labels.push(LEARN_HELD_WORDS[held]);
+  return labels;
+}
+
+/** The labels that are about this one action: what the command classifier noticed, and what makes a delete special. */
+export function cautionLabels(item: Pick<ApprovalItem, 'findings' | 'facts'>): string[] {
+  const labels: string[] = [];
+  for (const finding of item.findings ?? []) {
+    const label = FINDING_LABELS[finding];
+    if (!labels.includes(label)) labels.push(label);
+  }
+  const facts = item.facts;
+  if (facts?.outsideContainer === true) labels.push(OUTSIDE_CONTAINER_LABEL);
+  if (facts?.isWorkspaceRoot === true) labels.push("This deletes the bot's whole folder");
+  if (facts?.isTrash === true) labels.push('This deletes from Recently deleted and cannot be undone');
+  if (facts?.trashFailed === true) labels.push('It could not be moved to Recently deleted, so allowing this deletes it for good');
+  if ((facts?.fileCount ?? 0) > MANY_FILES) labels.push(`This deletes more than ${MANY_FILES} files`);
+  if ((facts?.totalBytes ?? 0) > MANY_BYTES) labels.push('This deletes more than 500 MB');
+  return labels;
+}
+
+/**
+ * Whether "Always allow" is shown. The main process decides again when the
+ * answer arrives; this only keeps the page from offering a button that would
+ * be treated as "Allow once".
+ */
+export function offersAlways(item: Pick<ApprovalItem, 'alwaysAllowOffered' | 'findings' | 'facts' | 'state'>): boolean {
+  // Also on a request a scheduled task left behind: "next time" is for exactly the content shown, and a task
+  // that writes something new on every run would otherwise wait for the owner for ever.
+  // The rule on risky combinations is a reason for asking, not a warning about this action: where the main
+  // process still offers "always" for a request it holds, so does the card.
+  return (item.state === 'pending' || item.state === 'queued') && item.alwaysAllowOffered && cautionLabels(item).length === 0;
+}

@@ -78,6 +78,27 @@ export interface ApprovalInboxDeps {
   learned?: LearnedGate;
   /** A learned rule was made without a button, at Full auto: the owner is told, once, with a way to take it back. */
   onLearned?(notice: LearnedNotice): void;
+  /**
+   * A request has just started waiting for a person: it is saved, recorded and listed, and its asker is told
+   * the same. Not called for a request answered at once or queued for later. Whoever listens (the owner's
+   * direct messages on Discord, discordApprovals.ts) is only told; it can answer through `decide` and no other way.
+   */
+  onWaiting?(item: ApprovalItem): void;
+  /** A request left the inbox: how it ended and, for an answer, where it was given. Called after the list was told. */
+  onSettled?(item: ApprovalItem, how: Settled): void;
+}
+
+/**
+ * Where an answer was given. 'app': the app's own window, which is the only place that can count toward
+ * learned trust or make a learned rule. 'discord': a button in the owner's own direct messages, checked by the
+ * main process (discordApprovals.ts) before it comes here.
+ */
+export type AnswerOrigin = 'app' | 'discord';
+
+/** How a request ended. `origin` is there for an answer a person gave, and for a request their answer for the task covered. */
+export interface Settled {
+  outcome: 'approved' | 'denied' | 'expired' | 'cancelled';
+  origin?: AnswerOrigin;
 }
 
 const STORE_VERSION = 1;
@@ -453,6 +474,11 @@ export class ApprovalInbox {
       } catch (err) {
         logFault(err);
       }
+      try {
+        this.deps.onWaiting?.(item);
+      } catch (err) {
+        logFault(err);
+      }
       return { outcome: 'cancelled' };
     }).then((immediate) => wait ?? immediate);
   }
@@ -481,15 +507,28 @@ export class ApprovalInbox {
   }
 
   /**
-   * The user's answer, from the app's own window. Called only by the trusted
-   * IPC handler. It names one request id; the payload is the one stored when
-   * the request was made, so the page cannot change what is being approved.
-   * False when the request is no longer waiting.
+   * The user's answer. Called by the trusted IPC handler for an answer given in the app's own window, and by
+   * the main process's own check of a button pressed in the owner's direct messages on Discord
+   * (discordApprovals.ts), which says so with `origin`. Either way it names one request id; the payload is the
+   * one stored when the request was made, so neither can change what is being approved. False when the request
+   * is no longer waiting.
+   *
+   * An answer from Discord goes through every step an answer from the window does (the record first, the
+   * grant, the single-use token). Three things differ, all on the strict side: it exists only for a request
+   * somebody is waiting on now, never for one left for later; it carries no "and stop asking"; and a yes from
+   * there is not counted toward learned trust (see `learnFrom`). The record says where the answer came from.
    */
-  decide(id: string, choice: ApprovalChoice): Promise<boolean> {
+  decide(id: string, choice: ApprovalChoice, origin: AnswerOrigin = 'app'): Promise<boolean> {
     return this.enqueue(async () => {
       const item = this.items.get(id);
       if (item === undefined || (item.state !== 'pending' && item.state !== 'queued')) return false;
+      if (origin !== 'app') {
+        // No message on Discord is ever sent for a request left for later, so no answer for one can come from there.
+        if (item.state !== 'pending') return false;
+        // "Allow and stop asking for this" is never offered there; a word to that effect is dropped, not honoured.
+        if (choice.learn !== undefined) choice = { decision: choice.decision, ...(choice.scope !== undefined ? { scope: choice.scope } : {}) };
+      }
+      const from = origin === 'discord' ? '; answered from Discord' : '';
       const now = this.deps.now();
       if (isPast(item.expiresAt, now.getTime())) {
         await this.close(id, 'expired', 'no-answer');
@@ -498,10 +537,11 @@ export class ApprovalInbox {
 
       if (choice.decision === 'deny') {
         const wasQueued = item.state === 'queued';
-        await this.record(item, wasQueued ? 'dismissed' : 'denied-by-user', `approval ${item.id}`);
+        await this.record(item, wasQueued ? 'dismissed' : 'denied-by-user', `approval ${item.id}${from}`);
         // One no is enough to unlearn: the count for this pattern starts again and a rule that covers it is gone.
-        await this.learnFrom(item, choice, now);
-        await this.settle(item, { outcome: 'denied', by: 'user', reasonCode: 'user-denied' });
+        // That holds for a no given on Discord too: unlearning is the safe direction.
+        await this.learnFrom(item, choice, now, origin);
+        await this.settle(item, { outcome: 'denied', by: 'user', reasonCode: 'user-denied' }, origin);
         if (wasQueued && isDeferredKind(item.kind)) this.tellDeferred('denied', item);
         return true;
       }
@@ -567,7 +607,7 @@ export class ApprovalInbox {
       }
 
       const status = scope === 'always-allow' ? 'allowed-always' : scope === 'allow-for-task' ? 'allowed-for-task' : 'allowed-once';
-      const detail = `approval ${item.id}${grant !== undefined ? `; grant ${grant.id}` : ''}${runsOutsideContainer(item) ? '; runs outside the container on the owner\u2019s approval' : ''}`;
+      const detail = `approval ${item.id}${grant !== undefined ? `; grant ${grant.id}` : ''}${runsOutsideContainer(item) ? '; runs outside the container on the owner\u2019s approval' : ''}${from}`;
       if (!(await this.recordStrict({ ...auditBase(item, item.payloadHash), status, detail }))) {
         // No record, no action. The request is closed as refused; the user can ask the bot again.
         await this.settle(item, denied('audit-unavailable'));
@@ -578,8 +618,8 @@ export class ApprovalInbox {
         if (grant.scope === 'always-allow') await this.saveGrants();
       }
       // Counted before the asker hears the yes, so the very next request of this pattern is judged on it.
-      await this.learnFrom(item, choice, now);
-      await this.settle(item, { outcome: 'approved', token: this.issueToken(item.id, item.payloadHash, scope, item, now), via: 'user' });
+      await this.learnFrom(item, choice, now, origin);
+      await this.settle(item, { outcome: 'approved', token: this.issueToken(item.id, item.payloadHash, scope, item, now), via: 'user' }, origin);
 
       if (grant?.scope === 'allow-for-task') {
         // The same run's other open requests of the same kind, and only those.
@@ -587,7 +627,7 @@ export class ApprovalInbox {
           if (other.state !== 'pending' || other.runId !== item.runId || !grantCovers(grant, other, now.getTime())) continue;
           if (mustAlwaysAsk(other) !== null) continue;
           if (!(await this.recordStrict({ ...auditBase(other, other.payloadHash), status: 'allowed-by-grant', detail: `grant ${grant.id} (allow-for-task); approval ${other.id}` }))) continue;
-          await this.settle(other, { outcome: 'approved', token: this.issueToken(other.id, other.payloadHash, 'allow-for-task', other, now), via: 'grant' });
+          await this.settle(other, { outcome: 'approved', token: this.issueToken(other.id, other.payloadHash, 'allow-for-task', other, now), via: 'grant' }, origin);
         }
       }
       return true;
@@ -659,17 +699,25 @@ export class ApprovalInbox {
   }
 
   /**
-   * The owner answered a request in the app. If it belongs to a pattern that is counted, the answer is: a no
-   * unlearns; a yes is one more in a row; "Allow and stop asking for this" makes the rule, when the request
-   * really offered it; and at Full auto the rule is made by itself at the last yes, and the owner is told.
+   * The owner answered a request. If it belongs to a pattern that is counted, the answer is: a no unlearns; a
+   * yes is one more in a row; "Allow and stop asking for this" makes the rule, when the request really offered
+   * it; and at Full auto the rule is made by itself at the last yes, and the owner is told.
    *
-   * This is the only way a count or a rule comes about. It is called from `decide`, which only the app's own
-   * window reaches, and everything it uses is worked out again here from the stored request: nothing the page
-   * was shown, and nothing the asker said about learning, is read. A fault in here never changes the answer.
+   * This is the only way a count or a rule comes about, and only an answer given in the app's own window can
+   * add to a count or make a rule. `decide` is reached from two places: that window, and the main process's
+   * check of a button pressed in the owner's direct messages on Discord. `origin` says which, and it is set by
+   * the caller in this process, never by anything a page, the agent host or a message sent. A yes from Discord
+   * is not counted and makes no rule, at any level: there the owner sees a short form of the request, not all
+   * of it, and the account that pressed is known only by the agent host's word. A no from Discord unlearns
+   * exactly as a no in the window does, because that is the safe direction.
+   *
+   * Everything used here is worked out again from the stored request: nothing the page was shown, and nothing
+   * the asker said about learning, is read. A fault in here never changes the answer.
    */
-  private async learnFrom(item: ApprovalItem, choice: ApprovalChoice, now: Date): Promise<void> {
+  private async learnFrom(item: ApprovalItem, choice: ApprovalChoice, now: Date, origin: AnswerOrigin = 'app'): Promise<void> {
     const gate = this.deps.learned;
     if (gate === undefined) return;
+    if (origin !== 'app' && choice.decision !== 'deny') return;
     try {
       const found = await this.judgeItem(item, now);
       if (found === null) return;
@@ -809,8 +857,11 @@ export class ApprovalInbox {
     await this.settle(item, { outcome });
   }
 
-  /** Removes the item, saves, tells the page, and only then answers the asker. */
-  private async settle(item: ApprovalItem, decision: ApprovalDecision | null): Promise<void> {
+  /**
+   * Removes the item, saves, tells the page, and only then answers the asker. `origin`: where the owner's
+   * answer was given, when the request ended by one.
+   */
+  private async settle(item: ApprovalItem, decision: ApprovalDecision | null, origin?: AnswerOrigin): Promise<void> {
     this.items.delete(item.id);
     const waiter = this.waiters.get(item.id);
     this.waiters.delete(item.id);
@@ -819,6 +870,14 @@ export class ApprovalInbox {
     this.timers.delete(item.id);
     await this.saveItems().catch(logFault);
     this.changed();
+    // A request left for later that the owner allowed has no decision to hand on: for whoever listens it is an allow all the same.
+    const outcome: Settled['outcome'] = decision === null || decision.outcome === 'approved' ? 'approved' : decision.outcome === 'denied' ? 'denied' : decision.outcome === 'expired' ? 'expired' : 'cancelled';
+    const answered = decision === null || (decision.outcome === 'approved' && decision.via !== 'rule') || (decision.outcome === 'denied' && decision.by === 'user');
+    try {
+      this.deps.onSettled?.(item, { outcome, ...(answered ? { origin: origin ?? 'app' } : {}) });
+    } catch (err) {
+      logFault(err);
+    }
     if (decision !== null) waiter?.resolve(decision);
   }
 
