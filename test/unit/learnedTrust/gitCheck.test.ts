@@ -443,6 +443,26 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     expect(await judgeGitRequest({ request: { payload: { tool: 'run_command', shell: 'sh', command: 'git status', cwd: repo, stdin: null, outsideContainer: true } }, policy: policy(), fs: huge })).toEqual({ ok: false, why: 'working-folder-too-large', repository: true, kind: 'read' });
   });
 
+  it('F2: the look into the folders of objects is bounded, and past the bound the command asks', async () => {
+    const objects = join(repo, '.git', 'objects');
+    const names = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
+    const loose = (count: number) => Array.from({ length: count }, (_, i) => ({ name: `o${i}`, kind: 'file' as const }));
+    const filled = (perFolder: number) => ({
+      ...REAL_GIT_FS,
+      entries: async (path: string) =>
+        path === objects ? [...(await REAL_GIT_FS.entries(path)), ...names.map((name) => ({ name, kind: 'dir' as const }))] : names.some((name) => path === join(objects, name)) ? loose(perFolder) : REAL_GIT_FS.entries(path),
+    });
+    const request = { payload: { tool: 'run_command', shell: 'sh', command: 'git status', cwd: repo, stdin: null, outsideContainer: true } };
+    // Many loose objects, under the bound: looked through, nothing found.
+    expect(await judgeGitRequest({ request, policy: policy(), fs: filled(300) })).toMatchObject({ ok: true, atom: { kind: 'read' } });
+    // Past the bound: asked, and the last folder (where a link could sit) was never reached.
+    const reached: string[] = [];
+    const over = filled(500);
+    const watching = { ...over, entries: (path: string) => (reached.push(path), over.entries(path)) };
+    expect(await judgeGitRequest({ request, policy: policy(), fs: watching })).toEqual({ ok: false, why: 'git-folder-too-large', repository: true, kind: 'read' });
+    expect(reached).not.toContain(join(objects, 'ff'));
+  });
+
   it.skipIf(NO_SYMLINKS)('N2: a link anywhere in the working folder asks: to a folder or to a file, at the top or deep down, wherever it leads', async () => {
     const outside = join(base, 'outside');
     await mkdir(outside, { recursive: true });
@@ -480,6 +500,27 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     await symlink(join(other, 'ab'), join(repo, '.git', 'objects', 'ab'));
     expect(await why('git show HEAD')).toBe('link-in-git-folder');
     await rm(join(repo, '.git', 'objects', 'ab'));
+    expect(await why('git log')).toBe('ok:read');
+    // F2: one level further. A pack file, its index or a single loose object that is a link to a file elsewhere:
+    // the folders are real, and what Git would read from them is another repository's content.
+    await mkdir(join(repo, '.git', 'objects', 'pack'), { recursive: true });
+    await mkdir(join(repo, '.git', 'objects', 'ab'), { recursive: true });
+    await writeFile(join(repo, '.git', 'objects', 'pack', 'pack-1111.idx'), 'own');
+    await writeFile(join(repo, '.git', 'objects', 'ab', 'cdef'), 'own');
+    expect(await why('git log')).toBe('ok:read');
+    await writeFile(join(other, 'pack', 'pack-2222.pack'), 'not the bot\'s');
+    await symlink(join(other, 'pack', 'pack-2222.pack'), join(repo, '.git', 'objects', 'pack', 'pack-2222.pack'));
+    expect(await judge('git log')).toEqual({ ok: false, why: 'link-in-git-folder', repository: true, kind: 'read' });
+    await rm(join(repo, '.git', 'objects', 'pack', 'pack-2222.pack'));
+    expect(await why('git log')).toBe('ok:read');
+    await writeFile(join(other, 'ab', '1234'), 'not the bot\'s');
+    await symlink(join(other, 'ab', '1234'), join(repo, '.git', 'objects', 'ab', '1234'));
+    expect(await why('git show HEAD')).toBe('link-in-git-folder');
+    await rm(join(repo, '.git', 'objects', 'ab', '1234'));
+    // A link in the folder of notes about the objects (`objects/info`) counts the same.
+    await symlink(join(base, 'somewhere-else'), join(repo, '.git', 'objects', 'info', 'packs'));
+    expect(await why('git status')).toBe('link-in-git-folder');
+    await rm(join(repo, '.git', 'objects', 'info', 'packs'));
     expect(await why('git log')).toBe('ok:read');
     // Directly under `.git`: the hooks folder, or any file there.
     await rm(join(repo, '.git', 'hooks'), { recursive: true });

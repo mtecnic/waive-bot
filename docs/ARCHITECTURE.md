@@ -2252,6 +2252,16 @@ Unit: `test/unit/learnedTrust/patterns.test.ts`, `gitKind.test.ts` (the three ki
 - No tool sends a message to a chat platform, so the message pattern has no caller.
 - No real model, mailbox or Windows desktop was used.
 
+### 15.6 Three points from the confirming review (as built, 2026-12-16)
+
+| Point | Where | What |
+|---|---|---|
+| A Git rule and the window | `main/windowShown.ts` (`windowIsShown`), `learnedGate.ts` (`LearnedGateDeps.ownerAtWindow`, `gitPattern`, `gitProgressFromShown`), `shared/learnedTrust.ts` (`held: 'window-away'`, `LEARN_HELD_WORDS`), `main/index.ts` | `unattended` on a request is the agent host's word. For a Git command `gitPattern` also asks the main process's own window: it must exist, be visible and not be minimised (in front is not asked). Otherwise the pattern is `held` with `window-away`, so the inbox asks and the card says why; an absent dependency, `false` and a fault are all "not shown". The owner's answer counts as for every held request. A card drawn that way keeps the reason when the waiting cards are brought up to date (`drawnHeld`). Mail patterns do not consult it. |
+| Links inside the folders of objects | `gitCheck.ts` | After the links directly under `.git` and `.git/objects`: each folder under `objects` (`pack`, `info`, the folders of loose objects) is listed once, and a link in any of them is `link-in-git-folder`. The entries are counted against `MAX_WALK_ENTRIES`; past it the answer is `git-folder-too-large` (words in `shared/approvalCard.ts`). |
+| Side effects of the pinned settings | SECURITY.md only | A paragraph for the owner: a bare repository must be named, `status` and `diff` do not show a changed submodule, a new repository gets no sample hooks or `info/exclude`, a system-wide ssh program setting is outranked. No code. |
+
+Tests: `test/unit/windowShown.test.ts`; `learnedTrust/inbox.test.ts` (three tests named F1: shown, not shown, a fault, no dependency, mail unaffected, the card keeps its reason); `learnedTrust/gitCheck.test.ts` (a linked pack file, a linked loose object and a link in `objects/info` on POSIX; the bound with a stand-in for the folder listing).
+
 ## 16. Answering from the owner's direct messages on Discord (as built, 2026-12-16)
 
 A request that waits for the owner can also be put to them as a direct message on Discord, with buttons, when they switched that on for the bot they put on Discord. Who decides did not change: the main process, by fixed code, through the same `decide` as an answer from the window. What is new is a second place an answer can come from, and with it one thing the main process takes on trust: the agent host's word for which Discord account pressed a button. SECURITY.md ("Answering from your own direct messages on Discord") says what that means for the owner; this section says how it is built. Telegram and Slack have nothing of this.

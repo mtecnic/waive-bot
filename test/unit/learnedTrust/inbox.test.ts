@@ -8,12 +8,13 @@ import type { GitCheckFs } from '../../../src/main/approvals/gitCheck';
 import { LearnedGate } from '../../../src/main/approvals/learnedGate';
 import { LEARNED_TRUST_REASONS, mustAlwaysAsk } from '../../../src/main/approvals/rules';
 import { createSendRules } from '../../../src/main/approvals/sendRules';
+import { warningLabels } from '../../../src/shared/approvalCard';
 import { ApprovalRequestInput } from '../../../src/shared/approvals';
 import type { ApprovalChoice, ApprovalDecision, ApprovalItem } from '../../../src/shared/approvals';
 import type { AuditInput } from '../../../src/shared/audit';
 import { defaultBot } from '../../../src/shared/bots';
 import type { BotDefinition } from '../../../src/shared/bots';
-import { LEARN_MIN_GAP_MS, LEARNED_SEND_DAILY_CAP } from '../../../src/shared/learnedTrust';
+import { LEARN_HELD_WORDS, LEARN_MIN_GAP_MS, LEARNED_SEND_DAILY_CAP } from '../../../src/shared/learnedTrust';
 import type { LearnedNotice } from '../../../src/shared/learnedTrust';
 import type { MailSendPayload } from '../../../src/shared/mail';
 import type { PermissionPreset } from '../../../src/shared/sandbox';
@@ -43,6 +44,8 @@ let inbox: ApprovalInbox;
 let store: LearnedTrust;
 /** The file calls of the Git check, where a test wants to see them. */
 let gitFs: GitCheckFs | undefined;
+/** What the main process sees of its own window: shown (true), closed to the notification area or minimised (false), or a fault. */
+let windowShown: (() => boolean) | undefined;
 let serial = 0;
 
 function bot(over: Partial<BotDefinition> = {}): BotDefinition {
@@ -77,6 +80,7 @@ async function start(): Promise<void> {
       policy: (botId) => (settings.bots.some((entry) => entry.id === botId) ? { workspaceRoot: work, writablePaths: [], scratchDir: join(base, 'scratch'), deniedPaths: [], readOnlyPaths: [], readablePaths: [] } : null),
       cameFromOutside: (sha256) => Promise.resolve(outsideHashes.has(sha256)),
       ...(gitFs !== undefined ? { gitFs } : {}),
+      ...(windowShown !== undefined ? { ownerAtWindow: () => (windowShown as () => boolean)() } : {}),
     }),
     onLearned: (notice) => void notices.push(notice),
   });
@@ -99,6 +103,7 @@ beforeEach(async () => {
   notices = [];
   outsideHashes = new Set();
   gitFs = undefined;
+  windowShown = () => true;
   setSettings();
   await start();
 });
@@ -1055,6 +1060,64 @@ describe.skipIf(WINDOWS)('learned trust for Git outside the container', () => {
     expect(await ask(git('git status'))).toMatchObject({ asked: { learn: { held: 'risky-combination' } } });
     setSettings({ bots: [risky({ preset: 'full', acceptsGateRisk: true })] });
     expect(await goesByRule(git('git status'))).toBe(true);
+  });
+
+  it('F1: a Git rule answers only while the app\'s window is shown; closed to the notification area or minimised, the command asks, says why, and the rule is there again once the window is', async () => {
+    await learn(() => git('git status'));
+    expect(await goesByRule(git('git status'))).toBe(true);
+    const uses = store.rules()[0]?.uses;
+
+    // The window is not shown (closed to the notification area, minimised, or gone): the same command, from a
+    // chat the agent host still calls attended, is put to the owner. The card says which limit it is.
+    windowShown = () => false;
+    const away = await ask(git('git status'));
+    expect(away).toMatchObject({ asked: { state: 'pending', learn: { held: 'window-away', offered: false } } });
+    expect(warningLabels((away as { asked: ApprovalItem }).asked)).toContain(LEARN_HELD_WORDS['window-away']);
+    expect(audit.filter((entry) => entry.status === 'allowed-by-learned-rule')).toHaveLength(1);
+    expect(store.rules()[0]?.uses).toBe(uses);
+    // The owner's own answer still allows it, once.
+    const { decision } = await answer(git('git status'), ALLOW);
+    expect(decision).toMatchObject({ outcome: 'approved', via: 'user', token: { scope: 'allow-once' } });
+    expect(store.rules()).toHaveLength(1);
+
+    // The look that fails is a no, not a yes.
+    windowShown = () => {
+      throw new Error('no window to ask');
+    };
+    expect(await goesByRule(git('git status'))).toBe(false);
+
+    // Shown again: the rule answers as before.
+    windowShown = () => true;
+    expect(await goesByRule(git('git status'))).toBe(true);
+  });
+
+  it('F1: where nothing says the window is shown, no Git rule answers; a mail rule does not depend on the window', async () => {
+    await learn(() => git('git status'));
+    await learn(() => send());
+    await inbox.settled();
+    await store.settled();
+    windowShown = undefined;
+    await start();
+    expect(store.rules()).toHaveLength(2);
+    expect(await ask(git('git status'))).toMatchObject({ asked: { learn: { held: 'window-away' } } });
+    // Mail has its own limits (the daily number, what the conversation has read); a scheduled run sends by rule with no window at all.
+    expect(await goesByRule(send())).toBe(true);
+    expect(await goesByRule(send({ request: { unattended: true, sessionId: 'routine-daily-1' } }))).toBe(true);
+  });
+
+  it('F1: a card drawn while the window was away keeps saying so after other answers moved the counts', async () => {
+    await learn(() => git('git status'));
+    windowShown = () => false;
+    clock += LEARN_MIN_GAP_MS + 60_000;
+    const waiting = inbox.request(git('git status'), 'ref-away');
+    const card = await waitingItem(1);
+    expect(card.learn).toMatchObject({ held: 'window-away' });
+    // The owner is back at the window and answers another request of the same folder: every waiting card is brought up to date.
+    windowShown = () => true;
+    await answer(git('git add -A'), ALLOW);
+    expect(inbox.list().find((item) => item.id === card.id)?.learn).toMatchObject({ held: 'window-away' });
+    expect(await inbox.decide(card.id, ALLOW)).toBe(true);
+    expect(await waiting).toMatchObject({ outcome: 'approved', via: 'user' });
   });
 
   it('at Read only a command is refused; on a messaging platform nothing is counted or used', async () => {

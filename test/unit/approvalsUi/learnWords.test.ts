@@ -38,7 +38,7 @@ describe('what an approval card says about learned trust', () => {
   });
 
   it('a covered request that still asks says why, as a reason and not as a warning about the action', () => {
-    for (const held of ['untrusted-content', 'daily-cap', 'counts-unreadable', 'risky-combination'] as const) {
+    for (const held of ['untrusted-content', 'daily-cap', 'counts-unreadable', 'risky-combination', 'window-away'] as const) {
       expect(warningLabels({ learn: { atoms: [ATOM], pattern: [ATOM], count: 0, needed: 3, offered: false, held } })).toEqual([LEARN_HELD_WORDS[held]]);
     }
     expect(warningLabels({})).toEqual([]);

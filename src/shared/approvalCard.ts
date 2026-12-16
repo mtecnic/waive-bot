@@ -69,6 +69,7 @@ const REPOSITORY_CONCERNS: readonly (readonly [RegExp, string])[] = [
   [/^home-ssh-settings$/, 'the private home folder commands are given holds settings for connections (ssh), which a bot could have written'],
   [/^home-/, 'the private home folder commands are given holds Git settings a bot could have written'],
   [/^working-folder-too-large$/, 'this folder is too large for the app to look through for repositories inside it'],
+  [/^git-folder-too-large$/, 'this repository holds more files of its own than the app looks through for links to other places'],
 ];
 
 /** How every warning about a repository begins: the app's own words, the same on the card and in a direct message. */

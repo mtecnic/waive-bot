@@ -899,6 +899,14 @@ A second independent review found that the fixes of the first held, with one sli
 
 **Runs on 2026-12-16**, on the build machine (a Linux container, as root, Git 2.43, no Git LFS), without the database test servers, on this tree with `main` merged in: `npm run typecheck` clean; `npx eslint .` clean; `npm run build` clean; `npm test` 373 files (372 passed, 1 skipped), 8,980 tests passed, 72 skipped (the tests that need a database test server, those that run only on Windows, among them the one that makes a junction, and one that cannot run as root), 2 marked to do; `npm run evals` 11 passed; `xvfb-run -a npm run test:e2e -- --trace off` 268 passed and 7 skipped (the six that regenerate the pictures and the one that needs a Windows desktop), 275 tests. Not run: the hosted Windows jobs, where alone the Git part does its whole run and where the junction test runs, and any real model. The pictures in `docs/screenshots` were not taken again.
 
+**Three small points from the confirming review (the same day).** The review that confirmed the changes above left three low points; all three are done.
+
+- *"The owner is at the app" was the agent host's word alone.* A chat or a goal the owner started stays attended after they close the window to the notification area or minimise it, and a learned Git rule went on answering. Now a learned Git rule answers only while the main process's own window exists, is shown and is not minimised; otherwise the command asks and its card says why. Mail rules are unchanged. What remains the agent host's word: that a run is attended at all, while the window is shown.
+- *A link inside the pack folder or a folder of loose objects* (a pack file or one object that is really a file elsewhere) was not looked for; only links directly under `.git` and `.git/objects` were. It asks now, and the look is bounded (100,000 entries; more than that asks).
+- *Side effects of the settings that travel with Git* on a command the owner approves by hand are written down in SECURITY.md (a bare repository must be named; `status` and `diff` do not show a changed submodule; a new repository gets no sample hooks or `info/exclude`; a system-wide ssh program setting is outranked).
+
+Existing tests changed, because behaviour changed on purpose: `learnedTrust/patterns.test.ts` and `approvalsUi/learnWords.test.ts` list the reasons a covered request asks all the same, and both lists gained `window-away`; the harness of `learnedTrust/inbox.test.ts` now says the window is shown, as the app does.
+
 ## Answering from the owner's direct messages on Discord (2026-12-16)
 
 The owner answers a bot's requests in the app: in the chat, in the bar, or on the Approvals page. They asked for one more place: a direct message from the bot on Discord, with buttons, for them only. It is built, off by default, for Discord only, and tested against the project's stand-in for Discord only. This section changes one written rule on purpose, named below.

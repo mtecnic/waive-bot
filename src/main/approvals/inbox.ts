@@ -896,7 +896,7 @@ export class ApprovalInbox {
       try {
         if (runsOutsideContainer(item)) {
           const place = item.learn === undefined ? null : this.placeOfItem(item);
-          if (place !== null && item.learn !== undefined) next = gate.gitProgressFromShown(place.bot.id, item.learn.pattern, place);
+          if (place !== null && item.learn !== undefined) next = gate.gitProgressFromShown(place.bot.id, item.learn.pattern, place, item.learn.held);
         } else {
           const found = await this.judgeItem(item, now);
           if (found !== null && (item.learn === undefined || patternKey(item.learn.pattern) === patternKey(found.judged.atoms))) next = gate.progress(found.place.bot.id, found.judged, found.place);

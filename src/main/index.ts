@@ -61,6 +61,7 @@ import { selectCipher } from './safeStorageCipher';
 import { SettingsStore } from './settingsStore';
 import { Vault } from './vault';
 import { createMainWindow, setVoiceSwitch } from './window';
+import { windowIsShown } from './windowShown';
 import { applyQuietSwitches } from './quietChromium';
 
 // Before the lock: Electron keys the single-instance lock on the userData path.
@@ -271,6 +272,8 @@ async function main(): Promise<void> {
       },
       // The same folder the agent host keeps everything binary from outside in, each file named by the hash of its content.
       quarantineDir: join(dir, 'attachments', 'quarantine'),
+      // A learned Git rule answers only while the app's window is shown: this process's own look at its window.
+      ownerAtWindow: () => windowIsShown(mainWindow),
     }),
     onLearned: (notice) => {
       if (mainWindow !== null && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.approvalsLearnedNotice, notice);

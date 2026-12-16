@@ -37,6 +37,14 @@ export interface LearnedGateDeps {
   policy(botId: string): Pick<SandboxPolicy, 'workspaceRoot' | 'writablePaths' | 'scratchDir' | 'deniedPaths' | 'readOnlyPaths' | 'readablePaths'> | null;
   /** The folder where everything binary from outside is kept, named by the hash of its content. Absent: a message with files never goes by rule. */
   quarantineDir?: string;
+  /**
+   * Whether the app's own window exists and is shown: not closed to the notification area, not minimised. The
+   * main process's own look at its window (windowShown.ts). A learned Git rule answers only while this is
+   * true. That a run is attended at all is the agent host's word (`unattended` on the request); this is the
+   * part of "the owner is at the app" the main process can see for itself. Absent, false or a fault: a Git
+   * command asks, with or without a rule.
+   */
+  ownerAtWindow?(): boolean;
   /** Swapped in tests. */
   gitFs?: GitCheckFs;
   /** Swapped in tests: whether a file with this content came from outside. */
@@ -218,7 +226,20 @@ export class LearnedGate {
     if (judged === undefined || !judged.ok) return null;
     // Outside the container a command has the network whatever its kind says. A bot the rule on risky
     // combinations holds back gets nothing that reaches outside without the owner.
-    return { atoms: [judged.atom], held: place.networkGated ? 'risky-combination' : null };
+    if (place.networkGated) return { atoms: [judged.atom], held: 'risky-combination' };
+    // "At the app" is the agent host's word as far as `unattended` goes: a chat the owner started stays attended
+    // after they closed the window to the notification area or walked away with it minimised. What the main
+    // process can see is its own window. Not shown: the command asks, as it would without a rule.
+    return { atoms: [judged.atom], held: this.ownerAtWindow() ? null : 'window-away' };
+  }
+
+  /** The main process's own look at whether its window is shown. Anything but a clear yes is a no. */
+  private ownerAtWindow(): boolean {
+    try {
+      return this.deps.ownerAtWindow?.() === true;
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -238,13 +259,15 @@ export class LearnedGate {
    * What a waiting card of a Git command says now, from the pattern it was drawn with: the count moves with the
    * owner's answers, the pattern does not, and the repository is not looked through again for it (that look is
    * for the moment a rule would answer and the moment the owner answers). Undefined when nothing is to be said
-   * any more: learning was switched off, or the bot was set to read only.
+   * any more: learning was switched off, or the bot was set to read only. `drawnHeld`: why the card said it
+   * asks when it was drawn. That the window was not shown then stays true of this request, also once the owner
+   * is back at the window and reads it.
    */
-  gitProgressFromShown(botId: string, shown: readonly LearnedAtom[], place: LearnPlace): LearnProgress | undefined {
+  gitProgressFromShown(botId: string, shown: readonly LearnedAtom[], place: LearnPlace, drawnHeld?: LearnProgress['held']): LearnProgress | undefined {
     const settings = this.deps.settings();
     if (!settings.approvals.learning.enabled || place.bot.learnsTrust === false || place.level === 'locked' || place.messaging) return undefined;
     if (shown.length === 0 || shown.some((atom) => atom.type !== 'git')) return undefined;
-    return this.progress(botId, { atoms: [...shown], held: place.networkGated ? 'risky-combination' : null }, place);
+    return this.progress(botId, { atoms: [...shown], held: place.networkGated ? 'risky-combination' : drawnHeld === 'window-away' ? 'window-away' : null }, place);
   }
 
   /** What the card of a request that asks should say about its pattern. */
