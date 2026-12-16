@@ -357,8 +357,9 @@ describe('the app and SECURITY.md say the same thing about commands', () => {
     const policy = readFileSync(join(ROOT, 'SECURITY.md'), 'utf8');
     expect(policy).toContain(uncontained);
     expect(policy).toContain(contained);
-    // Both places take the sentence from the one function; neither has wording of its own.
-    for (const file of ['renderer/src/features/approvals/ApprovalsView.tsx', 'renderer/src/features/settings/AgentSettings.tsx']) {
+    // Every place takes the sentence from the one function; none has wording of its own. The third is the request
+    // for a command shown outside the Approvals page (in the chat, or opened in the bar).
+    for (const file of ['renderer/src/features/approvals/ApprovalsView.tsx', 'renderer/src/features/settings/AgentSettings.tsx', 'renderer/src/features/approvals/ApprovalCard.tsx']) {
       expect(readFileSync(join(SRC, file), 'utf8')).toContain('describeContainment(');
     }
     // A Windows PC is told the truth by the runner itself: its container reports that it does not exist.

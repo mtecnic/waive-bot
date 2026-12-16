@@ -1,7 +1,11 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { ApprovalItem } from '../../../../shared/approvals';
 import type { MeterSnapshot } from '../../../../shared/budgets';
 import { RUNNER_NOT_RUNNING } from '../../../../shared/runtime';
 import { useAppStore } from '../../state/appStore';
+import { InlineApproval } from '../approvals/InlineApproval';
+import { useOutcome, useOutcomeOfLast } from '../approvals/outcomes';
+import type { ChatPlacement } from '../approvals/placement';
 import { OPEN_FILE_EVENT } from '../canvas/canvasLogic';
 import { ReadAloud } from '../voice/ReadAloud';
 import { UndoTaskButton } from '../files/UndoTaskButton';
@@ -31,6 +35,18 @@ import './chat.css';
 
 // How close to the bottom still counts as "following the stream".
 const STICK_THRESHOLD_PX = 48;
+/** Room left above a waiting request when the list is moved to show it from its start: the card's own first line stays readable. */
+const REQUEST_HEADROOM_PX = 40;
+
+const NO_REQUESTS: readonly ApprovalItem[] = [];
+const NOTHING_WAITING: ChatPlacement = { byCall: new Map(), plan: null, placed: new Set(), newestId: null };
+
+/**
+ * The requests waiting for the owner that belong to this conversation, and whether the conversation is the page
+ * in front. A request is drawn in full (what will be done, and the answers) only while the conversation is in
+ * front: behind another page the same request is offered by the bar or by the Approvals page, never twice.
+ */
+const WaitingRequests = createContext<{ placement: ChatPlacement; inFront: boolean }>({ placement: NOTHING_WAITING, inFront: false });
 /** Lines of a result shown before "Show details" in simple mode. */
 const SIMPLE_PREVIEW_LINES = 4;
 
@@ -72,7 +88,15 @@ function firstLines(text: string, lines: number): { text: string; cut: boolean }
  */
 function ToolCallCard({ call, simple, turnOver }: { call: ToolCallView; simple: boolean; turnOver: boolean }) {
   const setView = useAppStore((s) => s.setView);
-  const state = toolCardState(call, turnOver);
+  const { placement, inFront } = useContext(WaitingRequests);
+  // What the main process has put to the owner for this call. While one is there the call is waiting, whatever
+  // this page last heard about it (a conversation read back from the host carries no "waiting").
+  const requests = placement.byCall.get(call) ?? NO_REQUESTS;
+  const shown = inFront ? requests : NO_REQUESTS;
+  const state = toolCardState(call, turnOver, requests.length > 0);
+  // How the owner answered, once the request is gone. A refusal is said by the call's own line ("Not done: you said no").
+  const answered = useOutcome(call.approvalId);
+  const refusedHere = call.phase === 'not-run' || call.result?.status === 'denied';
   const args = formatArgs(call);
   const subject = toolSubject(call);
   const result = call.result;
@@ -99,9 +123,10 @@ function ToolCallCard({ call, simple, turnOver }: { call: ToolCallView; simple: 
       {state === 'waiting' && (
         <div className="tool-waiting" role="status">
           <span>{TOOL_COPY.waitingApproval}</span>
+          {/* The answer is given right here, below. The page that lists everything waiting is one click away. */}
           <button
             type="button"
-            className="primary"
+            className="ob-link"
             data-testid="tool-open-approval"
             onClick={() => {
               setView('approvals');
@@ -111,7 +136,16 @@ function ToolCallCard({ call, simple, turnOver }: { call: ToolCallView; simple: 
           </button>
         </div>
       )}
-      {call.runSummary !== undefined && result === undefined && <div className="tool-summary">{call.runSummary}</div>}
+      {shown.map((item) => (
+        <InlineApproval key={item.id} item={item} newest={item.id === placement.newestId} />
+      ))}
+      {answered !== null && shown.length === 0 && !refusedHere && (
+        <div className="tool-answer" role="status" data-testid="approval-outcome">
+          {answered}
+        </div>
+      )}
+      {/* The request says what is asked for in its own first line. */}
+      {call.runSummary !== undefined && result === undefined && shown.length === 0 && <div className="tool-summary">{call.runSummary}</div>}
       {result !== undefined && result.summary !== '' && !summaryRepeats && (
         <div className="tool-summary" data-testid="tool-summary">
           {result.summary}
@@ -306,14 +340,19 @@ interface TurnProps {
   message: AssistantMessage;
   simple: boolean;
   extraRounds: number;
+  /** The request about the plan this turn is paused for, when it is to be answered here and not in the plan card. */
+  planRequest?: ApprovalItem | null;
   /** Set on the newest turn only, and only when it can be carried on. */
   onContinue?: (() => void) | undefined;
   /** False for all but the last block of a turn, so one task has one undo. */
   showUndo: boolean;
 }
 
-function AssistantBubble({ message, simple, extraRounds, onContinue, showUndo }: TurnProps) {
+function AssistantBubble({ message, simple, extraRounds, planRequest = null, onContinue, showUndo }: TurnProps) {
   const setView = useAppStore((s) => s.setView);
+  const { placement, inFront } = useContext(WaitingRequests);
+  // What the owner answered about the plan this turn is paused for, once that request is gone from the list.
+  const planAnswered = useOutcomeOfLast(planRequest?.id);
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
   const settings = useAppStore((s) => s.settings);
   const turnOver = !message.streaming;
@@ -365,13 +404,13 @@ function AssistantBubble({ message, simple, extraRounds, onContinue, showUndo }:
             {end.exit === 'awaiting_plan_approval' ? (
               <button
                 type="button"
-                className="primary"
+                className={planRequest !== null && inFront ? 'ob-link' : 'primary'}
                 data-testid="paused-open-approvals"
                 onClick={() => {
                   setView('approvals');
                 }}
               >
-                {END_COPY.openApprovals}
+                {planRequest !== null && inFront ? TOOL_COPY.openApproval : END_COPY.openApprovals}
               </button>
             ) : (
               onContinue !== undefined && (
@@ -394,6 +433,13 @@ function AssistantBubble({ message, simple, extraRounds, onContinue, showUndo }:
               </button>
             )}
           </div>
+          {/* The plan the task is paused for, to be answered here. */}
+          {end.exit === 'awaiting_plan_approval' && planRequest !== null && inFront && <InlineApproval item={planRequest} newest={planRequest.id === placement.newestId} />}
+          {end.exit === 'awaiting_plan_approval' && planAnswered !== null && (
+            <div className="tool-answer" role="status" data-testid="approval-outcome">
+              {planAnswered}
+            </div>
+          )}
         </div>
       )}
       {ending !== null && (
@@ -486,16 +532,26 @@ const PLAN_STATE = {
   approved: 'You approved this plan',
   rejected: 'You turned this plan down',
 } as const;
+/** A plan nobody is being asked about at the moment: not put to the owner yet, or the task that asked has ended. */
+const PLAN_NOT_ASKED = 'Not started yet';
 
-/** The plan the bot wrote before starting, as steps with their progress. The yes or no is given in Approvals, never here. */
-export function PlanCard({ plan }: { plan: PlanView }) {
+/**
+ * The plan the bot wrote before starting, as steps with their progress. While the owner is being asked about it,
+ * the request is shown here with its answers; the answer itself goes to the main process like any other.
+ */
+export function PlanCard({ plan, request = null }: { plan: PlanView; request?: ApprovalItem | null }) {
   const setView = useAppStore((s) => s.setView);
+  const { placement, inFront } = useContext(WaitingRequests);
+  const asked = plan.state === 'proposed' && request !== null;
+  // Only for a plan that is still proposed after its request went (it was left for later, or dismissed): an
+  // approved or refused plan says so in its own line above.
+  const answered = useOutcomeOfLast(asked ? request.id : undefined);
   if (plan.steps.length === 0) return null;
   return (
     <div className="plan-card" data-testid="plan-card" data-plan-state={plan.state}>
       <div className="todo-head">
         <strong>Plan</strong>
-        <span className="muted">{PLAN_STATE[plan.state]}</span>
+        <span className="muted">{plan.state === 'proposed' && !asked ? PLAN_NOT_ASKED : PLAN_STATE[plan.state]}</span>
         {plan.state === 'proposed' && (
           <button
             type="button"
@@ -520,6 +576,12 @@ export function PlanCard({ plan }: { plan: PlanView }) {
           </li>
         ))}
       </ol>
+      {asked && inFront && <InlineApproval item={request} newest={request.id === placement.newestId} />}
+      {answered !== null && plan.state === 'proposed' && (
+        <div className="tool-answer" role="status" data-testid="approval-outcome">
+          {answered}
+        </div>
+      )}
     </div>
   );
 }
@@ -557,6 +619,8 @@ export interface MessageListProps {
   extraRounds?: number;
   /** Carries on with the newest turn; absent when that is not possible right now. */
   onContinue?: (() => void) | undefined;
+  /** The requests waiting for the owner that belong to this conversation (approvals/placement.ts). */
+  approvals?: ChatPlacement;
 }
 
 export function MessageList({
@@ -570,11 +634,19 @@ export function MessageList({
   meter = null,
   extraRounds = 0,
   onContinue,
+  approvals = NOTHING_WAITING,
 }: MessageListProps) {
+  const inFront = useAppStore((s) => s.view === 'chat');
+  const waiting = useMemo(() => ({ placement: approvals, inFront }), [approvals, inFront]);
+  // The plan's request is answered in the plan card when there is one, otherwise where the paused task says it is waiting.
+  const planInCard = plan !== undefined && plan.state === 'proposed' && plan.steps.length > 0;
   const ref = useRef<HTMLDivElement>(null);
   const stuck = useRef(true);
+  /** Where the list was put so that a waiting request shows from its start; a scroll to exactly there is the list's own. */
+  const heldAt = useRef<number | null>(null);
   const count = messages.length + queuedSteers.length;
   const lastCount = useRef(count);
+  const newestRequest = inFront ? approvals.newestId : null;
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -584,39 +656,58 @@ export function MessageList({
     const grew = count > lastCount.current;
     lastCount.current = count;
     if (grew) stuck.current = true;
-    if (grew || (autoScroll && stuck.current)) el.scrollTop = el.scrollHeight;
-  }, [messages, count, autoScroll, embedded, todo, plan]);
+    heldAt.current = null;
+    if (grew || (autoScroll && stuck.current)) {
+      // A request that appears makes its card taller: the list follows it like any other new content.
+      el.scrollTop = el.scrollHeight;
+      // A request taller than the room there is shows from its start (what is asked, and the warnings), not from
+      // its end. Its answers stay in view by themselves (approvals.css), and the list goes on following afterwards.
+      // Not right after the owner sent something: their own message comes into view first.
+      const request = newestRequest === null || grew ? null : el.querySelector(`[data-approval-id="${CSS.escape(newestRequest)}"]`);
+      const above = request === null ? 0 : request.getBoundingClientRect().top - el.getBoundingClientRect().top - REQUEST_HEADROOM_PX;
+      if (above < 0) {
+        el.scrollTop += above;
+        heldAt.current = el.scrollTop;
+      }
+    }
+  }, [messages, count, autoScroll, embedded, todo, plan, approvals, inFront, newestRequest]);
 
   const lastIndex = messages.length - 1;
   return (
-    <div
-      className={embedded ? 'message-list ob-embedded' : 'message-list'}
-      ref={ref}
-      onScroll={(e) => {
-        const el = e.currentTarget;
-        stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight <= STICK_THRESHOLD_PX;
-      }}
-    >
-      {messages.map((m, i) =>
-        m.role === 'user' ? (
-          <UserBubble key={m.id} message={m} />
-        ) : (
-          <AssistantBubble
-            key={m.id}
-            message={m}
-            simple={simple}
-            extraRounds={extraRounds}
-            onContinue={i === lastIndex && m.end?.resumable === true ? onContinue : undefined}
-            showUndo={!messages.slice(i + 1).some((later) => later.role === 'assistant' && later.turnId === m.turnId)}
-          />
-        ),
-      )}
-      {queuedSteers.map((steer) => (
-        <QueuedSteerBubble key={steer.id} steer={steer} />
-      ))}
-      {plan !== undefined && <PlanCard plan={plan} />}
-      {todo !== undefined && <TodoCard todo={todo} />}
-      {!simple && meter !== null && <ContextMeter meter={meter} />}
-    </div>
+    <WaitingRequests.Provider value={waiting}>
+      <div
+        className={embedded ? 'message-list ob-embedded' : 'message-list'}
+        ref={ref}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          // Held above the bottom by the list itself, for a request: that is still following.
+          if (heldAt.current !== null && Math.abs(el.scrollTop - heldAt.current) <= 1) return;
+          heldAt.current = null;
+          stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight <= STICK_THRESHOLD_PX;
+        }}
+      >
+        {messages.map((m, i) =>
+          m.role === 'user' ? (
+            <UserBubble key={m.id} message={m} />
+          ) : (
+            <AssistantBubble
+              key={m.id}
+              message={m}
+              simple={simple}
+              extraRounds={extraRounds}
+              planRequest={i === lastIndex && !planInCard ? approvals.plan : null}
+              onContinue={i === lastIndex && m.end?.resumable === true ? onContinue : undefined}
+              showUndo={!messages.slice(i + 1).some((later) => later.role === 'assistant' && later.turnId === m.turnId)}
+            />
+          ),
+        )}
+        {queuedSteers.map((steer) => (
+          <QueuedSteerBubble key={steer.id} steer={steer} />
+        ))}
+        {plan !== undefined && <PlanCard plan={plan} request={approvals.plan} />}
+        {todo !== undefined && <TodoCard todo={todo} />}
+        {!simple && meter !== null && <ContextMeter meter={meter} />}
+      </div>
+    </WaitingRequests.Provider>
   );
 }

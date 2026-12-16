@@ -169,6 +169,8 @@ export class MainLink {
   private started = false;
   /** Brokered requests in flight, by request id. Each receives many messages, so they are not in `pending`. */
   private readonly brokerStreams = new Map<string, BrokerStream>();
+  /** Approval requests in flight whose asker wants to hear when one starts waiting for a person, by request id. */
+  private readonly approvalWaiting = new Map<string, (approvalId: string) => void>();
 
   constructor(
     private readonly port: ParentPortLike,
@@ -226,28 +228,37 @@ export class MainLink {
    * limit on this side: the request waits in the inbox for a person. Aborting
    * `signal` withdraws it and resolves `cancelled`. An answer main could not
    * give, or one that does not parse, is a policy denial, never an approval.
+   *
+   * `onWaiting` is called, at most once, when main says the request is now
+   * waiting for a person, with the id it waits under. It is for what the
+   * conversation shows meanwhile; it is never an answer.
    */
-  requestApproval(input: ApprovalRequestInput, signal: AbortSignal): Promise<ApprovalDecision> {
+  requestApproval(input: ApprovalRequestInput, signal: AbortSignal, onWaiting?: (approvalId: string) => void): Promise<ApprovalDecision> {
     if (signal.aborted) return Promise.resolve({ outcome: 'cancelled' });
     let approvalRequestId = '';
     const answered = this.request(
       (requestId) => {
         approvalRequestId = requestId;
+        // Registered before the request leaves, so the notice cannot arrive first.
+        if (onWaiting !== undefined) this.approvalWaiting.set(requestId, onWaiting);
         return { type: 'approval.request', requestId, input };
       },
       'approval.decided',
       null,
-    ).then(
-      (response): ApprovalDecision =>
-        response.type === 'approval.decided'
-          ? response.decision
-          : { outcome: 'denied', by: 'policy', reasonCode: 'no-answer' },
-      (): ApprovalDecision => ({ outcome: 'denied', by: 'policy', reasonCode: 'no-answer' }),
-    );
+    )
+      .then(
+        (response): ApprovalDecision =>
+          response.type === 'approval.decided'
+            ? response.decision
+            : { outcome: 'denied', by: 'policy', reasonCode: 'no-answer' },
+        (): ApprovalDecision => ({ outcome: 'denied', by: 'policy', reasonCode: 'no-answer' }),
+      )
+      .finally(() => this.approvalWaiting.delete(approvalRequestId));
     return new Promise<ApprovalDecision>((resolve) => {
       const onAbort = (): void => {
         const entry = this.pending.get(approvalRequestId);
         this.pending.delete(approvalRequestId);
+        this.approvalWaiting.delete(approvalRequestId);
         // Settles the waiting request so nothing is left hanging on it.
         entry?.reject(new Error('cancelled'));
         try {
@@ -826,6 +837,20 @@ export class MainLink {
         const settings = Settings.safeParse(raw.settings);
         if (!settings.success) return; // The pending request then times out.
         this.settle(raw.requestId, { type: 'settings.snapshot', requestId: raw.requestId, settings: settings.data });
+        return;
+      }
+      case 'approval.waiting': {
+        // Only for a request that is still open and whose asker wanted to know, and only once.
+        if (typeof raw.requestId !== 'string' || typeof raw.approvalId !== 'string' || raw.approvalId === '' || raw.approvalId.length > 96) return;
+        const listener = this.approvalWaiting.get(raw.requestId);
+        if (listener === undefined || !this.pending.has(raw.requestId)) return;
+        this.approvalWaiting.delete(raw.requestId);
+        try {
+          listener(raw.approvalId);
+        } catch (err) {
+          // What the conversation shows while it waits must not be able to break the request.
+          this.log('failed to note a waiting approval', err);
+        }
         return;
       }
       case 'approval.decided': {

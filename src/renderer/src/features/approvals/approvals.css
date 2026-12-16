@@ -159,3 +159,135 @@
   padding: 8px 0;
   background: var(--surface);
 }
+
+/* A request shown where it belongs in a conversation: inside the card of the call that waits on it, or with the plan. */
+.inline-approval {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--font);
+}
+
+.inline-approval[data-approval-state='queued'] {
+  border-style: dashed;
+}
+
+.inline-approval .approval-summary {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.inline-approval .approval-payload {
+  max-height: min(260px, 30vh);
+}
+
+/* The answers, and what the keys do, stay in view at the bottom of the conversation while a long request scrolls above them. */
+.inline-approval-foot {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 0 4px;
+  background: var(--surface);
+}
+
+.inline-approval .approval-actions {
+  position: static;
+  padding: 0;
+}
+
+/* Enter and Esc answer a card that has the focus, so that focus is always drawn, however it got there. */
+.inline-approval:focus,
+.approval-bar:focus {
+  outline: 3px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.approval-keys-hint {
+  margin: 0;
+  font-size: 12px;
+}
+
+/* Not shown, but still in its place: the buttons beside it must not move when the focus does. */
+.approval-keys-hint-off {
+  visibility: hidden;
+}
+
+/* The bar at the bottom of the window: the oldest request the page in front does not show, with its answers. */
+.approval-bar-slot {
+  flex-shrink: 0;
+}
+
+.approval-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 70vh;
+  padding: 8px 14px;
+  border-top: 2px solid var(--accent);
+  background: var(--surface);
+  box-shadow: 0 -6px 18px rgb(0 0 0 / 12%);
+}
+
+.approval-bar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.approval-bar-what {
+  flex: 1;
+  min-width: 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.approval-bar-summary {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  /* A long first line must not push the answers out of the window; the whole request is one click away. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.approval-bar .approval-actions {
+  position: static;
+  padding: 0;
+}
+
+.approval-bar-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  font-size: 13px;
+}
+
+.approval-bar-details {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.approval-bar-details .approval-payload {
+  max-height: 34vh;
+}
+
+.approval-bar-said {
+  margin: 0;
+}
