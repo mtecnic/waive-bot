@@ -14,30 +14,31 @@
  */
 
 /**
- * The four kinds of Git command a rule can be learned for. Each is learned by itself: looking is not changing,
- * fetching is not sending.
+ * The three kinds of Git command a rule can be learned for. Each is learned by itself: looking is not
+ * changing, and neither is fetching.
  *
  * - `read`: only looks.
  * - `local`: changes the repository on this computer in ways that throw nothing away.
  * - `fetch`: brings something from one address (fetch, pull, ls-remote).
- * - `push`: sends to one address.
  *
- * A command that discards work (reset, clean, checkout, restore, rebase, rm, deleting a branch or a stash) is
- * none of these and is asked about every time.
+ * Never one of these, and so asked about every time: a command that discards work (reset, clean, checkout,
+ * restore, rebase, rm, deleting a branch or a stash), and `push`. A push sends what is in the repository off
+ * this computer under the owner's stored sign-in; nothing here could say what it carries, and there is no
+ * daily number for it as there is for mail.
  */
-export type GitKind = 'read' | 'local' | 'fetch' | 'push';
+export type GitKind = 'read' | 'local' | 'fetch';
 
-export const GIT_KINDS: readonly GitKind[] = ['read', 'local', 'fetch', 'push'];
+export const GIT_KINDS: readonly GitKind[] = ['read', 'local', 'fetch'];
 
 export type GitVerdict =
   | {
       learnable: true;
       kind: GitKind;
-      /** The subcommand, lower case: "status", "stash list", "push". */
+      /** The subcommand, lower case: "status", "stash list", "fetch". */
       sub: string;
       /** Folders given with `-C`, in order, exactly as written. Whoever asks resolves them and checks where they lead. */
       dirs: string[];
-      /** For `fetch` and `push`: the remote as the command names it (a name or an address), or null for "the default one". */
+      /** For `fetch`: the remote as the command names it (a name or an address), or null for "the default one". */
       remote?: string | null;
     }
   | { learnable: false; why: string };
@@ -50,16 +51,25 @@ const no = (why: string): GitVerdict => ({ learnable: false, why });
  * address. Every name is matched whole. Git itself accepts a long option cut short to any prefix nobody else
  * shares; here a shortened option is simply one that is not on the list.
  */
-interface OptionSpec {
+export interface OptionSpec {
   /** Long options that take no value. */
   flags?: readonly string[];
   /** Long options whose value is optional and only ever glued on with `=` (`--color`, `--color=always`). */
   optional?: readonly string[];
-  /** Long options that take a value, glued on with `=` or as the next word. */
+  /**
+   * Long options that take a value. Accepted only with the value glued on (`--max-count=5`), never as two words
+   * (`--max-count 5`). Whether Git takes the next word as an option's value differs from option to option
+   * (`--unified` does not, `--diff-filter` does), and a reader that takes a word Git leaves alone has waved an
+   * unchecked word through. With `=` there is nothing to get wrong: the value is in the same word.
+   */
   values?: readonly string[];
   /** Short options without a value; several may share one word (`-am`). */
   short?: string;
-  /** Short options that take a value: the rest of their word, or the next word. */
+  /**
+   * Short options that take a value: the rest of their word, or the next word. These are the only options
+   * here after which a word is taken unread, so each is tried against the real Git (learnedTrust/gitReal.test.ts
+   * runs every one followed by a harmless flag and checks that Git took the flag for the value).
+   */
   shortValues?: string;
   /** Short options whose value is optional and glued on, with the shape that value must have (`-U3`, `-M50%`, `-uno`). */
   shortGlued?: Readonly<Record<string, RegExp>>;
@@ -93,12 +103,8 @@ function readOptions(spec: OptionSpec, args: readonly string[]): Read {
         return bad('unknown-option');
       }
       if (spec.flags?.includes(name) === true || spec.optional?.includes(name) === true) continue;
-      if (spec.values?.includes(name) === true) {
-        if (i + 1 >= args.length) return bad('option-without-value');
-        i += 1;
-        continue;
-      }
-      return bad('unknown-option');
+      // An option that takes a value, written without `=`: the next word may or may not be its value.
+      return bad(spec.values?.includes(name) === true ? 'option-value-not-glued' : 'unknown-option');
     }
     if (spec.count === true && /^-\d{1,9}$/.test(arg)) continue;
     for (let at = 1; at < arg.length; at += 1) {
@@ -120,7 +126,7 @@ function readOptions(spec: OptionSpec, args: readonly string[]): Read {
   return { ok: true, words };
 }
 
-const merge = (...specs: OptionSpec[]): OptionSpec => ({
+const join = (...specs: OptionSpec[]): OptionSpec => ({
   flags: specs.flatMap((spec) => spec.flags ?? []),
   optional: specs.flatMap((spec) => spec.optional ?? []),
   values: specs.flatMap((spec) => spec.values ?? []),
@@ -166,9 +172,9 @@ const READ_SPECS: Readonly<Record<string, OptionSpec>> = {
     short: 'sbvz',
     shortGlued: { u: /^(no|normal|all)?$/ },
   },
-  log: merge(LOG_WALK, DIFF_FORMAT),
-  show: merge(LOG_WALK, DIFF_FORMAT),
-  diff: merge(DIFF_FORMAT, { flags: ['--cached', '--staged', '--merge-base', '--exit-code', '--quiet'], optional: ['--relative'] }),
+  log: join(LOG_WALK, DIFF_FORMAT),
+  show: join(LOG_WALK, DIFF_FORMAT),
+  diff: join(DIFF_FORMAT, { flags: ['--cached', '--staged', '--merge-base', '--exit-code', '--quiet'], optional: ['--relative'] }),
   'rev-parse': {
     flags: [
       '--verify', '--quiet', '--show-toplevel', '--show-prefix', '--show-cdup', '--git-dir', '--absolute-git-dir', '--git-common-dir', '--is-inside-work-tree', '--is-inside-git-dir', '--is-bare-repository',
@@ -247,11 +253,11 @@ const STASH_TAKE: OptionSpec = { flags: ['--index', '--quiet'], short: 'q' };
 const STASH_SHOW: OptionSpec = { flags: ['--patch', '--name-only', '--name-status', '--numstat', '--shortstat', '--no-color'], optional: ['--stat', '--color'], short: 'p' };
 
 /**
- * Subcommands that talk to one other computer. Not here: every option that names a program on either side,
- * more than one remote (`--all`, `--multiple`), a rebase after a pull, a push that forces, deletes or mirrors,
- * anything about submodules, and `clone` (it makes a repository nothing here could look at first).
+ * Subcommands that fetch from one other computer. Not here: every option that names a program on either side,
+ * more than one remote (`--all`, `--multiple`), a rebase after a pull, anything about submodules, `clone` (it
+ * makes a repository nothing here could look at first), and `push`, which is never learned.
  */
-const NETWORK_SPECS: Readonly<Record<string, { kind: 'fetch' | 'push'; spec: OptionSpec }>> = {
+const NETWORK_SPECS: Readonly<Record<string, { kind: 'fetch'; spec: OptionSpec }>> = {
   fetch: {
     kind: 'fetch',
     spec: {
@@ -278,18 +284,6 @@ const NETWORK_SPECS: Readonly<Record<string, { kind: 'fetch' | 'push'; spec: Opt
     },
   },
   'ls-remote': { kind: 'fetch', spec: { flags: ['--quiet', '--heads', '--branches', '--tags', '--refs', '--get-url', '--symref', '--exit-code'], values: ['--sort'], short: 'qht' } },
-  push: {
-    kind: 'push',
-    spec: {
-      flags: [
-        '--quiet', '--verbose', '--progress', '--no-progress', '--set-upstream', '--tags', '--follow-tags', '--no-follow-tags', '--dry-run', '--porcelain', '--atomic', '--no-atomic', '--no-verify', '--thin',
-        '--no-thin', '--ipv4', '--ipv6', '--no-recurse-submodules', '--no-signed', '--no-force-if-includes',
-      ],
-      values: ['--jobs'],
-      short: 'qvun46',
-      shortValues: 'j',
-    },
-  },
 };
 
 /** A plain name of a branch or tag, as a word on the command line: nothing that forces, deletes, maps or matches. */
@@ -301,11 +295,15 @@ function isRemoteName(word: string): boolean {
 }
 
 const BRANCH_LIST_FLAGS: ReadonlySet<string> = new Set(['-a', '--all', '-r', '--remotes', '-v', '-vv', '--verbose', '--list', '-l', '--show-current', '--no-color', '--color', '--no-column', '--column', '--merged', '--no-merged', '--no-abbrev', '-i', '--ignore-case']);
-const BRANCH_LIST_VALUE_FLAGS: ReadonlySet<string> = new Set(['--contains', '--no-contains', '--sort', '--format', '--points-at', '--abbrev']);
+const BRANCH_LIST_VALUE_FLAGS: ReadonlySet<string> = new Set(['--contains', '--no-contains', '--sort', '--format', '--points-at', '--abbrev', '--merged', '--no-merged', '--color', '--column']);
 const TAG_LIST_FLAGS: ReadonlySet<string> = new Set(['-l', '--list', '--no-color', '--color', '--no-column', '--column', '--merged', '--no-merged', '-i', '--ignore-case']);
-const TAG_LIST_VALUE_FLAGS: ReadonlySet<string> = new Set(['--contains', '--no-contains', '--sort', '--format', '--points-at']);
+const TAG_LIST_VALUE_FLAGS: ReadonlySet<string> = new Set(['--contains', '--no-contains', '--sort', '--format', '--points-at', '--merged', '--no-merged', '--color', '--column']);
 
-/** Whether every argument is one of a closed set of listing options. Patterns (plain words) count only after `--list`. */
+/**
+ * Whether every argument is one of a closed set of listing options. Patterns (plain words) count only after
+ * `--list`. An option with a value counts only with the value glued on (`--sort=name`): written as two words,
+ * the second is a plain word, and a plain word without `--list` is the name of something to make.
+ */
 function onlyListing(args: readonly string[], flags: ReadonlySet<string>, valueFlags: ReadonlySet<string>, allowBareValueCount: boolean): boolean {
   let listing = false;
   for (let i = 0; i < args.length; i += 1) {
@@ -315,10 +313,7 @@ function onlyListing(args: readonly string[], flags: ReadonlySet<string>, valueF
       if (arg === '-l' || arg === '--list') listing = true;
       continue;
     }
-    if (valueFlags.has(name)) {
-      if (!arg.includes('=')) i += 1;
-      continue;
-    }
+    if (valueFlags.has(name) && arg.includes('=')) continue;
     if (allowBareValueCount && /^-n\d*$/.test(arg)) continue;
     if (arg.startsWith('-')) return false;
     // A plain word is a pattern when listing was asked for, and the name of something to create when it was not.
@@ -382,7 +377,7 @@ export function classifyGitArgs(args: readonly string[]): GitVerdict {
     if (second === undefined || second.startsWith('-')) return done('local', 'stash', readOptions(STASH_PUSH, rest));
     if (second === 'push' || second === 'save') return done('local', 'stash', readOptions(STASH_PUSH, rest.slice(1)));
     if (second === 'pop' || second === 'apply') return done('local', 'stash', readOptions(STASH_TAKE, rest.slice(1)));
-    if (second === 'list') return done('read', 'stash list', readOptions(merge(LOG_WALK, DIFF_FORMAT), rest.slice(1)));
+    if (second === 'list') return done('read', 'stash list', readOptions(join(LOG_WALK, DIFF_FORMAT), rest.slice(1)));
     if (second === 'show') return done('read', 'stash show', readOptions(STASH_SHOW, rest.slice(1)));
     // `drop` and `clear` throw a stash away; the others are not known here.
     return no(second === 'drop' || second === 'clear' ? 'discards-work' : 'unknown-subcommand');
@@ -397,19 +392,11 @@ export function classifyGitArgs(args: readonly string[]): GitVerdict {
     if (!parsed.ok) return no(parsed.why);
     const [remote, ...refs] = parsed.words;
     if (remote !== undefined && remote === '') return no('unreadable-remote');
-    for (const ref of refs) {
-      if (network.kind === 'push') {
-        // What is sent: a branch or tag by name, or one name on this side and one on the other. A leading `+`
-        // forces, an empty left side deletes, and a pattern sends more than was shown.
-        const sides = ref.split(':');
-        if (sides.length > 2 || !sides.every((side) => PLAIN_REF.test(side))) return no('push-deletes-or-forces');
-      } else if (!PLAIN_REF.test(ref)) {
-        // What is fetched lands under the remote's own names. A mapping written here could overwrite a branch.
-        return no('fetch-maps-refs');
-      }
-    }
+    // What is fetched lands under the remote's own names. A mapping written here could overwrite a branch.
+    if (!refs.every((ref) => PLAIN_REF.test(ref))) return no('fetch-maps-refs');
     return { learnable: true, kind: network.kind, sub: first, dirs, remote: remote ?? null };
   }
+  if (first === 'push') return no('sends');
   return no(DISCARDING.has(first) ? 'discards-work' : first === 'clone' ? 'makes-a-repository' : first === 'config' ? 'changes-configuration' : 'unknown-subcommand');
 }
 
@@ -424,7 +411,25 @@ export const GIT_KIND_FINDINGS: Readonly<Record<GitKind, readonly string[]>> = {
   read: [],
   local: [],
   fetch: ['network'],
-  push: ['network', 'publishes'],
+};
+
+/**
+ * Every option table, by the words that choose it. For the tests that go through all of them (that a long
+ * option never takes the next word, and that Git takes the next word for every short option listed as
+ * taking one).
+ */
+export const GIT_OPTION_TABLES: Readonly<Record<string, OptionSpec>> = {
+  ...READ_SPECS,
+  ...LOCAL_SPECS,
+  branch: BRANCH_CREATE,
+  tag: TAG_CREATE,
+  stash: STASH_PUSH,
+  'stash push': STASH_PUSH,
+  'stash pop': STASH_TAKE,
+  'stash apply': STASH_TAKE,
+  'stash list': join(LOG_WALK, DIFF_FORMAT),
+  'stash show': STASH_SHOW,
+  ...Object.fromEntries(Object.entries(NETWORK_SPECS).map(([name, entry]) => [name, entry.spec])),
 };
 
 // ---------------------------------------------------------------------------
@@ -694,7 +699,9 @@ const REPOSITORY_SETTINGS: Readonly<Record<string, { named: boolean; check?: (va
   'core.logallrefupdates': { named: false },
   'core.ignorecase': { named: false, check: (value) => BOOL.test(value) },
   'core.precomposeunicode': { named: false, check: (value) => BOOL.test(value) },
-  'core.symlinks': { named: false, check: (value) => BOOL.test(value) },
+  // Only "false": a link in the working folder is a reason to ask (gitCheck.ts), so a repository that says it
+  // wants links made is one in which the next fetch could bring some in.
+  'core.symlinks': { named: false, check: (value) => FALSE.test(value) },
   'core.autocrlf': { named: false, check: (value) => /^(true|false|input)$/i.test(value) },
   'core.eol': { named: false, check: (value) => /^(lf|crlf|native)$/i.test(value) },
   'core.safecrlf': { named: false, check: (value) => /^(true|false|warn)$/i.test(value) },
@@ -814,52 +821,92 @@ export function gitAttributesProblems(text: string): string[] {
 // The index
 // ---------------------------------------------------------------------------
 
+/** Extensions of the index that say nothing about which entries there are (cache tree, resolve-undo, untracked cache, file monitor). */
+const INDEX_EXTENSIONS_WITHOUT_ENTRIES: ReadonlySet<string> = new Set(['TREE', 'REUC', 'UNTR', 'FSMN']);
+
 /**
  * Whether the index of a repository (`.git/index`) records another repository inside this one (a "gitlink",
  * what a submodule is, with or without a `.gitmodules` file). Git starts itself inside such a folder, under
  * that folder's own settings, for commands as plain as `status`. 'unreadable' for an index this cannot follow
- * (another version, a split or sparse index, a file cut short): not known is not "none".
+ * exactly as Git does: not known is not "none".
+ *
+ * The entries are stepped through the way Git steps through them (read-cache.c): the length of a name is the
+ * number in the entry's flags, and only when that number is at its largest (0xFFF) is the name read up to its
+ * NUL. A reader that always looks for the NUL would disagree with Git about where the next entry starts in a
+ * file written to make it disagree. Unreadable, among others: another version; a name that does not end where
+ * its length says; an extension that holds entries elsewhere (`link`, `sdir`), one that tells Git where to
+ * start reading entries (`EOIE`, `IEOT`: Git writes them only where `index.threads` was set by hand), and any
+ * extension this does not know; anything left over before the closing checksum.
  */
 export function gitIndexGitlinks(bytes: Uint8Array): 'none' | 'some' | 'unreadable' {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (bytes.byteLength < 12 || view.getUint32(0) !== 0x44495243) return 'unreadable';
+  const size = bytes.byteLength;
+  // The header, and at the end the checksum of an index with SHA-1 names (another kind of repository is not judged).
+  if (size < 12 + 20 || view.getUint32(0) !== 0x44495243) return 'unreadable';
   const version = view.getUint32(4);
   const count = view.getUint32(8);
   if (version < 2 || version > 4 || count > 5_000_000) return 'unreadable';
+  const end = size - 20;
   let at = 12;
   let some = false;
+  /** Version 4 only: how long the name of the entry before was, of which each entry keeps a part. */
+  let previous = 0;
   for (let n = 0; n < count; n += 1) {
-    if (at + 62 > bytes.byteLength) return 'unreadable';
+    if (at + 62 > end) return 'unreadable';
     const mode = view.getUint32(at + 24);
     const flags = view.getUint16(at + 60);
     // 0160000: a commit of another repository.
     if ((mode & 0o170000) === 0o160000) some = true;
-    let path = at + 62;
+    let name = at + 62;
     if ((flags & 0x4000) !== 0) {
-      if (version < 3) return 'unreadable';
-      path += 2;
+      if (version < 3 || name + 2 > end) return 'unreadable';
+      // Git stops at a bit it does not know (only "intent to add" and "skip the working folder" exist).
+      if ((view.getUint16(name) & ~0x6000) !== 0) return 'unreadable';
+      name += 2;
     }
+    const length = flags & 0xfff;
     if (version === 4) {
-      // A number in a variable-length form (how much of the name before is kept), then the rest of the name and a NUL.
-      while (path < bytes.byteLength && ((bytes[path] as number) & 0x80) !== 0) path += 1;
-      path += 1;
-      while (path < bytes.byteLength && bytes[path] !== 0) path += 1;
-      if (path >= bytes.byteLength) return 'unreadable';
-      at = path + 1;
+      // How much of the name before is dropped from its end, in Git's variable-length form; then the rest of the name.
+      let strip = 0;
+      for (let i = 0; ; i += 1) {
+        if (name >= end || i > 4) return 'unreadable';
+        const byte = bytes[name] as number;
+        name += 1;
+        strip = i === 0 ? byte & 0x7f : (strip + 1) * 128 + (byte & 0x7f);
+        if ((byte & 0x80) === 0) break;
+      }
+      const kept = n === 0 ? 0 : previous - strip;
+      if (kept < 0) return 'unreadable';
+      let rest: number;
+      if (length === 0xfff) {
+        rest = 0;
+        while (name + rest < end && bytes[name + rest] !== 0) rest += 1;
+      } else {
+        rest = length - kept;
+      }
+      if (rest < 0 || name + rest >= end || bytes[name + rest] !== 0) return 'unreadable';
+      previous = kept + rest;
+      at = name + rest + 1;
     } else {
-      let end = path;
-      while (end < bytes.byteLength && bytes[end] !== 0) end += 1;
-      if (end >= bytes.byteLength) return 'unreadable';
+      let len = length;
+      if (length === 0xfff) {
+        len = 0;
+        while (name + len < end && bytes[name + len] !== 0) len += 1;
+      }
+      if (name + len >= end || bytes[name + len] !== 0) return 'unreadable';
       // The entry is padded with NULs to a multiple of eight bytes, with at least one.
-      at = at + (((end - at) + 8) & ~7);
+      at += (name - at + len + 8) & ~7;
     }
   }
-  // What follows the entries are extensions. A split index ("link") or a sparse one ("sdir") holds entries elsewhere.
-  while (at + 8 <= bytes.byteLength - 20) {
+  if (at > end) return 'unreadable';
+  // What follows the entries are extensions, each a four-letter name, a length and that many bytes.
+  while (at < end) {
+    if (at + 8 > end) return 'unreadable';
     const name = String.fromCharCode(bytes[at] as number, bytes[at + 1] as number, bytes[at + 2] as number, bytes[at + 3] as number);
-    if (name === 'link' || name === 'sdir') return 'unreadable';
+    if (!INDEX_EXTENSIONS_WITHOUT_ENTRIES.has(name)) return 'unreadable';
     at += 8 + view.getUint32(at + 4);
   }
+  if (at !== end) return 'unreadable';
   return some ? 'some' : 'none';
 }
 
@@ -869,30 +916,21 @@ export function gitConfigValues(entries: readonly GitConfigEntry[], section: str
 }
 
 /**
- * The remote a network command goes to when it names none: for a push the branch's own push remote, then the
- * repository's default push remote, then the branch's remote; for everything else the branch's remote; and
- * `origin` when nothing is set. `branch` is the checked-out branch, or null on a detached head.
+ * The remote a fetch goes to when it names none: the checked-out branch's remote, and `origin` when nothing is
+ * set. `branch` is the checked-out branch, or null on a detached head.
  */
-export function defaultRemoteName(entries: readonly GitConfigEntry[], branch: string | null, pushes: boolean): string {
-  const last = (values: string[]): string | undefined => values[values.length - 1];
-  if (pushes) {
-    const own = branch !== null ? last(gitConfigValues(entries, 'branch', branch, 'pushremote')) : undefined;
-    if (own !== undefined && own !== '') return own;
-    const general = last(gitConfigValues(entries, 'remote', undefined, 'pushdefault'));
-    if (general !== undefined && general !== '') return general;
-  }
-  const tracked = branch !== null ? last(gitConfigValues(entries, 'branch', branch, 'remote')) : undefined;
+export function defaultRemoteName(entries: readonly GitConfigEntry[], branch: string | null): string {
+  const values = branch !== null ? gitConfigValues(entries, 'branch', branch, 'remote') : [];
+  const tracked = values[values.length - 1];
   return tracked !== undefined && tracked !== '' ? tracked : 'origin';
 }
 
 /**
- * The one address a named remote stands for, or null when there is none or more than one (Git would then talk
- * to several places, and a rule is for one).
+ * The one address a named remote is fetched from, or null when there is none or more than one (a rule is for
+ * one address).
  */
-export function remoteAddress(entries: readonly GitConfigEntry[], name: string, pushes: boolean): string | null {
+export function remoteAddress(entries: readonly GitConfigEntry[], name: string): string | null {
   const urls = gitConfigValues(entries, 'remote', name, 'url');
-  const pushUrls = gitConfigValues(entries, 'remote', name, 'pushurl');
-  if (pushes && pushUrls.length > 0) return pushUrls.length === 1 ? (pushUrls[0] as string) : null;
   return urls.length === 1 ? (urls[0] as string) : null;
 }
 

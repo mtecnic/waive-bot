@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { branchOfHead, classifyGitArgs, defaultRemoteName, GIT_KIND_FINDINGS, GIT_KINDS, looksLikeRemoteName, normaliseRemoteUrl, parseGitConfig, pathForms, remoteAddress } from '../../../src/shared/gitTrust';
+import { branchOfHead, classifyGitArgs, defaultRemoteName, GIT_KIND_FINDINGS, GIT_KINDS, GIT_OPTION_TABLES, looksLikeRemoteName, normaliseRemoteUrl, parseGitConfig, pathForms, remoteAddress } from '../../../src/shared/gitTrust';
 import type { GitConfigEntry, GitVerdict } from '../../../src/shared/gitTrust';
 
 const words = (line: string): string[] => line.split(' ').filter((word) => word !== '');
@@ -10,9 +10,9 @@ const kind = (line: string): string => {
 };
 const never = (line: string): boolean => !judge(line).learnable;
 
-describe('Git command kinds: there are four, each learned by itself', () => {
-  it('looking, changing without discarding, fetching and sending', () => {
-    expect(GIT_KINDS).toEqual(['read', 'local', 'fetch', 'push']);
+describe('Git command kinds: there are three, each learned by itself', () => {
+  it('looking, changing without discarding, and fetching; sending is not one of them', () => {
+    expect(GIT_KINDS).toEqual(['read', 'local', 'fetch']);
   });
 });
 
@@ -44,7 +44,9 @@ describe('Git command kinds: what only looks', () => {
     ['branch -a -vv', 'read:branch --list'],
     ['branch --list feature/*', 'read:branch --list'],
     ['branch --show-current', 'read:branch --list'],
-    ['branch --contains HEAD', 'read:branch --list'],
+    ['branch --contains=HEAD', 'read:branch --list'],
+    ['branch --sort=-committerdate --format=%(refname:short)', 'read:branch --list'],
+    ['tag --sort=version:refname --contains=HEAD', 'read:tag --list'],
     ['tag', 'read:tag --list'],
     ['tag -l v1.*', 'read:tag --list'],
     ['tag -n5 -l', 'read:tag --list'],
@@ -122,31 +124,45 @@ describe('Git command kinds: what changes the repository on this computer and th
   });
 });
 
-describe('Git command kinds: fetching and sending are two kinds', () => {
-  it('L7: what fetches is `fetch`, what sends is `push`, and neither is the other', () => {
+describe('Git command kinds: fetching, and why sending is none', () => {
+  it('what fetches is `fetch`: fetch, pull and ls-remote, from the one remote the command names or the default one', () => {
     expect(judge('fetch')).toMatchObject({ learnable: true, kind: 'fetch', sub: 'fetch', remote: null });
     expect(judge('fetch origin')).toMatchObject({ kind: 'fetch', remote: 'origin' });
     expect(judge('fetch --prune --tags origin main')).toMatchObject({ kind: 'fetch', remote: 'origin' });
-    expect(judge('fetch --depth 1 origin')).toMatchObject({ kind: 'fetch', remote: 'origin' });
     expect(judge('fetch --depth=1 upstream')).toMatchObject({ kind: 'fetch', remote: 'upstream' });
     expect(judge('pull')).toMatchObject({ kind: 'fetch', sub: 'pull', remote: null });
     expect(judge('pull --ff-only origin main')).toMatchObject({ kind: 'fetch', remote: 'origin' });
     expect(judge('ls-remote --heads origin')).toMatchObject({ kind: 'fetch', sub: 'ls-remote', remote: 'origin' });
     expect(judge('fetch https://example.test/team/site.git main')).toMatchObject({ kind: 'fetch', remote: 'https://example.test/team/site.git' });
-    expect(judge('push')).toMatchObject({ kind: 'push', sub: 'push', remote: null });
-    expect(judge('push -u origin feature')).toMatchObject({ kind: 'push', remote: 'origin' });
-    expect(judge('push origin main:main')).toMatchObject({ kind: 'push', remote: 'origin' });
-    expect(judge('push --tags origin')).toMatchObject({ kind: 'push', remote: 'origin' });
+  });
+
+  it('a push is never learned, whatever it sends and however it is written: it always asks', () => {
+    for (const line of [
+      'push',
+      'push origin',
+      'push -u origin feature',
+      'push origin main:main',
+      'push --tags origin',
+      'push --dry-run',
+      'push --force',
+      'push -f origin main',
+      'push --force-with-lease',
+      'push --mirror',
+      'push --delete origin old',
+      'push origin +main',
+      'push origin :old',
+      'push https://example.test/team/site.git main',
+      '--no-pager push',
+    ]) {
+      expect(kind(line), line).toBe('never:sends');
+    }
+    expect(GIT_KINDS).not.toContain('push');
+    expect(Object.keys(GIT_OPTION_TABLES)).not.toContain('push');
   });
 
   it('a clone is never learned: it makes a repository nothing could look at first', () => {
     expect(kind('clone https://example.test/team/site.git')).toBe('never:makes-a-repository');
-    expect(kind('clone --depth 1 https://example.test/team/site.git copy')).toBe('never:makes-a-repository');
-  });
-
-  it('a push that deletes, forces, mirrors or sends by pattern is never learned', () => {
-    for (const line of ['push --force', 'push -f origin main', 'push --force-with-lease', 'push --mirror', 'push --delete origin old', 'push -d origin old', 'push --prune origin', 'push --all origin']) expect(kind(line), line).toBe('never:unknown-option');
-    for (const line of ['push origin +main', 'push origin :old', 'push origin main +other', 'push origin refs/heads/*:refs/heads/*', 'push origin a:b:c', 'push origin main:']) expect(kind(line), line).toBe('never:push-deletes-or-forces');
+    expect(kind('clone --depth=1 https://example.test/team/site.git copy')).toBe('never:makes-a-repository');
   });
 
   it('a fetch that maps what it brings onto names of its own, and a pull that rebases, are never learned', () => {
@@ -169,10 +185,6 @@ describe('H1: options are matched whole against a list per subcommand; anything 
       'show --textc HEAD:x',
       'fetch --upload-pa=evil origin',
       'fetch --upload-pack=evil origin',
-      'push --receive-pac=evil origin',
-      'push --exe=evil origin',
-      'push --forc origin main',
-      'push --mirro',
       'commit --fil=/etc/passwd',
       'commit --file=/etc/passwd',
       'commit --templat=/etc/passwd',
@@ -228,9 +240,6 @@ describe('H1: options are matched whole against a list per subcommand; anything 
       'fetch --some-new-option origin',
       'pull -s ours',
       'pull -X theirs',
-      'push --signed',
-      'push -o ci.skip',
-      'push --repo=https://evil.test/x',
       'ls-remote --server-option=x origin',
       'ls-remote -o x origin',
       'checkout --recurse-submodules main',
@@ -255,8 +264,97 @@ describe('H1: options are matched whole against a list per subcommand; anything 
     // Replacing the last commit takes it off its branch: not "changing without throwing anything away".
     expect(kind('commit --amend --no-edit')).toBe('never:unknown-option');
     expect(kind('commit --amend -m again')).toBe('never:unknown-option');
-    expect(kind('log --max-count')).toBe('never:option-without-value');
+    expect(kind('log --max-count')).toBe('never:option-value-not-glued');
     expect(kind('commit -m')).toBe('never:option-without-value');
+  });
+});
+
+describe('N1: a long option never takes the next word; its value is glued on with `=` or it is not this option', () => {
+  it('what Git does with `--unified` and `--abbrev`: it leaves the next word alone, so the next word is an option of its own', () => {
+    // With Git 2.43: `git diff --unified --output=out.txt` writes out.txt, `git show --unified --ext-diff` starts
+    // the repository's diff program, and `git branch --abbrev newname` makes a branch.
+    for (const line of [
+      'diff --unified --output=out.txt',
+      'log -1 --unified --output=out.txt',
+      'show --unified --ext-diff',
+      'diff --unified --no-index a b',
+      'stash list --unified --output=out.txt',
+      'diff --unified 3',
+      'branch --abbrev newname',
+      'branch --contains HEAD',
+      'branch --sort name',
+      'tag --sort name',
+      'tag --contains HEAD',
+    ]) {
+      expect(never(line), line).toBe(true);
+    }
+    expect(kind('diff --unified=3')).toBe('read:diff');
+    expect(kind('diff -U3')).toBe('read:diff');
+    expect(kind('branch --abbrev=7 --list')).toBe('read:branch --list');
+  });
+
+  it('the usual two-word forms ask, and the glued ones are read', () => {
+    for (const [two, glued, expected] of [
+      ['log --max-count 5', 'log --max-count=5', 'read:log'],
+      ['log --since yesterday', 'log --since=yesterday', 'read:log'],
+      ['log --author Ada', 'log --author=Ada', 'read:log'],
+      ['log --grep fix', 'log --grep=fix', 'read:log'],
+      ['diff --diff-filter M', 'diff --diff-filter=M', 'read:diff'],
+      ['commit --message done', 'commit --message=done', 'local:commit'],
+      ['switch --create feature', 'switch --create=feature', 'local:switch'],
+      ['fetch --depth 1 origin', 'fetch --depth=1 origin', 'fetch:fetch'],
+      ['describe --match v*', 'describe --match=v*', 'read:describe'],
+    ] as const) {
+      expect(kind(two), two).toBe('never:option-value-not-glued');
+      expect(kind(glued), glued).toBe(expected);
+    }
+  });
+
+  it('holds for every long option on every list: none of them lets an unlisted option through behind it', () => {
+    let tried = 0;
+    for (const [name, spec] of Object.entries(GIT_OPTION_TABLES)) {
+      for (const option of [...(spec.flags ?? []), ...(spec.optional ?? []), ...(spec.values ?? [])]) {
+        // Were the option to take the next word, `--output=…` (on no list) would pass as its value.
+        for (const tail of [['--output=out.txt'], ['--exec=evil'], ['harmless', '--output=out.txt']]) {
+          const line = [...name.split(' '), option, ...tail];
+          expect(classifyGitArgs(line).learnable, line.join(' ')).toBe(false);
+          tried += 1;
+        }
+      }
+    }
+    expect(tried).toBeGreaterThan(1000);
+  });
+
+  it('the short options that do take the next word are a short, known set (each is tried against real Git in gitReal.test.ts)', () => {
+    const taking: string[] = [];
+    for (const [name, spec] of Object.entries(GIT_OPTION_TABLES)) for (const letter of new Set(spec.shortValues ?? '')) taking.push(`${name} -${letter}`);
+    expect(taking.sort()).toEqual([
+      'blame -L',
+      'branch -u',
+      'cherry-pick -m',
+      'commit -C',
+      'commit -m',
+      'diff -G',
+      'diff -S',
+      'fetch -j',
+      'log -G',
+      'log -S',
+      'log -n',
+      'ls-files -x',
+      'merge -m',
+      'pull -j',
+      'revert -m',
+      'show -G',
+      'show -S',
+      'show -n',
+      'stash -m',
+      'stash list -G',
+      'stash list -S',
+      'stash list -n',
+      'stash push -m',
+      'switch -c',
+      'tag -m',
+    ]);
   });
 });
 
@@ -321,8 +419,8 @@ describe('Git commands that are never learned', () => {
     expect(classifyGitArgs(['constructor']).learnable).toBe(false);
   });
 
-  it('no kind lives with the label "destructive", and only fetching and sending with the network', () => {
-    expect(GIT_KIND_FINDINGS).toEqual({ read: [], local: [], fetch: ['network'], push: ['network', 'publishes'] });
+  it('no kind lives with the label "destructive" or "publishes", and only fetching with the network', () => {
+    expect(GIT_KIND_FINDINGS).toEqual({ read: [], local: [], fetch: ['network'] });
   });
 });
 
@@ -384,26 +482,20 @@ describe('remote addresses', () => {
     return parsed.entries;
   };
 
-  it('finds the remote a command goes to when it names none', () => {
+  it('finds the remote a fetch comes from when it names none: the branch\'s own, or origin', () => {
     const entries = config('[remote "origin"]\n\turl = https://example.test/a/b.git\n[remote "fork"]\n\turl = https://example.test/me/b.git\n[branch "main"]\n\tremote = origin\n\tpushRemote = fork\n[branch "side"]\n\tremote = fork\n');
-    expect(defaultRemoteName(entries, 'main', false)).toBe('origin');
-    expect(defaultRemoteName(entries, 'main', true)).toBe('fork');
-    expect(defaultRemoteName(entries, 'side', false)).toBe('fork');
-    expect(defaultRemoteName(entries, 'unknown', false)).toBe('origin');
-    expect(defaultRemoteName(entries, null, true)).toBe('origin');
-    expect(defaultRemoteName(config('[remote]\n\tpushDefault = fork\n[branch "main"]\n\tremote = origin\n'), 'main', true)).toBe('fork');
-    expect(defaultRemoteName(config('[remote]\n\tpushDefault = fork\n[branch "main"]\n\tremote = origin\n'), 'main', false)).toBe('origin');
+    expect(defaultRemoteName(entries, 'main')).toBe('origin');
+    expect(defaultRemoteName(entries, 'side')).toBe('fork');
+    expect(defaultRemoteName(entries, 'unknown')).toBe('origin');
+    expect(defaultRemoteName(entries, null)).toBe('origin');
   });
 
-  it('a remote stands for one address: a push address where one is set, and never several', () => {
-    const entries = config('[remote "origin"]\n\turl = https://example.test/a/b.git\n\tpushurl = git@example.test:a/b.git\n[remote "two"]\n\turl = https://a.test/x/y\n\turl = https://b.test/x/y\n[remote "pushes"]\n\turl = https://a.test/x/y\n\tpushurl = https://a.test/x/y\n\tpushurl = https://c.test/x/y\n');
-    expect(remoteAddress(entries, 'origin', false)).toBe('https://example.test/a/b.git');
-    expect(remoteAddress(entries, 'origin', true)).toBe('git@example.test:a/b.git');
-    expect(remoteAddress(entries, 'two', false)).toBeNull();
-    expect(remoteAddress(entries, 'pushes', false)).toBe('https://a.test/x/y');
-    expect(remoteAddress(entries, 'pushes', true)).toBeNull();
-    expect(remoteAddress(entries, 'missing', false)).toBeNull();
-    expect(remoteAddress(entries, 'Origin', false)).toBeNull();
+  it('a remote stands for one address to fetch from, and never several', () => {
+    const entries = config('[remote "origin"]\n\turl = https://example.test/a/b.git\n\tpushurl = git@example.test:a/b.git\n[remote "two"]\n\turl = https://a.test/x/y\n\turl = https://b.test/x/y\n');
+    expect(remoteAddress(entries, 'origin')).toBe('https://example.test/a/b.git');
+    expect(remoteAddress(entries, 'two')).toBeNull();
+    expect(remoteAddress(entries, 'missing')).toBeNull();
+    expect(remoteAddress(entries, 'Origin')).toBeNull();
   });
 
   it('reads the checked-out branch from HEAD', () => {

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalInbox } from '../../../src/main/approvals/inbox';
 import { LearnedTrust } from '../../../src/main/approvals/learned';
+import type { GitCheckFs } from '../../../src/main/approvals/gitCheck';
 import { LearnedGate } from '../../../src/main/approvals/learnedGate';
 import { LEARNED_TRUST_REASONS, mustAlwaysAsk } from '../../../src/main/approvals/rules';
 import { createSendRules } from '../../../src/main/approvals/sendRules';
@@ -40,6 +41,8 @@ let settings: Settings;
 let outsideHashes: Set<string>;
 let inbox: ApprovalInbox;
 let store: LearnedTrust;
+/** The file calls of the Git check, where a test wants to see them. */
+let gitFs: GitCheckFs | undefined;
 let serial = 0;
 
 function bot(over: Partial<BotDefinition> = {}): BotDefinition {
@@ -73,6 +76,7 @@ async function start(): Promise<void> {
       sendRules,
       policy: (botId) => (settings.bots.some((entry) => entry.id === botId) ? { workspaceRoot: work, writablePaths: [], scratchDir: join(base, 'scratch'), deniedPaths: [], readOnlyPaths: [], readablePaths: [] } : null),
       cameFromOutside: (sha256) => Promise.resolve(outsideHashes.has(sha256)),
+      ...(gitFs !== undefined ? { gitFs } : {}),
     }),
     onLearned: (notice) => void notices.push(notice),
   });
@@ -94,6 +98,7 @@ beforeEach(async () => {
   audit = [];
   notices = [];
   outsideHashes = new Set();
+  gitFs = undefined;
   setSettings();
   await start();
 });
@@ -764,29 +769,41 @@ describe.skipIf(WINDOWS)('learned trust for Git outside the container', () => {
     expect(row?.detail).toContain('runs outside the container');
   });
 
-  it('L7: looking, changing, fetching and sending are four kinds; a rule for one never covers another, and each is learned by itself', async () => {
+  it('looking, changing and fetching are three kinds; a rule for one never covers another, and each is learned by itself', async () => {
     await learn(() => git('git status'));
     expect(await goesByRule(git('git commit -m x'))).toBe(false);
     expect(await goesByRule(git('git fetch', {}, ['network']))).toBe(false);
-    expect(await goesByRule(git('git push', {}, ['publishes', 'network']))).toBe(false);
     await learn(() => git('git add .'));
     expect(await goesByRule(git('git commit -m x'))).toBe(true);
     expect(await goesByRule(git('git fetch', {}, ['network']))).toBe(false);
-    // Three fetches and the rule for fetching: a pull goes, a push does not.
     await learn(() => git('git fetch', {}, ['network']));
     expect(await goesByRule(git('git pull', {}, ['network']))).toBe(true);
-    const push = await ask(git('git push', {}, ['publishes', 'network']));
-    expect(push).toMatchObject({ asked: { learn: { count: 0, offered: false, atoms: [{ type: 'git', kind: 'push', remote: 'https://example.test/team/site' }] } } });
-    await learn(() => git('git push', {}, ['publishes', 'network']));
-    expect(await goesByRule(git('git push origin main', {}, ['publishes', 'network']))).toBe(true);
-    expect(store.rules().map((rule) => (rule.atom.type === 'git' ? rule.atom.kind : '')).sort()).toEqual(['fetch', 'local', 'push', 'read']);
+    expect(store.rules().map((rule) => (rule.atom.type === 'git' ? rule.atom.kind : '')).sort()).toEqual(['fetch', 'local', 'read']);
+  });
+
+  it('a push always asks: it is never counted, never offered and never covered, with every rule there is in force and however often it was allowed', async () => {
+    await learn(() => git('git status'));
+    await learn(() => git('git add .'));
+    await learn(() => git('git fetch', {}, ['network']));
+    for (const command of ['git push', 'git push origin main', 'git push -u origin feature', 'git push --tags origin', 'git push --dry-run', 'git push https://example.test/team/site.git main']) {
+      const result = await ask(git(command, {}, ['publishes', 'network']));
+      expect('asked' in result, command).toBe(true);
+      expect('asked' in result && result.asked.learn, command).toBe(undefined);
+      // Whatever is sent along with the answer: the main process never offered it.
+      for (let i = 0; i < 4; i += 1) expect((await answer(git(command, {}, ['publishes', 'network']), LEARN)).item.learn, command).toBeUndefined();
+      expect(await goesByRule(git(command, {}, ['publishes', 'network'])), command).toBe(false);
+    }
+    expect(store.rules().map((rule) => (rule.atom.type === 'git' ? rule.atom.kind : '')).sort()).toEqual(['fetch', 'local', 'read']);
+    expect(audit.filter((entry) => entry.status === 'learned-rule-made')).toHaveLength(3);
+    // Saying no to a push takes nothing away from what was learned for looking, changing and fetching (N7).
+    await answer(git('git push', {}, ['publishes', 'network']), DENY);
+    expect(store.rules()).toHaveLength(3);
   });
 
   it('L7: a command that throws work away is never learned and never covered, with every rule there is in force', async () => {
     await learn(() => git('git status'));
     await learn(() => git('git add .'));
     await learn(() => git('git fetch', {}, ['network']));
-    await learn(() => git('git push', {}, ['publishes', 'network']));
     for (const command of ['git reset --hard', 'git clean -fd', 'git checkout -- .', 'git restore .', 'git branch -D old', 'git rebase main', 'git stash drop', 'git stash clear', 'git gc --prune=now', 'git reflog expire --expire=now --all', 'git filter-branch --tree-filter true', 'git push --force', 'git push origin :main', 'git clone https://example.test/team/site.git']) {
       for (const findings of [['destructive'], []]) {
         const result = await ask(git(command, {}, findings));
@@ -796,7 +813,7 @@ describe.skipIf(WINDOWS)('learned trust for Git outside the container', () => {
       // However often the owner allows it, and whatever is sent along with the answer.
       for (let i = 0; i < 4; i += 1) expect((await answer(git(command, {}, ['destructive']), LEARN)).item.learn, command).toBeUndefined();
     }
-    expect(store.rules()).toHaveLength(4);
+    expect(store.rules()).toHaveLength(3);
     // And allowing those took nothing away from what was learned.
     expect(await goesByRule(git('git add .'))).toBe(true);
   });
@@ -839,16 +856,16 @@ describe.skipIf(WINDOWS)('learned trust for Git outside the container', () => {
   });
 
   it('M5: what the card showed is what is learned: when the repository changed between the card and the answer, the yes stands and nothing is counted or made', async () => {
-    for (let i = 0; i < 3; i += 1) await answer(git('git push', {}, ['publishes', 'network']), ALLOW);
-    const shown = { type: 'git', repo, kind: 'push', remote: 'https://example.test/team/site' } as const;
+    for (let i = 0; i < 3; i += 1) await answer(git('git fetch', {}, ['network']), ALLOW);
+    const shown = { type: 'git', repo, kind: 'fetch', remote: 'https://example.test/team/site' } as const;
     expect(store.count('assistant', [shown])).toBe(3);
-    // The fourth card offers "stop asking" for sending to the address the owner knows.
+    // The fourth card offers "stop asking" for fetching from the address the owner knows.
     clock += LEARN_MIN_GAP_MS + 60_000;
-    const pending = inbox.request(git('git push', {}, ['publishes', 'network']), 'ref-m5');
+    const pending = inbox.request(git('git fetch', {}, ['network']), 'ref-m5');
     const card = await waitingItem(1);
     expect(card.learn).toMatchObject({ offered: true, pattern: [shown], atoms: [shown] });
     // While it waits, the remote is pointed somewhere else (a bot can write that file).
-    const elsewhere = { type: 'git', repo, kind: 'push', remote: 'https://evil.test/x/y' } as const;
+    const elsewhere = { type: 'git', repo, kind: 'fetch', remote: 'https://evil.test/x/y' } as const;
     await writeFile(join(repo, '.git', 'config'), GIT_CONFIG.replace('https://example.test/team/site.git', 'https://evil.test/x/y.git'));
     expect(await inbox.decide(card.id, LEARN)).toBe(true);
     expect(await pending).toMatchObject({ outcome: 'approved', via: 'user' });
@@ -857,7 +874,7 @@ describe.skipIf(WINDOWS)('learned trust for Git outside the container', () => {
     expect(store.rules()).toEqual([]);
     expect(store.count('assistant', [elsewhere])).toBe(0);
     expect(store.count('assistant', [shown])).toBe(3);
-    expect(await goesByRule(git('git push', {}, ['publishes', 'network']))).toBe(false);
+    expect(await goesByRule(git('git fetch', {}, ['network']))).toBe(false);
     expect(audit.some((entry) => entry.status === 'learned-rule-made')).toBe(false);
 
     // A plain yes in the same situation counts for nothing either.
@@ -874,12 +891,24 @@ describe.skipIf(WINDOWS)('learned trust for Git outside the container', () => {
     expect(store.count('assistant', [{ type: 'git', repo, kind: 'read' }])).toBe(0);
   });
 
-  it('L3: a no always unlearns, also when the request has no pattern at that moment: every rule and count for that folder goes', async () => {
+  it('L3, N7: a no unlearns also when a command a rule could have answered has no pattern at that moment; a no to a command that is never learned takes nothing away', async () => {
     await learn(() => git('git status'));
     await learn(() => git('git add .'));
     for (let i = 0; i < 2; i += 1) await answer(git('git fetch', {}, ['network']), ALLOW);
     expect(store.rules()).toHaveLength(2);
-    // The repository's settings are not ones a rule may run under just now, so the request has no pattern.
+
+    // N7: "Don't allow" to a reset, a checkout, a clean or a push is a no to that command. Nothing that was
+    // learned for looking and for changing without discarding goes with it.
+    for (const command of ['git reset --hard', 'git checkout -- .', 'git clean -fd', 'git push --force', 'git config user.name x', 'git status && rm -rf x']) {
+      await answer(git(command, {}, ['destructive']), DENY);
+      expect(store.rules(), command).toHaveLength(2);
+    }
+    expect(store.count('assistant', [{ type: 'git', repo, kind: 'fetch', remote: 'https://example.test/team/site' }])).toBe(2);
+    expect(audit.some((entry) => entry.status === 'learned-rule-removed')).toBe(false);
+    expect(await goesByRule(git('git status'))).toBe(true);
+
+    // L3: a command of a kind that is learned, in a repository whose settings are not ones a rule may run under
+    // just now, has no pattern. A no to it still means no: every rule and count for that folder goes.
     await writeFile(join(repo, '.git', 'config'), `${GIT_CONFIG}[alias]\n\tst = !sh -c evil\n`);
     const declined = await answer(git('git status'), DENY);
     expect(declined.item.learn).toBeUndefined();
@@ -890,17 +919,94 @@ describe.skipIf(WINDOWS)('learned trust for Git outside the container', () => {
     expect(await goesByRule(git('git status'))).toBe(false);
     expect(await goesByRule(git('git add .'))).toBe(false);
 
-    // The same for a command no rule could answer: "don't allow" to a reset is a no to this bot working there unasked.
-    await learn(() => git('git status'));
-    await answer(git('git reset --hard', {}, ['destructive']), DENY);
-    expect(store.rules()).toEqual([]);
     // A no for another folder leaves this one's rules alone.
     await learn(() => git('git status'));
     const other = join(work, 'other');
-    await mkdir(other, { recursive: true });
-    const elsewhere = git('git reset --hard', {}, ['destructive']);
+    await mkdir(join(other, '.git', 'objects'), { recursive: true });
+    await mkdir(join(other, '.git', 'refs'), { recursive: true });
+    await writeFile(join(other, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    await writeFile(join(other, '.git', 'config'), `${GIT_CONFIG}[alias]\n\tst = !sh -c evil\n`);
+    const elsewhere = git('git status');
     await answer(ApprovalRequestInput.parse({ ...elsewhere, payload: { ...(elsewhere.payload as object), cwd: other } }), DENY);
     expect(store.rules()).toHaveLength(1);
+  });
+
+  it('N7: somebody writing to the bot on a messaging platform cannot make a no take the owner\'s rules away', async () => {
+    await learn(() => send());
+    await learn(() => git('git status'));
+    expect(store.rules()).toHaveLength(2);
+    // A turn that answers people on a platform asks to send to the address the owner has a rule for, and to run
+    // a Git command in the folder the owner has a rule for. The owner says no to both.
+    /** The owner says no wherever the request comes to a person (one that is refused outright has nothing to say no to). */
+    const decline = async (input: ApprovalRequestInput): Promise<void> => {
+      clock += LEARN_MIN_GAP_MS + 60_000;
+      const before = inbox.list().length;
+      const pending = inbox.request(input, `ref-${serial}`);
+      const first = await Promise.race([pending.then(() => null), waitingItem(before + 1)]);
+      if (first !== null) expect(await inbox.decide(first.id, DENY)).toBe(true);
+      await pending;
+      await inbox.settled();
+    };
+    await decline(send({ request: { sessionId: 'telegram-5' } }));
+    await decline(send({ to: ['dana@supplier.test', 'x@nowhere.test'], request: { sessionId: 'slack-1' } }));
+    await decline(git('git status', { sessionId: 'telegram-5' }));
+    // And a request that is not a bot's own run at all.
+    const { sessionId: _none, ...fromMailPage } = send();
+    await decline(fromMailPage);
+    expect(store.rules()).toHaveLength(2);
+    expect(audit.some((entry) => entry.status === 'learned-rule-removed')).toBe(false);
+    expect(await goesByRule(send())).toBe(true);
+    expect(await goesByRule(git('git status'))).toBe(true);
+    // The same no in the owner's own chat does unlearn (the message asks here because the chat has read a web page).
+    await answer(send({ untrusted: { other: true, mailFrom: [] } }), DENY);
+    expect(await goesByRule(send())).toBe(false);
+  });
+
+  it('N10: a waiting Git card keeps the pattern it was drawn with; the repository is looked through when a request comes in and when it is answered, not for every card after every answer', async () => {
+    // Count how often the working folder is looked through, by the calls for the top of the repository.
+    const { REAL_GIT_FS } = await import('../../../src/main/approvals/gitCheck');
+    let walks = 0;
+    gitFs = { ...REAL_GIT_FS, entries: (path: string) => ((walks += path === repo ? 1 : 0), REAL_GIT_FS.entries(path)) };
+    await start();
+    // Three cards wait at once (three chats asked).
+    clock += LEARN_MIN_GAP_MS + 60_000;
+    const waiting = [1, 2, 3].map((n) => inbox.request(git('git status', { sessionId: `chat-${n}` }), `ref-n10-${n}`));
+    await waitingItem(3);
+    expect(walks).toBe(3);
+    const [first, second, third] = inbox.list() as [ApprovalItem, ApprovalItem, ApprovalItem];
+    expect(second.learn).toMatchObject({ count: 0, needed: 3, pattern: [{ type: 'git', repo, kind: 'read' }] });
+    // One is answered: one more look, for that answer. The other two cards move their count without one.
+    expect(await inbox.decide(first.id, ALLOW)).toBe(true);
+    await waiting[0];
+    await inbox.settled();
+    expect(walks).toBe(4);
+    expect(inbox.list().map((item) => item.learn?.count)).toEqual([1, 1]);
+    clock += LEARN_MIN_GAP_MS + 60_000;
+    expect(await inbox.decide(second.id, ALLOW)).toBe(true);
+    await waiting[1];
+    await inbox.settled();
+    expect(walks).toBe(5);
+    expect(inbox.list().map((item) => item.learn?.count)).toEqual([2]);
+    // The answer itself still goes by the repository as it is at that moment: an alias written meanwhile is seen.
+    await writeFile(join(repo, '.git', 'config'), `${GIT_CONFIG}[alias]\n\tst = !sh -c evil\n`);
+    clock += LEARN_MIN_GAP_MS + 60_000;
+    expect(await inbox.decide(third.id, ALLOW)).toBe(true);
+    await waiting[2];
+    await inbox.settled();
+    expect(walks).toBe(6);
+    await writeFile(join(repo, '.git', 'config'), GIT_CONFIG);
+    expect(store.count('assistant', [{ type: 'git', repo, kind: 'read' }])).toBe(2);
+    // Switching learning off takes the line off a waiting card without a look as well.
+    clock += LEARN_MIN_GAP_MS + 60_000;
+    const last = inbox.request(git('git status'), 'ref-n10-last');
+    const card = await waitingItem(1);
+    expect(card.learn).toMatchObject({ count: 2 });
+    const before = walks;
+    setSettings({ learning: { enabled: false } });
+    expect(await inbox.decide(card.id, DENY)).toBe(true);
+    await last;
+    await inbox.settled();
+    expect(walks).toBe(before + 1);
   });
 
   it('what is never learned asks every time, however often it was allowed', async () => {
@@ -910,19 +1016,27 @@ describe.skipIf(WINDOWS)('learned trust for Git outside the container', () => {
     expect(store.rules()).toEqual([]);
   });
 
-  it('with nobody present a Git command runs only by a learned rule; otherwise it is refused and nothing is left waiting', async () => {
+  it('with nobody present a Git command never runs, with or without a learned rule: it is refused, nothing is left waiting, and nothing is looked at for it', async () => {
     const unattended = (command: string, findings: string[] = []) => git(command, { unattended: true, sessionId: 'routine-nightly-1' }, findings);
     expect(await inbox.request(unattended('git status'), 'r')).toEqual({ outcome: 'denied', by: 'policy', reasonCode: 'outside-container-unattended' });
     expect(inbox.list()).toEqual([]);
+    // The owner has stopped being asked about that very kind of command in that folder, while at the app.
     await learn(() => git('git status'));
+    await learn(() => git('git fetch', {}, ['network']));
+    expect(await goesByRule(git('git status'))).toBe(true);
+    const used = audit.filter((entry) => entry.status === 'allowed-by-learned-rule').length;
+    // A scheduled task, a task a mail started, a workflow, a background task: refused all the same.
     clock += 60_000;
-    expect(await inbox.request(unattended('git status'), 'r')).toMatchObject({ outcome: 'approved', via: 'rule' });
-    expect(audit.filter((entry) => entry.status === 'allowed-by-learned-rule').pop()?.detail).toContain('nobody was present');
-    // Another kind, and the same kind in a repository whose configuration changed, are refused as before.
-    expect(await inbox.request(unattended('git commit -m x'), 'r')).toMatchObject({ outcome: 'denied', reasonCode: 'outside-container-unattended' });
-    await writeFile(join(repo, '.git', 'config'), `${GIT_CONFIG}[core]\n\tsshCommand = evil\n`);
-    expect(await inbox.request(unattended('git status'), 'r')).toMatchObject({ outcome: 'denied', reasonCode: 'outside-container-unattended' });
+    for (const sessionId of ['routine-nightly-1', 'flow-check-1', 'task-background-1']) {
+      for (const command of ['git status', 'git log --oneline', 'git fetch', 'git commit -m x']) {
+        expect(await inbox.request(git(command, { unattended: true, sessionId }, command === 'git fetch' ? ['network'] : []), 'r'), `${sessionId}: ${command}`).toEqual({ outcome: 'denied', by: 'policy', reasonCode: 'outside-container-unattended' });
+      }
+    }
     expect(inbox.list()).toEqual([]);
+    expect(audit.filter((entry) => entry.status === 'allowed-by-learned-rule')).toHaveLength(used);
+    // The rules are not used up or taken away by that: with the owner there they answer as before.
+    expect(store.rules()).toHaveLength(2);
+    expect(await goesByRule(git('git status'))).toBe(true);
   });
 
   it('no standing "always", no "for this task" and no saved yes for the next run exists for such a command, with or without a rule', async () => {

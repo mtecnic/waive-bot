@@ -5,7 +5,7 @@ import { classifyCommand } from '../../agent-host/tools/builtin/shellClassifier'
 import type { CommandClassification, CommandPart } from '../../agent-host/tools/builtin/shellClassifier';
 import type { ApprovalRequestInput } from '../../shared/approvals';
 import { branchOfHead, classifyGitArgs, defaultRemoteName, GIT_KIND_FINDINGS, gitAttributesProblems, gitConfigProblems, gitIndexGitlinks, looksLikeRemoteName, normaliseRemoteUrl, parseGitConfig, pathForms, remoteAddress } from '../../shared/gitTrust';
-import type { GitConfigEntry, GitVerdict } from '../../shared/gitTrust';
+import type { GitConfigEntry, GitKind, GitVerdict } from '../../shared/gitTrust';
 import type { LearnedAtom } from '../../shared/learnedTrust';
 import type { SandboxPolicy } from '../../shared/sandbox';
 
@@ -62,6 +62,16 @@ async function plainFile(path: string, limit: number): Promise<boolean> {
   return true;
 }
 
+/**
+ * The real file system. What is a link is asked with `lstat` and with the entry types `readdir` hands out,
+ * never by following anything.
+ *
+ * On Windows, Node (through libuv) reports a junction the same way as a symbolic link: `lstat` says
+ * `isSymbolicLink()` for both kinds of reparse point (a symbolic link and a mount point, which is what a
+ * junction is), and `readdir` with entry types says so for every reparse point there is. So `kind` is 'link'
+ * for a junction and `entries` lists it as one; `mklink /J`, or `fs.symlink(target, path, 'junction')`, needs no
+ * special right, which is why this matters. (gitCheck.test.ts makes a junction on Windows and checks both.)
+ */
 export const REAL_GIT_FS: GitCheckFs = {
   realpath: (path) => realpath(path),
   async kind(path) {
@@ -98,9 +108,10 @@ export type GitJudgement =
    * `repository`: the reason is something about the repository or the private home folder (a setting, an
    * attribute, a hook, a state), which the card of an ordinary request may warn about. `concern`: the command
    * is Git but not one a rule could answer, and this is what a look at the repository it starts in found all
-   * the same; for the card only.
+   * the same; for the card only. `kind`: the command itself is one a rule could answer (it is the place, the
+   * repository or the address that stands in the way).
    */
-  | { ok: false; why: string; repository?: true; concern?: string };
+  | { ok: false; why: string; repository?: true; concern?: string; kind?: GitKind };
 
 type Asks = Extract<GitJudgement, { ok: false }>;
 const no = (why: string): Asks => ({ ok: false, why });
@@ -217,9 +228,9 @@ async function looksLikeRepository(fs: GitCheckFs, dir: string): Promise<boolean
 }
 
 /**
- * Looks through the working folder for what makes Git behave differently in part of it: another repository
- * (any `.git` below the top), and attributes files. Bounded: a folder too large to look through is a reason to
- * ask, not a reason to stop looking and pass.
+ * Looks through the working folder for what makes Git behave differently in part of it, or reach out of it:
+ * another repository (any `.git` below the top), attributes files, and links. Bounded: a folder too large to
+ * look through is a reason to ask, not a reason to stop looking and pass.
  */
 async function walkWorkingFolder(fs: GitCheckFs, top: string): Promise<string | null> {
   let seen = 0;
@@ -245,6 +256,10 @@ async function walkWorkingFolder(fs: GitCheckFs, top: string): Promise<string | 
         if (found.length > 0) return found[0] as string;
         continue;
       }
+      // A link, to a folder or to a file: Git outside the container follows it wherever it leads, so `add`
+      // would read files from there into the repository and `diff` would print them. Where a link leads is not
+      // looked up: any link asks. (On Windows a junction is listed as a link too; see `REAL_GIT_FS`.)
+      if (entry.kind === 'link') return 'link-in-working-folder';
       // Git reads a `.gitmodules` and a `.lfsconfig` at the top only; one further down is a file like any other.
       if (entry.kind === 'dir') {
         if (depth + 1 > MAX_WALK_DEPTH) return 'working-folder-too-large';
@@ -265,14 +280,16 @@ async function walkWorkingFolder(fs: GitCheckFs, top: string): Promise<string | 
  * 2. every word as a path, as text and before anything is opened: a word that is rooted, on a drive, on
  *    another computer, in a home folder, or that climbs out of the bot's folder, asks. The folder the command
  *    starts in and every `-C` are held to the same, then resolved on disk and held to it again;
- * 3. the private home folder commands are given: its Git settings files may say who a commit is by and nothing
- *    else, and it may hold no attributes file and nothing under `.ssh`;
- * 4. the repository: the nearest folder upwards, within the bot's folder, that has a real `.git` folder; no
- *    folder on the way may itself be laid out as a repository; nothing in `.git` may point Git at another
- *    folder or hold a half-done step; `config` and `config.worktree` may hold only settings on the list;
- * 5. attributes anywhere in the working folder and in `.git/info`, hooks that are present, an `.lfsconfig`, a
- *    `.gitmodules`, a repository inside this one (recorded in the index, or found by looking);
- * 6. for a command that fetches or sends: the one address it goes to, which must be https or ssh.
+ * 3. the repository: the nearest folder upwards, within the bot's folder, that has a real `.git` folder; no
+ *    folder on the way may itself be laid out as a repository;
+ * 4. what takes long to look at: `.git` itself (no link directly in it or in `objects`), attributes in
+ *    `.git/info`, hooks that are present, a `.gitmodules`, an `.lfsconfig`, a repository inside this one
+ *    (recorded in the index), and the whole working folder (another `.git`, attributes files, any link);
+ * 5. last, immediately before the answer, what a rule most depends on: the private home folder commands are
+ *    given (its Git settings files may say who a commit is by and nothing else; no attributes file; nothing
+ *    under `.ssh`), what in `.git` points Git at another folder or holds a half-done step, and `config` and
+ *    `config.worktree`, which may hold only settings on the list;
+ * 6. for a command that fetches: the one address it comes from, which must be https or ssh.
  */
 export async function judgeGitRequest(input: GitCheckInput): Promise<GitJudgement> {
   const fs = input.fs ?? REAL_GIT_FS;
@@ -288,32 +305,34 @@ export async function judgeGitRequest(input: GitCheckInput): Promise<GitJudgemen
     return 'found' in place && place.found.repository === true ? { ok: false, why: read.why, concern: place.found.why } : no(read.why);
   }
   const { verdict, args } = read;
+  // From here on the command itself is one a rule could answer; whatever stands in the way is the place.
+  const asks = (found: Asks): Asks => ({ ...found, kind: verdict.kind });
 
   // As text first: nothing is opened until the words have been read. A path on another computer would be a
   // connection made by this process, with the account's own sign-in, before anybody was asked.
   const lexicalRoot = resolve(input.policy.workspaceRoot);
   let lexicalStart = resolve(command.cwd);
-  if (elsewhere(command.cwd) || !insideOf(lexicalRoot, lexicalStart)) return no('outside-the-bots-folder');
+  if (elsewhere(command.cwd) || !insideOf(lexicalRoot, lexicalStart)) return asks(no('outside-the-bots-folder'));
   for (const dir of verdict.dirs) {
-    if (pathForms(dir).rooted) return no('outside-the-bots-folder');
+    if (pathForms(dir).rooted) return asks(no('outside-the-bots-folder'));
     lexicalStart = resolve(lexicalStart, dir);
-    if (!insideOf(lexicalRoot, lexicalStart)) return no('outside-the-bots-folder');
+    if (!insideOf(lexicalRoot, lexicalStart)) return asks(no('outside-the-bots-folder'));
   }
   for (const word of args) {
     const forms = pathForms(word);
-    if (forms.rooted) return no('path-not-inside-the-bots-folder');
-    for (const piece of forms.climbs) if (!insideOf(lexicalRoot, resolve(lexicalStart, piece))) return no('path-not-inside-the-bots-folder');
+    if (forms.rooted) return asks(no('path-not-inside-the-bots-folder'));
+    for (const piece of forms.climbs) if (!insideOf(lexicalRoot, resolve(lexicalStart, piece))) return asks(no('path-not-inside-the-bots-folder'));
   }
 
   const place = await inspectPlace(fs, input.policy, command.cwd, verdict.dirs);
-  if ('found' in place) return place.found;
+  if ('found' in place) return asks(place.found);
   const { top, gitDir, entries } = place;
 
-  if (verdict.kind === 'read' || verdict.kind === 'local') return { ok: true, atom: { type: 'git', repo: top, kind: verdict.kind } };
+  if (verdict.kind !== 'fetch') return { ok: true, atom: { type: 'git', repo: top, kind: verdict.kind } };
 
-  // Where it goes: the address written on the command line, or the one the named (or default) remote stands for.
-  // Only the repository's own settings are read for this: the private home may hold none that could change it.
-  const pushes = verdict.kind === 'push';
+  // Where it fetches from: the address written on the command line, or the one the named (or default) remote
+  // stands for. Only the repository's own settings are read for this: the private home may hold none that could
+  // change it. They were read last (see `inspectPlace`), so this is the address as it stands now.
   let address: string | null;
   const named = verdict.remote ?? null;
   if (named !== null && !looksLikeRemoteName(named)) {
@@ -324,19 +343,18 @@ export async function judgeGitRequest(input: GitCheckInput): Promise<GitJudgemen
       const head = await fs.read(join(gitDir, 'HEAD'));
       branch = head === null ? null : branchOfHead(head);
     } catch {
-      return repo('repository-unreadable');
+      return asks(repo('repository-unreadable'));
     }
-    const name = named ?? defaultRemoteName(entries, branch, pushes);
-    address = remoteAddress(entries, name, pushes);
-    if (address === null) return no('remote-not-one-address');
+    address = remoteAddress(entries, named ?? defaultRemoteName(entries, branch));
+    if (address === null) return asks(no('remote-not-one-address'));
   }
   const remote = normaliseRemoteUrl(address);
-  if (remote === null) return no('address-not-https-or-ssh');
+  if (remote === null) return asks(no('address-not-https-or-ssh'));
   return { ok: true, atom: { type: 'git', repo: top, kind: verdict.kind, remote } };
 }
 
 /**
- * Steps 3 to 5 of `judgeGitRequest`: the private home folder and the repository a command would start in, as
+ * Steps 3 to 5 of `judgeGitRequest`: the repository a command would start in and the private home folder, as
  * they are on disk now. Either what was found that makes a rule not apply, or the repository and its settings.
  * The caller has already held `cwd` and `dirs` to the bot's folder as text.
  */
@@ -370,26 +388,6 @@ async function inspectPlaceInner(
     return no('folder-not-found');
   }
 
-  // The private home commands run with. The bot can write there, and Git reads its per-user settings, its
-  // attributes and (through ssh) its keys and hosts from there. The settings may say who a commit is by; a
-  // remote, a branch, an address rewrite or anything else there would change where a command goes or what it
-  // starts, behind a repository that looks clean.
-  const home = join(policy.scratchDir, 'home');
-  try {
-    for (const path of [join(home, '.gitconfig'), join(home, '.config', 'git', 'config')]) {
-      const entries = await configOf(fs, path);
-      if (entries === null) return repo('home-config-unreadable');
-      const problems = gitConfigProblems(entries, 'home');
-      if (problems.length > 0) return repo(`home-config-${problems[0] as string}`);
-    }
-    if ((await fs.kind(join(home, '.config', 'git', 'attributes'))) !== null) return repo('home-attributes');
-    if ((await fs.kind(join(home, '.gitattributes'))) !== null) return repo('home-attributes');
-    const ssh = await fs.kind(join(home, '.ssh'));
-    if (ssh !== null && (ssh !== 'dir' || (await fs.entries(join(home, '.ssh'))).length > 0)) return repo('home-ssh-settings');
-  } catch {
-    return repo('home-config-unreadable');
-  }
-
   // The repository: the nearest folder upwards that has a real `.git` folder, never above the bot's own folder.
   // A folder on the way that is itself laid out as a repository would be the one Git uses, with its own settings.
   let top: string | null = null;
@@ -410,38 +408,22 @@ async function inspectPlaceInner(
   }
   if (top === null) return no('no-repository');
   const gitDir = join(top, '.git');
+
+  // The order from here on is: what takes long first, what a rule most depends on last. Looking through a
+  // large working folder takes time, and a bot that can write the repository can write it in that time. So the
+  // settings, the state and the private home folder are read after it, immediately before the answer.
+
+  // 1. The working folder, and what lies in `.git` besides settings and state.
   try {
-    // With links followed, `.git` is still exactly there, and what Git keeps in it are real folders and files of its own.
+    // With links followed, `.git` is still exactly there, and what Git keeps in it are real folders and files
+    // of its own. A link directly under `.git`, or under `.git/objects` (a `pack` folder, or one of the folders
+    // of loose objects, that is really another repository's), makes Git read from another place just as
+    // `alternates` does.
     if ((await fs.realpath(gitDir)) !== gitDir) return repo('git-folder-is-not-a-folder');
     if ((await fs.kind(join(gitDir, 'objects'))) !== 'dir' || (await fs.kind(join(gitDir, 'refs'))) !== 'dir' || (await fs.kind(join(gitDir, 'HEAD'))) !== 'file') return repo('git-folder-is-not-a-folder');
-    for (const name of STATE_THAT_ASKS) {
-      const kind = await fs.kind(join(gitDir, name));
-      if (kind === null) continue;
-      // An empty folder of the two that Git makes and leaves behind says nothing.
-      if ((name === 'modules' || name === 'worktrees') && kind === 'dir' && (await fs.entries(join(gitDir, name))).length === 0) continue;
-      return repo(`state-${name.replace(/[^A-Za-z]+/g, '-').toLowerCase()}`);
+    for (const dir of [gitDir, join(gitDir, 'objects')]) {
+      if ((await fs.entries(dir)).some((entry) => entry.kind === 'link')) return repo('link-in-git-folder');
     }
-  } catch {
-    return no('folder-not-found');
-  }
-
-  const entries: GitConfigEntry[] = [];
-  const main = await fs.read(join(gitDir, 'config')).then(
-    (text) => text,
-    () => undefined,
-  );
-  // A repository always has a configuration file. One without, or with one that cannot be read, is not judged.
-  if (main === undefined || main === null) return repo('config-unreadable');
-  const parsedMain = parseGitConfig(main);
-  if (!parsedMain.ok) return repo('config-unreadable');
-  entries.push(...parsedMain.entries);
-  const worktree = await configOf(fs, join(gitDir, 'config.worktree'));
-  if (worktree === null) return repo('config-unreadable');
-  entries.push(...worktree);
-  const problems = gitConfigProblems(entries, 'repository');
-  if (problems.length > 0) return repo(`config-${problems[0] as string}`);
-
-  try {
     const info = await fs.read(join(gitDir, 'info', 'attributes'));
     const infoProblems = info === null ? [] : gitAttributesProblems(info);
     if (infoProblems.length > 0) return repo(infoProblems[0] as string);
@@ -463,5 +445,54 @@ async function inspectPlaceInner(
     return repo('repository-unreadable');
   }
 
+  // 2. The private home commands run with. The bot can write there, and Git reads its per-user settings, its
+  // attributes and (through ssh) its keys and hosts from there. The settings may say who a commit is by; a
+  // remote, a branch, an address rewrite or anything else there would change where a command goes or what it
+  // starts, behind a repository that looks clean.
+  const home = join(policy.scratchDir, 'home');
+  try {
+    for (const path of [join(home, '.gitconfig'), join(home, '.config', 'git', 'config')]) {
+      const entries = await configOf(fs, path);
+      if (entries === null) return repo('home-config-unreadable');
+      const problems = gitConfigProblems(entries, 'home');
+      if (problems.length > 0) return repo(`home-config-${problems[0] as string}`);
+    }
+    if ((await fs.kind(join(home, '.config', 'git', 'attributes'))) !== null) return repo('home-attributes');
+    if ((await fs.kind(join(home, '.gitattributes'))) !== null) return repo('home-attributes');
+    const ssh = await fs.kind(join(home, '.ssh'));
+    if (ssh !== null && (ssh !== 'dir' || (await fs.entries(join(home, '.ssh'))).length > 0)) return repo('home-ssh-settings');
+  } catch {
+    return repo('home-config-unreadable');
+  }
+
+  // 3. What in `.git` makes Git read another folder or carry on with a step somebody wrote down.
+  try {
+    for (const name of STATE_THAT_ASKS) {
+      const kind = await fs.kind(join(gitDir, name));
+      if (kind === null) continue;
+      // An empty folder of the two that Git makes and leaves behind says nothing.
+      if ((name === 'modules' || name === 'worktrees') && kind === 'dir' && (await fs.entries(join(gitDir, name))).length === 0) continue;
+      return repo(`state-${name.replace(/[^A-Za-z]+/g, '-').toLowerCase()}`);
+    }
+  } catch {
+    return no('folder-not-found');
+  }
+
+  // 4. The settings, last of all.
+  const entries: GitConfigEntry[] = [];
+  const main = await fs.read(join(gitDir, 'config')).then(
+    (text) => text,
+    () => undefined,
+  );
+  // A repository always has a configuration file. One without, or with one that cannot be read, is not judged.
+  if (main === undefined || main === null) return repo('config-unreadable');
+  const parsedMain = parseGitConfig(main);
+  if (!parsedMain.ok) return repo('config-unreadable');
+  entries.push(...parsedMain.entries);
+  const worktree = await configOf(fs, join(gitDir, 'config.worktree'));
+  if (worktree === null) return repo('config-unreadable');
+  entries.push(...worktree);
+  const problems = gitConfigProblems(entries, 'repository');
+  if (problems.length > 0) return repo(`config-${problems[0] as string}`);
   return { top, gitDir, entries };
 }

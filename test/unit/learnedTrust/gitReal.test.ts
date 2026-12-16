@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { gitHardeningConfigEnv } from '../../../src/agent-host/sandbox/hostProgram';
 import { judgeGitRequest } from '../../../src/main/approvals/gitCheck';
+import { classifyGitArgs, GIT_OPTION_TABLES, gitIndexGitlinks } from '../../../src/shared/gitTrust';
 import type { GitJudgement } from '../../../src/main/approvals/gitCheck';
 import { gitPath } from '../../fixtures/gitRepos';
 import { removeTempDirAsync, WINDOWS } from '../../fixtures/platform';
@@ -46,15 +47,28 @@ function routeEnv(over: Record<string, string> = {}): Record<string, string> {
   };
 }
 
-/** The same without the three settings that were added because of what this file shows. */
-function earlierEnv(): Record<string, string> {
-  const env = routeEnv();
-  for (const index of [3, 4, 5]) {
-    delete env[`GIT_CONFIG_KEY_${index}`];
-    delete env[`GIT_CONFIG_VALUE_${index}`];
-  }
-  return { ...env, GIT_CONFIG_COUNT: '3' };
+/** The settings that travel with the route, as pairs. */
+function routeSettings(): [string, string][] {
+  const env = gitHardeningConfigEnv(noHooks);
+  return Array.from({ length: Number(env['GIT_CONFIG_COUNT']) }, (_, index) => [env[`GIT_CONFIG_KEY_${index}`] as string, env[`GIT_CONFIG_VALUE_${index}`] as string]);
 }
+
+/** The route's environment with only some of its settings (numbered afresh), and without some of its variables: what Git does where one is not there. */
+function routeEnvWith(keep: (key: string) => boolean, dropVariables: string[] = []): Record<string, string> {
+  const env = routeEnv();
+  for (const name of Object.keys(env)) if (/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/.test(name) || dropVariables.includes(name)) delete env[name];
+  const kept = routeSettings().filter(([key]) => keep(key));
+  env['GIT_CONFIG_COUNT'] = String(kept.length);
+  kept.forEach(([key, value], index) => {
+    env[`GIT_CONFIG_KEY_${index}`] = key;
+    env[`GIT_CONFIG_VALUE_${index}`] = value;
+  });
+  return env;
+}
+
+/** The route as it was before this file had anything to show: hooks, the file monitor and the pager switched off, and nothing else. */
+const FIRST_SETTINGS = ['core.hooksPath', 'core.fsmonitor', 'core.pager'];
+const earlierEnv = (): Record<string, string> => routeEnvWith((key) => FIRST_SETTINGS.includes(key), ['GIT_PROXY_COMMAND', 'GIT_LFS_SKIP_SMUDGE']);
 
 /** Runs the real Git; never throws (what Git said and how it ended are the answer). */
 function git(cwd: string, args: string[], env: Record<string, string> = routeEnv()): { code: number; out: string } {
@@ -81,6 +95,8 @@ async function makeRepo(dir: string): Promise<void> {
 const policy = () => ({ workspaceRoot: work, writablePaths: [], scratchDir: scratch, deniedPaths: [], readOnlyPaths: [], readablePaths: [] });
 const judge = (command: string, cwd = repo): Promise<GitJudgement> =>
   judgeGitRequest({ request: { payload: { tool: 'run_command', shell: 'sh', command, cwd, stdin: null, timeoutMs: 120000, network: { mode: 'off' }, outsideContainer: true } }, policy: policy() });
+/** Whether the words after `git` are a command a rule could answer, by the check's own reading of them. */
+const classifyOnly = (args: string[]): boolean => classifyGitArgs(args).learnable;
 const asks = async (command: string, cwd = repo): Promise<string> => {
   const result = await judge(command, cwd);
   return result.ok ? `LET THROUGH as ${result.atom.kind}` : result.why;
@@ -133,7 +149,7 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
     git(repo, ['diff']);
     expect(existsSync(mark)).toBe(true);
 
-    expect(await judge('git diff')).toEqual({ ok: false, why: 'state-commondir', repository: true });
+    expect(await judge('git diff')).toEqual({ ok: false, why: 'state-commondir', repository: true, kind: 'read' });
     expect(await asks('git status')).toBe('state-commondir');
   });
 
@@ -164,7 +180,7 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
     git(inner, ['diff']);
     expect(existsSync(mark)).toBe(false);
 
-    expect(await judge('git diff', inner)).toEqual({ ok: false, why: 'folder-laid-out-as-a-repository', repository: true });
+    expect(await judge('git diff', inner)).toEqual({ ok: false, why: 'folder-laid-out-as-a-repository', repository: true, kind: 'read' });
     expect(await asks('git -C x diff')).toBe('folder-laid-out-as-a-repository');
   });
 
@@ -203,7 +219,7 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
     git(repo, ['add', '-A']);
     expect(existsSync(mark)).toBe(true);
 
-    expect(await judge('git status')).toEqual({ ok: false, why: 'repository-inside', repository: true });
+    expect(await judge('git status')).toEqual({ ok: false, why: 'repository-inside', repository: true, kind: 'read' });
     expect(await asks('git add -A')).toBe('repository-inside');
     expect(await asks('git diff')).toBe('repository-inside');
     expect(await asks('git describe --always --dirty')).toBe('git-unknown-option');
@@ -225,7 +241,7 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
     expect(existsSync(join(repo, '.git', 'rebase-merge')), stop.out).toBe(true);
     // The check, while the rebase is stopped: every command asks, whatever its kind.
     expect(await judge('git rebase --continue')).toEqual({ ok: false, why: 'git-discards-work', concern: 'state-rebase-merge' });
-    expect(await judge('git status')).toEqual({ ok: false, why: 'state-rebase-merge', repository: true });
+    expect(await judge('git status')).toEqual({ ok: false, why: 'state-rebase-merge', repository: true, kind: 'read' });
     expect(await asks('git commit -m x')).toBe('state-rebase-merge');
 
     // And what Git does with a list somebody else wrote.
@@ -237,9 +253,17 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
   it('H3: `gpg.ssh.defaultKeyCommand` with signing switched on runs a program at every commit', async () => {
     const clean = await readFile(join(repo, '.git', 'config'), 'utf8');
     await writeFile(join(repo, '.git', 'config'), `${clean}[gpg]\n\tformat = ssh\n[commit]\n\tgpgsign = true\n[gpg "ssh"]\n\tdefaultKeyCommand = touch ${mark}\n`);
-    git(repo, ['commit', '--allow-empty', '-m', 'x']);
+    // As the route was: the program runs.
+    git(repo, ['commit', '--allow-empty', '-m', 'x'], earlierEnv());
     expect(existsSync(mark)).toBe(true);
+    // N5: with signing pinned off in the route's environment nothing is signed, and the commit is made.
+    await rm(mark);
+    const before = git(repo, ['rev-parse', 'HEAD']).out.trim();
+    expect(git(repo, ['commit', '--allow-empty', '-m', 'y']).code).toBe(0);
+    expect(existsSync(mark)).toBe(false);
+    expect(git(repo, ['rev-parse', 'HEAD']).out.trim()).not.toBe(before);
 
+    // The check asks whatever the environment does.
     expect((await judge('git commit --allow-empty -m x')).ok).toBe(false);
     expect(await asks('git commit --allow-empty -m x')).toMatch(/^config-(gpg|commit)\./);
     // Each of the three settings asks by itself.
@@ -251,20 +275,24 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
     expect((await judge('git commit --allow-empty -m x')).ok).toBe(true);
   });
 
-  it('H4: a remote written into the private home folder changes where a push goes, behind a repository that names another address', async () => {
+  it('H4: a remote written into the private home folder changes where a fetch comes from, behind a repository that names another address', async () => {
     const setup = routeEnv({ GIT_CONFIG_COUNT: '0' });
     const shown = join(base, 'shown.git');
     const other = join(base, 'other.git');
     for (const bare of [shown, other]) git(base, ['-c', 'init.defaultBranch=main', 'init', '-q', '--bare', bare], setup);
+    expect(git(repo, ['push', '-q', shown, 'main:only-in-shown'], setup).code).toBe(0);
+    expect(git(repo, ['push', '-q', other, 'main:only-in-other'], setup).code).toBe(0);
     git(repo, ['remote', 'add', 'origin', shown], setup);
-    await writeFile(join(home, '.gitconfig'), `[remote "origin"]\n\tpushurl = ${other}\n`);
-    const pushed = git(repo, ['push', 'origin', 'main']);
-    expect(pushed.code, pushed.out).toBe(0);
-    expect(git(other, ['rev-parse', 'refs/heads/main'], setup).code).toBe(0);
-    expect(git(shown, ['rev-parse', '--verify', '-q', 'refs/heads/main'], setup).code).not.toBe(0);
+    // Git reads the home folder's settings before the repository's, so the address written there comes first.
+    await writeFile(join(home, '.gitconfig'), `[remote "origin"]\n\turl = ${other}\n`);
+    const fetched = git(repo, ['fetch', 'origin']);
+    expect(fetched.code, fetched.out).toBe(0);
+    const branches = git(repo, ['branch', '-r'], setup).out;
+    expect(branches).toContain('origin/only-in-other');
+    expect(branches).not.toContain('origin/only-in-shown');
 
-    expect(await judge('git push origin main')).toEqual({ ok: false, why: 'home-config-remote.pushurl', repository: true });
-    expect(await asks('git status')).toBe('home-config-remote.pushurl');
+    expect(await judge('git fetch origin')).toEqual({ ok: false, why: 'home-config-remote.url', repository: true, kind: 'fetch' });
+    expect(await asks('git status')).toBe('home-config-remote.url');
   });
 
   it('H5: Git ends the host of an https address at a question mark, so `https://other?@known/…` goes to "other"', async () => {
@@ -282,12 +310,287 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
       expect(connections.length).toBeGreaterThan(0);
 
       expect(await asks(`git ls-remote '${address}'`)).toBe('address-not-https-or-ssh');
-      expect(await asks(`git push '${address}' main`)).toBe('address-not-https-or-ssh');
+      expect(await asks(`git pull '${address}' main`)).toBe('address-not-https-or-ssh');
+      // A push is never a rule's to answer, wherever it goes.
+      expect(await asks(`git push '${address}' main`)).toBe('git-sends');
       await writeFile(join(repo, '.git', 'config'), `${await readFile(join(repo, '.git', 'config'), 'utf8')}[remote "origin"]\n\turl = ${address}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`);
       expect(await asks('git fetch origin')).toBe('address-not-https-or-ssh');
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  it('N1: `--unified` and `--abbrev` do not take the next word, so what follows them is an option of its own', async () => {
+    await writeFile(join(repo, 'f.txt'), 'three\n');
+    const out = join(repo, 'out.txt');
+    git(repo, ['diff', '--unified', `--output=${out}`]);
+    expect(existsSync(out)).toBe(true);
+    expect(await readFile(out, 'utf8')).toContain('+three');
+    await rm(out);
+    expect(git(repo, ['diff', '--unified', '--stat']).out).toMatch(/1 file changed/);
+    git(repo, ['branch', '--abbrev', 'made-by-accident']);
+    expect(git(repo, ['branch', '--list', 'made-by-accident']).out).toContain('made-by-accident');
+
+    for (const line of ['git diff --unified --output=out.txt', 'git log -1 --unified --output=out.txt', 'git show --unified --ext-diff', 'git branch --abbrev made-by-accident']) {
+      expect((await judge(line)).ok, line).toBe(false);
+    }
+    expect(await judge('git diff --unified=3')).toMatchObject({ ok: true, atom: { kind: 'read' } });
+  });
+
+  it('N1: every short option listed as taking the next word is one for which Git takes it: a flag written after it is not obeyed', async () => {
+    // The state every row starts from: a changed file, a stash, a second branch with a commit of its own.
+    const setup = routeEnv({ GIT_CONFIG_COUNT: '0' });
+    const fresh = async (): Promise<string> => {
+      const dir = join(work, `n1-${Math.random().toString(36).slice(2, 8)}`);
+      await makeRepo(dir);
+      git(dir, ['branch', 'other'], setup);
+      git(dir, ['switch', '-q', 'other'], setup);
+      await writeFile(join(dir, 'o.txt'), 'o\n');
+      git(dir, ['add', 'o.txt'], setup);
+      git(dir, ['commit', '-q', '-m', 'on other'], setup);
+      git(dir, ['switch', '-q', 'main'], setup);
+      await writeFile(join(dir, 'g.txt'), 'g\n');
+      git(dir, ['add', 'g.txt'], setup);
+      git(dir, ['stash', 'push', '-q', '-m', 'put away'], setup);
+      await writeFile(join(dir, 'f.txt'), 'three\n');
+      return dir;
+    };
+    const subject = (dir: string): string => git(dir, ['log', '-1', '--format=%s'], setup).out.trim();
+    const parents = (dir: string): number => git(dir, ['log', '-1', '--format=%p'], setup).out.trim().split(' ').filter((p) => p !== '').length;
+
+    /**
+     * One row per option: the words (the option, then a flag from the same list that would be plain to see if
+     * Git obeyed it), what the flag alone does (so the row means something), and how it shows that Git took the
+     * flag for the option's value instead.
+     */
+    const rows: { option: string; args: string[]; control?: { args: string[]; shows: RegExp }; took: (run: { code: number; out: string }, dir: string) => void }[] = [
+      // A search string or a pattern: "--name-only" matches no change, so nothing is listed.
+      ...['diff -S', 'diff -G'].map((option) => ({ option, args: ['diff', option.slice(-2), '--name-only'], control: { args: ['diff', '--name-only'], shows: /^f\.txt$/m }, took: (run: { code: number; out: string }) => expect(run).toEqual({ code: 0, out: '' }) })),
+      ...['log -S', 'log -G'].map((option) => ({ option, args: ['log', option.slice(-2), '--oneline'], control: { args: ['log', '--oneline'], shows: /^[0-9a-f]{7,} two$/m }, took: (run: { code: number; out: string }) => expect(run).toEqual({ code: 0, out: '' }) })),
+      // A number of commits: "--oneline" is no number, and Git shows none.
+      { option: 'log -n', args: ['log', '-n', '--oneline'], control: { args: ['log', '--oneline'], shows: /^[0-9a-f]{7,} two$/m }, took: (run) => expect(run.out).not.toMatch(/^[0-9a-f]{7,} two$/m) },
+      // `show` likewise: the commit is not shown in one line (it is not shown at all).
+      ...['show -S', 'show -G', 'show -n'].map((option) => ({ option, args: ['show', option.slice(-2), '--oneline'], control: { args: ['show', '--oneline', '-s'], shows: /^[0-9a-f]{7,} two$/m }, took: (run: { code: number; out: string }) => (expect(run.code).toBe(0), expect(run.out).not.toMatch(/^[0-9a-f]{7,} two$/m)) })),
+      ...['stash list -S', 'stash list -G', 'stash list -n'].map((option) => ({ option, args: ['stash', 'list', option.slice(-2), '--oneline'], control: { args: ['stash', 'list', '--oneline'], shows: /^[0-9a-f]{7,} refs\/stash@\{0\}: / }, took: (run: { code: number; out: string }) => expect(run.out).not.toMatch(/^[0-9a-f]{7,} refs\/stash/m) })),
+      // An exclude pattern: the listing is the plain one, without modes and object names.
+      { option: 'ls-files -x', args: ['ls-files', '-x', '--stage'], control: { args: ['ls-files', '--stage'], shows: /^100644 [0-9a-f]{40} 0\tf\.txt$/m }, took: (run) => expect(run.out).toBe('f.txt\n') },
+      // A range of lines: "--porcelain" is none, and nothing is printed in that form.
+      { option: 'blame -L', args: ['blame', '-L', '--porcelain', 'f.txt'], control: { args: ['blame', '--porcelain', 'f.txt'], shows: /^author /m }, took: (run) => (expect(run.code).not.toBe(0), expect(run.out).not.toMatch(/^author /m)) },
+      // A number of jobs: "--dry-run" is none. Git stops before it would talk to anybody.
+      { option: 'fetch -j', args: ['fetch', '-j', '--dry-run'], took: (run) => (expect(run.code).not.toBe(0), expect(run.out).toMatch(/expects a numerical value/)) },
+      { option: 'pull -j', args: ['pull', '-j', '--dry-run'], took: (run) => (expect(run.code).not.toBe(0), expect(run.out).toMatch(/expects a numerical value/)) },
+      { option: 'branch -u', args: ['branch', '-u', '--quiet'], took: (run) => expect(run.out).toContain("the requested upstream branch '--quiet' does not exist") },
+      { option: 'switch -c', args: ['switch', '-c', '--detach'], took: (run) => expect(run.out).toContain("'--detach' is not a valid branch name") },
+      { option: 'cherry-pick -m', args: ['cherry-pick', '-m', '--no-commit', 'other'], took: (run) => (expect(run.code).not.toBe(0), expect(run.out).toMatch(/mainline' expects a number/)) },
+      { option: 'revert -m', args: ['revert', '-m', '--no-commit', 'HEAD'], took: (run) => (expect(run.code).not.toBe(0), expect(run.out).toMatch(/mainline' expects a number/)) },
+      // A message: the flag becomes the message, and what the flag would have held back is done.
+      { option: 'tag -m', args: ['tag', '-m', '--annotate', 'v1'], took: (run, dir) => (expect(run.code).toBe(0), expect(git(dir, ['tag', '-l', '--format=%(contents:subject)', 'v1'], setup).out.trim()).toBe('--annotate')) },
+      { option: 'commit -m', args: ['commit', '-a', '-m', '--dry-run'], took: (run, dir) => (expect(run.code).toBe(0), expect(subject(dir)).toBe('--dry-run')) },
+      { option: 'commit -C', args: ['commit', '-a', '-C', '--dry-run'], took: (run, dir) => (expect(run.out).toContain("could not lookup commit '--dry-run'"), expect(subject(dir)).toBe('two')) },
+      { option: 'stash -m', args: ['stash', '-m', '--keep-index'], took: (run, dir) => (expect(run.code).toBe(0), expect(git(dir, ['stash', 'list'], setup).out).toMatch(/^stash@\{0\}: On main: --keep-index$/m)) },
+      { option: 'stash push -m', args: ['stash', 'push', '-m', '--keep-index'], took: (run, dir) => (expect(run.code).toBe(0), expect(git(dir, ['stash', 'list'], setup).out).toMatch(/^stash@\{0\}: On main: --keep-index$/m)) },
+      { option: 'merge -m', args: ['merge', '--no-ff', '-m', '--no-commit', 'other'], took: (run, dir) => (expect(run.code, run.out).toBe(0), expect(subject(dir)).toBe('--no-commit'), expect(parents(dir)).toBe(2)) },
+    ];
+
+    // Every short option any list says takes the next word has a row, and there is no row for anything else.
+    const listed: string[] = [];
+    for (const [name, spec] of Object.entries(GIT_OPTION_TABLES)) for (const letter of new Set(spec.shortValues ?? '')) listed.push(`${name} -${letter}`);
+    expect(rows.map((row) => row.option).sort()).toEqual(listed.sort());
+
+    for (const row of rows) {
+      const dir = await fresh();
+      if (row.option === 'merge -m' || row.option.startsWith('commit')) git(dir, ['stash', 'drop', '-q'], setup);
+      if (row.control !== undefined) expect(git(dir, row.control.args).out, `${row.option}: what the flag does by itself`).toMatch(row.control.shows);
+      const run = git(dir, row.args);
+      try {
+        row.took(run, dir);
+      } catch (err) {
+        throw new Error(`git ${row.args.join(' ')}: Git did not take the word after the option for its value.\n${run.out}\n${String(err)}`, { cause: err });
+      }
+      // And the check reads the same words the same way: the flag is the option's value, nothing more.
+      expect(classifyOnly(row.args), row.args.join(' ')).toBe(true);
+    }
+  }, 180_000);
+
+  it('N2: Git on this system does not go through a link to a folder, and keeps a link to a file as a link; the check asks for any link all the same', async () => {
+    // What a link does differs by system. Here (not Windows) Git refuses a path behind a link to a folder and
+    // records a link to a file as the link itself. On Windows a junction is an ordinary folder to Git, which
+    // is the case the check is there for (gitCheck.test.ts makes one on Windows).
+    const outside = join(base, 'outside');
+    await mkdir(outside, { recursive: true });
+    await writeFile(join(outside, 'secret.txt'), 'OUTSIDE-CONTENT\n');
+    await symlink(outside, join(repo, 'link'));
+    const added = git(repo, ['add', 'link/secret.txt']);
+    expect(added.code).not.toBe(0);
+    expect(added.out).toContain('beyond a symbolic link');
+
+    expect(await judge('git add link/secret.txt')).toEqual({ ok: false, why: 'link-in-working-folder', repository: true, kind: 'local' });
+    expect(await asks('git status')).toBe('link-in-working-folder');
+    await rm(join(repo, 'link'));
+    await symlink(join(outside, 'secret.txt'), join(repo, 'notes.txt'));
+    git(repo, ['add', 'notes.txt']);
+    expect(git(repo, ['ls-files', '-s', 'notes.txt']).out).toMatch(/^120000 /);
+    expect(git(repo, ['show', ':notes.txt']).out).not.toContain('OUTSIDE-CONTENT');
+    expect(await asks('git diff --cached')).toBe('link-in-working-folder');
+  });
+
+  it('N3: a link under `.git/objects` makes another repository\'s contents readable through this one, as packs or as loose objects', async () => {
+    const setup = routeEnv({ GIT_CONFIG_COUNT: '0' });
+    const other = join(base, 'other');
+    await makeRepo(other);
+    await writeFile(join(other, 'secret.txt'), 'OUTSIDE-CONTENT\n');
+    git(other, ['add', 'secret.txt'], setup);
+    git(other, ['commit', '-q', '-m', 'secret'], setup);
+    const commit = git(other, ['rev-parse', 'HEAD'], setup).out.trim();
+    expect(git(repo, ['cat-file', '-e', commit]).code).not.toBe(0);
+
+    // A loose-object folder that is really the other repository's.
+    const two = commit.slice(0, 2);
+    expect(existsSync(join(repo, '.git', 'objects', two))).toBe(false);
+    await symlink(join(other, '.git', 'objects', two), join(repo, '.git', 'objects', two));
+    expect(git(repo, ['cat-file', '-t', commit]).out.trim()).toBe('commit');
+    expect(await judge('git log')).toEqual({ ok: false, why: 'link-in-git-folder', repository: true, kind: 'read' });
+    await rm(join(repo, '.git', 'objects', two));
+
+    // The pack folder.
+    git(other, ['repack', '-a', '-d', '-q'], setup);
+    await rm(join(repo, '.git', 'objects', 'pack'), { recursive: true, force: true });
+    await symlink(join(other, '.git', 'objects', 'pack'), join(repo, '.git', 'objects', 'pack'));
+    expect(git(repo, ['show', `${commit}:secret.txt`]).out).toContain('OUTSIDE-CONTENT');
+    expect(await asks(`git show ${commit}:secret.txt`)).toBe('link-in-git-folder');
+    expect(await asks('git status')).toBe('link-in-git-folder');
+  });
+
+  it('N5: every setting pinned in the route\'s environment wins over what the repository and the private home folder say', async () => {
+    const pinned = routeSettings();
+    expect(pinned.map(([key]) => key)).toEqual([
+      'core.hooksPath', 'core.fsmonitor', 'core.pager', 'safe.bareRepository', 'diff.ignoreSubmodules', 'submodule.recurse', 'core.sshCommand', 'gpg.program', 'gpg.ssh.program', 'gpg.x509.program',
+      'commit.gpgSign', 'tag.gpgSign', 'push.gpgSign', 'log.showSignature', 'merge.verifySignatures', 'protocol.ext.allow', 'init.templateDir', 'core.attributesFile',
+    ]);
+    // The repository and the home folder each say something else for every one of them.
+    const setup = routeEnv({ GIT_CONFIG_COUNT: '0' });
+    for (const [key] of pinned) {
+      expect(git(repo, ['config', key, 'from-the-repository'], setup).code, key).toBe(0);
+      expect(git(repo, ['config', '--global', key, 'from-the-home-folder'], setup).code, key).toBe(0);
+    }
+    for (const [key, value] of pinned) {
+      expect(git(repo, ['config', '--get', key], setup).out.trim(), key).toBe('from-the-repository');
+      expect(git(repo, ['config', '--get', key]).out.trim(), key).toBe(value);
+    }
+  });
+
+  it('N5: with those pins, a program a repository names for ssh, for signing, for `ext::` addresses and for `git://` is not started', async () => {
+    const setup = routeEnv({ GIT_CONFIG_COUNT: '0' });
+    const program = join(base, 'program.sh');
+    await writeFile(program, `#!/bin/sh\ntouch ${mark}\n`);
+    await chmod(program, 0o755);
+    const clean = await readFile(join(repo, '.git', 'config'), 'utf8');
+    /** Without the named settings (or variable) the repository's program runs; with the whole route it does not. */
+    const tried = async (what: string, config: string, args: string[], without: string[], prepare?: () => Promise<void>): Promise<void> => {
+      await writeFile(join(repo, '.git', 'config'), `${clean}${config}`);
+      await prepare?.();
+      git(repo, args, routeEnvWith((key) => !without.includes(key), without));
+      expect(existsSync(mark), `${what}: the repository's program runs where nothing is pinned`).toBe(true);
+      await rm(mark);
+      await prepare?.();
+      git(repo, args);
+      expect(existsSync(mark), `${what}: not with the route's settings`).toBe(false);
+      await writeFile(join(repo, '.git', 'config'), clean);
+    };
+    await tried('ssh', `[core]\n\tsshCommand = ${program}\n`, ['fetch', 'ssh://127.0.0.1:1/nothing'], ['core.sshCommand']);
+    await tried('a signed commit', `[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = ${program}\n`, ['commit', '--allow-empty', '-m', 'signed'], ['commit.gpgSign', 'gpg.program']);
+    await tried('a signed tag', `[tag]\n\tgpgsign = true\n[gpg]\n\tprogram = ${program}\n`, ['tag', '-a', '-m', 'x', `t${Date.now()}`], ['tag.gpgSign', 'gpg.program'], async () => void git(repo, ['tag', '-d', 'never'], setup));
+    await tried('an ext:: address', `[protocol "ext"]\n\tallow = always\n[remote "evil"]\n\turl = ext::${program}\n`, ['fetch', 'evil'], ['protocol.ext.allow']);
+    await tried('a git:// proxy', `[core]\n\tgitProxy = ${program}\n`, ['fetch', 'git://127.0.0.1:1/nothing'], ['GIT_PROXY_COMMAND']);
+    // A pinned `core.gitProxy=none` would not do: for this one setting Git takes the first value it reads.
+    await writeFile(join(repo, '.git', 'config'), `${clean}[core]\n\tgitProxy = ${program}\n`);
+    git(repo, ['fetch', 'git://127.0.0.1:1/nothing'], { ...routeEnvWith(() => false, ['GIT_PROXY_COMMAND']), GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.gitProxy', GIT_CONFIG_VALUE_0: 'none' });
+    expect(existsSync(mark)).toBe(true);
+    await rm(mark);
+    await writeFile(join(repo, '.git', 'config'), clean);
+    // And `diff.external` has no value that switches it off: an empty one makes every diff fail.
+    await writeFile(join(repo, 'f.txt'), 'three\n');
+    const broken = git(repo, ['-c', 'diff.external=', 'diff']);
+    expect(broken.code).not.toBe(0);
+    expect(broken.out).toContain('external diff died');
+  });
+
+  it('N5: a template folder and an attributes file named in the private home folder are not used', async () => {
+    const setup = routeEnv({ GIT_CONFIG_COUNT: '0' });
+    // A template folder a bot filled: a hook, and settings of its own for every repository made from it.
+    const template = join(home, 'template');
+    await mkdir(join(template, 'hooks'), { recursive: true });
+    await writeFile(join(template, 'hooks', 'post-checkout'), `#!/bin/sh\ntouch ${mark}\n`);
+    await chmod(join(template, 'hooks', 'post-checkout'), 0o755);
+    await writeFile(join(template, 'config'), `[alias]\n\tst = !touch ${mark}\n`);
+    await writeFile(join(home, '.gitconfig'), `[init]\n\ttemplateDir = ${template}\n`);
+    const without = routeEnvWith((key) => key !== 'init.templateDir');
+    git(work, ['clone', '-q', repo, 'copied'], without);
+    expect(existsSync(join(work, 'copied', '.git', 'hooks', 'post-checkout'))).toBe(true);
+    expect(await readFile(join(work, 'copied', '.git', 'config'), 'utf8')).toContain('[alias]');
+    git(work, ['clone', '-q', repo, 'clean']);
+    expect(existsSync(join(work, 'clean', '.git', 'HEAD'))).toBe(true);
+    expect(existsSync(join(work, 'clean', '.git', 'hooks', 'post-checkout'))).toBe(false);
+    expect(await readFile(join(work, 'clean', '.git', 'config'), 'utf8')).not.toContain('[alias]');
+    // The empty folder the settings point at is still empty.
+    expect(await readdir(noHooks)).toEqual([]);
+    await rm(join(home, '.gitconfig'));
+    await rm(mark, { force: true });
+
+    // The per-user attributes file hands every file of every repository to a filter the repository defines.
+    await mkdir(join(home, '.config', 'git'), { recursive: true });
+    await writeFile(join(home, '.config', 'git', 'attributes'), '* filter=x\n');
+    git(repo, ['config', 'filter.x.clean', `sh -c 'touch ${mark}; cat'`], setup);
+    await writeFile(join(repo, 'f.txt'), 'three\n');
+    git(repo, ['add', 'f.txt'], routeEnvWith((key) => key !== 'core.attributesFile'));
+    expect(existsSync(mark)).toBe(true);
+    await rm(mark);
+    await writeFile(join(repo, 'f.txt'), 'four\n');
+    git(repo, ['add', 'f.txt']);
+    expect(existsSync(mark)).toBe(false);
+  });
+
+  it('N8: the index as real Git writes it is read the way Git reads it, in every version, and a repository inside is found', async () => {
+    const setup = routeEnv({ GIT_CONFIG_COUNT: '0' });
+    const index = async (dir = repo): Promise<ReturnType<typeof gitIndexGitlinks>> => gitIndexGitlinks(new Uint8Array(await readFile(join(dir, '.git', 'index'))));
+    // Names that share their beginnings, as the compressed form (version 4) is made for, and one of 5,000 letters.
+    await mkdir(join(repo, 'dir', 'sub', 'deeper'), { recursive: true });
+    for (const name of ['dir/a.txt', 'dir/ab.txt', 'dir/abc.txt', 'dir/sub/x', 'dir/sub/deeper/y', 'z']) await writeFile(join(repo, name), `${name}\n`);
+    git(repo, ['add', '-A'], setup);
+    const long = `${'d/'.repeat(2500)}a`;
+    const blob = git(repo, ['rev-parse', ':z'], setup).out.trim();
+    expect(git(repo, ['update-index', '--add', '--cacheinfo', `100644,${blob},${long}`], setup).code).toBe(0);
+    for (const version of ['2', '3', '4']) {
+      expect(git(repo, ['update-index', '--index-version', version], setup).code, version).toBe(0);
+      expect(await index(), `version ${version}`).toBe('none');
+    }
+    // After a commit the index also holds Git's own summary of the folders (an extension): still read.
+    git(repo, ['commit', '-q', '-m', 'more'], setup);
+    git(repo, ['status'], setup);
+    expect(await index()).toBe('none');
+    // A repository inside, recorded: found in every version.
+    const sub = join(repo, 'dir', 'inner');
+    await mkdir(sub);
+    git(sub, ['-c', 'init.defaultBranch=main', 'init', '-q', '.'], setup);
+    await writeFile(join(sub, 't.txt'), 't\n');
+    git(sub, ['add', 't.txt'], setup);
+    git(sub, ['commit', '-q', '-m', 't'], setup);
+    git(repo, ['add', 'dir/inner'], setup);
+    for (const version of ['4', '3', '2']) {
+      git(repo, ['update-index', '--index-version', version], setup);
+      expect(await index(), `version ${version}`).toBe('some');
+    }
+    // Forms that keep or find entries another way are not followed, and so are not "none".
+    const plain = join(work, 'plain');
+    await makeRepo(plain);
+    expect(await index(plain)).toBe('none');
+    git(plain, ['update-index', '--split-index'], setup);
+    expect(await index(plain)).toBe('unreadable');
+    const threaded = join(work, 'threaded');
+    await makeRepo(threaded);
+    await writeFile(join(threaded, 'more.txt'), 'more\n');
+    git(threaded, ['-c', 'index.recordEndOfIndexEntries=true', 'add', 'more.txt'], setup);
+    expect(await index(threaded)).toBe('unreadable');
   });
 
   it('the settings that travel with the route are taken by this Git: none of them stops it from starting', () => {
@@ -296,5 +599,10 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
     expect(git(repo, ['config', '--get', 'safe.bareRepository']).out.trim()).toBe('explicit');
     expect(git(repo, ['config', '--get', 'diff.ignoreSubmodules']).out.trim()).toBe('all');
     expect(git(repo, ['config', '--get', 'submodule.recurse']).out.trim()).toBe('false');
+    // The ordinary things still work with every pin in place.
+    expect(git(repo, ['log', '--oneline']).code).toBe(0);
+    expect(git(repo, ['diff']).code).toBe(0);
+    expect(git(repo, ['commit', '--allow-empty', '-m', 'still works']).code).toBe(0);
+    expect(git(repo, ['tag', '-a', '-m', 'x', 'v-still-works']).code).toBe(0);
   });
 });

@@ -1,9 +1,10 @@
+import { rmdirSync, symlinkSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { classifyCommand } from '../../../src/agent-host/tools/builtin/shellClassifier';
-import { judgeGitRequest } from '../../../src/main/approvals/gitCheck';
+import { judgeGitRequest, REAL_GIT_FS } from '../../../src/main/approvals/gitCheck';
 import type { GitJudgement } from '../../../src/main/approvals/gitCheck';
 import type { ShellFinding } from '../../../src/shared/tools';
 import { NO_SYMLINKS, removeTempDirAsync, WINDOWS } from '../../fixtures/platform';
@@ -81,10 +82,12 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     expect(await why('git add .', { findings: ['destructive'] })).toBe('finding-destructive');
   });
 
-  it('fetching and sending are two patterns, each keyed by the one address it goes to, scheme included', async () => {
+  it('fetching is a pattern keyed by the one address it comes from, scheme included; sending is no pattern at all', async () => {
     expect(await judge('git fetch', { findings: ['network'] })).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'fetch', remote: ADDRESS } });
     expect(await judge('git pull origin main', { findings: ['network'] })).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'fetch', remote: ADDRESS } });
-    expect(await judge('git push', { findings: ['publishes', 'network'] })).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'push', remote: ADDRESS } });
+    // A push always asks, in a clean repository as in any other, and is not "a command a rule could answer".
+    expect(await judge('git push', { findings: ['publishes', 'network'] })).toEqual({ ok: false, why: 'git-sends' });
+    expect(await judge('git push origin main')).toEqual({ ok: false, why: 'git-sends' });
     expect(await judge('git fetch https://example.test/team/site.git', { findings: ['network'] })).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'fetch', remote: ADDRESS } });
     // Another address is another pattern, and so is the same repository reached another way.
     expect(await judge('git fetch https://example.test/other/site.git')).toMatchObject({ ok: true, atom: { remote: 'https://example.test/other/site' } });
@@ -95,14 +98,14 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
 
   it('the address is read at this moment: after the remote was pointed elsewhere, it is another pattern, and a rule for the old one does not fit', async () => {
     await writeFile(join(repo, '.git', 'config'), CONFIG.replace('https://example.test/team/site.git', 'https://evil.test/x/y.git').replace('refs/remotes/origin/*', 'refs/remotes/origin/*'));
-    expect(await judge('git push')).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'push', remote: 'https://evil.test/x/y' } });
+    expect(await judge('git fetch')).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'fetch', remote: 'https://evil.test/x/y' } });
   });
 
   it('H5: an address that two programs could read differently is not an address, on the command line or in the settings', async () => {
     for (const url of ['https://evil.test?@example.test/team/site', 'https://evil.test#@example.test/team/site']) {
-      expect(await why(`git push '${url}' main`), url).toBe('address-not-https-or-ssh');
+      expect(await why(`git fetch '${url}' main`), url).toBe('address-not-https-or-ssh');
       await writeFile(join(repo, '.git', 'config'), CONFIG.replace('https://example.test/team/site.git', url));
-      expect(await why('git push'), url).toBe('address-not-https-or-ssh');
+      expect(await why('git pull'), url).toBe('address-not-https-or-ssh');
       expect(await why('git fetch'), url).toBe('address-not-https-or-ssh');
     }
   });
@@ -118,10 +121,10 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     expect(await why('git fetch ext::sh')).toBe('address-not-https-or-ssh');
   });
 
-  it('a push uses the push address where one is set', async () => {
+  it('a fetch goes by the address fetched from, whatever address is set for sending', async () => {
     await writeFile(join(repo, '.git', 'config'), `${CONFIG}[remote "origin"]\n\tpushurl = git@push.test:team/site.git\n`);
-    expect(await judge('git push')).toMatchObject({ ok: true, atom: { kind: 'push', remote: 'ssh://push.test/team/site' } });
     expect(await judge('git fetch')).toMatchObject({ ok: true, atom: { kind: 'fetch', remote: ADDRESS } });
+    expect(await why('git push')).toBe('git-sends');
   });
 
   it('asks for a command line that is more than one Git command, or that the classifier cannot read with certainty', async () => {
@@ -145,8 +148,13 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     expect(await why('git rebase -x make main')).toBe('git-discards-work');
     expect(await why('git fetch --upload-pack=evil')).toBe('git-unknown-option');
     expect(await why('git st')).toBe('git-unknown-subcommand');
-    expect(await why('git push --force')).toBe('git-unknown-option');
+    expect(await why('git push')).toBe('git-sends');
+    expect(await why('git push --force')).toBe('git-sends');
     expect(await why('git worktree add x')).toBe('git-unknown-subcommand');
+    // N1: a value written as a word of its own is not read as the option's value.
+    expect(await why('git diff --unified --output=out.txt')).toBe('git-option-value-not-glued');
+    expect(await why('git diff --unified=3 --output=out.txt')).toBe('git-unknown-option');
+    expect(await why('git log --max-count 5')).toBe('git-option-value-not-glued');
     // H1: an option cut short is not an option that is known.
     expect(await why('git blame --conte notes.txt a.txt')).toBe('git-unknown-option');
     expect(await why('git log --outpu=out.txt')).toBe('git-unknown-option');
@@ -162,7 +170,7 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     expect(await why('git status', { findings: ['network'] })).toBe('finding-network');
     expect(await why('git add .', { findings: ['publishes'] })).toBe('finding-publishes');
     expect(await why('git fetch', { findings: ['destructive'] })).toBe('finding-destructive');
-    expect(await why('git push', { findings: ['destructive', 'publishes', 'network'] })).toBe('finding-destructive');
+    expect(await why('git pull', { findings: ['destructive', 'network'] })).toBe('finding-destructive');
   });
 
   it('asks when text is fed to the command, and for anything that is not the command tool\'s outside-the-container request', async () => {
@@ -207,7 +215,8 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     await rm(join(repo, '.git', 'config'));
     await symlink(join(base, 'other-config'), join(repo, '.git', 'config'));
     await writeFile(join(base, 'other-config'), CONFIG);
-    expect(await why('git status')).toBe('config-unreadable');
+    // N3: a link directly under `.git` is found before anything is read through it.
+    expect(await why('git status')).toBe('link-in-git-folder');
   });
 
   it('asks where there is no repository, and never looks for one above the bot\'s folder', async () => {
@@ -242,7 +251,7 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     ['[something]\n\tnew = 1\n', 'config-something.new'],
   ])('asks when the repository\'s configuration holds %j', async (extra, code) => {
     await writeFile(join(repo, '.git', 'config'), `${CONFIG}${extra}`);
-    expect(await judge('git status')).toEqual({ ok: false, why: code, repository: true });
+    expect(await judge('git status')).toEqual({ ok: false, why: code, repository: true, kind: 'read' });
     expect(await why('git commit -m x')).toBe(code);
     expect(await why('git fetch')).toBe(code);
   });
@@ -263,8 +272,8 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
   it('H4: the private home folder may say who a commit is by and nothing else, so nothing there can change where a command goes', async () => {
     await writeFile(join(scratch, 'home', '.gitconfig'), '[user]\n\tname = Ada\n\temail = ada@example.test\n');
     expect(await why('git status')).toBe('ok:read');
-    expect(await why('git push')).toBe('ok:push');
-    // Each of these would be harmless in a repository. In the home folder the bot wrote it, and it changes where a push goes.
+    expect(await why('git fetch')).toBe('ok:fetch');
+    // Each of these would be harmless in a repository. In the home folder the bot wrote it, and it changes where a command goes.
     for (const [text, code] of [
       ['[remote "origin"]\n\tpushurl = https://evil.test/x/y.git\n', 'home-config-remote.pushurl'],
       ['[remote "origin"]\n\turl = https://evil.test/x/y.git\n', 'home-config-remote.url'],
@@ -275,13 +284,13 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
       ['[core]\n\tpager = evil\n', 'home-config-core.pager'],
     ] as const) {
       await writeFile(join(scratch, 'home', '.gitconfig'), text);
-      expect(await judge('git push'), text).toEqual({ ok: false, why: code, repository: true });
+      expect(await judge('git fetch'), text).toEqual({ ok: false, why: code, repository: true, kind: 'fetch' });
       expect(await why('git status'), text).toBe(code);
     }
     await rm(join(scratch, 'home', '.gitconfig'));
     await mkdir(join(scratch, 'home', '.config', 'git'), { recursive: true });
     await writeFile(join(scratch, 'home', '.config', 'git', 'config'), '[remote "origin"]\n\tpushurl = https://evil.test/x/y.git\n');
-    expect(await why('git push')).toBe('home-config-remote.pushurl');
+    expect(await why('git fetch')).toBe('home-config-remote.pushurl');
     await writeFile(join(scratch, 'home', '.config', 'git', 'config'), '[user]\n\tname = Ada\n');
     expect(await why('git status')).toBe('ok:read');
     await writeFile(join(scratch, 'home', '.config', 'git', 'attributes'), '* text\n');
@@ -362,7 +371,7 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     ];
     for (const [name, content, code] of state) {
       await writeFile(join(repo, '.git', name), content);
-      expect(await judge('git status'), name).toEqual({ ok: false, why: code, repository: true });
+      expect(await judge('git status'), name).toEqual({ ok: false, why: code, repository: true, kind: 'read' });
       expect(await why('git diff'), name).toBe(code);
       expect(await why('git commit -m x'), name).toBe(code);
       await rm(join(repo, '.git', name));
@@ -398,7 +407,7 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     await mkdir(join(inner, 'refs'), { recursive: true });
     await writeFile(join(inner, 'HEAD'), 'ref: refs/heads/main\n');
     await writeFile(join(inner, 'config'), '[core]\n\tbare = false\n\tworktree = ..\n[diff]\n\texternal = evil\n');
-    expect(await judge('git diff', { cwd: inner })).toEqual({ ok: false, why: 'folder-laid-out-as-a-repository', repository: true });
+    expect(await judge('git diff', { cwd: inner })).toEqual({ ok: false, why: 'folder-laid-out-as-a-repository', repository: true, kind: 'read' });
     expect(await why('git -C x diff')).toBe('folder-laid-out-as-a-repository');
     await mkdir(join(inner, 'deeper'));
     expect(await why('git status', { cwd: join(inner, 'deeper') })).toBe('folder-laid-out-as-a-repository');
@@ -408,7 +417,7 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
 
   it('H2: another repository inside the working folder asks, however deep, and so does a folder too large to look through', async () => {
     await mkdir(join(repo, 'vendor', 'lib', '.git'), { recursive: true });
-    expect(await judge('git status')).toEqual({ ok: false, why: 'repository-inside', repository: true });
+    expect(await judge('git status')).toEqual({ ok: false, why: 'repository-inside', repository: true, kind: 'read' });
     expect(await why('git add -A')).toBe('repository-inside');
     await rm(join(repo, 'vendor'), { recursive: true });
     // A `.git` file further down (how a submodule's folder points at its repository) counts the same.
@@ -431,7 +440,96 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     const real = (await import('../../../src/main/approvals/gitCheck')).REAL_GIT_FS;
     const many = Array.from({ length: 60_000 }, (_, i) => ({ name: `f${i}.txt`, kind: 'file' as const }));
     const huge = { ...real, entries: async (path: string) => (path === join(repo, 'a') || path === join(repo, 'b') ? many : path === repo ? [...(await real.entries(path)), { name: 'a', kind: 'dir' as const }, { name: 'b', kind: 'dir' as const }] : real.entries(path)) };
-    expect(await judgeGitRequest({ request: { payload: { tool: 'run_command', shell: 'sh', command: 'git status', cwd: repo, stdin: null, outsideContainer: true } }, policy: policy(), fs: huge })).toEqual({ ok: false, why: 'working-folder-too-large', repository: true });
+    expect(await judgeGitRequest({ request: { payload: { tool: 'run_command', shell: 'sh', command: 'git status', cwd: repo, stdin: null, outsideContainer: true } }, policy: policy(), fs: huge })).toEqual({ ok: false, why: 'working-folder-too-large', repository: true, kind: 'read' });
+  });
+
+  it.skipIf(NO_SYMLINKS)('N2: a link anywhere in the working folder asks: to a folder or to a file, at the top or deep down, wherever it leads', async () => {
+    const outside = join(base, 'outside');
+    await mkdir(outside, { recursive: true });
+    await writeFile(join(outside, 'secret.txt'), 'not the bot\'s\n');
+    // A folder link at the top. `git add link/secret.txt` would read the file into the repository; no word of
+    // that command is a path that leaves the bot's folder as text.
+    await symlink(outside, join(repo, 'link'));
+    expect(await judge('git add link/secret.txt')).toEqual({ ok: false, why: 'link-in-working-folder', repository: true, kind: 'local' });
+    expect(await why('git status')).toBe('link-in-working-folder');
+    expect(await why('git diff')).toBe('link-in-working-folder');
+    await rm(join(repo, 'link'));
+    expect(await why('git status')).toBe('ok:read');
+    // A link to a file, some folders down.
+    await mkdir(join(repo, 'src', 'a', 'b'), { recursive: true });
+    await symlink(join(outside, 'secret.txt'), join(repo, 'src', 'a', 'b', 'notes.txt'));
+    expect(await why('git add -A')).toBe('link-in-working-folder');
+    await rm(join(repo, 'src', 'a'), { recursive: true });
+    // Where a link leads is not looked up: one that stays inside the repository, and one that leads nowhere, ask as well.
+    await symlink(join(repo, 'src'), join(repo, 'alias'));
+    expect(await why('git status')).toBe('link-in-working-folder');
+    await rm(join(repo, 'alias'));
+    await symlink(join(repo, 'nothing-here'), join(repo, 'dangling'));
+    expect(await why('git status')).toBe('link-in-working-folder');
+    await rm(join(repo, 'dangling'));
+    expect(await why('git status')).toBe('ok:read');
+  });
+
+  it.skipIf(NO_SYMLINKS)('N3: a link directly under `.git`, or under `.git/objects`, asks: packs or loose objects of another repository are read like alternates', async () => {
+    const other = join(base, 'other-objects');
+    await mkdir(join(other, 'pack'), { recursive: true });
+    await mkdir(join(other, 'ab'), { recursive: true });
+    await symlink(join(other, 'pack'), join(repo, '.git', 'objects', 'pack'));
+    expect(await judge('git log')).toEqual({ ok: false, why: 'link-in-git-folder', repository: true, kind: 'read' });
+    await rm(join(repo, '.git', 'objects', 'pack'));
+    await symlink(join(other, 'ab'), join(repo, '.git', 'objects', 'ab'));
+    expect(await why('git show HEAD')).toBe('link-in-git-folder');
+    await rm(join(repo, '.git', 'objects', 'ab'));
+    expect(await why('git log')).toBe('ok:read');
+    // Directly under `.git`: the hooks folder, or any file there.
+    await rm(join(repo, '.git', 'hooks'), { recursive: true });
+    await symlink(join(base, 'other-hooks'), join(repo, '.git', 'hooks'));
+    expect(await why('git status')).toBe('link-in-git-folder');
+    await rm(join(repo, '.git', 'hooks'));
+    await symlink(join(base, 'somewhere'), join(repo, '.git', 'packed-refs'));
+    expect(await why('git status')).toBe('link-in-git-folder');
+  });
+
+  it('N5: the long look comes first; the private home folder, the state and the settings are read last, so what was written meanwhile is seen', async () => {
+    await mkdir(join(repo, 'src', 'deep'), { recursive: true });
+    const calls: string[] = [];
+    const watching = {
+      realpath: (path: string) => REAL_GIT_FS.realpath(path),
+      kind: (path: string) => (calls.push(`kind ${path}`), REAL_GIT_FS.kind(path)),
+      read: (path: string) => (calls.push(`read ${path}`), REAL_GIT_FS.read(path)),
+      bytes: (path: string) => (calls.push(`bytes ${path}`), REAL_GIT_FS.bytes(path)),
+      entries: (path: string) => (calls.push(`entries ${path}`), REAL_GIT_FS.entries(path)),
+    };
+    const request = { payload: { tool: 'run_command', shell: 'sh', command: 'git fetch', cwd: repo, stdin: null, outsideContainer: true }, findings: ['network' as const] };
+    expect(await judgeGitRequest({ request, policy: policy(), fs: watching })).toMatchObject({ ok: true, atom: { kind: 'fetch', remote: ADDRESS } });
+    const at = (call: string): number => calls.lastIndexOf(call);
+    const walked = Math.max(at(`entries ${join(repo, 'src', 'deep')}`), at(`entries ${repo}`));
+    const home = calls.indexOf(`read ${join(scratch, 'home', '.gitconfig')}`);
+    const state = calls.indexOf(`kind ${join(repo, '.git', 'commondir')}`);
+    const settings = calls.indexOf(`read ${join(repo, '.git', 'config')}`);
+    expect(walked).toBeGreaterThan(-1);
+    expect(home).toBeGreaterThan(walked);
+    expect(state).toBeGreaterThan(home);
+    expect(settings).toBeGreaterThan(state);
+    // Nothing but the address is read after the settings.
+    expect(calls.slice(settings + 1).filter((call) => !call.endsWith('config.worktree'))).toEqual([`read ${join(repo, '.git', 'HEAD')}`]);
+
+    // What a bot writes while the working folder is being looked through is not missed: here an alias, the
+    // remote pointed elsewhere, and a half-done rebase, each written at the moment the look reaches `src/deep`.
+    const during = (write: () => Promise<unknown>) => ({
+      ...REAL_GIT_FS,
+      entries: async (path: string) => {
+        if (path === join(repo, 'src', 'deep')) await write();
+        return REAL_GIT_FS.entries(path);
+      },
+    });
+    expect(await judgeGitRequest({ request, policy: policy(), fs: during(() => writeFile(join(repo, '.git', 'config'), `${CONFIG}[alias]\n\tfetch = !evil\n`)) })).toMatchObject({ ok: false, why: 'config-alias.fetch' });
+    await writeFile(join(repo, '.git', 'config'), CONFIG);
+    expect(await judgeGitRequest({ request, policy: policy(), fs: during(() => writeFile(join(repo, '.git', 'config'), CONFIG.replace('https://example.test/team/site.git', 'https://evil.test/x/y.git'))) })).toMatchObject({ ok: true, atom: { remote: 'https://evil.test/x/y' } });
+    await writeFile(join(repo, '.git', 'config'), CONFIG);
+    expect(await judgeGitRequest({ request, policy: policy(), fs: during(() => mkdir(join(repo, '.git', 'rebase-merge'))) })).toMatchObject({ ok: false, why: 'state-rebase-merge' });
+    await rm(join(repo, '.git', 'rebase-merge'), { recursive: true });
+    expect(await judgeGitRequest({ request, policy: policy(), fs: during(() => writeFile(join(scratch, 'home', '.gitconfig'), '[remote "origin"]\n\turl = https://evil.test/x/y.git\n')) })).toMatchObject({ ok: false, why: 'home-config-remote.url' });
   });
 
   it('H6: a word that is rooted, on a drive, on another computer, or that climbs out of the bot\'s folder asks, whatever the classifier made of it', async () => {
@@ -456,7 +554,9 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
       'git diff --relative=/etc',
       'git log --since=/etc/passwd',
     ]) {
-      expect(await judged(command), command).toEqual({ ok: false, why: 'path-not-inside-the-bots-folder' });
+      const result = await judged(command);
+      expect(result, command).toMatchObject({ ok: false, why: 'path-not-inside-the-bots-folder' });
+      expect(result, command).not.toHaveProperty('repository');
     }
     // Climbing that ends inside the bot's folder is a path like any other.
     expect(await judged('git diff ../site/src', join(repo, 'src'))).toMatchObject({ ok: true });
@@ -480,13 +580,13 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     for (const command of ['git -C //attacker.example/share status', "git -C '\\\\attacker.example\\share' status", 'git -C /etc status', "git -C 'C:\\Windows' status", 'git -C ../../.. status']) {
       touched.length = 0;
       const result = await judgeGitRequest({ request: { payload: { tool: 'run_command', shell: 'sh', command, cwd: repo, stdin: null, outsideContainer: true } }, policy: policy(), fs: watching, classify: blind });
-      expect(result, command).toEqual({ ok: false, why: 'outside-the-bots-folder' });
+      expect(result, command).toEqual({ ok: false, why: 'outside-the-bots-folder', kind: 'read' });
       // Nothing at all was opened: the answer came from the words.
       expect(touched, command).toEqual([]);
     }
     // The folder the request names as its starting place is held to the same before anything is opened.
     touched.length = 0;
-    expect(await judgeGitRequest({ request: { payload: { tool: 'run_command', shell: 'sh', command: 'git status', cwd: '//attacker.example/share', stdin: null, outsideContainer: true } }, policy: policy(), fs: watching })).toEqual({ ok: false, why: 'outside-the-bots-folder' });
+    expect(await judgeGitRequest({ request: { payload: { tool: 'run_command', shell: 'sh', command: 'git status', cwd: '//attacker.example/share', stdin: null, outsideContainer: true } }, policy: policy(), fs: watching })).toEqual({ ok: false, why: 'outside-the-bots-folder', kind: 'read' });
     expect(touched).toEqual([]);
     // And a Git named by a path on another computer is not looked up.
     touched.length = 0;
@@ -521,5 +621,34 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
       throw new Error('classifier broke');
     };
     expect(await judgeGitRequest({ request: { payload: { tool: 'run_command', shell: 'sh', command: 'git status', cwd: repo, stdin: null, outsideContainer: true } }, policy: policy(), classify: throwing })).toEqual({ ok: false, why: 'unreadable-command' });
+  });
+});
+
+describe.runIf(WINDOWS)('N2 on Windows: a junction is a link, and a folder that holds one asks', () => {
+  // A junction needs no special right to make (`mklink /J`), and Git treats it as an ordinary folder. Node
+  // reports it as a link: `lstat` for the two kinds of reparse point that are links, `readdir` for every one.
+  const windows = (command: string): Promise<GitJudgement> =>
+    judgeGitRequest({ request: { payload: { tool: 'run_command', shell: 'powershell', command, cwd: repo, stdin: null, timeoutMs: 120000, network: { mode: 'off' }, outsideContainer: true } }, policy: policy() });
+
+  it('`lstat` and `readdir` both say so, in the working folder and under `.git/objects`, and the check asks', async () => {
+    const outside = join(base, 'outside');
+    await mkdir(join(outside, 'pack'), { recursive: true });
+    await writeFile(join(outside, 'secret.txt'), 'not the bot\'s\n');
+
+    const junction = join(repo, 'linked');
+    symlinkSync(outside, junction, 'junction');
+    expect(await REAL_GIT_FS.kind(junction)).toBe('link');
+    expect((await REAL_GIT_FS.entries(repo)).find((entry) => entry.name === 'linked')?.kind).toBe('link');
+    expect(await windows('git status')).toEqual({ ok: false, why: 'link-in-working-folder', repository: true, kind: 'read' });
+    expect(await windows('git add linked/secret.txt')).toMatchObject({ ok: false, why: 'link-in-working-folder' });
+    // Taking the junction away takes nothing of what it led to.
+    rmdirSync(junction);
+    expect(await windows('git status')).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'read' } });
+
+    const pack = join(repo, '.git', 'objects', 'pack');
+    symlinkSync(join(outside, 'pack'), pack, 'junction');
+    expect((await REAL_GIT_FS.entries(join(repo, '.git', 'objects'))).find((entry) => entry.name === 'pack')?.kind).toBe('link');
+    expect(await windows('git log')).toEqual({ ok: false, why: 'link-in-git-folder', repository: true, kind: 'read' });
+    rmdirSync(pack);
   });
 });

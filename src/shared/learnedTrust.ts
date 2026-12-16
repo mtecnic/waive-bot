@@ -40,7 +40,8 @@ export type LearningSettings = z.infer<typeof LearningSettings>;
  *   message is a reply within a thread to people already on it, and whether it carries attachments.
  * - `message`: one platform and one channel or person there.
  * - `git`: one repository folder inside the bot's folder, one kind of command (looking; changing without
- *   discarding; fetching; sending), and for fetching and sending the one address it goes to, scheme included.
+ *   discarding; fetching), and for fetching the one address it comes from, scheme included. Sending (`push`)
+ *   is never learned.
  */
 export const LearnedAtom = z.discriminatedUnion('type', [
   z.object({
@@ -56,8 +57,8 @@ export const LearnedAtom = z.discriminatedUnion('type', [
     type: z.literal('git'),
     /** The repository folder as it really is on disk. */
     repo: z.string().min(1).max(4096),
-    kind: z.enum(['read', 'local', 'fetch', 'push']),
-    /** For `fetch` and `push`: the one address it goes to, as "https://host/path" or "ssh://host/path". */
+    kind: z.enum(['read', 'local', 'fetch']),
+    /** For `fetch`: the one address it comes from, as "https://host/path" or "ssh://host/path". */
     remote: z.string().min(1).max(2048).optional(),
   }),
 ]);
@@ -262,7 +263,6 @@ const GIT_KIND_WORDS: Readonly<Record<GitKind, string>> = {
   read: 'Git commands that only look (status, log, diff and the like)',
   local: 'Git commands that change the repository on this PC without throwing anything away (add, commit, switch, merge and the like)',
   fetch: 'Git commands that fetch from another computer (fetch, pull)',
-  push: 'Git commands that send to another computer (push)',
 };
 
 function folderName(path: string): string {
@@ -300,7 +300,7 @@ export function describeAtoms(atoms: readonly LearnedAtom[], names: DescribeName
     return `${what}${each}, ${first.attachments ? 'with or without attachments from the bot’s own folder' : 'without attachments'}`;
   }
   if (first.type === 'message') return `messages from ${names.botName} to ${first.destination} on ${first.platform}`;
-  const where = first.remote !== undefined ? `, ${first.kind === 'push' ? 'to' : 'from'} ${first.remote} only` : '';
+  const where = first.remote !== undefined ? `, from ${first.remote} only` : '';
   return `${GIT_KIND_WORDS[first.kind]} from ${names.botName} in the folder “${folderName(first.repo)}”${where}`;
 }
 

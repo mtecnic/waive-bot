@@ -244,11 +244,38 @@ export function gitHardeningArgs(emptyDir: string): string[] {
  *   `merge` would otherwise talk to an address nobody was shown. The files stay as their short pointers;
  *   `git lfs pull` fetches them, and is asked about like any other command.
  *
+ * - Settings that would make Git start a program named in the repository's own settings, each pinned to the
+ *   value Git uses when nothing is set, so that a setting a bot wrote into the repository is outranked (each
+ *   tried with Git 2.43 in learnedTrust/gitReal.test.ts: without the pin the repository's program runs, with
+ *   it it does not):
+ *   `core.sshCommand=ssh` (the program for ssh addresses; a `GIT_SSH` the owner set does not reach a bot's
+ *   command in the first place, so this is what ran before);
+ *   `gpg.program=gpg`, `gpg.ssh.program=ssh-keygen`, `gpg.x509.program=gpgsm`, and with them
+ *   `commit.gpgSign=false`, `tag.gpgSign=false`, `push.gpgSign=false`, `log.showSignature=false` and
+ *   `merge.verifySignatures=false`: nothing is signed or checked against a signature unless the command line
+ *   itself asks for it, and then by Git's usual programs;
+ *   `protocol.ext.allow=never`: an address of the form `ext::<command>` runs that command, and a repository
+ *   could otherwise switch that on for itself;
+ *   `init.templateDir`, the empty folder again: `git init` and `git clone` copy hooks and a `config` file out
+ *   of a template folder, and the private home folder's settings could name one a bot filled;
+ *   `core.attributesFile`, a file in the empty folder that is never there: the per-user attributes file in
+ *   the private home folder, through which a bot could hand every file of every repository to a filter, is
+ *   not read.
+ * - GIT_PROXY_COMMAND, empty: the program for `git://` addresses a repository may name (`core.gitProxy`) is
+ *   not started. This one is an environment variable and not a pinned setting because for this setting Git
+ *   takes the first value it reads, which is the repository's (tried: a pinned `core.gitProxy=none` loses).
+ *   An empty value does it on Linux and macOS; whether Windows hands an empty variable on is not known, and
+ *   where it does not, nothing is lost and nothing gained.
+ *
  * What this does NOT cover, and cannot from outside the command: a command line that sets these itself
- * (`git -c core.hooksPath=…`, which the owner sees on the card), and the other settings through which a
- * repository can make Git start a program (aliases, filters, external diff and merge tools, an ssh command).
- * No value here is empty: Windows drops a variable with an empty value, and Git ends when a numbered value is
- * missing.
+ * (`git -c core.hooksPath=…`, which the owner sees on the card), and the settings through which a repository
+ * can make Git start a program that have no harmless value to pin them to: an alias, a filter, a diff or merge
+ * driver of the repository's own, a credential helper (pinning it would take the owner's own helper away), and
+ * `diff.external` (tried: with an empty value Git tries to start a program with an empty name, and every
+ * `git diff` fails). For those, learned trust reads the repository's settings itself and asks (gitCheck.ts),
+ * and the card of an ordinary request says what was found.
+ * No numbered value here is empty: Git ends when a numbered value is missing, and Windows may drop a variable
+ * with an empty value.
  */
 export function gitHardeningConfigEnv(emptyDir: string): Record<string, string> {
   const settings: [string, string][] = [
@@ -258,13 +285,26 @@ export function gitHardeningConfigEnv(emptyDir: string): Record<string, string> 
     ['safe.bareRepository', 'explicit'],
     ['diff.ignoreSubmodules', 'all'],
     ['submodule.recurse', 'false'],
+    ['core.sshCommand', 'ssh'],
+    ['gpg.program', 'gpg'],
+    ['gpg.ssh.program', 'ssh-keygen'],
+    ['gpg.x509.program', 'gpgsm'],
+    ['commit.gpgSign', 'false'],
+    ['tag.gpgSign', 'false'],
+    ['push.gpgSign', 'false'],
+    ['log.showSignature', 'false'],
+    ['merge.verifySignatures', 'false'],
+    ['protocol.ext.allow', 'never'],
+    ['init.templateDir', emptyDir],
+    // A forward slash on every system: Git takes it on Windows too, and the value is the same wherever this runs.
+    ['core.attributesFile', `${emptyDir}/attributes`],
   ];
   const env: Record<string, string> = { GIT_CONFIG_COUNT: String(settings.length) };
   settings.forEach(([key, value], index) => {
     env[`GIT_CONFIG_KEY_${index}`] = key;
     env[`GIT_CONFIG_VALUE_${index}`] = value;
   });
-  return { ...env, GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', PAGER: 'cat', GIT_EDITOR: ':', GIT_SEQUENCE_EDITOR: ':', GIT_ASKPASS: 'echo', GIT_LFS_SKIP_SMUDGE: '1' };
+  return { ...env, GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', PAGER: 'cat', GIT_EDITOR: ':', GIT_SEQUENCE_EDITOR: ':', GIT_ASKPASS: 'echo', GIT_LFS_SKIP_SMUDGE: '1', GIT_PROXY_COMMAND: '' };
 }
 
 export interface GitRunnerOptions {

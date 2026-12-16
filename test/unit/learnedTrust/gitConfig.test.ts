@@ -72,6 +72,12 @@ describe('H3: the settings a repository may hold are a list of what is known to 
     expect(problems('[core]\n\tautocrlf = true\n\tlongpaths = true\n\tignorecase = true\n\tsymlinks = false\n\tprecomposeunicode = true\n[pull]\n\tff = only\n[init]\n\tdefaultBranch = main\n[color]\n\tui = auto\n[push]\n\tdefault = simple\n\tautoSetupRemote = true\n[merge]\n\tconflictstyle = diff3\n[diff]\n\talgorithm = histogram\n')).toEqual([]);
   });
 
+  it('N2: a repository that says links are to be made asks; one that says they are not does not', () => {
+    expect(problems('[core]\n\tsymlinks = false\n')).toEqual([]);
+    expect(problems('[core]\n\tsymlinks = true\n')).toEqual(['core.symlinks (its value)']);
+    expect(problems('[core]\n\tsymlinks\n')).toEqual(['core.symlinks (its value)']);
+  });
+
   it.each([
     // Everything the first version listed as dangerous still asks.
     ['[alias]\n\tst = status\n', 'alias.st'],
@@ -246,5 +252,76 @@ describe('H2: the index says whether another repository is recorded inside this 
     expect(gitIndexGitlinks(index(2, [['a.txt', 0o100644]], 'link'))).toBe('unreadable');
     expect(gitIndexGitlinks(index(2, [['a.txt', 0o100644]], 'sdir'))).toBe('unreadable');
     expect(gitIndexGitlinks(index(2, [['a.txt', 0o100644]], 'TREE'))).toBe('none');
+  });
+
+  it('N8: an extension is passed over only if it is one known to say nothing about which entries there are', () => {
+    for (const known of ['TREE', 'REUC', 'UNTR', 'FSMN']) expect(gitIndexGitlinks(index(2, [['a.txt', 0o100644]], known)), known).toBe('none');
+    // The two that tell Git where to start reading entries, and anything this does not know.
+    for (const other of ['EOIE', 'IEOT', 'link', 'sdir', 'XXXX', 'tree']) expect(gitIndexGitlinks(index(2, [['a.txt', 0o100644]], other)), other).toBe('unreadable');
+    // Bytes left over between the last extension and the checksum are not passed over either.
+    const whole = index(2, [['a.txt', 0o100644]]);
+    const padded = new Uint8Array(whole.length + 3);
+    padded.set(whole.slice(0, whole.length - 20), 0);
+    expect(gitIndexGitlinks(padded)).toBe('unreadable');
+  });
+
+  it('N8: the length of a name is the number in the entry, as Git reads it, and not where the next NUL happens to be', () => {
+    // An entry whose name is said to be one letter long, followed directly by a second entry that is a commit
+    // of another repository. Git steps by the number: it sees both. Where the name's NUL should be there is
+    // another letter, so a reader that looks for the NUL would run on into the second entry and never see it.
+    const header = Buffer.alloc(12);
+    header.write('DIRC', 0, 'latin1');
+    header.writeUInt32BE(2, 4);
+    header.writeUInt32BE(2, 8);
+    const first = Buffer.alloc(64, 0x61);
+    first.writeUInt32BE(0o100644, 24);
+    first.writeUInt16BE(1, 60);
+    const second = Buffer.alloc(72, 0);
+    second.writeUInt32BE(0o160000, 24);
+    second.writeUInt16BE(3, 60);
+    second.write('sub', 62, 'latin1');
+    const crafted = new Uint8Array(Buffer.concat([header, first, second, Buffer.alloc(20)]));
+    // Not what Git wrote (Git ends a name with a NUL): not followed, and so not "none".
+    expect(gitIndexGitlinks(crafted)).toBe('unreadable');
+    // The same two entries written as Git writes them are read, and the second is found.
+    first[63] = 0;
+    expect(gitIndexGitlinks(new Uint8Array(Buffer.concat([header, first, second, Buffer.alloc(20)])))).toBe('some');
+    // A name of 4095 letters or more has no room for its length in the entry; only then is it read up to its NUL.
+    const long = 'd/'.repeat(2100);
+    expect(gitIndexGitlinks(index(2, [[`${long}a`, 0o100644], [`${long}sub`, 0o160000]]))).toBe('some');
+    expect(gitIndexGitlinks(index(2, [[`${long}a`, 0o100644], [`${long}b`, 0o100644]]))).toBe('none');
+  });
+
+  it('N8: a compressed index (version 4) is stepped through with the lengths Git uses', () => {
+    // Version 4: each name is "drop this many letters from the end of the name before, then add these".
+    const v4 = (entries: { strip: number[]; rest: string; mode: number; length: number }[]): Uint8Array => {
+      const header = Buffer.alloc(12);
+      header.write('DIRC', 0, 'latin1');
+      header.writeUInt32BE(4, 4);
+      header.writeUInt32BE(entries.length, 8);
+      const parts: Buffer[] = [header];
+      for (const entry of entries) {
+        const fixed = Buffer.alloc(62);
+        fixed.writeUInt32BE(entry.mode, 24);
+        fixed.writeUInt16BE(entry.length, 60);
+        parts.push(fixed, Buffer.from(entry.strip), Buffer.from(`${entry.rest}\0`, 'latin1'));
+      }
+      parts.push(Buffer.alloc(20));
+      return new Uint8Array(Buffer.concat(parts));
+    };
+    // "dir/a.txt", then "dir/ab.txt" (drop 5, add "ab.txt"), then "dir/sub" (drop 6, add "sub").
+    const honest = [
+      { strip: [0], rest: 'dir/a.txt', mode: 0o100644, length: 9 },
+      { strip: [5], rest: 'ab.txt', mode: 0o100644, length: 10 },
+      { strip: [6], rest: 'sub', mode: 0o160000, length: 7 },
+    ];
+    expect(gitIndexGitlinks(v4(honest))).toBe('some');
+    expect(gitIndexGitlinks(v4(honest.slice(0, 2)))).toBe('none');
+    // A length that does not fit what is kept and what is added: Git would read on from another place.
+    expect(gitIndexGitlinks(v4([honest[0]!, { ...honest[1]!, length: 8 }]))).toBe('unreadable');
+    expect(gitIndexGitlinks(v4([honest[0]!, { ...honest[1]!, strip: [40] }]))).toBe('unreadable');
+    expect(gitIndexGitlinks(v4([honest[0]!, { ...honest[1]!, length: 3 }]))).toBe('unreadable');
+    // A number written over too many bytes.
+    expect(gitIndexGitlinks(v4([honest[0]!, { ...honest[1]!, strip: [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x05] }]))).toBe('unreadable');
   });
 });

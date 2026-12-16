@@ -56,7 +56,7 @@ describe('what an approval card says about learned trust', () => {
     // Every other thing the check can find has words of its own, and none of them is the fallback.
     const fallback = repositoryConcernLabel('something-new');
     expect(fallback).toBe('Look before you allow this: the app could not read this repository’s settings, so it cannot say what Git would do in it');
-    for (const code of ['state-rebase-merge', 'state-rebase-apply', 'state-sequencer', 'state-merge-head', 'state-cherry-pick-head', 'state-revert-head', 'state-bisect-log', 'state-commondir', 'state-objects-info-alternates', 'state-info-grafts', 'state-modules', 'state-worktrees', 'submodules', 'repository-inside', 'hooks-present', 'lfs-settings', 'attributes-filter', 'attributes-diff', 'folder-laid-out-as-a-repository', 'git-folder-is-not-a-folder', 'home-ssh-settings', 'home-attributes', 'working-folder-too-large']) {
+    for (const code of ['link-in-working-folder', 'link-in-git-folder', 'state-rebase-merge', 'state-rebase-apply', 'state-sequencer', 'state-merge-head', 'state-cherry-pick-head', 'state-revert-head', 'state-bisect-log', 'state-commondir', 'state-objects-info-alternates', 'state-info-grafts', 'state-modules', 'state-worktrees', 'submodules', 'repository-inside', 'hooks-present', 'lfs-settings', 'attributes-filter', 'attributes-diff', 'folder-laid-out-as-a-repository', 'git-folder-is-not-a-folder', 'home-ssh-settings', 'home-attributes', 'working-folder-too-large']) {
       const words = repositoryConcernLabel(code);
       expect(words, code).toMatch(/^Look before you allow this: /);
       expect(words, code).not.toBe(fallback);
@@ -97,7 +97,6 @@ describe('learned trust in the activity log and the settings', () => {
     expect(describeEntry(entry('grant', 'learned-rule-taken-back', 'learned:git:read'), 'Ada')).toBe('You took back what you had stopped being asked about for Ada: to run Git commands that only look, in one folder, outside the protective container. It asks again.');
     expect(describeEntry(entry('grant', 'learned-rule-removed', 'learned:git:local'), 'Ada')).toContain('Ada asks again before it may run Git commands that change the repository on this PC');
     expect(describeEntry(entry('grant', 'learned-rule-expired', 'learned:git:fetch'), 'Ada')).toContain('fetch from one other computer');
-    expect(describeEntry(entry('grant', 'learned-rule-expired', 'learned:git:push'), 'Ada')).toContain('send to one other computer');
     expect(describeEntry(entry('grant', 'learned-rules-unreadable', ''), undefined)).toContain('could not be read');
   });
 

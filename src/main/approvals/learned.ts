@@ -21,7 +21,13 @@ import { quarantineFile, readFileIfExists } from '../settingsStore';
  * owner and the store starts empty: no rule, no count. A rule that could not be written down is not in force.
  */
 
-const STORE_VERSION = 1;
+/**
+ * Version 2: Git rules are for three kinds (looking, changing without discarding, fetching), judged against
+ * lists of what is harmless. A file of version 1 was written while the kinds and the checks were still being
+ * settled; every Git rule and Git count in it is dropped when it is first read, once, and what they covered
+ * asks again. Nothing is converted. Mail rules and counts are kept.
+ */
+const STORE_VERSION = 2;
 const FILE_NAME = 'learned.json';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_RULES = 2000;
@@ -41,7 +47,7 @@ type Streak = z.infer<typeof Streak>;
  * kept. Dropping one rule can only make something ask again.
  */
 const LearnedFile = z.object({
-  version: z.literal(STORE_VERSION),
+  version: z.union([z.literal(1), z.literal(STORE_VERSION)]),
   rules: z.array(z.unknown()).max(MAX_RULES),
   streaks: z.array(z.unknown()).max(MAX_STREAKS),
   /** What each rule's bot and mailbox looked like when this was last written, so a change can be noticed after a restart. */
@@ -109,20 +115,23 @@ export class LearnedTrust {
       await this.record({ kind: 'grant', status: 'learned-rules-unreadable', detail: 'the file of learned rules could not be read; it was set aside and no learned rule is in force' });
       return;
     }
+    // A file from before the Git kinds and checks were settled: nothing about Git is taken from it.
+    const earlier = parsed.version !== STORE_VERSION;
+    const keeps = (atom: LearnedAtom): boolean => stillAPattern(atom) && !(earlier && atom.type === 'git');
     let dropped = 0;
     for (const entry of parsed.rules) {
       const rule = LearnedRule.safeParse(entry);
-      if (rule.success && stillAPattern(rule.data.atom)) this.ruleList.push({ ...rule.data });
+      if (rule.success && keeps(rule.data.atom)) this.ruleList.push({ ...rule.data });
       else dropped += 1;
     }
     for (const entry of parsed.streaks) {
       const streak = Streak.safeParse(entry);
-      if (streak.success && stillAPattern(streak.data.atom)) this.streaks.set(streakKey(streak.data.botId, streak.data.atom), { ...streak.data, answers: [...streak.data.answers] });
+      if (streak.success && keeps(streak.data.atom)) this.streaks.set(streakKey(streak.data.botId, streak.data.atom), { ...streak.data, answers: [...streak.data.answers] });
       else dropped += 1;
     }
     this.seen = { workspaces: { ...parsed.seen.workspaces }, mailboxes: { ...parsed.seen.mailboxes } };
+    if (dropped > 0 || earlier) await this.save().catch(logFault);
     if (dropped > 0) {
-      await this.save().catch(logFault);
       await this.record({ kind: 'grant', status: 'learned-rule-removed', detail: `${dropped} learned rule${dropped === 1 ? '' : 's'} or count${dropped === 1 ? '' : 's'} of a kind this version does not have; what they covered asks again` });
     }
     await this.expire();
@@ -424,15 +433,14 @@ export class LearnedTrust {
 }
 
 /**
- * Whether a stored pattern is still one this build would make. A Git rule for fetching or sending names its
- * address with the scheme ("https://host/path"); one stored without is from before the scheme was part of it.
+ * Whether a stored pattern is still one this build would make. A Git rule for fetching names its address with
+ * the scheme ("https://host/path"); a rule for looking or changing names none.
  */
 function stillAPattern(atom: LearnedAtom): boolean {
   // A mail rule names an address in plain printable characters (or "@domain").
   if (atom.type === 'mail') return /^[\x21-\x7e]+$/.test(atom.to);
   if (atom.type !== 'git') return true;
-  const goesSomewhere = atom.kind === 'fetch' || atom.kind === 'push';
-  return goesSomewhere ? atom.remote !== undefined && /^(https|ssh):\/\//.test(atom.remote) : atom.remote === undefined;
+  return atom.kind === 'fetch' ? atom.remote !== undefined && /^(https|ssh):\/\//.test(atom.remote) : atom.remote === undefined;
 }
 
 /** Whether a rule has gone unused for too long. A time that cannot be read counts as too long ago. */

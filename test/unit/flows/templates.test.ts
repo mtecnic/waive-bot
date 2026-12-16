@@ -61,14 +61,13 @@ describe('the ready-made workflows', () => {
     const flow = entry.flow;
     expect(`${entry.blurb} ${flow.description}`).toContain('Needs Git');
     // What it says about where it can run is what the code does: commands are contained on Linux and on a
-    // Windows PC with the container; on Windows Git runs outside it, and with nobody there only by a learned
-    // rule (learnedTrust/inbox.test.ts: "with nobody present a Git command runs only by a learned rule").
-    expect(entry.blurb).toContain('Linux, or a Windows PC where the protective container is in force');
+    // Windows PC with the container, but on Windows Git runs outside it, which happens only while the owner is
+    // at the app (gitRoute.test.ts: "refuses a Git command in unattended work"); a workflow runs unattended.
+    expect(entry.blurb).toContain('today that is Linux');
+    expect(entry.blurb).toContain('On Windows a Git command runs outside the protective container and only while you are there to see it, never from a workflow');
     expect(entry.blurb).not.toContain('Linux only');
-    expect(entry.blurb).toContain('once you have stopped being asked about Git commands that only look in that folder');
-    expect(flow.description).toContain('a Git command then runs only if you chose to stop being asked about that kind of command in that folder');
-    expect(flow.description).not.toContain('never from a workflow');
-    expect(flow.description).toContain('Without that the Git commands are refused and nothing is left waiting');
+    expect(flow.description).toContain('Linux, and a Windows PC where the protective container is in force');
+    expect(flow.description).toContain('a Git command runs only while you are at the app, on your approval or on a choice you made to stop being asked, never from a workflow');
     expect(flow.steps.map((step) => step.kind)).toEqual(['ask', 'verify', 'report']);
     const tools = flow.steps[0]?.kind === 'ask' ? (flow.steps[0].tools ?? []) : [];
     expect(tools).toEqual(['read_file', 'list_files', 'search_files', 'run_command']);

@@ -55,7 +55,8 @@ export function warningLabels(item: Pick<ApprovalItem, 'findings' | 'facts'> & {
 /** What each thing the app can find in a repository means, in its own fixed words. */
 const REPOSITORY_CONCERNS: readonly (readonly [RegExp, string])[] = [
   [/^state-(rebase|sequencer|merge|cherry|revert|bisect)/, 'Git is in the middle of a step in this folder (a rebase, a merge or the like), and the rest of that step is written in a file a bot could have changed'],
-  [/^state-(commondir|objects|info)/, 'this repository is set up to read its settings or its contents from another folder'],
+  [/^state-(commondir|objects|info)|^link-in-git-folder$/, 'this repository is set up to read its settings or its contents from another folder'],
+  [/^link-in-working-folder$/, 'this folder holds a link to another place, which Git would follow: files from there could be read into the repository or shown'],
   [/^state-(modules|worktrees)|^submodules$|^repository-inside$/, 'there is another repository inside this one, which Git would run under its own settings'],
   [/^hooks-present$/, 'this repository holds a program that Git would normally start by itself (a hook); the app switches hooks off, but it is there'],
   [/^lfs-settings$|^attributes-filter$/, 'files in this repository are handed to another program on their way in or out (a filter, such as Git LFS)'],
@@ -414,7 +415,7 @@ export function describeContainment(capabilities: RunnerCapabilities | null): st
     // Measured by the Windows container's check: what does not work inside it on this PC is said with the rest.
     const nul =
       capabilities.nulDeviceClosed === true
-        ? ' One exception: a Git command. Windows does not let a program inside the container open its "NUL" device, which Git needs, so a Git command runs outside the container, where it can reach what your account can. It does that only after you allow that one command, or for a kind of Git command in one folder that you chose to stop being asked about after allowing it several times in a row; there is no "Always allow" for it, and without that choice scheduled tasks cannot use Git.'
+        ? ' One exception: a Git command. Windows does not let a program inside the container open its "NUL" device, which Git needs, so a Git command runs outside the container, where it can reach what your account can. It does that only after you allow that one command, or, while you are at the app, for a kind of Git command in one folder that you chose to stop being asked about after allowing it several times in a row; there is no "Always allow" for it, and scheduled tasks cannot use Git.'
         : '';
     return `On this PC, a command a bot runs can only change files in the bot's own folder, cannot open protected places such as saved passwords, and has no internet unless that bot is allowed to open any website.${tested}${nul}`;
   }
