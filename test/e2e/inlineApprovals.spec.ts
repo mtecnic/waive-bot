@@ -296,7 +296,7 @@ test('a write that a rule allows is never shown as waiting, at any moment; one t
 test('a request taller than the room is shown from its start, with its answers in view, and a click on one answers', async () => {
   // Long enough that the request does not fit between the top of the conversation and the message box.
   const report = Array.from({ length: 80 }, (_, i) => `line ${String(i)} of the report`).join('\n');
-  const { page, workspaceDir } = await launch({
+  const { app, page, workspaceDir } = await launch({
     hostOverrides: { forceRunner: 'restricted-process' },
     server: {
       script: [{ text: 'I will write the report now.', toolCalls: [write('report.txt', report)] }, { toolCalls: [{ name: 'run_command', args: { command: 'rm -rf old && echo done' } }] }, { text: 'Finished.' }],
@@ -321,6 +321,13 @@ test('a request taller than the room is shown from its start, with its answers i
   await expect(second).toHaveAttribute('data-keys', 'ready');
   // Which warnings a command gets is the labeller's business and differs between shells; that it has one is what matters here.
   await expect(second.getByTestId('approval-finding').first()).not.toBeEmpty();
+  await expect(second.getByTestId('approval-finding').first()).toBeInViewport({ ratio: 1 });
+  await expect(second.getByTestId('approval-deny')).toBeInViewport({ ratio: 1 });
+  // In a short window too: a small screen leaves little room between the top of the conversation and the answers,
+  // and the warning is the last thing that may be scrolled away. (A hosted Windows machine's screen is this small.)
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(820, 540));
+  await expect.poll(() => page.evaluate('window.innerHeight')).toBeLessThan(560);
+  await expect(second.getByTestId('approval-summary')).toBeInViewport({ ratio: 1 });
   await expect(second.getByTestId('approval-finding').first()).toBeInViewport({ ratio: 1 });
   await expect(second.getByTestId('approval-deny')).toBeInViewport({ ratio: 1 });
   // A request with a warning has no "always"; the main process would not honour one either.

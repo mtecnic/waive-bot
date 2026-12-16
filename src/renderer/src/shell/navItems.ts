@@ -27,6 +27,27 @@ const ITEMS: NavItem[] = [
   { view: 'activity', label: 'Activity' },
 ];
 
+/**
+ * Which group each place belongs to. The rail leaves a little room between groups and nothing else marks them:
+ * what you do every day, your bots and their work, what they can reach, and what they keep and leave behind.
+ */
+export const NAV_GROUP: Record<AppView, 'daily' | 'bots' | 'reach' | 'record'> = {
+  chat: 'daily',
+  approvals: 'daily',
+  review: 'daily',
+  bots: 'bots',
+  fleet: 'bots',
+  routines: 'bots',
+  mail: 'reach',
+  gateway: 'reach',
+  connectors: 'reach',
+  tools: 'reach',
+  memory: 'record',
+  flows: 'record',
+  power: 'record',
+  activity: 'record',
+};
+
 /** The places listed in the rail for this state, in order. Pure, so the rule that simple mode stays uncluttered is a unit test. */
 export function navItemsFor(state: { simple: boolean; reviewsWaiting: number; reviewedBots: number }): { view: AppView; label: string }[] {
   return ITEMS.filter((item) => item.when === undefined || item.when(state)).map(({ view, label }) => ({ view, label }));

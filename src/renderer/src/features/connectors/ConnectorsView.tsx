@@ -3,6 +3,7 @@ import type { ConnectorConfig, DatabaseConnector } from '../../../../shared/conn
 import type { Settings } from '../../../../shared/settings';
 import { DatabaseConnectorEditor } from '../databases/DatabaseConnectorEditor';
 import { DatabaseTools } from '../databases/DatabaseTools';
+import { EmptyHint } from '../../shell/EmptyHint';
 import { useAppStore } from '../../state/appStore';
 import { BotGrants } from './BotGrants';
 import { SheetsSection } from '../sheets/SheetsSection';
@@ -137,6 +138,12 @@ export function ConnectorsPage({ settings, saveSettings }: PageProps) {
     else setProblem('The database connection could not be saved. Please try again.');
   };
 
+  const addButton = (
+    <button type="button" data-testid="connector-add" onClick={() => show({ kind: 'choose' })}>
+      Add a connection
+    </button>
+  );
+
   return (
     <section className="feature-view connectors-view" data-testid="connectors-view">
       <h2>Your data</h2>
@@ -146,8 +153,14 @@ export function ConnectorsPage({ settings, saveSettings }: PageProps) {
 
       <div className="connectors-columns">
         <div className="connectors-list-pane">
+          {listed.length === 0 && (
+            <EmptyHint icon="connectors" action={addButton}>
+              <p className="muted" data-testid="connectors-empty">
+                Nothing is connected yet.
+              </p>
+            </EmptyHint>
+          )}
           <ul className="connectors-list" aria-label="Your connections">
-            {listed.length === 0 && <li className="muted" data-testid="connectors-empty">Nothing is connected yet.</li>}
             {listed.map((connector) => (
               <li key={connector.id}>
                 <button
@@ -164,9 +177,7 @@ export function ConnectorsPage({ settings, saveSettings }: PageProps) {
               </li>
             ))}
           </ul>
-          <button type="button" data-testid="connector-add" onClick={() => show({ kind: 'choose' })}>
-            Add a connection
-          </button>
+          {listed.length > 0 && addButton}
         </div>
 
         <div className="connectors-detail">

@@ -138,6 +138,12 @@ export interface MailStore {
   dropFoldersExcept(mailboxId: string, keep: readonly string[]): { deleted: number; hadFiles: boolean };
   /** Adds a message with its attachments and, unless it is withheld, its index row. False when it was already there. */
   insert(message: StoredMessage, attachments: StoredAttachment[]): boolean;
+  /**
+   * Adds several messages as one write to the disk: all of them are kept or, if one cannot be stored, none.
+   * Returns the ones that were new, in the order given. A first fetch stores hundreds of messages, and a
+   * write of its own for each is what made it slow (most of all on Windows, where each one waits for the disk).
+   */
+  insertMany(entries: readonly { message: StoredMessage; attachments: StoredAttachment[] }[]): StoredMessage[];
   updateFlags(mailboxId: string, messageId: string, labels: string[], unread: boolean): boolean;
   remove(mailboxId: string, messageId: string): boolean;
   get(mailboxId: string, messageId: string): StoredMessage | null;
@@ -642,6 +648,12 @@ export function openMailStore(db: SqliteDb, options: { fts?: boolean } = {}): Ma
         }
         return true;
       });
+    },
+
+    insertMany(entries) {
+      if (entries.length === 0) return [];
+      // `insert` opens a transaction of its own, which joins this one: one commit for the lot.
+      return db.transaction(() => entries.filter((entry) => store.insert(entry.message, entry.attachments)).map((entry) => entry.message));
     },
 
     updateFlags(mailboxId, messageId, labels, unread) {

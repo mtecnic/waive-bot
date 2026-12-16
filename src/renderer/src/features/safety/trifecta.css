@@ -12,17 +12,17 @@
 
 .trifecta-card ol,
 .trifecta-card ul {
-  margin: 4px 0 8px;
-  padding-left: 20px;
+  margin: var(--space-1) 0 var(--space-2);
+  padding-left: var(--space-5);
 }
 
 .trifecta-legs > li {
-  margin-bottom: 4px;
+  margin-bottom: var(--space-1);
 }
 
 /* The "I accept this risk" box, offered at Full auto only: set apart from the notice above it. */
 .trifecta-risk {
-  margin-top: 8px;
-  padding-top: 8px;
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
   border-top: 1px solid var(--warn-text);
 }

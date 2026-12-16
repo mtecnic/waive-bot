@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import type { ApprovalChoice, ApprovalItem } from '../../../../shared/approvals';
 import type { RunnerCapabilities } from '../../../../shared/sandbox';
 import { useAppStore } from '../../state/appStore';
@@ -6,6 +7,7 @@ import { watchRunnerStatus } from '../../state/runnerStatus';
 import { goalChainLine, goalLabelLine } from '../goals/goalsModel';
 import { actionFields, askedEveryTime, describeApproval, describeAsker, describeContainment, describeExpiry, fromBackgroundTask, offersAlways, payloadFields, warningLabels } from './describe';
 import type { DescribeContext } from './describers';
+import { KindIcon } from './KindIcon';
 import './approvals.css';
 
 /**
@@ -27,10 +29,12 @@ interface DetailsProps {
   titles?: ReadonlyMap<string, string> | undefined;
   /** Whether to say who asked and from where. A conversation does not need telling that the request is its own. */
   showSource: boolean;
+  /** Shown right after the warnings and the reason, before the action itself: a note that matters less than a warning. */
+  afterWhy?: ReactNode;
 }
 
 /** Who asked and why, the warnings, and the complete action. Everything between the summary line and the buttons. */
-export function ApprovalDetails({ item, titles, showSource }: DetailsProps) {
+export function ApprovalDetails({ item, titles, showSource, afterWhy }: DetailsProps) {
   const queued = item.state === 'queued';
   const background = queued && fromBackgroundTask(item);
   const warnings = warningLabels(item);
@@ -70,7 +74,7 @@ export function ApprovalDetails({ item, titles, showSource }: DetailsProps) {
       {(item.reason !== '' || warnings.length > 0) && (
         <div className="approval-why" data-testid="approval-why">
           <div className="approval-label">Why it is asking</div>
-          {item.reason !== '' && <p className="approval-reason">{item.reason}</p>}
+          {/* The warnings come before the bot's own words: in a short window they are what must not be scrolled away. */}
           {warnings.length > 0 && (
             <ul className="approval-findings">
               {warnings.map((label) => (
@@ -80,8 +84,10 @@ export function ApprovalDetails({ item, titles, showSource }: DetailsProps) {
               ))}
             </ul>
           )}
+          {item.reason !== '' && <p className="approval-reason">{item.reason}</p>}
         </div>
       )}
+      {afterWhy}
       {kindTitle !== null && kindTitle.trim() !== item.summary.trim() && (
         <p className="approval-kind" data-testid="approval-kind">
           {kindTitle}
@@ -190,6 +196,7 @@ export function ApprovalCard({ item, titles, busy, onDecide }: CardProps) {
   return (
     <li className="approval-item" data-testid="approval-item" data-approval-state={item.state} data-approval-id={item.id}>
       <h3 className="approval-summary" data-testid="approval-summary">
+        <KindIcon kind={item.kind} />
         {item.summary}
       </h3>
       <ApprovalDetails item={item} titles={titles} showSource />

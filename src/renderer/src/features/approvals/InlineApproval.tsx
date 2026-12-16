@@ -2,6 +2,7 @@ import { useId, useState } from 'react';
 import type { ApprovalChoice, ApprovalItem } from '../../../../shared/approvals';
 import { answerRequest } from './answer';
 import { ApprovalButtons, ApprovalDetails, ContainmentNote } from './ApprovalCard';
+import { KindIcon } from './KindIcon';
 import { useCardKeys } from './useCardKeys';
 
 /** Said on a focused card, and read out with it. */
@@ -60,10 +61,11 @@ export function InlineApproval({ item, newest }: InlineApprovalProps) {
       {...keys.handlers}
     >
       <div className="approval-summary" id={summaryId} data-testid="approval-summary">
+        <KindIcon kind={item.kind} />
         {item.summary}
       </div>
-      {item.kind === 'command' && <ContainmentNote />}
-      <ApprovalDetails item={item} showSource={false} />
+      {/* The note about where commands run comes after the warnings: in a short window a warning must not be pushed out of view by it. */}
+      <ApprovalDetails item={item} showSource={false} afterWhy={item.kind === 'command' ? <ContainmentNote /> : undefined} />
       {/* Kept in view while a long request scrolls above it: the conversation shows a request from its start. */}
       <div className="inline-approval-foot">
         <ApprovalButtons item={item} busy={busy} onDecide={decide} />

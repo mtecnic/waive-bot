@@ -2,7 +2,7 @@
 .rt-panel {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--space-3);
 }
 
 .rt-panel p {
@@ -10,7 +10,7 @@
 }
 
 .rt-status {
-  padding: 8px 10px;
+  padding: var(--space-2) 10px;
   border-radius: var(--radius);
   background: var(--surface-2);
 }
@@ -20,15 +20,15 @@
 }
 
 .rt-note {
-  padding: 8px 10px;
+  padding: var(--space-2) 10px;
   border-radius: var(--radius);
   background: var(--warn-bg);
   color: var(--warn-text);
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .rt-error {
-  padding: 8px 10px;
+  padding: var(--space-2) 10px;
   border-radius: var(--radius);
   border: 1px solid var(--danger);
   color: var(--danger);
@@ -37,7 +37,7 @@
 .rt-field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
 }
 
 .rt-field > label,
@@ -47,13 +47,13 @@
 
 .rt-file {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--text-xs);
   overflow-wrap: anywhere;
 }
 
 .rt-help {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .rt-progress progress {
@@ -66,11 +66,11 @@
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .rt-models li {
-  padding: 8px 10px;
+  padding: var(--space-2) 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
 }

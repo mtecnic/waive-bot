@@ -1,20 +1,20 @@
 .desktop-view {
-  margin-top: 24px;
+  margin-top: var(--space-6);
 }
 
 .desktop-status {
-  margin: 12px 0;
+  margin: var(--space-3) 0;
   padding: 10px 14px;
-  border-left: 4px solid var(--border, #d0d4da);
+  border-left: 4px solid var(--border);
 }
 
 .desktop-status[data-available='no'] {
-  border-left-color: var(--warn-text, #b7791f);
-  background: var(--warn-bg, rgba(183, 121, 31, 0.08));
+  border-left-color: var(--warn-text);
+  background: var(--warn-bg);
 }
 
 .desktop-apps {
-  margin: 12px 0;
+  margin: var(--space-3) 0;
   padding: 0;
   list-style: none;
 }
@@ -23,33 +23,35 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--space-3);
   padding: 10px 14px;
-  border: 1px solid var(--border, #d0d4da);
-  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
 }
 
 .desktop-app + .desktop-app {
-  margin-top: 8px;
+  margin-top: var(--space-2);
 }
 
 .desktop-rules {
-  margin: 12px 0;
-  padding: 12px 16px 12px 32px;
-  border: 1px solid var(--border, #d0d4da);
-  border-radius: 8px;
+  margin: var(--space-3) 0;
+  padding: var(--space-3) var(--space-4) var(--space-3) var(--space-8);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
 }
 
 .desktop-rules li {
-  margin: 4px 0;
+  margin: var(--space-1) 0;
 }
 
 .desktop-own-browser {
-  margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border, #d0d4da);
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
 }
 
 .desktop-warning {
-  color: var(--warn-text, #b7791f);
+  color: var(--warn-text);
 }

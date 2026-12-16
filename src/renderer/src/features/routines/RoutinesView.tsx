@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { catchUpPolicy, DEFAULT_CATCH_UP_LATE_MINUTES, MAX_CATCH_UP_LATE_MINUTES, MIN_CATCH_UP_LATE_MINUTES } from '../../../../shared/routines';
 import type { Routine, RoutineRun, SchedulerStatus } from '../../../../shared/routines';
 import type { RunnerCapabilities } from '../../../../shared/sandbox';
+import { EmptyHint } from '../../shell/EmptyHint';
 import { useAppStore } from '../../state/appStore';
 import { watchRunnerStatus } from '../../state/runnerStatus';
 import { grantFor } from '../../../../shared/mailAccess';
@@ -348,9 +349,18 @@ export function RoutinesView() {
       )}
 
       {routines.length === 0 && draft === null ? (
-        <p className="muted" data-testid="routines-empty">
-          Nothing is scheduled yet. A scheduled task is a job a bot does on its own at a set time, for example “every weekday at 9, check the orders folder and write a summary”.
-        </p>
+        <EmptyHint
+          icon="routines"
+          action={
+            <button type="button" data-testid="routine-new-empty" onClick={startNew}>
+              New task
+            </button>
+          }
+        >
+          <p className="muted" data-testid="routines-empty">
+            Nothing is scheduled yet. A scheduled task is a job a bot does on its own at a set time, for example “every weekday at 9, check the orders folder and write a summary”.
+          </p>
+        </EmptyHint>
       ) : (
         <ul className="routines-list">
           {routines.map((routine) => {

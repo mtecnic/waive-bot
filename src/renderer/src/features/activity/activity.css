@@ -2,7 +2,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 12px;
+  gap: var(--space-2) var(--space-3);
 }
 
 .activity-filter {
@@ -14,27 +14,38 @@
 .activity-verify-ok,
 .activity-verify-bad {
   margin: 0;
-  padding: 8px 12px;
+  padding: var(--space-2) var(--space-3);
   border-radius: var(--radius);
 }
 
 .activity-verify-ok {
-  border: 1px solid var(--ok);
+  border: 1px solid var(--ok-border);
+  background: var(--ok-bg);
+  color: var(--ok);
 }
 
 .activity-verify-bad {
+  border: 1px solid var(--danger-border);
   background: var(--danger-bg);
   color: var(--danger);
 }
 
+/* The record: one card, a line to a row. */
 .activity-list {
   margin: 0;
   padding: 0;
   list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
 }
 
 .activity-row {
-  padding: 8px 0;
+  padding: 10px var(--space-4);
+}
+
+.activity-row + .activity-row {
   border-top: 1px solid var(--border);
 }
 
@@ -43,7 +54,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 4px 10px;
+  gap: var(--space-1) 10px;
 }
 
 .activity-kind {
@@ -52,7 +63,7 @@
 
 .activity-when {
   margin-left: auto;
-  font-size: 12px;
+  font-size: var(--text-xs);
 }
 
 .activity-bot {
@@ -62,7 +73,7 @@
 .activity-resource,
 .activity-detail {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--text-xs);
   overflow-wrap: anywhere;
 }
 
@@ -73,8 +84,8 @@
 }
 
 .activity-technical {
-  margin-top: 4px;
-  font-size: 12px;
+  margin-top: var(--space-1);
+  font-size: var(--text-xs);
   color: var(--muted);
 }
 
@@ -83,12 +94,12 @@
 }
 
 .activity-technical dl {
-  margin: 4px 0 0;
+  margin: var(--space-1) 0 0;
 }
 
 .activity-technical dl > div {
   display: flex;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .activity-technical dt {
@@ -101,4 +112,9 @@
   margin: 0;
   font-family: var(--mono);
   overflow-wrap: anywhere;
+}
+
+/* While the list is being read there is nothing in it: no empty frame is drawn meanwhile. */
+.activity-list:empty {
+  display: none;
 }

@@ -27,14 +27,14 @@
 .mb-field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: 13px;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
 }
 
 .mb-grid {
   display: grid;
   grid-template-columns: minmax(160px, 2fr) 80px minmax(160px, 2fr);
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .mb-narrow input {
@@ -44,8 +44,8 @@
 .mb-check {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  font-size: 13px;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
 }
 
 .mb-check input {
@@ -58,7 +58,7 @@
 .mb-confirm {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
   margin: 0;
   padding: 10px;
   border: 1px solid var(--border);
@@ -67,8 +67,8 @@
 
 .mb-features legend,
 .mb-grants legend {
-  padding: 0 4px;
-  font-size: 12px;
+  padding: 0 var(--space-1);
+  font-size: var(--text-xs);
   color: var(--muted);
 }
 
@@ -76,7 +76,7 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: var(--space-3);
 }
 
 .mb-grant-bot {
@@ -86,10 +86,11 @@
 
 .mb-note,
 .mb-waiting {
-  padding: 8px 10px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface-2);
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .mb-waiting {
@@ -100,13 +101,13 @@
 }
 
 .mb-result {
-  padding: 8px 10px;
+  padding: var(--space-2) 10px;
   border-radius: var(--radius);
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .mb-ok {
-  background: var(--surface-2);
+  background: var(--ok-bg);
   color: var(--ok);
 }
 
@@ -126,11 +127,11 @@
   margin: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
 }
 
 .mb-cert dt {
-  font-size: 12px;
+  font-size: var(--text-xs);
   font-weight: 600;
 }
 
@@ -143,12 +144,12 @@
   padding-left: 22px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: 13px;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
 }
 
 .mb-status {
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .mb-tone-ok {
@@ -168,7 +169,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .mb-number input {
@@ -176,12 +177,12 @@
 }
 
 .mb-untested {
-  font-size: 12px;
+  font-size: var(--text-xs);
 }
 
 /* A setting most owners never need, folded away on the mailbox card. */
 .mb-advanced {
-  margin: 8px 0;
+  margin: var(--space-2) 0;
 }
 
 .mb-advanced > summary {
@@ -190,7 +191,7 @@
 }
 
 .mb-advanced > .mb-field {
-  margin-top: 8px;
+  margin-top: var(--space-2);
   max-width: 420px;
 }
 
