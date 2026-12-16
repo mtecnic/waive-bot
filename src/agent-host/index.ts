@@ -1670,6 +1670,9 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
           args.signal,
         ),
       onStatus: (status) => link.notify({ type: 'event', event: 'discord.status', status }),
+      // A pressed approval button goes straight to the main process, which decides. No model, tool or session
+      // in this process sees it, and nothing here can answer a request.
+      onApprovalPress: (press) => link.discordApprovalPress(press),
       // What a Discord turn above 'chat' needs. The owner's switch and the tier are checked again in runGatewayTurn.
       gateway: {
         runTurn: (args) => runGatewayTurn(args),
@@ -2122,6 +2125,11 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       case 'discord.denyPairing':
         requireDiscord().denyPairing(request.code);
         return null;
+      // Both come from the main process only, with text it wrote itself: the host carries them to Discord.
+      case 'discord.approvalPost':
+        return requireDiscord().postApproval(request.message);
+      case 'discord.approvalEdit':
+        return { ok: await requireDiscord().editApproval(request.edit) };
       case 'providers.selfCheck':
         return selfCheck();
       case 'providers.identify':

@@ -216,3 +216,40 @@ describe('mock gateway', () => {
     await mock.waitFor(() => mock.clientCloses.includes(1000), 4000, 'the close');
   });
 });
+
+describe('mock buttons', () => {
+  let mock: MockDiscord;
+  const CHANNEL = '500000000000000001';
+  beforeEach(async () => {
+    mock = await startMockDiscord();
+  });
+  afterEach(async () => {
+    await mock.stop();
+  });
+
+  const call = (method: string, path: string, body: unknown): Promise<Response> =>
+    fetch(`${mock.apiBase}${path}`, { method, headers: { Authorization: `Bot ${MOCK_DISCORD_TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const row = (buttons: unknown[]): unknown[] => [{ type: 1, components: buttons }];
+  const button = (customId: string, label = 'Approve'): unknown => ({ type: 2, style: 3, label, custom_id: customId });
+
+  it('refuses what the real service refuses: a long id or label, six buttons in a row, the same id twice', async () => {
+    for (const components of [row([button('x'.repeat(101))]), row([button('a', 'L'.repeat(81))]), row(['a', 'b', 'c', 'd', 'e', 'f'].map((id) => button(id))), row([button('same'), button('same')]), row([]), [{ type: 2 }]]) {
+      expect((await call('POST', `/channels/${CHANNEL}/messages`, { content: 'hello', components })).status).toBe(400);
+    }
+    expect(mock.messages).toEqual([]);
+    expect((await call('POST', `/channels/${CHANNEL}/messages`, { content: 'hello', components: row([button('a'), button('b', 'Decline')]) })).status).toBe(200);
+    expect(mock.messages[0]?.buttons).toEqual([
+      { label: 'Approve', customId: 'a', style: 3 },
+      { label: 'Decline', customId: 'b', style: 3 },
+    ]);
+  });
+
+  it('an edit changes only what it names, and keeps what the message was posted with for a test to read', async () => {
+    const posted = (await (await call('POST', `/channels/${CHANNEL}/messages`, { content: 'hello', components: row([button('a')]) })).json()) as { id: string };
+    expect((await call('PATCH', `/channels/${CHANNEL}/messages/${posted.id}`, { components: [] })).status).toBe(200);
+    expect(mock.messages[0]).toMatchObject({ content: 'hello', buttons: [], sentButtons: [{ customId: 'a' }] });
+    expect((await call('PATCH', `/channels/${CHANNEL}/messages/${posted.id}`, { content: 'bye' })).status).toBe(200);
+    expect(mock.messages[0]).toMatchObject({ content: 'bye', edits: ['hello', 'bye'], buttons: [] });
+    expect((await call('PATCH', `/channels/${CHANNEL}/messages/${posted.id}`, {})).status).toBe(400);
+  });
+});
