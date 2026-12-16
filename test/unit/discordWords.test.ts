@@ -255,10 +255,10 @@ describe('where the request came from, and what is left out', () => {
 
   it('a request that arrives through another bot than the one that asks says so in its first words', () => {
     const own = discordApprovalMessage(item()).content.split('\n');
-    const carried = discordApprovalMessage({ ...item({ botId: 'helper' }), botName: 'Inbox *helper*' }, { carried: true }).content.split('\n');
+    const carried = discordApprovalMessage({ ...item({ botId: 'helper' }), botName: 'Inbox *helper*' }, { carrierName: 'Assis`tant' }).content.split('\n');
     expect(own[0]).toBe('**Assistant** wants to write a file.');
-    // The name is the owner's own text, kept to plain words.
-    expect(carried.slice(0, 2)).toEqual(['Another of your bots, **Inbox helper**, wants to write a file.', 'It is not the bot you are reading this from that asks: that one only passes the request on.']);
+    // The names are the owner's own text, kept to plain words.
+    expect(carried.slice(0, 2)).toEqual(['**Inbox helper** wants to write a file.', 'Passed on by Assis tant, your bot on Discord.']);
     expect(carried.slice(2).join('\n')).toBe(own.slice(1).join('\n').replace('gives Assistant this', 'gives Inbox helper this'));
   });
 
@@ -300,16 +300,79 @@ describe('where the request came from, and what is left out', () => {
     expect(answers(left())).toEqual(['once', 'deny']);
     expect(text(left())).not.toContain('standing permission');
     expect(text(left())).toContain('Nobody was there to ask, so nothing was done. "Approve" lets it do exactly this, once, the next time it runs.');
-    expect(text(left({}, mail({}, { unattended: true, sessionId: 'routine-inbox-1' })))).toContain('"Approve" sends it now, as shown in waivebot.');
-    expect(text(left({ kind: 'calendar-event', action: 'calendar-write', ruleKey: 'calendar:event', summary: 'Add an entry', payload: { title: 'x' } }))).toContain('"Approve" carries it out now, as shown in waivebot.');
+    expect(text(left({}, mail({}, { unattended: true, sessionId: 'routine-inbox-1' })))).toContain('"Approve" sends it, as shown in waivebot.');
+    expect(text(left({ kind: 'calendar-event', action: 'calendar-write', ruleKey: 'calendar:event', summary: 'Add an entry', payload: { title: 'x' } }))).toContain('"Approve" has it carried out, as shown in waivebot.');
     expect(text(left({ sessionId: 'task-abc' }))).toContain('The task has stopped. "Approve" starts it again and lets it do exactly this, once.');
     // What cannot be shown whole is not approved from here either.
     expect(answers(left({}, command('x'.repeat(3000), { unattended: true, sessionId: 'routine-daily-1' })))).toEqual(DECLINE_ONLY);
     // The line a message ends with after an allow, by kind.
-    expect(queuedApprovedWords({ kind: 'mail-send', sessionId: 'routine-1' })).toBe('Approved: it is sent now');
-    expect(queuedApprovedWords({ kind: 'calendar-event', sessionId: 'routine-1' })).toBe('Approved: it is carried out now');
-    expect(queuedApprovedWords({ kind: 'command', sessionId: 'routine-1' })).toBe('Approved: it may do exactly this, once, the next time it runs');
-    expect(queuedApprovedWords({ kind: 'tool-call', sessionId: 'task-1' }, 'started')).toBe('Approved: the task is started again and may now do this');
+    // For a mail or a calendar entry it is plain "Approved": whether it went out is said when that is known.
+    expect(queuedApprovedWords({ kind: 'mail-send', sessionId: 'routine-1', state: 'queued' })).toBe('Approved');
+    expect(queuedApprovedWords({ kind: 'calendar-event', sessionId: 'routine-1', state: 'queued' })).toBe('Approved');
+    expect(queuedApprovedWords({ kind: 'command', sessionId: 'routine-1', state: 'queued' })).toBe('Approved: it may do exactly this, once, the next time it runs');
+    expect(queuedApprovedWords({ kind: 'command', sessionId: 'discord-500000000000000002', state: 'queued' })).toBe('Approved: it may do exactly this once, if it is asked for again within the hour');
+    expect(queuedApprovedWords({ kind: 'tool-call', sessionId: 'task-1', state: 'queued' }, 'started')).toBe('Approved: the task is started again and may now do this');
+  });
+
+  it('what other people set in motion on a platform is approved from here only where all of it is shown and approving does nothing at once', () => {
+    const fromOther = (base: ApprovalItem): ApprovalItem => ({ ...base, sessionId: 'discord-500000000000000002', unattended: true, state: 'queued' });
+    // A mail: an approved person had the bot write it; its text is not in the message, and an approval would send it. Read and answered in the app.
+    const sendIt = discordApprovalMessage(fromOther(mail()));
+    expect(sendIt.answers).toEqual(DECLINE_ONLY);
+    expect(sendIt.content.split('\n').slice(1, 2)).toEqual(['Asked while answering people on Discord.']);
+    expect(sendIt.content).toContain('Nobody was there to ask, so nothing was done.');
+    expect(sendIt.content).not.toContain('"Approve"');
+    expect(sendIt.content.split('\n').at(-1)).toBe('Open waivebot to read all of it and answer there.');
+    // A calendar entry, and every kind that is only named by its summary.
+    for (const over of [
+      { kind: 'calendar-event', action: 'calendar-write', ruleKey: 'calendar:event', summary: 'Add an entry', payload: { title: 'x' } },
+      { kind: 'mcp-call', action: 'mcp-call', ruleKey: 'mcp:files:search', summary: 'Use an add-on tool', payload: { server: 'files' } },
+      { kind: 'connector-call', action: 'connector-write', ruleKey: 'connector:crm:update', summary: 'Update a customer', payload: {} },
+      { kind: 'plan', action: 'plan', ruleKey: 'plan', summary: 'Follow a plan', payload: { steps: [] } },
+      { ruleKey: 'tool:schedule_task', action: 'schedule', summary: 'Set up a scheduled task', payload: { tool: 'schedule_task', prompt: 'x' } },
+    ]) {
+      const made = discordApprovalMessage(fromOther(item({ alwaysAllowOffered: false, ...over })));
+      expect(made.answers, String(over.ruleKey)).toEqual(DECLINE_ONLY);
+      expect(made.content.split('\n').at(-1)).toBe('Open waivebot to read all of it and answer there.');
+    }
+    // Shown in full, and allowed only for the next time it is asked for: a command, a file's path, a web address, a statement.
+    for (const base of [command('git status'), item(), fetch('https://example.test/a'), item({ kind: 'db-statement', action: 'db-write', ruleKey: 'db:shop', summary: 'Change data', payload: { connectorId: 'shop', sql: 'DELETE FROM carts' } })]) {
+      const made = discordApprovalMessage(fromOther(base));
+      expect(made.answers, base.ruleKey).toEqual(['once', 'deny']);
+      expect(made.content).toContain('"Approve" lets it do exactly this once, the next time it asks for exactly this, within the hour, whoever asked.');
+      expect(made.content.split('\n').at(-1)).toBe('The whole request is in waivebot. You can answer there or here.');
+    }
+    // The same kinds from the owner's own scheduled or background work are as before.
+    expect(answers({ ...mail({}, { unattended: true, sessionId: 'routine-inbox-1' }), state: 'queued' })).toEqual(['once', 'deny']);
+    expect(answers({ ...mail({}, { unattended: true, sessionId: 'task-abc' }), state: 'queued' })).toEqual(['once', 'deny']);
+    // And a mail the owner's own direct-message turn is waiting on is the owner's own doing.
+    expect(answers(mail({}, { sessionId: 'discord-500000000000000001' }))).toEqual(['once', 'deny']);
+  });
+
+  it('a Git command that has to run outside the container, asked in the owner\'s own direct-message turn: exactly this is shown and offered', () => {
+    const git = command('git push origin main', {
+      sessionId: 'discord-500000000000000001',
+      ruleKey: 'shell:outside-container:git push',
+      alwaysAllowOffered: false,
+      findings: ['publishes', 'network'],
+      facts: { outsideContainer: true },
+      payload: { tool: 'run_command', shell: 'powershell', command: 'git push origin main', cwd: 'C:\\work\\site', stdin: null, outsideContainer: true },
+    });
+    const made = discordApprovalMessage(git);
+    expect(made.content).toBe(
+      [
+        '**Assistant** wants to run a command.',
+        'Asked in your own direct messages with it on Discord.',
+        '```\ngit push origin main\n```',
+        'In the folder: `C:\\work\\site`',
+        'Warning: This sends something off this PC.',
+        'Warning: This uses the internet.',
+        'Warning: This runs outside the protective container, so it can read and change whatever your account can.',
+        'The whole request is in waivebot. You can answer there or here.',
+      ].join('\n'),
+    );
+    // Once, or not: nothing is remembered for such a command, from anywhere.
+    expect(made.answers).toEqual(['once', 'deny']);
   });
 
   it('stays inside one Discord message whatever it is given', () => {

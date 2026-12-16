@@ -38,6 +38,7 @@ import type { Settings } from '../shared/settings';
 import type { SkillContent, SkillIndexEntry, SkillInstallResult } from '../shared/skills';
 import type { TrustAnswer } from '../shared/trust';
 import { mergeLearned } from '../providers/compatLearning';
+import type { AuditInput } from '../shared/audit';
 import type { DiscordApprovalVerdict } from '../shared/discordApprovals';
 import type { ApprovalInbox } from './approvals/inbox';
 import type { AuditLog } from './audit/auditLog';
@@ -200,6 +201,8 @@ export interface AgentHostSupervisorOptions {
   discordApprovals?: { press(press: unknown): Promise<DiscordApprovalVerdict> };
   /** The agent host reports the Discord bot as online. Called on every such report, also when it was online before. */
   onDiscordOnline?(): void;
+  /** A line the agent host had written to the activity log, after it was written. Read only; nothing is decided on it. */
+  onHostRecord?(entry: AuditInput): void;
 }
 
 type HostEventIn = z.infer<typeof HostEvent>;
@@ -691,6 +694,12 @@ export class AgentHostSupervisor {
       case 'audit.append': {
         const entry = await this.options.audit.append(message.entry);
         reply({ type: 'audit.appended', requestId: message.requestId, seq: entry.seq });
+        // Whoever follows what the host did (was an allowed message sent?) reads it from the same record.
+        try {
+          this.options.onHostRecord?.(message.entry);
+        } catch (err) {
+          console.error('[agent-host] a listener for the host\'s records failed', err instanceof Error ? err.name : typeof err);
+        }
         return;
       }
       case 'policy.sandbox': {

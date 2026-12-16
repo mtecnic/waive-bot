@@ -250,6 +250,20 @@ describe('the supervisor and a button pressed on Discord', () => {
     w.stop();
   });
 
+  it('hands on each line the host had written to the activity log, after it was written', async () => {
+    const seen: unknown[] = [];
+    const written: unknown[] = [];
+    const audit = { append: (line: unknown) => (written.push(line), Promise.resolve({ seq: written.length })) };
+    const w = await start({}, { audit: audit as never, onHostRecord: (entry: unknown) => void seen.push(entry) });
+    const entry = { kind: 'mail', botId: 'assistant', action: 'send', status: 'sent', payloadHash: 'a'.repeat(64) };
+    w.child.say({ type: 'audit.append', requestId: 'au1', entry });
+    await settle();
+    expect(w.child.of('audit.appended')).toHaveLength(1);
+    expect(written).toEqual([entry]);
+    expect(seen).toEqual([entry]);
+    w.stop();
+  });
+
   it('answers "nothing" when there is no check to ask, or the check fails', async () => {
     const without = await start({});
     without.child.say({ type: 'discord.approvalPress', requestId: 'p1', press });

@@ -4,7 +4,7 @@ import type { ApprovalItem } from '../../shared/approvals';
 import { DISCORD_CONTENT_MAX } from '../../shared/discordApprovals';
 import type { DiscordApprovalAnswer } from '../../shared/discordApprovals';
 import { MailSendPayload } from '../../shared/mail';
-import { sessionKindOfId } from '../../shared/sessions';
+import { isMessagingSession, sessionKindOfId } from '../../shared/sessions';
 import { mustAlwaysAsk } from './rules';
 
 /**
@@ -49,10 +49,17 @@ export const DISCORD_WORDS = {
   gone: 'No longer needed',
   /** The owner did not answer in the time a turn in their direct messages waits. */
   timeUp: 'The time to answer is up. Nothing was done',
-  /** A request that had been left for later, allowed from here: what that sets in motion, by kind. */
-  approvedSent: 'Approved: it is sent now',
-  approvedCarriedOut: 'Approved: it is carried out now',
+  /**
+   * A request that had been left for later, allowed from here. For a message, the line is written from what
+   * then happened and not from what was meant to: plain "Approved" until the app knows.
+   */
+  approvedSent: 'Approved: it was sent',
+  approvedChanged: 'Approved, but the draft has changed since: it is waiting again in waivebot',
+  approvedNotSent: 'Approved, but it could not be sent: it is kept as a draft in waivebot',
   approvedNextRun: 'Approved: it may do exactly this, once, the next time it runs',
+  approvedWithinHour: 'Approved: it may do exactly this once, if it is asked for again within the hour',
+  /** A request other people set in motion that cannot be approved from here. */
+  readAndAnswer: 'Open waivebot to read all of it and answer there.',
   approvedTaskAgain: 'Approved: the task is started again and may now do this',
   approvedTaskWaits: 'Approved. The task has more requests waiting; it starts again when the last one is answered',
   approvedTaskManual: 'Approved, but the task could not be started again from here: use "Run again" on the Team page of waivebot',
@@ -151,6 +158,12 @@ interface Target {
   lines: string[];
   /** False when what has to be read before a yes could not be shown whole: then only "Decline" is offered. */
   readable: boolean;
+  /**
+   * True when the message shows the action itself (the command, the statement, the path, the address) and not
+   * only a part or a one-line name of it. A mail is not shown in full (its text is left out), and neither is
+   * any kind that is named by its summary.
+   */
+  full: boolean;
 }
 
 /** What the request is aimed at. Every branch reads the stored payload; none of them shows a body, a file's content or a result. */
@@ -179,7 +192,7 @@ function targetOf(item: Pick<ApprovalItem, 'kind' | 'payload' | 'summary' | 'rul
       lines.push(`Subject: ${inline(mail.subject === '' ? '(no subject)' : mail.subject).text}`);
       lines.push(mail.attachments.length === 0 ? 'Files attached: none' : `Files attached: ${mail.attachments.length}`);
       lines.push('The text of the message is not shown here.');
-      return { wants: 'send a mail', lines, readable };
+      return { wants: 'send a mail', lines, readable, full: false };
     }
   }
 
@@ -199,7 +212,7 @@ function targetOf(item: Pick<ApprovalItem, 'kind' | 'payload' | 'summary' | 'rul
       // Something fed to the command is part of what runs, and it is not shown here.
       const fed = asText(payload?.['stdin']) !== null;
       if (fed) lines.push('The command is also given text to read, which is not shown here.');
-      return { wants: 'run a command', lines, readable: readable && !fed };
+      return { wants: 'run a command', lines, readable: readable && !fed, full: true };
     }
   }
 
@@ -215,7 +228,7 @@ function targetOf(item: Pick<ApprovalItem, 'kind' | 'payload' | 'summary' | 'rul
         lines.push(`Through the connection: ${through.text}`);
         readable = readable && through.whole;
       }
-      return { wants: 'change data in a database', lines, readable };
+      return { wants: 'change data in a database', lines, readable, full: true };
     }
   }
 
@@ -227,7 +240,7 @@ function targetOf(item: Pick<ApprovalItem, 'kind' | 'payload' | 'summary' | 'rul
       const wants = tool === 'write_file' ? 'write a file' : tool === 'edit_file' ? 'change a file' : payload?.['kind'] === 'directory' ? 'delete a folder' : 'delete a file';
       const lines = [shown.text];
       if (tool === 'write_file' || tool === 'edit_file') lines.push('What would be written is not shown here.');
-      return { wants, lines, readable: shown.whole };
+      return { wants, lines, readable: shown.whole, full: true };
     }
   }
 
@@ -236,18 +249,18 @@ function targetOf(item: Pick<ApprovalItem, 'kind' | 'payload' | 'summary' | 'rul
     if (address !== null) {
       // Host and path, whole or not at all: the end of a host is who it belongs to, and a cut one could be anybody's.
       const shown = inline(address.shown, ADDRESS_MAX, true);
-      return { wants: 'open a web address', lines: [`The address: ${shown.text}${address.more ? ', with more after the ?' : ''}`], readable: shown.whole };
+      return { wants: 'open a web address', lines: [`The address: ${shown.text}${address.more ? ', with more after the ?' : ''}`], readable: shown.whole, full: true };
     }
     if (item.ruleKey.startsWith('net:')) {
       const host = inline(item.ruleKey.slice(4), ADDRESS_MAX, true);
-      return { wants: 'open a web address', lines: [`On the site: ${host.text}`, DISCORD_WORDS.more], readable: host.whole };
+      return { wants: 'open a web address', lines: [`On the site: ${host.text}`, DISCORD_WORDS.more], readable: host.whole, full: false };
     }
   }
 
   // Every other kind (an add-on tool, a change through a connection, a calendar entry, a step in the browser or
   // in another app, a coding program, a plan, a hand-over): its name in the app's own words and the one line the
   // app itself titles the request with. What it would do in detail is not here, and the message says so.
-  return { wants: KIND_WORDS[item.kind] ?? 'do something that needs your OK', lines: [inline(item.summary, 300).text, DISCORD_WORDS.more], readable: true };
+  return { wants: KIND_WORDS[item.kind] ?? 'do something that needs your OK', lines: [inline(item.summary, 300).text, DISCORD_WORDS.more], readable: true, full: false };
 }
 
 const KIND_WORDS: Partial<Record<ApprovalItem['kind'], string>> = {
@@ -302,25 +315,52 @@ function askedWhere(item: Pick<ApprovalItem, 'sessionId' | 'state'>): string | n
 }
 
 /**
+ * Whether a request was left for later by a turn that answers other people on a messaging platform. Such a
+ * request is set in motion by somebody who is not the owner (an approved person the owner gave tools to), so
+ * less can be done about it from a short form: see `fromOthersApprovable`.
+ */
+export function fromOthers(item: Pick<ApprovalItem, 'state' | 'sessionId'>): boolean {
+  return item.state === 'queued' && isMessagingSession(item.sessionId);
+}
+
+/**
+ * For a request other people set in motion: whether "Approve" exists for it on Discord at all. Only where the
+ * message shows the action in full and approving it does nothing at once: a command, a statement, a file's
+ * path, a web address, allowed for the next time it is asked for. Never a mail or a calendar entry, which an
+ * approval sends or makes on the spot and whose text is not in the message, and never a kind that is only
+ * named by its summary. Those are read and answered in the app, where the whole request is on the card.
+ */
+function fromOthersApprovable(item: Pick<ApprovalItem, 'kind'>, target: Target): boolean {
+  return target.readable && target.full && !isDeferredKind(item.kind);
+}
+
+/**
  * For a request that was left for later: that nothing was done, and what "Approve" does for this kind. The same
  * as answering it on the Approvals page, said before the button is pressed.
  */
-function queuedLine(item: Pick<ApprovalItem, 'kind' | 'sessionId'>): string {
+function queuedLine(item: Pick<ApprovalItem, 'kind' | 'sessionId' | 'state'>, approvable: boolean): string {
   const nothing = 'Nobody was there to ask, so nothing was done.';
-  if (item.kind === 'mail-send') return `${nothing} "Approve" sends it now, as shown in waivebot.`;
-  if (isDeferredKind(item.kind)) return `${nothing} "Approve" carries it out now, as shown in waivebot.`;
+  if (fromOthers(item)) {
+    // The permission is for exactly this action, not for the person who asked: whoever gets the bot to ask for it next uses it. It lasts an hour.
+    return approvable ? `${nothing} "Approve" lets it do exactly this once, the next time it asks for exactly this, within the hour, whoever asked.` : nothing;
+  }
+  if (item.kind === 'mail-send') return `${nothing} "Approve" sends it, as shown in waivebot.`;
+  if (isDeferredKind(item.kind)) return `${nothing} "Approve" has it carried out, as shown in waivebot.`;
   if (item.sessionId !== undefined && sessionKindOfId(item.sessionId) === 'background') return `${nothing} The task has stopped. "Approve" starts it again and lets it do exactly this, once.`;
   return `${nothing} "Approve" lets it do exactly this, once, the next time it runs.`;
 }
 
-/** What an allow from Discord set in motion for a request that had been left for later; `restarted` only for a background task. */
-export function queuedApprovedWords(item: Pick<ApprovalItem, 'kind' | 'sessionId'>, restarted?: 'started' | 'more-waiting' | 'failed'): string {
-  if (item.kind === 'mail-send') return DISCORD_WORDS.approvedSent;
-  if (isDeferredKind(item.kind)) return DISCORD_WORDS.approvedCarriedOut;
+/**
+ * The line a message ends with after an allow from Discord for a request that had been left for later.
+ * `restarted` only for a background task. For a mail or a calendar entry it is plain "Approved": whether it
+ * went out is said when it is known (`DISCORD_WORDS.approvedSent` and the two beside it).
+ */
+export function queuedApprovedWords(item: Pick<ApprovalItem, 'kind' | 'sessionId' | 'state'>, restarted?: 'started' | 'more-waiting' | 'failed'): string {
+  if (isDeferredKind(item.kind)) return DISCORD_WORDS.approved;
   if (restarted === 'started') return DISCORD_WORDS.approvedTaskAgain;
   if (restarted === 'more-waiting') return DISCORD_WORDS.approvedTaskWaits;
   if (restarted === 'failed') return DISCORD_WORDS.approvedTaskManual;
-  return DISCORD_WORDS.approvedNextRun;
+  return fromOthers(item) ? DISCORD_WORDS.approvedWithinHour : DISCORD_WORDS.approvedNextRun;
 }
 
 /** A bot's name is the owner's own text; it is still kept to one line and free of marks Discord would read as formatting. */
@@ -340,14 +380,12 @@ export interface DiscordApprovalMessage {
  * The message for one waiting request. `answers` is what the main process will honour for this request from
  * Discord, and nothing else is accepted later.
  */
-export function discordApprovalMessage(item: ApprovalItem, options: { carried?: boolean } = {}): DiscordApprovalMessage {
+export function discordApprovalMessage(item: ApprovalItem, options: { carrierName?: string } = {}): DiscordApprovalMessage {
   const target = targetOf(item);
-  // `carried`: the bot that asks is not the bot this message arrives through. The message then says so in its
-  // first words, so that it cannot be read as the bot on Discord wanting the action.
-  const lines: string[] =
-    options.carried === true
-      ? [`Another of your bots, **${plainName(item.botName)}**, wants to ${target.wants}.`, 'It is not the bot you are reading this from that asks: that one only passes the request on.']
-      : [`**${plainName(item.botName)}** wants to ${target.wants}.`];
+  const lines: string[] = [`**${plainName(item.botName)}** wants to ${target.wants}.`];
+  // `carrierName`: the bot that asks is not the bot this message arrives through. One line says who passes it
+  // on, so that it is not read as the bot on Discord wanting the action.
+  if (options.carrierName !== undefined) lines.push(`Passed on by ${plainName(options.carrierName)}, your bot on Discord.`);
   const where = askedWhere(item);
   if (where !== null) lines.push(where);
   lines.push(...target.lines);
@@ -357,11 +395,16 @@ export function discordApprovalMessage(item: ApprovalItem, options: { carried?: 
   if (warnings.length > WARNINGS_MAX) lines.push('There are more warnings; they are in waivebot.');
 
   const answers: DiscordApprovalAnswer[] = [];
+  // What is said last: where the whole request is, and whether it can only be answered there.
+  let last: string = target.readable ? DISCORD_WORDS.whole : DISCORD_WORDS.readAll;
   if (item.state === 'queued') {
     // Left for later by a run with nobody there. Here it is allowed as exactly what is shown, or dismissed:
-    // never "always", never "for this task" (the task it was asked in is over).
-    lines.push(queuedLine(item));
-    if (target.readable) answers.push('once');
+    // never "always", never "for this task" (the task it was asked in is over). What other people set in
+    // motion is approved here only where the message shows all of it and approving does nothing at once.
+    const approvable = fromOthers(item) ? fromOthersApprovable(item, target) : target.readable;
+    lines.push(queuedLine(item, approvable));
+    if (approvable) answers.push('once');
+    else if (target.readable) last = DISCORD_WORDS.readAndAnswer;
   } else if (target.readable) {
     // Only what the app's card would offer, and of that only what `decide` gives the meaning its name promises.
     // A request that must always be asked about (a mail, a command with a warning sign or outside the container,
@@ -384,7 +427,7 @@ export function discordApprovalMessage(item: ApprovalItem, options: { carried?: 
     if (!askedEveryTime(item) && !everyTime && item.facts?.safetyGate !== true) answers.push('task');
   }
   answers.push('deny');
-  lines.push(target.readable ? DISCORD_WORDS.whole : DISCORD_WORDS.readAll);
+  lines.push(last);
 
   let content = lines.join('\n');
   // The parts are bounded so that this cannot happen; if it does, the message is cut and only "Decline" is left.

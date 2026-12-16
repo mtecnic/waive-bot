@@ -566,6 +566,8 @@ async function main(): Promise<void> {
     discordApprovals,
     // What waits in the inbox without a message (left for later before a restart, or asked while the bot was offline) is sent now.
     onDiscordOnline: () => discordApprovals.onDiscordOnline(),
+    // Whether a message that was allowed from Discord really went out is read from the host's own record of it.
+    onHostRecord: (entry) => discordApprovals.onHostRecord(entry),
     audit,
     botSecrets,
     mailboxSecrets,

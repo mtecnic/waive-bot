@@ -1,12 +1,23 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { ApprovalChoice, ApprovalItem, ApprovalRequestInput } from '../../shared/approvals';
 import { DEFAULT_BOT_ID } from '../../shared/bots';
-import { DISCORD_APPROVAL_CODE_BYTES, DISCORD_APPROVAL_MAX_OPEN, DISCORD_APPROVAL_MAX_PER_HOUR, DiscordApprovalPress, discordApprovalCustomId, parseDiscordApprovalCustomId } from '../../shared/discordApprovals';
+import type { AuditInput } from '../../shared/audit';
+import {
+  DISCORD_APPROVAL_CODE_BYTES,
+  DISCORD_APPROVAL_MAX_OPEN,
+  DISCORD_APPROVAL_MAX_PER_HOUR,
+  DISCORD_APPROVAL_OTHERS_MAX_OPEN,
+  DISCORD_APPROVAL_OTHERS_MAX_PER_HOUR,
+  DiscordApprovalPress,
+  OWNER_DM_WAITS_PER_TURN,
+  discordApprovalCustomId,
+  parseDiscordApprovalCustomId,
+} from '../../shared/discordApprovals';
 import type { DiscordApprovalAnswer, DiscordApprovalButton, DiscordApprovalEdit, DiscordApprovalPost, DiscordApprovalPosted, DiscordApprovalVerdict } from '../../shared/discordApprovals';
 import { isMessagingSession, sessionKindOfId } from '../../shared/sessions';
 import type { Settings } from '../../shared/settings';
 import type { AuditLog } from '../audit/auditLog';
-import { DISCORD_BUTTON_LABELS, DISCORD_WORDS, discordApprovalMessage, queuedApprovedWords, withOutcome } from './discordWords';
+import { DISCORD_BUTTON_LABELS, DISCORD_WORDS, discordApprovalMessage, fromOthers, queuedApprovedWords, withOutcome } from './discordWords';
 import type { AnswerOrigin, Settled } from './inbox';
 
 /**
@@ -46,7 +57,7 @@ export interface DiscordApprovalsDeps {
   settings(): Settings;
   audit: Pick<AuditLog, 'append'>;
   /** The inbox, asked for when needed: it is made after this and listens to it. */
-  inbox(): { list(): ApprovalItem[]; decide(id: string, choice: ApprovalChoice, origin: AnswerOrigin): Promise<boolean> };
+  inbox(): { list(): ApprovalItem[]; decide(id: string, choice: ApprovalChoice, origin: AnswerOrigin): Promise<boolean>; grants(): { scope: string; payloadHash?: string }[] };
   /** Has the agent host post one message into the direct messages of one account. Rejecting counts as not posted. */
   post(message: DiscordApprovalPost): Promise<DiscordApprovalPosted>;
   /** Has the agent host take the buttons off one of the bot's messages. False or rejecting counts as not done. */
@@ -88,7 +99,17 @@ interface Sent {
   item: Pick<ApprovalItem, 'state' | 'kind' | 'sessionId'>;
   /** Set while a press is being decided for a background task's request: its last line waits for the restart. */
   restarting: boolean;
+  /** Set in motion by other people (left for later by a turn that answered somebody on a platform): counted against their smaller allowance. */
+  others: boolean;
+  /** For a message that waited: the action's hash and rule key, to tell from the agent host's own record what became of it after an allow. */
+  payloadHash: string;
+  ruleKey: string;
 }
+
+/** How long after an allow the app listens for what became of a message that was waiting. */
+const SEND_WATCH_MS = 15 * 60 * 1000;
+/** How many turns' counts of waited requests are kept. */
+const MAX_TURNS_COUNTED = 200;
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -125,8 +146,12 @@ export class DiscordApprovals {
   private readonly recorded = new Set<string>();
   /** One call to Discord at a time, in the order they were asked for. */
   private queue: Promise<unknown> = Promise.resolve();
-  /** When each approval message of the last hour was made, oldest first (DISCORD_APPROVAL_MAX_PER_HOUR). */
-  private readonly made: number[] = [];
+  /** When each approval message of the last hour was posted, oldest first, and whether other people set it in motion. */
+  private readonly made: { at: number; others: boolean }[] = [];
+  /** How many requests of each turn in the owner's direct messages have been waited on, by the turn's run id. */
+  private readonly waits = new Map<string, number>();
+  /** Messages that waited and were allowed from Discord, by the hash of what was allowed, until the app knows whether they went out. */
+  private readonly watched = new Map<string, { sent: Sent; since: number }>();
   private retrying = false;
   /** What the switch was given for when something was last sent or counted (`target().key`); null while it is off. */
   private keyInForce: string | null = null;
@@ -139,7 +164,7 @@ export class DiscordApprovals {
    * The owner's account and the bot this is switched on for, from the settings as they are now; null while it
    * is off. The mark "this is me" counts only on somebody who is still on the approved list, as everywhere.
    */
-  private target(): { ownerUserId: string; carrierBotId: string; ownerBotId: string; key: string; bots: ReadonlySet<string> } | null {
+  private target(): { ownerUserId: string; carrierBotId: string; carrierName: string; ownerBotId: string; key: string; bots: ReadonlySet<string> } | null {
     let settings: Settings;
     try {
       settings = this.deps.settings();
@@ -149,6 +174,8 @@ export class DiscordApprovals {
     const discord = settings.integrations.discord;
     const owner = discord.ownerUserId;
     if (!discord.enabled || !discord.approvalsInDm || owner === undefined || !discord.allowedUserIds.includes(owner)) return null;
+    // "Pause all bots": nothing is sent to Discord and nothing is answered from there until the owner resumes.
+    if (settings.background.paused) return null;
     // The bot the owner put on Discord. Requests of every bot of the app arrive through its connection: it carries
     // them, and the message says so when it is another bot that asks.
     const carrierBotId = discord.botId ?? DEFAULT_BOT_ID;
@@ -156,7 +183,8 @@ export class DiscordApprovals {
     const ownerBotId = discord.userPolicies[owner]?.botId ?? carrierBotId;
     // What the switch was given for: this account, through this bot on Discord. A message is good only while
     // both are as they were when the message was made.
-    return { ownerUserId: owner, carrierBotId, ownerBotId, key: JSON.stringify([owner, discord.applicationId ?? '', discord.botUserId ?? '']), bots: new Set(settings.bots.map((bot) => bot.id)) };
+    const carrierName = settings.bots.find((bot) => bot.id === carrierBotId)?.name ?? discord.botName ?? 'your bot';
+    return { ownerUserId: owner, carrierBotId, carrierName, ownerBotId, key: JSON.stringify([owner, discord.applicationId ?? '', discord.botUserId ?? '']), bots: new Set(settings.bots.map((bot) => bot.id)) };
   }
 
   /**
@@ -203,6 +231,14 @@ export class DiscordApprovals {
    * owner started in the app's own window is not sent.
    */
   onWaiting(item: ApprovalItem): void {
+    // A request of a turn in the owner's own direct messages that is being waited on: counted for that turn (`mayWait`).
+    if (item.state === 'pending' && isMessagingSession(item.sessionId)) {
+      this.waits.set(item.runId, (this.waits.get(item.runId) ?? 0) + 1);
+      if (this.waits.size > MAX_TURNS_COUNTED) {
+        const oldest = this.waits.keys().next();
+        if (oldest.done !== true) this.waits.delete(oldest.value);
+      }
+    }
     this.consider(item);
   }
 
@@ -231,6 +267,8 @@ export class DiscordApprovals {
     if (target === null || request.botId !== target.ownerBotId || !target.bots.has(request.botId)) return false;
     const id = request.sessionId;
     if (id === undefined || !id.startsWith('discord-')) return false;
+    // One turn is waited on a few times and no more: a turn that asks again and again is not kept going for ever.
+    if ((this.waits.get(request.runId) ?? 0) >= OWNER_DM_WAITS_PER_TURN) return false;
     const known = this.ownerChannel;
     return known === null || known.ownerUserId !== target.ownerUserId || id === `discord-${known.channelId}`;
   }
@@ -244,10 +282,12 @@ export class DiscordApprovals {
     // are answered there. Such a request is known by having no conversation, the same sign learned trust goes by
     // (learnedGate.ts). The agent host writes that field, and the main process cannot check it; the only thing a
     // host gains by leaving it out is that the request is not sent to Discord and waits in the app.
-    if (item.sessionId === undefined) return;
     if (this.open.has(item.id) || this.ended.has(item.id) || this.over.includes(item.id)) return;
     this.keyInForce = target.key;
-    if (!this.room()) {
+    this.followUp(item);
+    // Not a bot asking in a conversation (see above): looked at for what it says about an allowed message, and no further.
+    if (item.sessionId === undefined) return;
+    if (!this.room(fromOthers(item))) {
       this.over.push(item.id);
       this.enqueue(() => this.syncNote());
       return;
@@ -260,27 +300,78 @@ export class DiscordApprovals {
   }
 
   /**
-   * Whether one more approval message may be made now: fewer than the limit open, and fewer than the limit made
-   * in the last hour. Where the hour is what stands in the way, the counted requests are looked at again when
-   * its oldest message is an hour old.
+   * Whether one more approval message may be made now. Two limits, each with a part that requests set in motion
+   * by other people may use: fewer than five open, of which two for them; fewer than twenty posted in the last
+   * hour, of which five for them. A message counts toward the hour once it was posted (one that is on its way
+   * counts meanwhile; one that could not be posted does not). Where the hour is what stands in the way, the
+   * counted requests are looked at again when the message that holds the place is an hour old.
    */
-  private room(): boolean {
+  private room(others: boolean): boolean {
     const now = this.now();
-    while (this.made.length > 0 && (this.made[0] ?? 0) <= now - HOUR_MS) this.made.shift();
-    if (this.open.size >= DISCORD_APPROVAL_MAX_OPEN) return false;
-    if (this.made.length < DISCORD_APPROVAL_MAX_PER_HOUR) return true;
+    while (this.made.length > 0 && (this.made[0]?.at ?? 0) <= now - HOUR_MS) this.made.shift();
+    const open = [...this.open.values()];
+    if (open.length >= DISCORD_APPROVAL_MAX_OPEN) return false;
+    if (others && open.filter((sent) => sent.others).length >= DISCORD_APPROVAL_OTHERS_MAX_OPEN) return false;
+    const onTheWay = open.filter((sent) => sent.place === null);
+    const hourAll = this.made.length + onTheWay.length >= DISCORD_APPROVAL_MAX_PER_HOUR;
+    const hourOthers = others && this.made.filter((entry) => entry.others).length + onTheWay.filter((sent) => sent.others).length >= DISCORD_APPROVAL_OTHERS_MAX_PER_HOUR;
+    if (!hourAll && !hourOthers) return true;
     if (!this.retrying) {
       this.retrying = true;
       const again = (): void => {
         this.retrying = false;
         this.enqueue(() => this.fillUp());
       };
-      const wait = Math.max(1000, (this.made[0] ?? now) + HOUR_MS - now);
+      const holds = hourAll ? this.made[0] : this.made.find((entry) => entry.others);
+      const wait = Math.max(1000, (holds?.at ?? now) + HOUR_MS - now);
       if (this.deps.later !== undefined) this.deps.later(again, wait);
       // A counted request must not keep the app from closing.
       else setTimeout(again, wait).unref();
     }
     return false;
+  }
+
+  /**
+   * What became of a message that was waiting and was allowed from Discord, told from what the agent host
+   * writes to the activity log: sent, or not accepted by the mail service. The message's last line is then
+   * written from that, not from what the allow was meant to do.
+   */
+  onHostRecord(entry: AuditInput): void {
+    if (entry.kind !== 'mail' || entry.payloadHash === undefined) return;
+    const watched = this.watched.get(entry.payloadHash);
+    if (watched === undefined || (entry.status !== 'sent' && entry.status !== 'send-failed')) return;
+    this.watched.delete(entry.payloadHash);
+    this.conclude(watched.sent, entry.status === 'sent' ? DISCORD_WORDS.approvedSent : DISCORD_WORDS.approvedNotSent);
+  }
+
+  /**
+   * The other thing that can become of such a message: its draft was changed after it was left waiting. The
+   * host then asks about the changed message, which has another hash, the permission that was just given is not
+   * used, and the new request waits in the app. Seen here as a request to send that the app itself raised for
+   * a draft (it has no conversation), for the same bot and mailbox, while the permission is still unused.
+   */
+  private followUp(item: ApprovalItem): void {
+    if (this.watched.size === 0) return;
+    const now = this.now();
+    for (const [hash, watched] of [...this.watched]) if (watched.since <= now - SEND_WATCH_MS) this.watched.delete(hash);
+    if (item.state !== 'queued' || item.kind !== 'mail-send' || item.sessionId !== undefined) return;
+    let unused: Set<string | undefined>;
+    try {
+      unused = new Set(this.deps.inbox().grants().filter((grant) => grant.scope === 'next-run').map((grant) => grant.payloadHash));
+    } catch {
+      return;
+    }
+    for (const [hash, watched] of [...this.watched]) {
+      if (watched.sent.botId !== item.botId || watched.sent.ruleKey !== item.ruleKey || hash === item.payloadHash || !unused.has(hash)) continue;
+      this.watched.delete(hash);
+      this.conclude(watched.sent, DISCORD_WORDS.approvedChanged);
+    }
+  }
+
+  /** Writes a message's last line again, now that more is known. */
+  private conclude(sent: Sent, words: string): void {
+    sent.ended = words;
+    if (sent.place !== null) this.enqueue(() => this.finish(sent));
   }
 
   /**
@@ -410,6 +501,14 @@ export class DiscordApprovals {
       // The request ended in that same moment (answered in the app, expired, withdrawn): its message says so.
       return this.refuse(sent, 'the request was no longer waiting', 'ignored');
     }
+    // A message that was waiting: its last line says "Approved" for now, and what became of it once that is known.
+    if (named.answer !== 'deny' && sent.item.state === 'queued' && sent.item.kind === 'mail-send') {
+      this.watched.set(sent.payloadHash, { sent, since: this.now() });
+      if (this.watched.size > 50) {
+        const oldest = this.watched.keys().next();
+        if (oldest.done !== true) this.watched.delete(oldest.value);
+      }
+    }
     return 'accepted';
   }
 
@@ -422,9 +521,9 @@ export class DiscordApprovals {
     }
   }
 
-  private send(item: ApprovalItem, target: { ownerUserId: string; carrierBotId: string; key: string }): void {
+  private send(item: ApprovalItem, target: { ownerUserId: string; carrierBotId: string; carrierName: string; key: string }): void {
     const { ownerUserId } = target;
-    const message = discordApprovalMessage(item, { carried: item.botId !== target.carrierBotId });
+    const message = discordApprovalMessage(item, item.botId !== target.carrierBotId ? { carrierName: target.carrierName } : {});
     const code = (this.deps.randomBytes ?? randomBytes)(DISCORD_APPROVAL_CODE_BYTES).toString('base64url');
     const sent: Sent = {
       approvalId: item.id,
@@ -439,9 +538,11 @@ export class DiscordApprovals {
       ended: null,
       item: { state: item.state, kind: item.kind, ...(item.sessionId !== undefined ? { sessionId: item.sessionId } : {}) },
       restarting: false,
+      others: fromOthers(item),
+      payloadHash: item.payloadHash,
+      ruleKey: item.ruleKey,
     };
     this.open.set(item.id, sent);
-    this.made.push(this.now());
     const buttons = message.answers.map((answer): DiscordApprovalButton => ({ label: DISCORD_BUTTON_LABELS[answer], style: BUTTON_STYLES[answer], customId: discordApprovalCustomId(answer, item.id, code) }));
     this.enqueue(async () => {
       // Looked at again at the moment of posting: the request may have ended while this waited its turn, and the
@@ -464,6 +565,8 @@ export class DiscordApprovals {
         return;
       }
       sent.place = { channelId: posted.channelId, messageId: posted.messageId };
+      // Posted: from now on it counts toward the hour.
+      this.made.push({ at: this.now(), others: sent.others });
       this.ownerChannel = { ownerUserId, channelId: posted.channelId };
       // A request that is being waited on because its turn was said to answer the owner's own direct messages
       // must come from the very conversation the message went to. If Discord names another channel for the
@@ -498,14 +601,28 @@ export class DiscordApprovals {
   /** Room became free: the requests that were only counted get a message of their own, oldest first. */
   private async fillUp(): Promise<void> {
     const target = this.target();
-    while (target !== null && this.over.length > 0 && this.room()) {
-      const id = this.over.shift();
-      const item = this.deps
-        .inbox()
-        .list()
-        .find((entry) => entry.id === id && (entry.state === 'pending' || entry.state === 'queued'));
-      // Judged again as if it had just started waiting: the settings may have changed since it was counted.
-      if (item !== undefined && target.bots.has(item.botId) && item.sessionId !== undefined) this.send(item, target);
+    if (target !== null && this.over.length > 0) {
+      let list: ApprovalItem[] = [];
+      try {
+        list = this.deps.inbox().list();
+      } catch (err) {
+        logFault(err);
+      }
+      const byId = new Map(list.map((entry) => [entry.id, entry]));
+      // A request somebody is waiting on goes ahead of the ones that were left for later; otherwise oldest first.
+      const order = [...this.over].sort((a, b) => Number(byId.get(b)?.state === 'pending') - Number(byId.get(a)?.state === 'pending'));
+      for (const id of order) {
+        const item = byId.get(id);
+        const stillThere = item !== undefined && (item.state === 'pending' || item.state === 'queued');
+        // Judged again as if it had just been asked: the settings may have changed since it was counted.
+        if (stillThere && target.bots.has(item.botId) && item.sessionId !== undefined && !this.room(fromOthers(item))) {
+          // No room of its kind. One of the other kind further down may still fit, unless nothing fits at all.
+          if (!this.room(false)) break;
+          continue;
+        }
+        this.over.splice(this.over.indexOf(id), 1);
+        if (stillThere && target.bots.has(item.botId) && item.sessionId !== undefined) this.send(item, target);
+      }
     }
     await this.syncNote();
   }

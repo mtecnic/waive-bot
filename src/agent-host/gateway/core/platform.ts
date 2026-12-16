@@ -567,6 +567,10 @@ export function createPlatformRunner(adapter: GatewayAdapter, deps: PlatformDeps
       controller.abort();
     };
     let timeout: unknown = clock.setTimeout(giveUp, TURN_TIMEOUT_MS);
+    // What is left of the turn's own time, and since when it is running: a wait for the owner stops the count
+    // and does not start it afresh.
+    let timeLeft = TURN_TIMEOUT_MS;
+    let countingSince = clock.now();
     // The owner's own direct messages, with answering requests from there switched on (Discord only): a request
     // of this turn that needs a yes is waited on. Decided from the settings and the envelope of the message.
     const ownerPresent =
@@ -591,14 +595,21 @@ export function createPlatformRunner(adapter: GatewayAdapter, deps: PlatformDeps
       } else if (event.type === 'error') {
         errorKind = event.error.kind;
       } else if (event.type === 'tool-run' || event.type === 'tool-result') {
-        // The wait for the owner is bounded by the main process (OWNER_DM_WAIT_MS), not by this turn's limit:
-        // the limit is for a model or a tool that hangs, and is counted again from the moment the answer is in.
+        // The wait for the owner is bounded by the main process (ten minutes for one request, and a few requests
+        // for one turn: OWNER_DM_WAIT_MS, OWNER_DM_WAITS_PER_TURN), not by this turn's limit. The limit is for the
+        // work itself: it stands still while the owner is asked and goes on, with what was left of it, when the
+        // answer is in. A turn that asks, works and asks again therefore still runs out of time.
         const waits = event.type === 'tool-run' && event.phase === 'waiting-approval';
         const was = waitingCalls.size;
         if (waits) waitingCalls.add(event.callId);
         else waitingCalls.delete(event.callId);
-        if (was === 0 && waitingCalls.size > 0) clock.clearTimeout(timeout);
-        else if (was > 0 && waitingCalls.size === 0 && !timedOut) timeout = clock.setTimeout(giveUp, TURN_TIMEOUT_MS);
+        if (was === 0 && waitingCalls.size > 0) {
+          clock.clearTimeout(timeout);
+          timeLeft = Math.max(0, timeLeft - (clock.now() - countingSince));
+        } else if (was > 0 && waitingCalls.size === 0 && !timedOut) {
+          countingSince = clock.now();
+          timeout = clock.setTimeout(giveUp, timeLeft);
+        }
       }
     };
 

@@ -27,6 +27,19 @@ export const DISCORD_APPROVAL_MAX_OPEN = 5;
  */
 export const DISCORD_APPROVAL_MAX_PER_HOUR = 20;
 /**
+ * The part of both limits that requests set in motion by other people may use: requests left for later by a
+ * turn that answered somebody else on a messaging platform. Two such messages open at a time and five made in
+ * an hour, so that the people the owner gave tools to cannot use up the room the owner's own bots need.
+ */
+export const DISCORD_APPROVAL_OTHERS_MAX_OPEN = 2;
+export const DISCORD_APPROVAL_OTHERS_MAX_PER_HOUR = 5;
+/**
+ * How many requests of one turn in the owner's own direct messages are waited on. A further request of that
+ * turn is left for later, as with nobody there, and the turn says so. With the wait for each (below) this
+ * bounds how long one turn can be kept going by asking again and again.
+ */
+export const OWNER_DM_WAITS_PER_TURN = 3;
+/**
  * How long a turn that answers the owner in their own direct messages waits for the owner's answer to one
  * request. The one number for it: the inbox ends the request when it has passed (nobody answered, nothing is
  * done, the turn carries on and says so), and the gateway does not count the wait against the turn's own limit.

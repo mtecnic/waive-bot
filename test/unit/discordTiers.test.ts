@@ -296,7 +296,7 @@ describe('the owner\'s own direct messages, with answering requests from there s
     expect((await turnFor(bot, () => bot.mock.emitDm(OWNER, 'two', OWNER_DM))).ownerPresent).toBeUndefined();
   });
 
-  it('the time a turn waits for the owner\'s answer does not count against the turn\'s own limit, which is counted again once the answer is in', async () => {
+  it('the time a turn waits for the owner\'s answer does not count against the turn\'s own limit, which goes on with what was left of it once the answer is in', async () => {
     const mock = await startMockDiscord();
     const clock = new ManualClock();
     const settings = settingsFor(ON);
@@ -337,11 +337,18 @@ describe('the owner\'s own direct messages, with answering requests from there s
     // Twenty more minutes of waiting: the turn is not stopped by its own limit.
     clock.advance(20 * 60_000);
     expect(running.signal.aborted).toBe(false);
-    // The answer is in. From here the limit counts again, from the start.
+    // The answer is in. One minute of the five was left, and that is what is left now: asking does not buy a turn new time.
     running.emit({ type: 'tool-run', callId: 'c1', name: 'write_file', phase: 'running' });
-    clock.advance(4 * 60_000);
+    clock.advance(30_000);
     expect(running.signal.aborted).toBe(false);
-    clock.advance(2 * 60_000);
+    // It asks again and waits again: the count stands still again, with half a minute left.
+    running.emit({ type: 'tool-run', callId: 'c2', name: 'write_file', phase: 'waiting-approval', approvalId: 'ap-2' });
+    clock.advance(20 * 60_000);
+    expect(running.signal.aborted).toBe(false);
+    running.emit({ type: 'tool-run', callId: 'c2', name: 'write_file', phase: 'not-run' });
+    clock.advance(20_000);
+    expect(running.signal.aborted).toBe(false);
+    clock.advance(20_000);
     expect(running.signal.aborted).toBe(true);
     await mock.waitFor(() => mock.messagesIn(OWNER_DM).some((m) => (m.edits.at(-1) ?? m.content).includes("couldn't answer")), 4000, 'the notice that the turn ran out of time');
   });

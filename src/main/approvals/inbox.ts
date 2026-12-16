@@ -150,6 +150,8 @@ function acceptsGateRisk(bot: BotDefinition, level: PermissionPreset): boolean {
 
 /** How long a request from an unattended run stays in the inbox, and how long the "next time" permission it becomes lasts. */
 export const QUEUED_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
+/** How long "allow next time" lasts when it was given from Discord for a request from a turn that answered people on a messaging platform. */
+export const MESSAGING_NEXT_RUN_LIFETIME_MS = 60 * 60 * 1000;
 /** A token is used at once by the action it was issued for; this only bounds a stuck caller. */
 export const TOKEN_LIFETIME_MS = 5 * 60 * 1000;
 /** "For this task" does not outlive a working day; a task still going after that asks again. */
@@ -608,7 +610,10 @@ export class ApprovalInbox {
           scope: 'next-run',
           payloadHash: item.payloadHash,
           createdAt: now.toISOString(),
-          expiresAt: new Date(now.getTime() + QUEUED_LIFETIME_MS).toISOString(),
+          // A request that a turn answering people on a messaging platform left behind, allowed from Discord:
+          // the permission is for the action, not for the person who asked, so whoever gets the bot to ask for
+          // exactly this next uses it. It is kept for an hour, not for a week.
+          expiresAt: new Date(now.getTime() + (origin === 'discord' && isMessagingSession(item.sessionId) ? MESSAGING_NEXT_RUN_LIFETIME_MS : QUEUED_LIFETIME_MS)).toISOString(),
         };
         if (!(await this.recordStrict({ ...auditBase(item, item.payloadHash), kind: 'grant', status: 'allowed-next-run', detail: `approval ${item.id}; grant ${grant.id}${from}` }))) return false;
         this.addGrant(grant);

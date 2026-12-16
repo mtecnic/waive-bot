@@ -242,12 +242,12 @@ test('a scheduled task of a helper bot, not the bot on Discord, wants to send a 
   expect(world.google.sent).toHaveLength(0);
   const lines = message.content.split('\n');
   // The message arrives through the bot on Discord and says whose request it is.
-  expect(lines.slice(0, 3)).toEqual(['Another of your bots, **Inbox helper**, wants to send a mail.', 'It is not the bot you are reading this from that asks: that one only passes the request on.', 'Asked by a scheduled or mail-started task.']);
+  expect(lines.slice(0, 3)).toEqual(['**Inbox helper** wants to send a mail.', 'Passed on by Assistant, your bot on Discord.', 'Asked by a scheduled or mail-started task.']);
   expect((readSettings(dir).integrations as { discord: { botId?: string } }).discord.botId).toBeUndefined();
   expect(message.content).toContain('ada@customer.example');
   expect(message.content).toContain('Your weekly report');
   expect(message.content).not.toContain('REPORT-BODY-55');
-  expect(message.content).toContain('Nobody was there to ask, so nothing was done. "Approve" sends it now, as shown in waivebot.');
+  expect(message.content).toContain('Nobody was there to ask, so nothing was done. "Approve" sends it, as shown in waivebot.');
   expect(message.buttons.map((button) => button.label)).toEqual(['Approve', 'Decline']);
   // The same request waits on the Approvals page, as left for later.
   await expect.poll(async () => ((await page.evaluate('window.waivebot.approvals.list()')) as { state: string }[]).map((item) => item.state)).toEqual(['queued']);
@@ -256,7 +256,8 @@ test('a scheduled task of a helper bot, not the bot on Discord, wants to send a 
   // What "Allow" on the Approvals page does for a message that waited: it goes out, exactly as it was shown there.
   await expect.poll(() => world.google.sent.length, { timeout: 30_000 }).toBe(1);
   expect(world.google.sent[0]!.raw).toContain('REPORT-BODY-55: all is well.');
-  await expect.poll(() => latest(message)).toContain('**Approved: it is sent now.**');
+  // The message's last line is written from what happened: the agent host recorded the send.
+  await expect.poll(() => latest(message)).toContain('**Approved: it was sent.**');
   expect(message.buttons).toEqual([]);
   await expect.poll(async () => ((await page.evaluate('window.waivebot.approvals.list()')) as unknown[]).length).toBe(0);
   const allowed = approvalRows(dir).concat(auditLines(dir).filter((line) => line['kind'] === 'grant')).find((line) => line['status'] === 'allowed-next-run');
