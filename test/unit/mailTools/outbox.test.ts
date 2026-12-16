@@ -43,11 +43,18 @@ describe('outbox store: layout and migration (X-17)', () => {
     expect(store.isReleasedPath('/ws/from-mail/Invoice-2.pdf', 'assistant')).toBe(false);
     expect(store.isReleasedPath('', 'assistant')).toBe(false);
 
-    store.logSend({ draftId: 'd1', mailboxId: 'shop', payloadHash: 'f'.repeat(64), messageId: 'one@shop.test', sentAt: '2026-06-01T10:00:00.000Z' });
-    expect(store.wasSent('shop', 'one@shop.test')).toBe(true);
-    expect(store.wasSent('office', 'one@shop.test')).toBe(false);
-    expect(store.wasSent('shop', 'two@shop.test')).toBe(false);
-    expect(store.wasSent('shop', '')).toBe(false);
+    // N6: with a message that was sent goes what the mail service said about it: its own id, and for a password
+    // mailbox the folder the copy was filed in. Nothing of the kind for a service that says nothing.
+    store.logSend({ draftId: 'd1', mailboxId: 'shop', payloadHash: 'f'.repeat(64), messageId: 'one@shop.test', sentAt: '2026-06-01T10:00:00.000Z', serverId: '1700000000:12', serverFolder: 'Sent' });
+    store.logSend({ draftId: 'd2', mailboxId: 'shop', payloadHash: 'f'.repeat(64), messageId: 'two@shop.test', sentAt: '2026-06-01T10:01:00.000Z', serverId: '18c2f0a1b2c3d4e5' });
+    store.logSend({ draftId: 'd3', mailboxId: 'shop', payloadHash: 'f'.repeat(64), messageId: 'three@shop.test', sentAt: '2026-06-01T10:02:00.000Z' });
+    expect(store.sentRecord('shop', 'one@shop.test')).toEqual({ serverId: '1700000000:12', folder: 'Sent' });
+    expect(store.sentRecord('shop', 'two@shop.test')).toEqual({ serverId: '18c2f0a1b2c3d4e5' });
+    expect(store.sentRecord('shop', 'three@shop.test')).toEqual({});
+    expect(store.sentRecord('office', 'one@shop.test')).toBeNull();
+    expect(store.sentRecord('shop', 'four@shop.test')).toBeNull();
+    expect(store.sentRecord('shop', '')).toBeNull();
+    expect(store.sendLog('shop').map((row) => [row.messageId, row.serverId, row.serverFolder])).toEqual([['one@shop.test', '1700000000:12', 'Sent'], ['two@shop.test', '18c2f0a1b2c3d4e5', undefined], ['three@shop.test', undefined, undefined]]);
     store.close();
   });
 
@@ -64,7 +71,7 @@ describe('outbox store: layout and migration (X-17)', () => {
     old.close();
 
     const store = openOutboxStore(openSqlite(file));
-    expect(store.schemaVersion()).toBe(2);
+    expect(store.schemaVersion()).toBe(3);
     expect(store.get('d-old')).toEqual({ id: 'd-old', mailboxId: 'shop', botId: 'assistant', to: ['a@x.test'], cc: [], bcc: ['b@x.test'], subject: 'Kept', text: 'From the old layout', attachments: [], state: 'draft', updatedAt: '2026-05-01T00:00:00.000Z', serverDraftId: 'srv-1' });
     expect(store.isReleased('a'.repeat(64), 'assistant')).toBe(true);
     // What the newer layout added.
@@ -74,10 +81,12 @@ describe('outbox store: layout and migration (X-17)', () => {
     expect(store.takeSendSlot('shop', 1, new Date('2026-06-01T10:00:00'))).toEqual({ ok: true, count: 1 });
     store.logSend({ draftId: 'd-old', mailboxId: 'shop', payloadHash: 'f'.repeat(64), messageId: 'x@shop.test', sentAt: '2026-06-01T10:00:00.000Z' });
     expect(store.sendLog('shop')).toHaveLength(1);
+    // What version 3 added: a message sent before it has no place on record, and so is nobody's own.
+    expect(store.sentRecord('shop', 'x@shop.test')).toEqual({});
     store.close();
     // Opening it again changes nothing.
     const again = openOutboxStore(openSqlite(file));
-    expect(again.schemaVersion()).toBe(2);
+    expect(again.schemaVersion()).toBe(3);
     expect(again.list()).toHaveLength(1);
     again.close();
   });

@@ -185,10 +185,10 @@ export interface MailMessageMeta {
   /** Set when the owner decided a held message is not security mail and let the bots read it: the rule that had held it. */
   released?: { ruleId: string };
   /**
-   * The app's own record says this very message was sent from this mailbox through the app (its Message-ID is
-   * in the outbox's log of what it sent), and it is kept in a folder other than the inbox. Not set for a
-   * message that merely names the mailbox's address as its sender, or that arrived in the inbox under the
-   * Message-ID of one that was sent: anybody can write either into a message they send in.
+   * This very message was sent from this mailbox through the app: the mail service's own id for it is the one
+   * the app wrote down when it sent it (for a password mailbox: it lies in the Sent folder at the place the
+   * copy was filed). Not set for a message that merely names the mailbox's address as its sender or carries
+   * the Message-ID of one that was sent: anybody can write either into a message they send in.
    */
   sentHere?: true;
 }

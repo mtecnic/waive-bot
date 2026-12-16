@@ -119,16 +119,17 @@ describe('sending: the message sent is the message approved (E9, X-28, P-318)', 
     expect(Buffer.from(sent?.message.attachments[0]?.content ?? '', 'base64').equals(pdf)).toBe(true);
     expect(sent?.message.attachments[0]).toMatchObject({ filename: 'order.pdf', mime: 'application/pdf' });
     expect(await state(draft.id)).toBe('sent');
-    // M3: the app keeps its own record of what it sent, by Message-ID and mailbox. That record, and never the
-    // address in a "From" line, is what says a message is the mailbox's own.
+    // M3, N6: the app keeps its own record of what it sent, by Message-ID and mailbox, with the id the mail
+    // service gave the message. That record, and never the address in a "From" line, is what says a message is
+    // the mailbox's own.
     const messageId = sent?.message.messageId ?? '';
     expect(messageId).toMatch(/^[0-9a-f-]{36}@shop\.test$/);
-    expect(rig.outbox.wasSent?.('shop', messageId)).toBe(true);
+    expect(rig.outbox.sentRecord?.('shop', messageId)).toEqual({ serverId: 'server-1' });
     // As the header carries it, between angle brackets, it is the same id.
-    expect(rig.outbox.wasSent?.('shop', `<${messageId}>`)).toBe(true);
-    expect(rig.outbox.wasSent?.('office', messageId)).toBe(false);
-    expect(rig.outbox.wasSent?.('shop', '<somebody-else@shop.test>')).toBe(false);
-    expect(rig.outbox.wasSent?.('shop', '')).toBe(false);
+    expect(rig.outbox.sentRecord?.('shop', `<${messageId}>`)).toEqual({ serverId: 'server-1' });
+    expect(rig.outbox.sentRecord?.('office', messageId)).toBeNull();
+    expect(rig.outbox.sentRecord?.('shop', '<somebody-else@shop.test>')).toBeNull();
+    expect(rig.outbox.sentRecord?.('shop', '')).toBeNull();
     // The copy in the mailbox's Drafts folder is gone once the message is.
     await rig.outbox.idle();
     expect(rig.mail.serverDrafts.size).toBe(0);

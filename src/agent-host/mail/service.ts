@@ -15,20 +15,21 @@ import type { ReaderScope } from './reader';
 import { oneLine } from './sanitize';
 import { MailSchemaError, openMailStore, toMeta } from './store';
 import type { MailStore, StoredAttachment, StoredMessage } from './store';
-import { syncMailbox } from './sync';
+import { folderMessageId, syncMailbox } from './sync';
 import { normaliseMessageId, referencesForReply } from './threading';
 import { evaluateTriggers } from './triggers';
 import { MailConnectorError } from './types';
-import type { MailAttachmentRef, MailboxConnector, MailConnectorErrorKind, MailConnectorFactory, MailModification, MailService, MailThreadMessage, MimeCodec } from './types';
+import type { MailAttachmentRef, MailboxConnector, MailConnectorErrorKind, MailConnectorFactory, MailModification, MailService, MailThreadMessage, MimeCodec, SentRecord } from './types';
 
 export interface MailServiceDeps {
   /** mail/ under the profile folder. */
   dir: string;
   /**
-   * Whether the app's own record of what it sent holds a message with this Message-ID for this mailbox (the
-   * outbox's log). Absent: no message counts as sent here, and every message in a mailbox counts as one that came in.
+   * The app's own record of a message with this Message-ID that this mailbox sent through it (the outbox's
+   * log), or null when it sent none. Absent: no message counts as sent here, and every message in a mailbox
+   * counts as one that came in.
    */
-  sentHere?(mailboxId: string, rfcMessageId: string): boolean;
+  sentRecord?(mailboxId: string, rfcMessageId: string): SentRecord | null;
   settings(): Settings;
   /** One factory per kind of mailbox. */
   connectors: { gmail: MailConnectorFactory; microsoft: MailConnectorFactory; imap: MailConnectorFactory };
@@ -511,15 +512,28 @@ export function createMailService(deps: MailServiceDeps): MailService {
   };
 
   /**
-   * Whether this message is one the mailbox itself sent: the app's own record of what it sent holds its
-   * Message-ID, and the message is not kept in the inbox. Both, because whoever once received a message knows
-   * its Message-ID and can send one in under the same: that one arrives in the inbox, where nothing counts as
-   * sent from here. (A message the mailbox sent to itself is in the inbox too, and counts as having arrived.)
-   * A fault while asking is "no".
+   * Whether this message is one the mailbox itself sent. That needs a positive sign that only the mail service
+   * can give, not merely the right Message-ID: whoever once received a message knows its Message-ID and can
+   * send one in under the same, and a rule on the server may file that one anywhere.
+   *
+   * The sign is the service's own id for the message, written down by the app at the moment it sent it:
+   * - a password mailbox: the folder the connector filed its copy in (the server's Sent folder) and the number
+   *   the server gave that copy there. A message counts only while it lies in that folder under that number;
+   * - Gmail: the id Gmail gave the sent message, which no message from outside can have;
+   * - a service that returns no id for what it sent (Microsoft, today): no message counts as the mailbox's own.
+   * Where nothing was written down (the copy could not be filed, the message was sent from another mail
+   * program), the message counts as one that came in. A fault while asking is "no".
    */
-  const sentHere = (message: Pick<StoredMessage, 'mailboxId' | 'rfcMessageId' | 'folder'>): boolean => {
+  const sentHere = (message: Pick<StoredMessage, 'mailboxId' | 'messageId' | 'rfcMessageId' | 'folder' | 'providerRef'>): boolean => {
     try {
-      return message.rfcMessageId !== '' && !isInboxName(message.folder) && deps.sentHere?.(message.mailboxId, message.rfcMessageId) === true;
+      if (message.rfcMessageId === '') return false;
+      const record = deps.sentRecord?.(message.mailboxId, message.rfcMessageId) ?? null;
+      if (record === null || record.serverId === undefined || record.serverId === '') return false;
+      if (record.folder === undefined) return message.messageId === record.serverId || message.providerRef === record.serverId;
+      // Not the inbox, and exactly the folder and the place the copy was filed at. A message kept under the id
+      // it had in another folder (it was moved there) carries its present place in `providerRef`.
+      if (isInboxName(record.folder) || message.folder !== record.folder) return false;
+      return message.providerRef !== undefined ? message.providerRef === record.serverId : message.messageId === folderMessageId(record.folder, record.serverId);
     } catch {
       return false;
     }

@@ -1232,6 +1232,26 @@ function drainTaskInbox(t: Turn): void {
     return;
   }
   if (!Array.isArray(deliveries)) return;
+  // What a delivery puts in front of the model is somebody else's words: another bot's report, work another
+  // bot handed over, or, for a side chat, a piece of the conversation it was opened from. From here on this
+  // conversation has read such words (learned trust; `TurnState.takenIn`), whatever its own tools brought in.
+  if (deliveries.length > 0) {
+    try {
+      t.state.update((state) => {
+        state.takenIn = { other: true, mailFrom: state.takenIn?.mailFrom ?? [] };
+      });
+    } catch (err) {
+      // A record that could not be written is taken away: no record counts as "it has" (tools/executor.ts).
+      t.deps.log('a delivery could not be noted as read', err);
+      try {
+        t.state.update((state) => {
+          delete state.takenIn;
+        });
+      } catch {
+        /* nothing more to do: a state that cannot be read answers "it has" as well */
+      }
+    }
+  }
   for (const delivery of deliveries) {
     if (delivery.kind === 'side-context') {
       // The app's own note to a side chat. It lives in the conversation, not in the instructions, so that the

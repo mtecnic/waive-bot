@@ -446,7 +446,7 @@ function build(mailbox: MailboxConfig, deps: MailConnectorDeps, tuning: ImapSmtp
       return withImap('draft', signal, (s) => deleteDraftIn(s, draftId));
     },
 
-    async send(raw, envelope, _opts, signal): Promise<{ id?: string }> {
+    async send(raw, envelope, _opts, signal): Promise<{ id?: string; folder?: string }> {
       if (endpoints === undefined) throw notSetUp();
       signal.throwIfAborted();
       const credential = await deps.credentials.get('send');
@@ -463,9 +463,11 @@ function build(mailbox: MailboxConfig, deps: MailConnectorDeps, tuning: ImapSmtp
       try {
         const placed = await withImap('send', signal, async (s) => {
           const sent = (await special(s)).sent;
-          return sent === undefined ? null : s.client.append(sent.name, ['\\Seen'], message);
+          return sent === undefined ? null : { at: await s.client.append(sent.name, ['\\Seen'], message), folder: sent.display };
         });
-        return placed !== null ? { id: imapRefId(placed.uidValidity, placed.uid) } : {};
+        // Where the copy lies, as the server said when it took it: the one place a message of this mailbox's own is later found at.
+        // (A server that does not say where it put the copy leaves nothing to write down.)
+        return placed !== null && placed.at !== null ? { id: imapRefId(placed.at.uidValidity, placed.at.uid), folder: placed.folder } : {};
       } catch (err) {
         deps.log(`mail ${mailbox.id}: sent, but the copy for the sent folder could not be saved`, err instanceof MailConnectorError ? err.kind : undefined);
         return {};
