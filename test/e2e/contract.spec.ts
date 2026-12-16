@@ -212,6 +212,9 @@ test('every new channel refuses a malformed payload', async () => {
       'sessions.remove': () => w.sessions.remove(''),
       'approvals.decide': () => w.approvals.decide('some-id', { decision: 'maybe' }),
       'approvals.revokeGrant': () => w.approvals.revokeGrant(42),
+      'approvals.revokeLearned': () => w.approvals.revokeLearned(42),
+      // The one word that may go with an allow is one of two; anything else is refused whole, never read as a plain yes.
+      'approvals.decide (learn)': () => w.approvals.decide('some-id', { decision: 'allow', learn: 'everything' }),
       'audit.list': () => w.audit.list({ limit: 9999 }),
       'botSecrets.set': () => w.botSecrets.set('assistant', 'crm', 'http://insecure.example', 'value'),
       'botSecrets.has': () => w.botSecrets.has('Bad Bot', 'crm'),
@@ -310,7 +313,7 @@ test('every new channel refuses a malformed payload', async () => {
     return out;
   })()`)) as Record<string, string>;
   expect(Object.values(outcomes).filter((v) => v !== 'refused')).toEqual([]);
-  expect(Object.keys(outcomes)).toHaveLength(94);
+  expect(Object.keys(outcomes)).toHaveLength(96);
 
   // Connecting a mailbox with bad details is answered, not thrown: the form shows the sentence.
   const imap = (await page.evaluate(`window.waivebot.mail.connectImap({ label: '', address: 'nobody', imap: {}, password: '', features: {} })`)) as { ok: boolean; code?: string };

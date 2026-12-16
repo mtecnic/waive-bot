@@ -2631,6 +2631,9 @@ export async function runAgentTurn(
         depth: live.depth,
         runKind: req.runKind,
         unattended: req.unattended === true,
+        // What a run was told to do is not the owner's own words when an event started it, or when another bot
+        // wrote its task (a helper, a task of a goal, work handed over).
+        ...(req.outsideInput === true || req.parent !== undefined ? { outsideInput: true } : {}),
         signal: live.signal,
         policy: toolPolicy,
         workspace: createWorkspaceAccess(toolPolicy),

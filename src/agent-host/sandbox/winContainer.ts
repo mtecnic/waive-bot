@@ -626,7 +626,7 @@ export const CONTAINER_NOTES = {
   checking: 'The protective container for commands is being checked on this PC. This takes a moment after the app starts; a bot that needs to run a command waits until it is done.',
   slow: 'The protective container for commands is not used yet: its check on this PC is taking longer than usual and is still running. Until it is done, every command asks you first.',
   /** Added to `ok` where the check found the NUL device closed to the container. */
-  nulClosed: 'On this PC, programs inside the container cannot open the "NUL" device of Windows. Programs that need it do not work inside it: "> nul" in the command prompt is one case. Git is another, so a Git command runs outside the container, where it can reach what your account can, and only after you allow that one command; scheduled tasks cannot use Git.',
+  nulClosed: 'On this PC, programs inside the container cannot open the "NUL" device of Windows. Programs that need it do not work inside it: "> nul" in the command prompt is one case. Git is another, so a Git command runs outside the container, where it can reach what your account can, and only after you allow that one command, or for a kind of Git command you chose to stop being asked about; without that choice scheduled tasks cannot use Git.',
 } as const;
 
 /**

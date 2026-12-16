@@ -549,6 +549,9 @@ describe('what is said about it', () => {
     expect(closed).toMatch(/runs outside the container/);
     expect(closed).toMatch(/only after you allow that one command/);
     expect(closed).toMatch(/scheduled tasks cannot use Git/);
+    // The one other way is named as what it is: the owner's own choice, after their own answers.
+    expect(closed).toMatch(/or for a kind of Git command in one folder that you chose to stop being asked about after allowing it several times in a row/);
+    expect(closed).toMatch(/without that choice scheduled tasks cannot use Git/);
     expect(describeContainment(WINDOWS)).not.toMatch(/Git/);
   });
 

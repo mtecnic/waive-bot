@@ -7,6 +7,7 @@ import { IPC } from '../shared/ipc';
 import type { FireResult, Routine } from '../shared/routines';
 import { commandsAreContained, commandsFullyContained, programsHeldOffline, RunnerCapabilities } from '../shared/sandbox';
 import type { TrifectaFacts } from '../shared/trifecta';
+import { grantFor } from '../shared/mail';
 import type { Settings } from '../shared/settings';
 import type { PolicyEnv } from './policy/protectedPaths';
 import { resolveSandboxPolicy } from './policy/sandboxPolicy';
@@ -183,7 +184,12 @@ async function main(): Promise<void> {
       if (root !== undefined) workspaces.set(bot.id, root);
     }
     void learnedRules
-      .reconcile({ botIds: new Set(settings.bots.map((bot) => bot.id)), workspaces, mailboxes: new Map(settings.mail.mailboxes.map((mailbox) => [mailbox.id, mailbox.address.toLowerCase()])) })
+      .reconcile({
+        botIds: new Set(settings.bots.map((bot) => bot.id)),
+        workspaces,
+        mailboxes: new Map(settings.mail.mailboxes.map((mailbox) => [mailbox.id, mailbox.address.toLowerCase()])),
+        maySend: new Set(settings.mail.mailboxes.flatMap((mailbox) => settings.bots.filter((bot) => grantFor(settings, bot.id, mailbox.id).send).map((bot) => `${bot.id}|${mailbox.id}`))),
+      })
       .catch((err: unknown) => console.error('[approvals] could not tidy the learned rules', err instanceof Error ? err.name : typeof err));
   };
   reconcileLearned(store.get());

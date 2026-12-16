@@ -62,6 +62,8 @@ export interface LearnedSurroundings {
   workspaces: ReadonlyMap<string, string>;
   /** Each connected mailbox's address by its id. */
   mailboxes: ReadonlyMap<string, string>;
+  /** Which bot may send from which mailbox now, as "<botId>|<mailboxId>". Left out: not looked at. */
+  maySend?: ReadonlySet<string>;
 }
 
 const streakKey = (botId: string, atom: LearnedAtom): string => `${botId}\u0000${atomKey(atom)}`;
@@ -273,8 +275,8 @@ export class LearnedTrust {
 
   /**
    * Drops what no longer has ground to stand on: rules and counts of a bot that was removed; Git rules and
-   * counts of a bot whose own folder is another one now; mail rules and counts of a mailbox that is gone or
-   * has another address. Called at start and whenever settings change.
+   * counts of a bot whose own folder is another one now; mail rules and counts of a mailbox that is gone, has
+   * another address, or that the bot may no longer send from. Called at start and whenever settings change.
    */
   async reconcile(now: LearnedSurroundings): Promise<void> {
     const reasonFor = (botId: string, atom: LearnedAtom): string | null => {
@@ -289,6 +291,8 @@ export class LearnedTrust {
         const current = now.mailboxes.get(atom.mailboxId);
         if (current === undefined) return 'the mailbox was removed';
         if (before !== undefined && current !== before) return 'the mailbox was changed';
+        // Taking a mailbox away from a bot ends what the bot had learned for it; giving it back starts from nothing.
+        if (now.maySend !== undefined && !now.maySend.has(`${botId}|${atom.mailboxId}`)) return 'the bot may no longer send from the mailbox';
       }
       return null;
     };

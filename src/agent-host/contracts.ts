@@ -465,6 +465,13 @@ export interface ToolRunContext {
   depth: number;
   runKind: RunKind;
   unattended: boolean;
+  /**
+   * The run's own instructions carry words somebody other than the owner wrote: something that happened
+   * started it (a mail that arrived, a call from another app, a file that appeared) and was put after the
+   * owner's prompt, or another bot wrote its task (a helper, a task of a goal, work handed over). Counted by
+   * the executor like content a tool brought in (learned trust, `facts.untrusted`).
+   */
+  outsideInput?: boolean;
   signal: AbortSignal;
   policy: SandboxPolicy;
   workspace: WorkspaceAccess;
@@ -1211,6 +1218,8 @@ export interface AgentTurnRequest {
   parent?: { runId: string; depth: number; taskId: string };
   /** Nobody is watching: anything that needs approval is queued and not done. */
   unattended?: boolean;
+  /** `input` carries words from outside beside the owner's own (what started an event-started run). See ToolRunContext.outsideInput. */
+  outsideInput?: boolean;
   tokenBudget?: number;
   planFirst?: boolean;
   /** Narrows the bot's allowlist for this turn; can never widen it. */

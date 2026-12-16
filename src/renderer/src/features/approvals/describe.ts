@@ -382,7 +382,7 @@ export function describeContainment(capabilities: RunnerCapabilities | null): st
     // Measured by the Windows container's check: what does not work inside it on this PC is said with the rest.
     const nul =
       capabilities.nulDeviceClosed === true
-        ? ' One exception: a Git command. Windows does not let a program inside the container open its "NUL" device, which Git needs, so a Git command runs outside the container, where it can reach what your account can. It does that only after you allow that one command; there is no "Always allow" for it, and scheduled tasks cannot use Git.'
+        ? ' One exception: a Git command. Windows does not let a program inside the container open its "NUL" device, which Git needs, so a Git command runs outside the container, where it can reach what your account can. It does that only after you allow that one command, or for a kind of Git command in one folder that you chose to stop being asked about after allowing it several times in a row; there is no "Always allow" for it, and without that choice scheduled tasks cannot use Git.'
         : '';
     return `On this PC, a command a bot runs can only change files in the bot's own folder, cannot open protected places such as saved passwords, and has no internet unless that bot is allowed to open any website.${tested}${nul}`;
   }

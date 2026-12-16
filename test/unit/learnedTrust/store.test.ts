@@ -262,6 +262,24 @@ describe('learned trust: rules', () => {
     expect(reasons.sort()).toEqual(['the bot’s folder was changed', 'the mailbox was changed', 'the mailbox was changed', 'the mailbox was removed']);
   });
 
+  it('taking a mailbox away from a bot ends what that bot had learned for it, and nobody else\'s', async () => {
+    const store = open();
+    await store.load();
+    const around = (maySend: string[]) => ({ botIds: new Set(['assistant', 'clerk']), workspaces: new Map<string, string>(), mailboxes: new Map([['shop', 'owner@shop.test']]), maySend: new Set(maySend) });
+    await store.create('assistant', [mail('a@x.test')], 'offered');
+    await store.create('clerk', [mail('a@x.test')], 'offered');
+    await allowTimes(store, 'assistant', [mail('b@x.test')], 2);
+    await store.reconcile(around(['assistant|shop', 'clerk|shop']));
+    expect(store.rules()).toHaveLength(2);
+    await store.reconcile(around(['clerk|shop']));
+    expect(store.rules().map((rule) => rule.botId)).toEqual(['clerk']);
+    expect(store.count('assistant', [mail('b@x.test')])).toBe(0);
+    expect(audit.some((entry) => entry.status === 'learned-rule-removed' && (entry.detail ?? '').includes('may no longer send from the mailbox'))).toBe(true);
+    // Given back, the bot starts from nothing.
+    await store.reconcile(around(['assistant|shop', 'clerk|shop']));
+    expect(store.covering('assistant', [mail('a@x.test')])).toBeNull();
+  });
+
   it('a change made while the app was closed is noticed at the next start', async () => {
     const first = open();
     await first.load();

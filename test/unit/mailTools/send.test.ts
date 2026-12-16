@@ -276,6 +276,22 @@ describe('sending: what the run has read goes along with the request, as the exe
     expect(await askedWith('run-clean', async () => undefined)).toEqual({ other: false, mailFrom: [] });
   });
 
+  it('a run that something from outside started, or whose task another bot wrote, has read other people\'s words before its first tool call', async () => {
+    const draft = await draftWith({ subject: 'Started by an event' });
+    const pending = rig.call('mail_send', { draft_id: draft.id }, { runId: 'run-event', outsideInput: true });
+    const item = await rig.answer('deny');
+    await pending;
+    expect(item.facts?.untrusted).toEqual({ other: true, mailFrom: [] });
+    // And it stays so, whatever else the run reads.
+    rig.mail.rows = [meta()];
+    await rig.call('mail_search', { mailbox: 'shop' }, { runId: 'run-event', outsideInput: true });
+    const again = await draftWith({ subject: 'Started by an event, again' });
+    const second = rig.call('mail_send', { draft_id: again.id }, { runId: 'run-event', outsideInput: true });
+    const next = await rig.answer('deny');
+    await second;
+    expect(next.facts?.untrusted).toEqual({ other: true, mailFrom: ['dana.order@supplier.test'] });
+  });
+
   it('a search that failed, or found nothing, brought nothing in', async () => {
     rig.mail.rows = [];
     expect(await askedWith('run-empty', async () => void (await rig.call('mail_search', { mailbox: 'shop' }, { runId: 'run-empty' })))).toEqual({ other: false, mailFrom: [] });

@@ -777,6 +777,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
             input: { text: event === undefined ? routine.prompt : `${routine.prompt}\n\n${event.promptBlock}` },
             // An event can only narrow what the bot may use in the run it starts.
             ...(event?.toolNames !== undefined ? { toolNames: event.toolNames } : {}),
+            // What started it was written by somebody else, and the run's requests to send say so (learned trust).
+            ...(event !== undefined ? { outsideInput: true } : {}),
             // Nobody is there to answer: anything that needs a yes is queued for the owner, never run.
             unattended: true,
             tokenBudget: routine.tokenBudget,

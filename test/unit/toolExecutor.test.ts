@@ -1231,3 +1231,59 @@ describe('P-332 the executor says how many arguments it had to put into shape', 
     expect(reshapedCount(fine)).toBe(0);
   });
 });
+
+describe('what a run has taken in from outside, sent along with a request to send (learned trust)', () => {
+  const fine = (): Promise<ToolOutput> => Promise.resolve({ ok: true, modelText: 'done', summary: 'done' });
+  const sender = tool('send_it', { effect: 'write', approval: () => Promise.resolve(descriptor({ to: 'a' }, { kind: 'mail-send', action: 'send', ruleKey: 'mail:send:shop', alwaysAllowOffered: false, facts: { mail: { replyInThread: false, autoSubmittedThread: false } } })), run: fine });
+  const untrustedAfter = async (specs: AnyToolSpec[], calls: string[], ctx: Record<string, unknown> = {}): Promise<unknown> => {
+    const h = harness([...specs, sender], { ctx });
+    for (const name of calls) await h.execute(name);
+    await h.execute('send_it');
+    return h.requests.at(-1)?.facts;
+  };
+
+  it('nothing read: the request says so, beside the tool\'s own facts', async () => {
+    expect(await untrustedAfter([], [])).toEqual({ mail: { replyInThread: false, autoSubmittedThread: false }, untrusted: { other: false, mailFrom: [] } });
+    // Reading the bot's own files, and its own notes, is not reading from outside.
+    expect(await untrustedAfter([tool('read_own', { contentKind: 'own-file', run: fine }), tool('note', { contentKind: 'other', run: fine })], ['read_own', 'note'])).toMatchObject({ untrusted: { other: false, mailFrom: [] } });
+  });
+
+  it('a tool whose results come from outside, a helper bot\'s report, and a command that may use the internet each count', async () => {
+    expect(await untrustedAfter([tool('fetch', { contentKind: 'external', run: fine })], ['fetch'])).toMatchObject({ untrusted: { other: true } });
+    expect(await untrustedAfter([tool('helper', { category: 'fleet', contentKind: 'other', run: fine })], ['helper'])).toMatchObject({ untrusted: { other: true } });
+    expect(await untrustedAfter([tool('check', { category: 'fleet-task', run: fine })], ['check'])).toMatchObject({ untrusted: { other: true } });
+    const command = tool('run_it', { contentKind: 'command', run: fine });
+    expect(await untrustedAfter([command], ['run_it'], { policy: { botId: 'assistant', workspaceRoot: '/ws', network: { mode: 'unrestricted' } } })).toMatchObject({ untrusted: { other: true } });
+    expect(await untrustedAfter([command], ['run_it'], { policy: { botId: 'assistant', workspaceRoot: '/ws', network: { mode: 'allowlist', hosts: ['example.test'] } } })).toMatchObject({ untrusted: { other: true } });
+    expect(await untrustedAfter([command], ['run_it'], { policy: { botId: 'assistant', workspaceRoot: '/ws', network: { mode: 'off' } } })).toMatchObject({ untrusted: { other: false } });
+    // A policy that does not say is not taken as "off".
+    expect(await untrustedAfter([command], ['run_it'])).toMatchObject({ untrusted: { other: true } });
+  });
+
+  it('a result that failed brought nothing in, and a tool may say that it brought nothing, or whose mail it was', async () => {
+    const failed = tool('fetch', { contentKind: 'external', run: () => Promise.resolve({ ok: false, status: 'error', modelText: 'no', summary: 'no' }) });
+    expect(await untrustedAfter([failed], ['fetch'])).toMatchObject({ untrusted: { other: false, mailFrom: [] } });
+    const nothing = tool('did_it', { contentKind: 'external', run: () => Promise.resolve({ ok: true, modelText: 'done', summary: 'done', meta: { outside: 'none' as const } }) });
+    expect(await untrustedAfter([nothing], ['did_it'])).toMatchObject({ untrusted: { other: false, mailFrom: [] } });
+    const mail = tool('read_mail', { contentKind: 'external', run: () => Promise.resolve({ ok: true, modelText: 'mail', summary: 'mail', meta: { outside: { mailFrom: [' Dana@Supplier.test ', 'bo@supplier.test', 'dana@supplier.test'] } } }) });
+    expect(await untrustedAfter([mail], ['read_mail', 'read_mail'])).toMatchObject({ untrusted: { other: false, mailFrom: ['bo@supplier.test', 'dana@supplier.test'] } });
+    // A sender that is no address, and more senders than are kept, count as content of unknown origin.
+    const odd = tool('read_odd', { contentKind: 'external', run: () => Promise.resolve({ ok: true, modelText: 'mail', summary: 'mail', meta: { outside: { mailFrom: [''] } } }) });
+    expect(await untrustedAfter([odd], ['read_odd'])).toMatchObject({ untrusted: { other: true } });
+    const many = tool('read_many', { contentKind: 'external', run: () => Promise.resolve({ ok: true, modelText: 'mail', summary: 'mail', meta: { outside: { mailFrom: Array.from({ length: 201 }, (_, i) => `p${i}@x.test`) } } }) });
+    expect(await untrustedAfter([many], ['read_many'])).toMatchObject({ untrusted: { other: true } });
+    // Only a tool whose results count as from outside may say whose mail it was; from any other it changes nothing.
+    const liar = tool('own', { contentKind: 'own-file', run: () => Promise.resolve({ ok: true, modelText: 'x', summary: 'x', meta: { outside: { mailFrom: ['a@x.test'] } } }) });
+    expect(await untrustedAfter([liar], ['own'])).toMatchObject({ untrusted: { other: false, mailFrom: [] } });
+  });
+
+  it('the note is for the executor alone: it is not passed on with the result, and no other request carries the count', async () => {
+    const mail = tool('read_mail', { contentKind: 'external', run: () => Promise.resolve({ ok: true, modelText: 'mail', summary: 'mail', meta: { outside: { mailFrom: ['a@x.test'] }, spillExempt: true } }) });
+    const writer = tool('write_it', { effect: 'write', approval: () => Promise.resolve(descriptor({ path: 'a' })), run: fine });
+    const h = harness([mail, writer]);
+    const result = await h.execute('read_mail');
+    expect(result.meta).toEqual({ spillExempt: true });
+    await h.execute('write_it');
+    expect(h.requests.at(-1)?.facts).toBeUndefined();
+  });
+});

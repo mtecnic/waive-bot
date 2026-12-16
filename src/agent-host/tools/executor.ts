@@ -254,7 +254,10 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
   const MAX_RUNS_REMEMBERED = 500;
   const MAX_SENDERS_REMEMBERED = 200;
   const noteTakenIn = (spec: AnyToolSpec, output: ToolOutput, ctx: ToolRunContext): void => {
-    const fromOutside = spec.contentKind === 'external' || spec.category === 'fleet' || spec.category === 'fleet-task';
+    // A command that may use the network can print whatever it fetched.
+    // (A policy that does not say is not "off".)
+    const onlineCommand = spec.contentKind === 'command' && (ctx.policy as Partial<ToolRunContext['policy']>).network?.mode !== 'off';
+    const fromOutside = spec.contentKind === 'external' || spec.category === 'fleet' || spec.category === 'fleet-task' || onlineCommand;
     const what = output.meta?.outside;
     if (!fromOutside || what === 'none') return;
     let seen = takenIn.get(ctx.runId);
@@ -276,7 +279,9 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
   };
   const takenInBy = (ctx: ToolRunContext): { other: boolean; mailFrom: string[] } => {
     const seen = takenIn.get(ctx.runId);
-    return seen === undefined ? { other: false, mailFrom: [] } : { other: seen.other, mailFrom: [...seen.mailFrom].sort() };
+    // A run that something from outside started has read a stranger's words before its first tool call.
+    const startedFromOutside = ctx.outsideInput === true;
+    return seen === undefined ? { other: startedFromOutside, mailFrom: [] } : { other: seen.other || startedFromOutside, mailFrom: [...seen.mailFrom].sort() };
   };
 
   const secretsFor = (ctx: ToolRunContext): string[] => {

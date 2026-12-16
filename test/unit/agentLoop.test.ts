@@ -1722,3 +1722,27 @@ describe('several calls of one step waiting for the owner at once', () => {
     expect(states).toEqual(['waiting-approval', 'running']);
   });
 });
+
+describe('whose words a run was told (learned trust)', () => {
+  const seenBy = async (over: Parameters<LoopHarness['run']>[0]): Promise<boolean | undefined> => {
+    let seen: boolean | undefined;
+    const h = agent({
+      script: [read('a.txt'), { text: 'done' }],
+      handlers: {
+        read_file: (_call, ctx: ToolRunContext) => {
+          seen = ctx.outsideInput;
+          return Promise.resolve({ ok: true, modelText: 'content', summary: 'read' });
+        },
+      },
+    });
+    await h.run(over);
+    return seen;
+  };
+
+  it('a turn the owner typed carries nobody else\'s words; one an event started, or whose task another bot wrote, says so to every tool', async () => {
+    expect(await seenBy({})).toBeUndefined();
+    expect(await seenBy({ unattended: true, runKind: 'scheduled', sessionId: 'routine-1' })).toBeUndefined();
+    expect(await seenBy({ unattended: true, runKind: 'scheduled', sessionId: 'routine-2', outsideInput: true })).toBe(true);
+    expect(await seenBy({ runKind: 'subagent', sessionId: 'sub-1', parent: { runId: 'run-parent', depth: 0, taskId: 'task-parent' } })).toBe(true);
+  });
+});
