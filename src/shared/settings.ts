@@ -232,6 +232,13 @@ export const DiscordSettings = z.object({
   channelPolicies: z.record(DiscordId, GatewayToolPolicy).default({}),
   /** The approved person the owner marked as themselves ("This is me"). Decides who may be told about the owner. */
   ownerUserId: DiscordId.optional(),
+  /**
+   * "Allow approvals in my DMs": when this bot waits for the owner's answer, it also sends the request to the
+   * owner's own direct messages with buttons (shared/discordApprovals.ts). Off unless the owner switches it on,
+   * and it does nothing while nobody on the approved list is marked as the owner. Added later and without a
+   * version step: a file without it reads as off, and a build that does not know it drops it, which is off too.
+   */
+  approvalsInDm: z.boolean().default(false),
   /** How the bot behaves on Discord: what it knows, when it answers, what it keeps. */
   behaviour: GatewayBehaviour.prefault({}),
 });

@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { effectivePolicy } from '../../../src/agent-host/gateway/policy';
-import { ALL_MESSAGES_STEPS, BEHAVIOUR_COPY, PLATFORM_COPY, gatewayCopy } from '../../../src/renderer/src/features/gateway/gatewayCopy';
+import { ALL_MESSAGES_STEPS, APPROVALS_IN_DM_COPY, BEHAVIOUR_COPY, PLATFORM_COPY, gatewayCopy } from '../../../src/renderer/src/features/gateway/gatewayCopy';
 import {
   allowToolsOf,
+  approvalsInDmOf,
   behaviourOf,
   discordWithoutPerson,
   grantableTools,
@@ -15,6 +16,7 @@ import {
   recapNeedsOwner,
   summaryLine,
   withAllowTools,
+  withApprovalsInDm,
   withBehaviourEdit,
   withOwner,
   withoutPerson,
@@ -249,6 +251,42 @@ describe.each(PLATFORMS)('how the bot behaves on %s, as the page writes it', (pl
   it('explains in steps what the platform itself needs before every message can be answered', () => {
     expect(ALL_MESSAGES_STEPS[platform].length).toBeGreaterThanOrEqual(2);
     for (const line of ALL_MESSAGES_STEPS[platform]) expect(line).toMatch(/\.$/);
+  });
+});
+
+describe('"Allow approvals in my DMs" on Discord, as the page writes it', () => {
+  const OTHER = '600000000000000002';
+  const two = (): Settings => Settings.parse({ integrations: { discord: { enabled: true, allowedUserIds: [PERSON, OTHER], allowedUserNames: { [PERSON]: 'Olivia', [OTHER]: 'Sam' } } } });
+
+  it('is off to begin with and cannot be switched on while nobody is marked as the owner', () => {
+    expect(approvalsInDmOf(two())).toBe(false);
+    expect(withApprovalsInDm(two(), true)).toEqual(two());
+    expect(APPROVALS_IN_DM_COPY.needsOwner).toContain('This is me');
+    const on = withApprovalsInDm(withOwner(two(), 'discord', PERSON), true);
+    expect(approvalsInDmOf(on)).toBe(true);
+    expect(Settings.parse(JSON.parse(JSON.stringify(on)))).toEqual(on);
+    expect(approvalsInDmOf(withApprovalsInDm(on, false))).toBe(false);
+  });
+
+  it('is switched off again when the mark moves to somebody else, is taken away, or its person is removed', () => {
+    const on = withApprovalsInDm(withOwner(two(), 'discord', PERSON), true);
+    // Marking the same person again changes nothing.
+    expect(approvalsInDmOf(withOwner(on, 'discord', PERSON))).toBe(true);
+    const moved = withOwner(on, 'discord', OTHER);
+    expect(moved.integrations.discord.ownerUserId).toBe(OTHER);
+    expect(approvalsInDmOf(moved)).toBe(false);
+    expect(approvalsInDmOf(withOwner(on, 'discord', undefined))).toBe(false);
+    expect(approvalsInDmOf(withoutPerson(on, 'discord', PERSON))).toBe(false);
+    expect(discordWithoutPerson(on.integrations.discord, PERSON).approvalsInDm).toBe(false);
+    // Removing somebody else leaves it on.
+    expect(discordWithoutPerson(on.integrations.discord, OTHER).approvalsInDm).toBe(true);
+  });
+
+  it('says what is and is not shown, and that typed words answer nothing', () => {
+    expect(APPROVALS_IN_DM_COPY.label).toBe('Allow approvals in my DMs');
+    expect(APPROVALS_IN_DM_COPY.limits).toContain('never shows the text of a mail or of a file');
+    expect(APPROVALS_IN_DM_COPY.limits).toContain('only the buttons do');
+    expect(APPROVALS_IN_DM_COPY.onFor('Olivia')).toContain('only that account');
   });
 });
 

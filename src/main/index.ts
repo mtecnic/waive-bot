@@ -13,6 +13,8 @@ import type { PolicyEnv } from './policy/protectedPaths';
 import { resolveSandboxPolicy } from './policy/sandboxPolicy';
 import { SignInRouteId } from '../shared/signin';
 import { AgentHostSupervisor } from './agentHostSupervisor';
+import { DiscordApprovalPosted } from '../shared/discordApprovals';
+import { DiscordApprovals } from './approvals/discordApprovals';
 import { ApprovalInbox } from './approvals/inbox';
 import { LearnedTrust } from './approvals/learned';
 import { LearnedGate } from './approvals/learnedGate';
@@ -194,7 +196,26 @@ async function main(): Promise<void> {
   };
   reconcileLearned(store.get());
   store.onChange((settings) => reconcileLearned(settings));
-  const approvals = new ApprovalInbox({
+  // The owner's own direct messages on Discord, as one more place to answer a waiting request. It only ever
+  // hears that a request started waiting or ended, and answers through `approvals.decide` like the window does.
+  const discordApprovals = new DiscordApprovals({
+    settings: () => store.get(),
+    audit,
+    inbox: () => approvals,
+    post: async (message) => {
+      if (supervisor === null) return { ok: false };
+      const posted = DiscordApprovalPosted.safeParse(await supervisor.rpc({ method: 'discord.approvalPost', message }));
+      return posted.success ? posted.data : { ok: false };
+    },
+    edit: async (edit) => {
+      if (supervisor === null) return false;
+      const done = await supervisor.rpc({ method: 'discord.approvalEdit', edit });
+      return typeof done === 'object' && done !== null && (done as { ok?: unknown }).ok === true;
+    },
+  });
+  const approvals: ApprovalInbox = new ApprovalInbox({
+    onWaiting: (item) => discordApprovals.onWaiting(item),
+    onSettled: (item, how) => discordApprovals.onSettled(item, how),
     dir: join(dir, 'approvals'),
     settings: () => store.get(),
     audit,
@@ -511,6 +532,7 @@ async function main(): Promise<void> {
     userDataDir: dir,
     testOverrides: overrides.host,
     approvals,
+    discordApprovals,
     audit,
     botSecrets,
     mailboxSecrets,

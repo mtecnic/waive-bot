@@ -28,9 +28,21 @@ describe('Settings defaults', () => {
       allowTools: false,
       userPolicies: {},
       channelPolicies: {},
+      // No request is sent to anybody's direct messages unless the owner switches that on.
+      approvalsInDm: false,
       // What the bot did before these settings existed: it knows nothing, answers when spoken to and keeps nothing on disk.
       behaviour: { preset: 'custom', knows: 'nothing', answers: 'direct', conversations: { scope: 'channel', keepMessages: 20, remember: false }, replyLength: 'normal' },
     });
+  });
+
+  it('"Allow approvals in my DMs" is off in a file written before it existed, and needs no new version', () => {
+    const before = Settings.parse({ integrations: { discord: { enabled: true, allowedUserIds: ['123456789012345678'], ownerUserId: '123456789012345678' } } });
+    expect(before.integrations.discord.approvalsInDm).toBe(false);
+    const on = Settings.parse({ ...before, integrations: { ...before.integrations, discord: { ...before.integrations.discord, approvalsInDm: true } } });
+    expect(on.integrations.discord.approvalsInDm).toBe(true);
+    expect(on.version).toBe(before.version);
+    // Written and read again it is the same file.
+    expect(Settings.parse(JSON.parse(JSON.stringify(on)))).toEqual(on);
   });
 
   it('fills in partial onboarding and discord objects', () => {

@@ -38,6 +38,7 @@ import type { Settings } from '../shared/settings';
 import type { SkillContent, SkillIndexEntry, SkillInstallResult } from '../shared/skills';
 import type { TrustAnswer } from '../shared/trust';
 import { mergeLearned } from '../providers/compatLearning';
+import type { DiscordApprovalVerdict } from '../shared/discordApprovals';
 import type { ApprovalInbox } from './approvals/inbox';
 import type { AuditLog } from './audit/auditLog';
 import type { BotSecrets } from './botSecrets';
@@ -192,6 +193,11 @@ export interface AgentHostSupervisorOptions {
    */
   signIn: { accessToken(route: SignInRouteId): Promise<string | null> };
   mcpAuth: { accessToken(serverId: string): Promise<string | null> };
+  /**
+   * Where a button pressed under an approval message on Discord is checked and decided. The host's report goes
+   * here and nowhere else. Absent means every such press is answered "nothing".
+   */
+  discordApprovals?: { press(press: unknown): Promise<DiscordApprovalVerdict> };
 }
 
 type HostEventIn = z.infer<typeof HostEvent>;
@@ -765,6 +771,18 @@ export class AgentHostSupervisor {
           checked = { ok: false, detail: 'The check of the browser could not be run.' };
         }
         reply({ type: 'browser.checked', requestId: message.requestId, ok: checked.ok, ...(checked.ok ? {} : { reason: checked.detail.slice(0, 300) }) });
+        return;
+      }
+      case 'discord.approvalPress': {
+        // The host only reports the press. Whether it answers anything is decided by the main process's own
+        // check (approvals/discordApprovals.ts); with nothing there to ask, or a fault, it answers nothing.
+        let verdict: DiscordApprovalVerdict = 'ignored';
+        try {
+          if (this.options.discordApprovals !== undefined) verdict = await this.options.discordApprovals.press(message.press);
+        } catch (err) {
+          console.error('[approvals] a pressed button could not be checked', err instanceof Error ? err.name : typeof err);
+        }
+        reply({ type: 'discord.approvalPressed', requestId: message.requestId, verdict });
         return;
       }
       case 'skills.list': {

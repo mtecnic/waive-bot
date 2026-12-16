@@ -1,0 +1,348 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import type { ApprovalChoice, ApprovalItem } from '../../shared/approvals';
+import { DEFAULT_BOT_ID } from '../../shared/bots';
+import { DISCORD_APPROVAL_CODE_BYTES, DISCORD_APPROVAL_MAX_OPEN, DiscordApprovalPress, discordApprovalCustomId, parseDiscordApprovalCustomId } from '../../shared/discordApprovals';
+import type { DiscordApprovalAnswer, DiscordApprovalButton, DiscordApprovalEdit, DiscordApprovalPost, DiscordApprovalPosted, DiscordApprovalVerdict } from '../../shared/discordApprovals';
+import type { Settings } from '../../shared/settings';
+import type { AuditLog } from '../audit/auditLog';
+import { DISCORD_BUTTON_LABELS, DISCORD_WORDS, discordApprovalMessage, withOutcome } from './discordWords';
+import type { AnswerOrigin, Settled } from './inbox';
+
+/**
+ * Answering a bot's request from the owner's own direct messages on Discord.
+ *
+ * When a request of the bot the owner put on Discord starts waiting for a person, and the owner switched
+ * "Allow approvals in my DMs" on, this writes a short form of the request (discordWords.ts) and has the agent
+ * host post it, with buttons, into the direct-message conversation with the one account the owner marked as
+ * themselves. A pressed button comes back through the host as a bare report: this account, this channel, this
+ * message, this button. Everything that decides is here, in the main process:
+ *
+ * - the switch, the bot and the owner's account are read from this process's own settings at that moment;
+ * - the press must come from that account, outside any server, in a direct-message channel, on the very
+ *   message this process had posted for that request;
+ * - it must carry the request's single-use code. The code is made here from the system's random source, is
+ *   kept in memory only, is compared in constant time, and is dropped the moment the request is answered or
+ *   ends, wherever that happens. It is never written to a file, a log or the activity record, and it is not
+ *   part of anything the page or a model is given;
+ * - the answer must be one this process itself offered for that request;
+ * - and then the answer goes through the inbox's ordinary `decide`, marked as given on Discord, so the record
+ *   is written first and every rule about what an answer may cover holds as it does for the window.
+ *
+ * What is taken on trust: the agent host holds the Discord connection, so which account pressed is the host's
+ * word. The code limits what a host that lies could do: it can only answer a request this process chose to put
+ * on Discord, and only with an answer that was offered there. Nothing a person types on Discord, nothing a
+ * model writes and nothing a tool returns reaches this file: there is one way in, `press`, and the only thing
+ * that calls it is the supervisor's handler for the host's report of a pressed button.
+ *
+ * Nothing here survives a restart. After one, an old button is answered "This request has to be answered in
+ * waivebot" and its message loses its buttons.
+ */
+
+export interface DiscordApprovalsDeps {
+  settings(): Settings;
+  audit: Pick<AuditLog, 'append'>;
+  /** The inbox, asked for when needed: it is made after this and listens to it. */
+  inbox(): { list(): ApprovalItem[]; decide(id: string, choice: ApprovalChoice, origin: AnswerOrigin): Promise<boolean> };
+  /** Has the agent host post one message into the direct messages of one account. Rejecting counts as not posted. */
+  post(message: DiscordApprovalPost): Promise<DiscordApprovalPosted>;
+  /** Has the agent host take the buttons off one of the bot's messages. False or rejecting counts as not done. */
+  edit(edit: DiscordApprovalEdit): Promise<boolean>;
+  /** The system's random source; tests leave it alone. */
+  randomBytes?(size: number): Buffer;
+}
+
+/** One request that has (or is getting) a message with buttons. */
+interface Sent {
+  approvalId: string;
+  botId: string;
+  /** The account the message was sent to. An owner marked later is not this one. */
+  ownerUserId: string;
+  /** The single-use code as it stands in the buttons. Null once used, or once the request ended. */
+  code: string | null;
+  answers: ReadonlySet<DiscordApprovalAnswer>;
+  content: string;
+  /** Where the message is. Null until the host has said it was posted. */
+  place: { channelId: string; messageId: string } | null;
+  /** The answer that was taken from Discord, if one was. */
+  taken: DiscordApprovalAnswer | null;
+  /** The line that says how the request ended, once it has. */
+  ended: string | null;
+}
+
+/** How many ended requests are remembered, so that a second press on one is not mistaken for a button from before a restart. */
+const MAX_REMEMBERED = 200;
+/** How many requests can have a refused press written to the activity log. One line each; beyond this, none. */
+const MAX_RECORDED = 2000;
+
+const BUTTON_STYLES: Record<DiscordApprovalAnswer, DiscordApprovalButton['style']> = { once: 'success', always: 'secondary', task: 'secondary', deny: 'danger' };
+
+const CHOICES: Record<DiscordApprovalAnswer, ApprovalChoice> = {
+  once: { decision: 'allow', scope: 'allow-once' },
+  always: { decision: 'allow', scope: 'always-allow' },
+  task: { decision: 'allow', scope: 'allow-for-task' },
+  deny: { decision: 'deny' },
+};
+
+/** Equal or not, in a time that does not depend on where two texts first differ, or on their lengths. */
+function sameCode(given: string, expected: string): boolean {
+  const a = createHash('sha256').update(given, 'utf8').digest();
+  const b = createHash('sha256').update(expected, 'utf8').digest();
+  return timingSafeEqual(a, b);
+}
+
+export class DiscordApprovals {
+  /** Requests with a message that can still be answered, or one on its way. At most DISCORD_APPROVAL_MAX_OPEN. */
+  private readonly open = new Map<string, Sent>();
+  /** Requests that ended, newest last: a press on one of them is a second press, and its message can be put right again. */
+  private readonly ended = new Map<string, Sent>();
+  /** Waiting requests beyond the limit, oldest first. They are counted in one message and get their own when there is room. */
+  private readonly over: string[] = [];
+  private note: { channelId: string; messageId: string; count: number } | null = null;
+  /** Requests for which a refused press is already in the activity log ('' stands for every request that is not open). */
+  private readonly recorded = new Set<string>();
+  /** One call to Discord at a time, in the order they were asked for. */
+  private queue: Promise<unknown> = Promise.resolve();
+
+  constructor(private readonly deps: DiscordApprovalsDeps) {}
+
+  /**
+   * The owner's account and the bot this is switched on for, from the settings as they are now; null while it
+   * is off. The mark "this is me" counts only on somebody who is still on the approved list, as everywhere.
+   */
+  private target(): { ownerUserId: string; botId: string } | null {
+    let discord: Settings['integrations']['discord'];
+    try {
+      discord = this.deps.settings().integrations.discord;
+    } catch {
+      return null;
+    }
+    const owner = discord.ownerUserId;
+    if (!discord.enabled || !discord.approvalsInDm || owner === undefined || !discord.allowedUserIds.includes(owner)) return null;
+    return { ownerUserId: owner, botId: discord.botId ?? DEFAULT_BOT_ID };
+  }
+
+  /**
+   * A request has started waiting for a person (the inbox's `onWaiting`). Only a request of the bot the owner
+   * put on Discord is sent, through that bot's own connection: a helper or another bot asking is not, even when
+   * it works for that bot.
+   */
+  onWaiting(item: ApprovalItem): void {
+    const target = this.target();
+    if (target === null || item.state !== 'pending' || item.botId !== target.botId) return;
+    if (this.open.has(item.id) || this.ended.has(item.id) || this.over.includes(item.id)) return;
+    if (this.open.size >= DISCORD_APPROVAL_MAX_OPEN) {
+      this.over.push(item.id);
+      this.enqueue(() => this.syncNote());
+      return;
+    }
+    this.send(item, target.ownerUserId);
+  }
+
+  /** A request left the inbox (the inbox's `onSettled`): its code is dropped now, and its message is brought up to date. */
+  onSettled(item: ApprovalItem, how: Settled): void {
+    const sent = this.open.get(item.id);
+    if (sent === undefined) {
+      const at = this.over.indexOf(item.id);
+      if (at === -1) return;
+      this.over.splice(at, 1);
+      this.enqueue(() => this.syncNote());
+      return;
+    }
+    sent.code = null;
+    sent.ended = outcomeWords(how, sent.taken);
+    this.open.delete(item.id);
+    this.ended.set(item.id, sent);
+    if (this.ended.size > MAX_REMEMBERED) {
+      const oldest = this.ended.keys().next();
+      if (oldest.done !== true) this.ended.delete(oldest.value);
+    }
+    // A message still on its way is finished by the step that posts it.
+    if (sent.place !== null) this.enqueue(() => this.finish(sent));
+    this.enqueue(() => this.fillUp());
+  }
+
+  /**
+   * A button was pressed, as the agent host reports it. Returns what to tell the presser; whatever it returns,
+   * nothing has changed unless every check passed and the inbox took the answer.
+   */
+  async press(raw: unknown): Promise<DiscordApprovalVerdict> {
+    const parsed = DiscordApprovalPress.safeParse(raw);
+    if (!parsed.success) return 'ignored';
+    const press = parsed.data;
+    const named = parseDiscordApprovalCustomId(press.customId);
+    const sent = named === null ? undefined : this.open.get(named.approvalId);
+
+    let owner: string | undefined;
+    try {
+      owner = this.deps.settings().integrations.discord.ownerUserId;
+    } catch {
+      owner = undefined;
+    }
+    // Who: the account the owner marked as themselves, as the settings say now. Anybody else is told so and nothing more.
+    if (owner === undefined || press.userId !== owner) return this.refuse(sent, 'pressed by another account', 'not-yours');
+    // Where: a direct message. A press from a server is never an answer, whoever made it.
+    if (press.guild || press.channelType !== 1) return this.refuse(sent, 'not pressed in a direct message', 'ignored');
+    const target = this.target();
+    if (target === null) {
+      // Switched off since the message was sent: it is answered in the app, and the buttons go.
+      this.tidy(press);
+      return this.refuse(sent, 'approvals on Discord are switched off', 'in-app');
+    }
+    if (named === null) return this.refuse(undefined, 'not a button of this app', 'ignored');
+    if (sent === undefined) {
+      const before = this.ended.get(named.approvalId);
+      if (before !== undefined) {
+        // A second press: the request is already answered. Its message is put right again in case that did not reach Discord.
+        if (before.place !== null && press.channelId === before.place.channelId && press.messageId === before.place.messageId) this.enqueue(() => this.finish(before));
+        return this.refuse(undefined, 'pressed again after the request had ended', 'ignored');
+      }
+      // Not a request this run of the app put on Discord: a button from before a restart, as a rule.
+      this.tidy(press);
+      return this.refuse(undefined, 'a button of a request that is not open here', 'in-app');
+    }
+    if (sent.ownerUserId !== press.userId) return this.refuse(sent, 'sent to another account', 'ignored');
+    if (sent.botId !== target.botId) return this.refuse(sent, 'another bot is on Discord now', 'ignored');
+    if (sent.place === null || press.channelId !== sent.place.channelId || press.messageId !== sent.place.messageId) return this.refuse(sent, 'not pressed on the message that was sent', 'ignored');
+    if (sent.code === null) return this.refuse(sent, 'the code was used already', 'ignored');
+    if (!sameCode(named.code, sent.code)) return this.refuse(sent, 'wrong code', 'ignored');
+    if (!sent.answers.has(named.answer)) return this.refuse(sent, 'an answer that was not offered', 'ignored');
+
+    // Single use: gone before anything is decided, so nothing that arrives meanwhile can use it a second time.
+    sent.code = null;
+    sent.taken = named.answer;
+    let taken = false;
+    try {
+      taken = await this.deps.inbox().decide(sent.approvalId, CHOICES[named.answer], 'discord');
+    } catch (err) {
+      logFault(err);
+    }
+    if (!taken) {
+      sent.taken = null;
+      // The request ended in that same moment (answered in the app, expired, withdrawn): its message says so.
+      return this.refuse(sent, 'the request was no longer waiting', 'ignored');
+    }
+    return 'accepted';
+  }
+
+  /** Resolves when no call to Discord asked for so far is still under way. For closing down, and for tests. */
+  async settled(): Promise<void> {
+    for (;;) {
+      const seen = this.queue;
+      await seen;
+      if (seen === this.queue) return;
+    }
+  }
+
+  private send(item: ApprovalItem, ownerUserId: string): void {
+    const message = discordApprovalMessage(item);
+    const code = (this.deps.randomBytes ?? randomBytes)(DISCORD_APPROVAL_CODE_BYTES).toString('base64url');
+    const sent: Sent = { approvalId: item.id, botId: item.botId, ownerUserId, code, answers: new Set(message.answers), content: message.content, place: null, taken: null, ended: null };
+    this.open.set(item.id, sent);
+    const buttons = message.answers.map((answer): DiscordApprovalButton => ({ label: DISCORD_BUTTON_LABELS[answer], style: BUTTON_STYLES[answer], customId: discordApprovalCustomId(answer, item.id, code) }));
+    this.enqueue(async () => {
+      let posted: DiscordApprovalPosted = { ok: false };
+      try {
+        posted = await this.deps.post({ ownerUserId, content: message.content, buttons });
+      } catch (err) {
+        logFault(err);
+      }
+      if (!posted.ok) {
+        // Not on Discord, so nothing there can answer it: the request waits in the app as it always did.
+        sent.code = null;
+        if (this.open.get(item.id) === sent) this.open.delete(item.id);
+        return;
+      }
+      sent.place = { channelId: posted.channelId, messageId: posted.messageId };
+      // Answered, withdrawn or expired while the message was on its way.
+      if (sent.ended !== null) await this.finish(sent);
+    });
+  }
+
+  /** Says on the message how the request ended, and takes its buttons off. */
+  private async finish(sent: Sent): Promise<void> {
+    if (sent.place === null || sent.ended === null) return;
+    await this.deps.edit({ ...sent.place, content: withOutcome(sent.content, sent.ended) }).catch(logFault);
+  }
+
+  /** Takes the buttons off a message nothing here can answer any more. Only ever for a press that came from the owner's own direct messages. */
+  private tidy(press: DiscordApprovalPress): void {
+    this.enqueue(() => this.deps.edit({ channelId: press.channelId, messageId: press.messageId }).catch(logFault));
+  }
+
+  /** Room became free: the requests that were only counted get a message of their own, oldest first. */
+  private async fillUp(): Promise<void> {
+    const target = this.target();
+    while (target !== null && this.open.size < DISCORD_APPROVAL_MAX_OPEN && this.over.length > 0) {
+      const id = this.over.shift();
+      const item = this.deps
+        .inbox()
+        .list()
+        .find((entry) => entry.id === id && entry.state === 'pending');
+      if (item !== undefined) this.send(item, target.ownerUserId);
+    }
+    await this.syncNote();
+  }
+
+  /** The one message that counts what is waiting beyond the limit. */
+  private async syncNote(): Promise<void> {
+    const count = this.over.length;
+    if (this.note === null) {
+      const target = this.target();
+      if (count === 0 || target === null) return;
+      let posted: DiscordApprovalPosted = { ok: false };
+      try {
+        posted = await this.deps.post({ ownerUserId: target.ownerUserId, content: DISCORD_WORDS.more(count), buttons: [] });
+      } catch (err) {
+        logFault(err);
+      }
+      if (posted.ok) this.note = { channelId: posted.channelId, messageId: posted.messageId, count };
+      return;
+    }
+    if (this.note.count === count) return;
+    const { channelId, messageId } = this.note;
+    const done = await this.deps.edit({ channelId, messageId, content: count === 0 ? DISCORD_WORDS.noMore : DISCORD_WORDS.more(count) }).catch(() => false);
+    if (count === 0) this.note = null;
+    else if (done) this.note.count = count;
+  }
+
+  /**
+   * A press that changes nothing. Written to the activity log once per request, however often it happens, and
+   * once in all for presses on requests that are not open here; never with the button's own text.
+   */
+  private refuse(sent: Sent | undefined, why: string, verdict: DiscordApprovalVerdict): DiscordApprovalVerdict {
+    const key = sent?.approvalId ?? '';
+    if (!this.recorded.has(key) && this.recorded.size < MAX_RECORDED) {
+      this.recorded.add(key);
+      void this.deps.audit
+        .append({
+          kind: 'approval',
+          ...(sent !== undefined ? { botId: sent.botId } : {}),
+          status: 'discord-answer-refused',
+          detail: `${sent !== undefined ? `approval ${sent.approvalId}; ` : ''}${why}; nothing was changed; further ones ${sent !== undefined ? 'for this request' : 'like it'} are not recorded`,
+        })
+        .catch(logFault);
+    }
+    return verdict;
+  }
+
+  private enqueue(task: () => Promise<unknown>): void {
+    const run = this.queue.then(task, task);
+    this.queue = run.catch(logFault);
+  }
+}
+
+/** The line a message ends with once its request has ended. */
+function outcomeWords(how: Settled, taken: DiscordApprovalAnswer | null): string {
+  if (how.origin === 'app') return DISCORD_WORDS.inApp;
+  if (how.origin === 'discord') {
+    if (how.outcome === 'denied') return DISCORD_WORDS.declined;
+    // Without an answer of its own it was covered by a "for this task" given under another message.
+    if (how.outcome === 'approved') return taken === 'always' ? DISCORD_WORDS.approvedAlways : taken === 'once' ? DISCORD_WORDS.approved : DISCORD_WORDS.approvedTask;
+  }
+  return DISCORD_WORDS.gone;
+}
+
+/** Only the error's name: a message could echo what it was handling. */
+function logFault(err: unknown): void {
+  console.error('[approvals] discord', err instanceof Error ? err.name : typeof err);
+}
