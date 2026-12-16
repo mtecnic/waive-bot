@@ -1,0 +1,21 @@
+name: An idea
+description: Something the app should do, or do differently.
+labels: [idea]
+body:
+  - type: textarea
+    id: job
+    attributes:
+      label: What you are trying to get done
+      description: The job in your own words, before any solution. "Every Monday I have to ..." is the most useful kind of answer.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What you do today
+      description: How you get it done now, with or without the app, and where that falls short.
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you have in mind
+      description: If you have a picture of how it could work, describe it. It is fine to leave this empty.

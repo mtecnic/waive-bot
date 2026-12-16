@@ -1,23 +1,78 @@
-# waivebot
+<p align="center">
+  <img src="build/icon.png" width="96" height="96" alt="">
+</p>
 
-waivebot is a desktop app that runs a small team of AI bots on your own PC. It is meant as a back office for a small business: the bots read the inbox and write draft replies, handle invoices and documents, watch a web page or a price, and answer questions from your own data. It works with any model, on your computer or hosted. By default, anything that changes something waits for your yes, with the whole content shown first. You can loosen this yourself: an "always allow" answer, a sending rule you wrote, or a bot's level, from "Ask for everything" (the default) through "Auto inside its folder" and "Trusted" to "Full auto". Each level says what it runs without asking and what still asks; sending mail or a message asks at every one of them. Keys and logins stay on your machine. Usage is metered and capped by the app, not by the model. It is built with Electron, React and TypeScript, is open source under the MIT licence, and is aimed at Windows.
+<h1 align="center">waivebot</h1>
 
-![Approvals page showing a request to write an invoice file, with the full text that would be written and four answer buttons](docs/screenshots/core-approvals.png)
+<p align="center"><b>A small team of AI bots that runs on your own PC, and asks before it acts.</b></p>
 
-> **What has been shown.** The app builds and is tested on hosted Linux and Windows CI machines on every pull request, and there the Windows installer is built and the packaged app started once. All of that passed for the part of the work that is on `main`; of the stages added since, one unit test fails on the Windows machine (a fault of the test) and two stages have run on the build machine only. Its database clients were tried against real servers. Everything else outside the app (mail providers, Microsoft, Google, Discord, Telegram, Slack, web sites) was a stand-in, and every model answer in every test came from a script.
->
-> **What has not.** The developers have never run it in a Windows 11 desktop session, with a real model, a real mail account or a hosted database. The first person to do that is the owner, on their own PC. The installer is not signed. See [What was proven, and where](#what-was-proven-and-where) and [What is not built, and what is not proven](#what-is-not-built-and-what-is-not-proven).
+<p align="center">
+  <a href="https://github.com/mtecnic/waive-bot/actions/workflows/ci.yml"><img src="https://github.com/mtecnic/waive-bot/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI on main"></a>
+</p>
+
+<p align="center">Made for Windows · open source under the <a href="LICENSE">MIT licence</a> · version 0.1.0, <a href="CHANGELOG.md">not yet released</a></p>
+
+waivebot is a desktop app for people who run a small business and have no back office. Its bots read the inbox and write draft replies, pull the figures out of invoices and other documents, watch a web page or a price, and answer questions from your own data. They work with a model on your own computer or with a hosted one, whichever you choose. Keys and logins stay on your machine, and nothing is sent anywhere except to the model and the services you set up.
+
+What is different: by default, anything that changes something waits for your yes, with the whole content shown first. You answer where you are, and you decide, bot by bot, how much runs without asking.
+
+![A conversation in waivebot. The owner asked for an invoice. The bot's request to write the file is shown inside the conversation, with the whole text of the invoice and four answers: Allow once, Allow for this task, Always allow this, Don't allow](docs/screenshots/approval-in-chat.png)
+
+Every picture in this file is taken from the running app by a test, with made-up data and a scripted stand-in for the model.
+
+## What it does
+
+- **Handles the inbox.** Sorts new mail, writes draft replies, and sends only what you allow. It connects to any mailbox by IMAP and SMTP with a password, and to Gmail and Microsoft 365 by sign-in once you have registered an app of your own with them. One-time codes, password resets and security alerts are kept from every bot and every model.
+- **Reads your paperwork.** PDF, Word, Excel and PowerPoint files, the old Office formats included, in a separate limited process that is handed the bytes of one file and never a path.
+- **Answers from your own data.** SQLite, PostgreSQL, MySQL, MariaDB and SQL Server, web services, and CSV files in a folder you share. A database is read-only unless you switch changes on.
+- **Works to a schedule, or when something arrives.** A task runs at set times, when new mail matches, or when a file lands in a watched folder. A lead bot can split a goal into tasks, hand them to helper bots and write up the result.
+- **Keeps going with the window closed.** On Windows it stays in the notification area. A bot can also be reached from Discord, Telegram or Slack.
+- **Keeps a bot's commands in a container.** On Windows each command runs inside an AppContainer that the app tests at every start and uses only if every test passed; on Linux, inside namespaces. Where no container holds, every command asks first.
+- **Counts what it uses.** Ceilings for tokens and cost, per task and per day, are held by the app and not by the model.
+
+## You stay in charge
+
+- **Answer where you are.** A request appears inside the conversation it belongs to, in a bar at the bottom of every other page, and on the Approvals page. If you switch it on, it also arrives as a direct message on Discord, with buttons that answer only for your own account.
+- **Five levels per bot.** "Read only", "Ask for everything" (the default), "Auto inside its folder", "Trusted" and "Full auto". Each says what runs without asking and what still asks.
+- **Trust that is learned from your own answers.** Sending mail asks at every level. Allow the same kind of message to the same address three times in a row, and the next request offers to stop asking for exactly that. One "Don't allow" ends it, and every such rule is listed with a "Take back" button.
+- **Things no level lifts.** Deleting a bot's whole folder, a command with a warning sign, a command that no container holds and a few more ask every time, at Full auto too. A bot that reads what strangers wrote, sees private data and has an unasked way out is held back until you allow that combination yourself.
+- **Text cannot approve.** Nothing a model, a mail, a web page or a chat message says counts as a yes. Only your own answer does: a button in the app or, where you switched that on, a button in your own Discord direct messages.
+- **A record you can check.** Every action a bot takes and every answer you give is a line in a chained activity log, in which a changed or missing line shows. The check catches accidental damage and simple edits, not a program that rewrites the whole record.
+
+## Start it
+
+You need Node.js 22 or newer (with npm) and Git. In PowerShell on Windows, or in a terminal on Linux:
+
+```
+git clone https://github.com/mtecnic/waive-bot.git
+cd waive-bot
+npm run setup
+npm run build:helper
+npm run dev
+```
+
+`npm run build:helper` compiles the small Windows helper of the command container; on other systems it says "skipped". When the window opens, a guide in the chat looks for a model server on this PC (Ollama, LM Studio, llama.cpp or vLLM) and offers the one it finds, or takes a key for a hosted one. With a model already running, a first reply takes two clicks and no typing.
+
+This is a run from the source code, which is weaker than an installed app and is meant for trying it out. [Install and start on Windows](#install-and-start-on-windows) says why, has the installer, and says what to do when something does not start.
+
+## How far this has been proven
+
+Every pull request is tested on hosted Linux and Windows machines. There the Windows installer is built and the packaged app is started once. The database clients were tried against real servers. **Everything else outside the app was a stand-in** (mail providers, Microsoft, Google, Discord, Telegram, Slack, web sites), **and every model answer in every test came from a script.**
+
+The developers have never run it in a Windows 11 desktop session, with a real model, a real mail account or a hosted database. The hosted Windows machine is a Windows Server with nobody at the screen. The installer is not signed, and nobody has installed it. Whoever starts it on their own PC with a real model is doing something no test here has done.
+
+Two sections say exactly what was shown and what was not: [What was proven, and where](#what-was-proven-and-where) and [What is not built, and what is not proven](#what-is-not-built-and-what-is-not-proven).
 
 **Contents**
 
-- [What was proven, and where](#what-was-proven-and-where)
 - [Install and start on Windows](#install-and-start-on-windows)
-- [Commands on Windows: the protective container](#commands-on-windows-the-protective-container)
 - [Feature tour](#feature-tour)
   - [First run](#first-run)
   - [Models](#models)
   - [Chat and the agent](#chat-and-the-agent)
-  - [Approvals, budgets, activity log and safety rules](#approvals-budgets-activity-log-and-safety-rules)
+  - [Commands on Windows: the protective container](#commands-on-windows-the-protective-container)
+  - [Approvals, levels and learned trust](#approvals-levels-and-learned-trust)
+  - [Budgets, the activity log and the safety rules](#budgets-the-activity-log-and-the-safety-rules)
   - [Memory](#memory)
   - [Bots, the Team page, group chats, hand-offs, the lead bot and goals](#bots-the-team-page-group-chats-hand-offs-the-lead-bot-and-goals)
   - [Scheduled and mail-triggered tasks](#scheduled-and-mail-triggered-tasks-scheduled-tasks-page)
@@ -30,65 +85,24 @@ waivebot is a desktop app that runs a small team of AI bots on your own PC. It i
   - [Seeing what happened](#seeing-what-happened-traces-the-friction-report-and-where-waivebot-connects)
   - [Bringing a Hermes or OpenClaw setup across](#bringing-a-hermes-or-openclaw-setup-across)
 - [Feature status table](#feature-status-table)
+- [What was proven, and where](#what-was-proven-and-where)
 - [What is not built, and what is not proven](#what-is-not-built-and-what-is-not-proven)
 - [How it is built](#how-it-is-built)
 - [For developers: all commands](#for-developers-all-commands)
 - [Before a release](#before-a-release)
 - [Documentation](#documentation)
-
-## What was proven, and where
-
-Written on 2026-12-07. "Proven" here means that a test ran and passed in the place named. It never means more than that place.
-
-**The evidence is the CI workflow, [.github/workflows/ci.yml](.github/workflows/ci.yml).** It runs on every pull request and on every push to `main`. Three of its jobs test the app (a fourth only makes throwaway passwords for the database servers of the first):
-
-| Job | Machine | What it does |
-|---|---|---|
-| `check` | A hosted Linux runner (Ubuntu) | Type check, lint, the unit tests (with real MySQL 8.4, MariaDB 11.4 and SQL Server 2022 servers started for the run, and a PostgreSQL the tests start themselves), the build, then the end-to-end tests, which drive the built app |
-| `windows-test` | A hosted Windows runner | Type check, builds the helper of the command container, the unit tests, the build, then the same end-to-end tests on Windows |
-| `windows-installer` | A hosted Windows runner | Builds the unsigned Windows installer (`npm run dist:win`), starts the packaged app once (`npm run smoke:packaged`: a window opens, the page draws, one call through the app's bridge is answered), and keeps the installer as a download of that run |
-
-The hosted Windows runner is a **Windows Server** machine (the run read for this file said Windows Server 2025, build 26100), with an administrator account and nobody at the screen. It is not a Windows 11 desktop.
-
-| Where | What ran there | What that shows |
-|---|---|---|
-| **Hosted Linux CI runner** | All of `check`. In the run read for this file (on `main`, holding stages 1, 2, 3 and 6): 8,077 unit tests passed and 50 were skipped, in 337 files; 217 end-to-end tests passed and 8 were skipped | The app's logic, and its database clients against real servers. The Linux command container cannot be set up on this runner (it may not create namespaces), so the tests of that container skip there |
-| **Hosted Windows CI runner** (Windows Server) | All of `windows-test` and `windows-installer`. Same run: 7,939 unit tests passed and 188 were skipped; 217 end-to-end tests passed and 8 were skipped; the installer `waivebot Setup 0.1.0.exe` (x64 and arm64, unsigned) was built; the packaged app started and reported its command container as in force | The app starts and works on Windows as far as tests can drive it. The Windows command container passes its own checks on that machine, runs PowerShell and Node inside, and ends a hung command; Git runs through the approved route outside it. The installer can be built and the packaged app opens |
-| **The build machine** (a Linux container, running as root) | Everything in `check`, and `npm run evals`. On the tree with every stage (1 to 7): 8,396 unit tests passed and 70 were skipped, in 358 files (the skipped ones need a MySQL, MariaDB or SQL Server test server, which was not running for that run, or run only on Windows); 244 end-to-end tests passed and 7 were skipped (251 tests in 49 files); 11 evals passed | The same as the Linux runner, and also the Linux command container (root may create namespaces here) and one test that records every network connection the app makes |
-| **Real servers** | PostgreSQL 16, MySQL 8.4, MariaDB 11.4 and SQL Server 2022 (Developer edition, on Linux): in service containers on the Linux CI runner, and in containers on the build machine | Signing in, reading, the read-only rules, limits, value types, and trusting a self-made certificate by its fingerprint. No hosted database (Azure SQL, Amazon RDS and the like) was tried |
-| **Stand-ins only** | Mail servers (IMAP, SMTP, Gmail, Microsoft Graph), Google and Microsoft sign-in and calendars, Discord, Telegram, Slack, web sites, search services, add-on (MCP) servers, coding programs, a speech service, an SSH server, the notification area and its notifications | That the app does the right thing when the other side behaves as its documentation says. Nothing about the real services |
-| **A script** | Every model answer in every test | That the app does what it should when a model asks for something. Nothing about how well a real model uses the tools or plans a goal, or about what a task costs |
-
-Which stages had been through the hosted jobs when this was written: stages 1, 2, 3 and 6 (all three jobs passed on `main`). The pull request with stage 5 passed `check` (8,222 unit tests passed, 52 skipped; 222 end-to-end tests passed, 8 skipped) and `windows-installer`, and **failed `windows-test`**: one unit test failed in `windows-test` (`test/unit/images/workerWindow.test.ts`, "knows its own files when the app sits under a dot-folder or a folder with spaces and signs": the test builds its addresses with the Windows machine's own path rules and then checks them by Linux rules); the other 8,083 unit tests passed there, 190 were skipped, and all 222 end-to-end tests that ran passed. That test is unchanged on the tree with every stage, so `windows-test` is expected to fail on it until the test is corrected; this is a fault of the test, found by reading the log, and it was not changed in the stage that only corrected documents. Stage 4 (working with the window closed) and stage 7 (the lead bot and goals) had run on the build machine only; the hosted jobs run them with their pull request. The checks shown on a pull request on GitHub are the current word.
-
-**Added on 2026-12-15, after this was written:** answering an approval in the chat and from the bar at the bottom of the window (see [Approvals](#approvals-budgets-activity-log-and-safety-rules)). It ran on the build machine only: 8,444 unit tests passed and 70 were skipped, in 360 files; 252 end-to-end tests passed and 7 were skipped (259 tests in 50 files). It has not been through the hosted jobs, so nothing of it ran on Windows.
-
-**Added on 2026-12-16:** answering a request from your own direct messages on Discord (see [Approvals](#approvals-budgets-activity-log-and-safety-rules)). It ran on the build machine only, against the project's stand-in for Discord and with a scripted model, on the tree that also holds learned trust and the new look: 9,140 unit tests passed and 72 were skipped, in 376 files; 272 end-to-end tests passed and 7 were skipped (279 tests in 53 files). It has not been through the hosted jobs, so nothing of it ran on Windows, and the real Discord was never reached.
-
-**Never run anywhere real:**
-
-- **A Windows 11 desktop session, by the developers.** The owner runs the app on their own PC; the developers have only the hosted Windows Server runner. Not tried at all: Windows 10, an arm64 PC, an ordinary account without administrator rights, a PC with a third-party security product, and an installed copy (the installer is built and the unpacked app is started, but nothing is installed on the runner).
-- **The real icon in the notification area, real Windows notifications and the "Start with Windows" entry.** Built in stage 4 and tested against stand-ins that keep the menu and the notifications in memory. One end-to-end test uses the real notification area and runs on Windows only; it had not yet run on the hosted runner when this was written.
-- **A real model**, on this computer or hosted. No real Ollama, LM Studio, llama.cpp, vLLM or hosted API was called.
-- **A real mail account**: no real IMAP server, no Gmail or Microsoft 365 mailbox, no real Google or Microsoft sign-in.
-- **A hosted database**, a real SSH server, the real Discord, Telegram or Slack, a real MCP server, a real coding program, a real microphone or speech service.
-- **The operating system's key store.** The tests use a stand-in cipher; Electron's `safeStorage` (DPAPI on Windows) was never exercised by a test.
-
-Other things to know before reading on:
-
-- **Nothing runs while the app is not running.** Scheduled tasks, messaging bots, watched folders and the model runner live inside the app. On Windows, closing the window does not quit it (it stays in the notification area, see [Working with the window closed](#working-with-the-window-closed)); Quit does. There is no Windows service, and nothing runs before you sign in to Windows.
-- **The installer is not signed and there is no auto-update.** What a release still needs is listed in [Before a release](#before-a-release).
-- **The tests are not fully stable.** A few unit tests that wait on real time have failed now and then and passed when run again (in `mailWire/imap.test.ts` and `discordIntegration.test.ts`; one run ended with an unhandled error from `approvalInbox.test.ts`), and one end-to-end test ("Handle my inbox" in `workflows.spec.ts`) has failed now and then, cause not found.
-- Of the 101 written requirements, 55 are built, 43 are built in part, 2 are an interface only and 1 is not built. "Built" never means checked on a Windows desktop or against a real service. The list is in [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md).
+- [Licence](#licence)
 
 ## Install and start on Windows
 
 You need **Node.js 22 or newer** (with npm) and **Git**. Everything else is fetched by npm.
 
-**From the source code** (the way to follow the newest changes). In PowerShell, in the project folder:
+**From the source code** (the way to follow the newest changes). In PowerShell:
 
 ```
-git pull                 # get the newest version
+git clone https://github.com/mtecnic/waive-bot.git   # the first time only
+cd waive-bot
+git pull                 # later: get the newest version
 npm run setup            # checks Node, installs what is needed, makes sure Electron was downloaded
 npm run build:helper     # compiles the small helper that keeps bots' commands in a protective container
 npm run dev              # starts the app
@@ -98,7 +112,7 @@ npm run dev              # starts the app
 - A run from the source code is weaker than an installed app: the strict content policy and the request filter are not installed under the development server, and the developer tools are available. Do not use it with data you cannot afford to expose. "Start with Windows" cannot be switched on in a run from the source code.
 - At the first start the app checks the container, which takes ten seconds and more on a slow PC. Until that has finished the bots wait, and the chat says that the protective container is being checked.
 
-**As an installed app.** `npm run dist:win` builds the helper, the app and then an installer in the `release` folder (`waivebot Setup 0.1.0.exe`, for x64 and arm64). The same installer is built by the `windows-installer` CI job on every pull request and can be downloaded from that run on GitHub (the artifact named `waivebot-windows-installer-unsigned`). It is **not signed**, so Windows may warn about an unknown publisher. It is set up to install for your own account and to let you choose the folder. There is no auto-update. **Installing it was never tried by the developers**: the CI job starts the unpacked app that is made beside the installer and installs nothing.
+**As an installed app.** `npm run dist:win` builds the helper, the app and then an installer in the `release` folder (`waivebot Setup 0.1.0.exe`, for x64 and arm64). The same installer is built by the `windows-installer` CI job on every pull request and can be downloaded from that run on GitHub (the artifact named `waivebot-windows-installer-unsigned`). It is **not signed**, so Windows may warn about an unknown publisher. It is set up to install for your own account and to let you choose the folder, and it carries the app's own icon. There is no auto-update. **Installing it was never tried by the developers**: the CI job starts the unpacked app that is made beside the installer and installs nothing.
 
 **If it does not start**
 
@@ -117,43 +131,17 @@ npm run dev              # starts the app
 
 On Linux and macOS the same commands work (`./setup.sh` or `npm run setup`, then `npm run dev`); `npm run build:helper` says "skipped" there. macOS was never tried.
 
-## Commands on Windows: the protective container
-
-A bot can run commands (PowerShell on Windows) in its own folder. Since stage 3 the app starts each command through a small helper program of its own, inside a Windows **AppContainer** with a **job object**. In plain words:
-
-- **Files.** A command can change files only in the bot's folder and its private scratch folder. It cannot read your profile, other programs' data or the app's own data at all. It can read the Windows folder and Program Files, as every such program can, and extra folders you made readable for that bot.
-- **Internet.** A bot whose internet is off, or limited to a list of sites, gets no network at all in its commands, because a list of sites cannot be enforced for a command. A bot that may open any website gets the internet.
-- **Stop.** Stop and the time limit end the command and everything it started.
-- **Checked before it is believed.** Each time the app starts, it tries all of this for real in a fresh container: a write inside must work; a write outside, a read outside and a connection to this computer must fail; a started program must be gone after the helper is ended; PowerShell must run inside. Only if every check passed is the container used. The result is remembered for the next start and checked again in the background.
-- **If any check fails, or the helper is missing**, the app says which check failed (in Settings and in Approvals) and falls back: commands run as ordinary programs under your account, **every command asks first**, "Always allow" is not offered for commands, and scheduled tasks cannot run commands.
-
-With the container in force, "Always allow" is offered only for a single read-only command from a short fixed list (such as `Get-ChildItem` or `Get-Content` with plain arguments). Everything else still asks each time.
-
-**Limits you will meet:**
-
-- **Git asks, and runs outside the container.** On the machines tried so far, Windows does not let a program inside the container open its NUL device, and Git needs that at every start. So a Git command is put to you in Approvals, with a plain statement that it will run outside the container, as an ordinary program under your account. There is no "Always allow" for it. After you have allowed the same kind of Git command in the same folder three times in a row, the request offers "Allow and stop asking for this" (see [learned trust](#approvals-budgets-activity-log-and-safety-rules)); that choice holds while you are at the app. A scheduled task, a workflow and any other run with nobody there cannot use Git, whatever you chose, and a workflow's check command never can. A `push`, a command that can throw work away (`reset`, `clean`, `checkout`, `rebase` and the like) and `clone` always ask. When the app's own look at the repository finds something through which Git could start a program or go somewhere else, the card says so. The app starts it in the bot's folder, stops it at its time limit and switches off Git's hooks, but nothing keeps it in that folder: read the command before you say yes.
-- **Other programs that need the NUL device fail inside.** In the command prompt, `> nul` fails with "Access is denied". PowerShell's own `| Out-Null` and `> $null` work. The bot is told why.
-- **Python is usually not readable inside.** A Python installed "just for me" lives under your profile, which the container cannot read. Install Python for all users, or add its folder to the bot as an extra folder it may read. The same holds for any other tool installed under your profile; the app itself makes readable the folders of the PowerShell, Git and Node it found.
-- **A command cannot reach a program on this PC**, for example a local model server on 127.0.0.1. Windows blocks that for every AppContainer, and the app adds no exemption.
-- **The access entries the helper writes on folders stay** until the app removes them: when a bot is deleted or given another folder, and at each start for bots and folders that are gone.
-- **It is not a virtual machine.** An AppContainer shares the Windows kernel and your session; a flaw in Windows can lead out of it.
-- **Add-on programs and coding programs.** A local add-on (MCP) program is started inside the same container; if it cannot start there it is not started outside, unless you switch on "Run without the container" for that one program. A coding program (Claude Code, Codex CLI, Copilot CLI) cannot read its own sign-in from inside and is expected to need that switch.
-
-Where this was checked: on the hosted Windows Server CI runner only, by tests that run real commands in the real container. Never on a Windows 10 or 11 desktop, on arm64, with tools installed per user, or beside a security product. The full description, with every known limit, is in [SECURITY.md](SECURITY.md) under "Commands a bot runs".
-
-On Linux a similar container is built from namespaces (`unshare` and `setpriv`); it was tested as root in a container only. On macOS, and wherever no container is in force, every command asks first.
-
 ## Feature tour
 
 Each section ends with a **State** line. It uses one of five phrases:
 
-- **Works (tested here)**: the feature needs no outside service, and its real code ran in the tests: on Linux, and on the hosted Windows runner for the stages its jobs have run (see [What was proven, and where](#what-was-proven-and-where)). The model was still a script.
+- **Works (tested here)**: the feature needs no outside service, and its real code ran in the tests, on the hosted Linux and Windows runners unless the section says otherwise (see [What was proven, and where](#what-was-proven-and-where)). The model was still a script.
 - **Tested against mock services only**: it talks to something outside the app, and that something was a stand-in.
 - **Interface only**: the screens and rules exist, but nothing behind them does the work.
 - **Off until you supply ...**: it does nothing until you bring the named thing.
 - **Not built**: nothing exists yet. (Used in the status table only.)
 
-The screenshots are taken from the app by the test suite. They show test data: `.example` addresses, temporary folders, and a scripted stand-in model, shown as `qwen3:14b`, `Mock / qwen3:14b` or `mock-model` depending on the test.
+The pictures are taken from the app by the test suite (`test/e2e/screenshots.spec.ts`), all of them on 2026-12-16 with the look the app has now. They show test data: made-up shops and people, addresses that end in `.example` or `example.com`, temporary folders, and a scripted stand-in model, shown as `qwen3:14b`, `Mock / qwen3:14b` or `mock-model` depending on the test.
 
 Two words that come up often: a **token** is the unit models count text in (roughly three quarters of a word), and a model's **context** is how many tokens it can keep in mind at once.
 
@@ -197,20 +185,19 @@ State: Tested against mock services only
 ### Chat and the agent
 
 - Each tool call shows as a card with one plain line. A long task shows its to-do list. You can stop it, add to it while it runs, or ask for a plan first.
-- **A bot that needs your yes asks in the conversation.** The card of the action shows the whole request (what will be done, where, any warning) with its answer buttons, and says how you answered once you have. A plan waiting for your yes is answered in its own card the same way. You do not have to leave the chat.
-- **Files and commands**: a bot works in a folder you give it. File changes are kept so one click undoes them. On Linux with user namespaces (a Linux feature that fences a program in) a command can change files only in the bot's folder, cannot open protected places such as saved keys, and has no internet unless that bot's network rule is unrestricted. It can still read other files on the computer. This was tested as root in a container only, not as an ordinary user. On Windows the same holds inside the stage 3 container where its start-up check passes (there a command cannot read your other files at all); that was checked on a hosted CI machine only.
-- **Web fetch**: a bot can read a page once you give it network access (off by default). Each page asks first with its exact address, unless you chose "always allow" for that site. If you limit a bot to named sites, any other site is refused without asking.
-- **Browser**: each bot has its own hidden browser window that you can show and watch. It is separate from your browser and does not know your sign-ins. Typing into a page always asks, with the exact text.
+- **A bot that needs your yes asks in the conversation.** The card of the action shows the whole request (what will be done, where, any warning) with its answer buttons, and says how you answered once you have. A plan waiting for your yes is answered in its own card the same way. You do not have to leave the chat. The picture at the top of this file shows such a card; [Approvals](#approvals-levels-and-learned-trust) has the rest.
+- **Files and commands**: a bot works in a folder you give it. File changes are kept so one click undoes them. On Linux with user namespaces (a Linux feature that fences a program in) a command can change files only in the bot's folder, cannot open protected places such as saved keys, and has no internet unless that bot's network rule is unrestricted. It can still read other files on the computer. This was tested as root in a container only, not as an ordinary user. On Windows the same holds inside the Windows container where its start-up check passes (there a command cannot read your other files at all; see [the next section](#commands-on-windows-the-protective-container)); that was checked on a hosted CI machine only.
+- **Web fetch**: a bot can read a page once you give it network access (off by default). Each page asks first with its exact address, unless you chose "always allow" for that site or set the bot to Trusted or Full auto. If you limit a bot to named sites, any other site is refused without asking.
+- **Browser**: each bot has its own hidden browser window that you can show and watch. It is separate from your browser and does not know your sign-ins. Typing into a page asks, with the exact text, at every level but Full auto.
 - **Web search**: works once you add a search service (SearXNG, Brave or Tavily). There is none by default.
 - A file a bot wrote opens beside the chat with its earlier versions and a line-by-line difference.
 - Conversations are kept and reopen after a restart. "Simple mode" (the default) hides technical detail and some pages; this file says where.
+- **Light and dark.** The window follows the light or dark setting of your system. There is no switch for it in the app.
 
 <p>
-<img src="docs/screenshots/core-chat-waiting.png" width="49%" alt="Chat during a task: a card says the bot wants to write a file and is waiting for your OK, with a to-do list at one of three done">
-<img src="docs/screenshots/core-chat-done.png" width="49%" alt="Chat after the task: tool cards, the final answer, an undo link for one file, the to-do list complete and the file the bot wrote">
+<img src="docs/screenshots/core-chat-done.png" width="49%" alt="Chat after a task: the card of a command says You allowed this once, then the final answer, an undo link for one file, the to-do list complete and the file the bot wrote">
+<img src="docs/screenshots/look-dark.png" width="49%" alt="A finished conversation in the dark scheme: the owner's message, two files the bot changed, each marked You allowed this once, the answer and an undo link">
 </p>
-
-The first picture is older than the answer buttons in the card: it shows the card with a single "Open Approvals" button. That link is still there, small, beside the request.
 
 ![Chat on the left and the file pane on the right, showing an earlier version of a plan and what changed since](docs/screenshots/power-file-pane.png)
 
@@ -218,25 +205,126 @@ Gaps: undo covers file tools, not what a command changed. On macOS, on Linux wit
 
 State: Tested against mock services only
 
-### Approvals, budgets, activity log and safety rules
+### Commands on Windows: the protective container
 
-- **One inbox for every question, answered where you are.** A file write, a command, a web page, an email, a hand-off: each waits with its complete content. Answers are allow once, allow for this task, always allow, or don't allow; a request shows only the answers that suit it. Sending mail has no "always allow" button; that is what a sending rule, or learned trust, is for. With no answer, nothing is done.
-- **Learned trust: what you allow the same way three times in a row can stop asking.** Sending mail, and on Windows a Git command, ask at every level. The app counts your own answers for them. After three "allow" in a row for the same narrow thing (one bot writing to one address from one mailbox, replies or new messages, with or without files; or one kind of Git command in one folder: looking, changing the repository without throwing anything away, or fetching from one address), the next request offers "Allow and stop asking for this" and says exactly what will stop asking. For a business domain it also offers "anyone at" that domain; never for gmail.com and the like. Each address is trusted by itself: after messages to two people, a message to one of them goes too. One "Don't allow" ends it (also for a request of your own chat that no rule covered at that moment: everything learned for those recipients, or for that folder, goes; a no to a push or a reset takes nothing away from what you allowed for looking), a rule not used for 60 days ends, and every rule is listed on the Approvals page with "Take back". A bot at Full auto stops asking by itself at the third allow and tells you. Limits stay: no more by rule once the bot has sent 20 messages from that mailbox that day, and the mailbox's own daily ceiling; never another recipient; a file only if it is from the bot's own folder and the app cannot find that it arrived from outside; a conversation that has read things other people wrote, in this turn or an earlier one, still asks (except at Full auto), and where the app has no record of what a conversation read it takes it that it has. For Git everything is a list of what is known to be harmless: the options a command may carry, the settings and attributes a repository may hold, what its `.git` folder may contain, and the address, which must be the one the rule was learned for. Anything else asks: an unknown or abbreviated option, an option whose value is written as a word of its own (`--max-count 5`; write `--max-count=5`), a path outside the bot's folder, any setting not on the list (an alias, a filter, a signing program, Git LFS), a half-done rebase or merge, a link (on Windows also a junction), another repository or a submodule inside, a Git setting in the private home folder other than your name and e-mail address. A `push`, a command that throws work away, and `clone` are never learned. With a rule, a scheduled task may send that message with nobody there. Git is different: a Git rule answers only while you are at the app, and with nobody there a Git command outside the container is refused as it always was. Only your own answers in the app's window count: nothing a model, a file or a message says can make or widen a rule. It can be switched off, for everything in Settings or for one bot on its page.
-- **Five levels, per bot.** How much a bot does without asking is yours to set on the Bots page, and for one conversation in the chat's "Asking" picker, which shows the bot's level until you choose another:
+A bot can run commands (PowerShell on Windows) in its own folder. The app starts each command through a small helper program of its own, inside a Windows **AppContainer** with a **job object**. In plain words:
 
-  | Level | Runs without asking | Still asks |
-  |---|---|---|
-  | Read only | reading, listing, searching | nothing else is allowed |
-  | Ask for everything (the default) | reading | every change, command, delete and web request |
-  | Auto inside its folder | also file changes in its folder, moving files to Recently deleted (up to 200 files and 500 MB), and commands that are held inside the protective container and carry no warning sign | the web, add-ons, its browser, databases, sending, anything outside its folder |
-  | Trusted | also web pages and web search, pages in its browser, its add-on tools, handing work to the bots you ticked for it, its own scheduled tasks and plans | sending, changes through a connection or a database, typing into a web page, another app, a coding program, invitations |
-  | Full auto | also changes through the connections and databases you gave it write access to, web forms, coding programs, other apps, invitations | sending mail or a message and Git outside the container (unless you stopped being asked for exactly that, see learned trust above), and the few things below |
+- **Files.** A command can change files only in the bot's folder and its private scratch folder. It cannot read your profile, other programs' data or the app's own data at all. It can read the Windows folder and Program Files, as every such program can, and extra folders you made readable for that bot.
+- **Internet.** A bot whose internet is off, or limited to a list of sites, gets no network at all in its commands, because a list of sites cannot be enforced for a command. A bot that may open any website gets the internet.
+- **Stop.** Stop and the time limit end the command and everything it started.
+- **Checked before it is believed.** Each time the app starts, it tries all of this for real in a fresh container: a write inside must work; a write outside, a read outside and a connection to this computer must fail; a started program must be gone after the helper is ended; PowerShell must run inside. Only if every check passed is the container used. The result is remembered for the next start and checked again in the background.
+- **If any check fails, or the helper is missing**, the app says which check failed (in Settings and in Approvals) and falls back: commands run as ordinary programs under your account, **every command asks first**, "Always allow" is not offered for commands, and scheduled tasks cannot run commands.
 
-  Some things ask at every level, Full auto included: deleting a bot's whole folder or anything from Recently deleted, a delete too large to be moved there, any command with a warning sign, any command where no container holds it, and handing a bot a file that came from outside. Choosing Trusted or Full auto asks once whether you mean it. A goal runs at the strictest level among its lead and helpers; people on Discord, Telegram or Slack never get more than "Auto inside its folder" without commands or deletes, whatever the bot is set to.
-- **Three places to answer, all in the app's window.** In the chat, inside the card of the action that asks. On any other page, and with Settings open, in a bar at the bottom of the window: the oldest waiting request in one line with its warnings and the same buttons, how many more wait, and the whole request on one click. And on the Approvals page, which lists everything, including what a bot left while nobody was there, and where standing permissions are taken back. An action is shown as waiting only when you are really being asked: one that a rule or a standing permission allows never says so.
-- **A fourth place, if you want it: your own direct messages on Discord.** Off by default. On the Messaging page, under Discord, mark yourself with "This is me" and switch on "Send approval requests from all my bots to my Discord DMs". From then on, when **any of your bots** needs your OK, the bot you put on Discord also sends you one direct message with buttons; the message names the bot that asks, and adds "Passed on by …" when that is not the bot it comes from. That covers three situations. A request a chat in the app is waiting on. A request the bot on Discord makes **while you talk to it in your own direct messages**: the turn then waits for your answer, up to ten minutes and up to three times in one turn, with the buttons right there in the conversation, and carries on with it (what you type meanwhile is answered afterwards and answers nothing). And a request a **scheduled task, a mail-started task or a background task** of any bot (your Inbox helper at night, say) made while nobody was at the app, or one from a turn that answered somebody else on a platform: these offer "Approve" and "Decline" only, and "Approve" does what "Allow" on the Approvals page does for them (a waiting mail goes out, a background task is started again, anything else is allowed once for its next run). What somebody else set in motion on a platform is held to less: a mail, a calendar entry or anything the message cannot show in full offers "Decline" only and asks you to read it in waivebot, and an "Approve" for a command, a file or an address from such a turn lasts one hour. The buttons: "Approve" (once), "Always" and "Auto for this task" where the app's own card would offer them, and "Decline". The message says which bot, what kind of action and what it is aimed at (the exact command line and its folder; the file; for a mail the mailbox, every recipient, the subject and whether files are attached; for a web request the address, without what follows a "?"), with the same warnings as the card, and where "Always" is offered, what that would allow from then on. It never shows the text of a mail or of a file, and for kinds it can only name in a line (an add-on tool, a change through a connection, a plan and the like) it says "There is more to read in waivebot". A command line, a folder, a path, an address or a list of recipients that is too long to show whole, or holds characters that cannot be shown as what they are, offers only "Decline" and says "Open waivebot to read all of it". Something you started yourself in the app, such as a draft you send from the Mail page, is not sent to Discord. Only you can press: the bot's main process checks that the press came from the account you marked, in your direct messages, on the message it sent, with a single-use code it made for that one request. Anybody else is told "This is not yours to answer". Typing "approve" or "yes" there answers nothing. Whichever place you answer in first counts; the message is then edited to say what happened ("Approved", "Declined", "Answered in the app", "No longer needed") and loses its buttons. At most five requests have a message at one time and at most twenty are made in an hour (of which two and five for what other people set in motion); beyond that one line counts the rest, so nobody can fill your direct messages. While "Pause all bots" is on, nothing is sent and nothing can be answered there. An "Approve" given on Discord never counts toward learned trust, and "Allow and stop asking for this" exists in the app only. After the app was restarted, an old button answers "This request has to be answered in waivebot"; and when you switch this off, move the "This is me" mark or put another bot on Discord, every open message is withdrawn at once with the same words.
-- **Keyboard.** With the focus on a request, Enter allows it once and Esc does not allow it; every answer is also a button you reach with Tab. A new request in the chat takes the focus only when you are not typing, and never from a message box with text in it. Typing a message and pressing Enter sends the message and answers nothing.
-- **Text can never approve.** Nothing a model, another bot, a web page or a chat message says counts as a yes. That includes your own messages on Discord: there only a button counts, and only where you switched that on.
+With the container in force, "Always allow" is offered only for a single read-only command from a short fixed list (such as `Get-ChildItem` or `Get-Content` with plain arguments). Everything else asks each time at the default level. From "Auto inside its folder" up, a command that is held inside the container and carries no warning sign runs without asking (see [the levels](#approvals-levels-and-learned-trust)); a command with a warning sign asks at every level.
+
+**Limits you will meet:**
+
+- **Git asks, and runs outside the container.** On the machines tried so far, Windows does not let a program inside the container open its NUL device, and Git needs that at every start. So a Git command is put to you as a request, with a plain statement that it will run outside the container, as an ordinary program under your account. There is no "Always allow" for it. After you have allowed the same kind of Git command in the same folder three times in a row, the request offers "Allow and stop asking for this" (see [learned trust](#approvals-levels-and-learned-trust)); that choice holds while you are at the app. A scheduled task, a workflow and any other run with nobody there cannot use Git, whatever you chose, and a workflow's check command never can. A `push`, a command that can throw work away (`reset`, `clean`, `checkout`, `rebase` and the like) and `clone` always ask. When the app's own look at the repository finds something through which Git could start a program or go somewhere else, the card says so. The app starts it in the bot's folder, stops it at its time limit and switches off Git's hooks, but nothing keeps it in that folder: read the command before you say yes.
+- **Other programs that need the NUL device fail inside.** In the command prompt, `> nul` fails with "Access is denied". PowerShell's own `| Out-Null` and `> $null` work. The bot is told why.
+- **Python is usually not readable inside.** A Python installed "just for me" lives under your profile, which the container cannot read. Install Python for all users, or add its folder to the bot as an extra folder it may read. The same holds for any other tool installed under your profile; the app itself makes readable the folders of the PowerShell, Git and Node it found.
+- **A command cannot reach a program on this PC**, for example a local model server on 127.0.0.1. Windows blocks that for every AppContainer, and the app adds no exemption.
+- **The access entries the helper writes on folders stay** until the app removes them: when a bot is deleted or given another folder, and at each start for bots and folders that are gone.
+- **It is not a virtual machine.** An AppContainer shares the Windows kernel and your session; a flaw in Windows can lead out of it.
+- **Add-on programs and coding programs.** A local add-on (MCP) program is started inside the same container; if it cannot start there it is not started outside, unless you switch on "Run without the container" for that one program. A coding program (Claude Code, Codex CLI, Copilot CLI) cannot read its own sign-in from inside and is expected to need that switch.
+
+Where this was checked: on the hosted Windows Server CI runner only, by tests that run real commands in the real container. Never on a Windows 10 or 11 desktop, on arm64, with tools installed per user, or beside a security product. The full description, with every known limit, is in [SECURITY.md](SECURITY.md) under "Commands a bot runs".
+
+On Linux a similar container is built from namespaces (`unshare` and `setpriv`); it was tested as root in a container only. On macOS, and wherever no container is in force, every command asks first.
+
+State: Works (tested here), on the hosted Windows runner only
+
+### Approvals, levels and learned trust
+
+**One inbox for every question, answered where you are.** A file write, a command, a web page, an email, a hand-off: each waits with its complete content. The answers are allow once, allow for this task, always allow, or don't allow; a request shows only the answers that suit it. Sending mail has no "always allow" button; that is what a sending rule, or learned trust, is for. With no answer, nothing is done.
+
+**Three places to answer, all in the app's window.**
+
+- **In the chat**, inside the card of the action that asks. The card shows the whole request (what will be done, where, any warning) with its answers, and says how you answered once you have. A plan waiting for your yes is answered in its own card the same way. The picture at the top of this file shows it.
+- **On any other page, and with Settings open**, in a bar at the bottom of the window: the oldest waiting request in one line with its warnings and the same buttons, how many more wait, and the whole request on one click.
+- **On the Approvals page**, which lists everything, including what a bot left while nobody was there, and where standing permissions are taken back.
+
+An action is shown as waiting only when you are really being asked: one that a rule or a standing permission allows never says so.
+
+<p>
+<img src="docs/screenshots/approval-bar.png" width="49%" alt="The Activity page with the approval bar at the bottom of the window: Office helper wants to write ledger.csv, with Allow once, Allow for this task, Always allow this and Don't allow, and links to the whole request, the chat and the Approvals page">
+<img src="docs/screenshots/core-approvals-command.png" width="49%" alt="Approvals page with a request to run a command: the exact command, its folder, that it has no internet, a time limit, and the answer buttons">
+</p>
+
+**Keyboard.** With the focus on a request, Enter allows it once and Esc does not allow it; every answer is also a button you reach with Tab. A new request in the chat takes the focus only when you are not typing, and never from a message box with text in it. Typing a message and pressing Enter sends the message and answers nothing.
+
+**Text can never approve.** Nothing a model, another bot, a web page or a chat message says counts as a yes. That includes your own messages on Discord: there only a button counts, and only where you switched that on.
+
+#### Five levels, per bot
+
+How much a bot does without asking is yours to set on the Bots page, and for one conversation in the chat's "Asking" picker, which shows the bot's level until you choose another:
+
+| Level | Runs without asking | Still asks |
+|---|---|---|
+| Read only | reading, listing, searching | nothing else is allowed |
+| Ask for everything (the default) | reading | every change, command, delete and web request |
+| Auto inside its folder | also file changes in its folder, moving files to Recently deleted (up to 200 files and 500 MB), and commands that are held inside the protective container and carry no warning sign | the web, add-ons, its browser, databases, sending, anything outside its folder |
+| Trusted | also web pages and web search, pages in its browser, its add-on tools, handing work to the bots you ticked for it, its own scheduled tasks and plans | sending, changes through a connection or a database, typing into a web page, another app, a coding program, invitations |
+| Full auto | also changes through the connections and databases you gave it write access to, web forms, coding programs, other apps, invitations | sending mail or a message and Git outside the container (unless you stopped being asked for exactly that, see learned trust below), and the few things below |
+
+Some things ask at every level, Full auto included: deleting a bot's whole folder or anything from Recently deleted, a delete too large to be moved there, any command with a warning sign, any command where no container holds it, and handing a bot a file that came from outside. Choosing Trusted or Full auto asks once whether you mean it. A goal runs at the strictest level among its lead and helpers; people on Discord, Telegram or Slack never get more than "Auto inside its folder" without commands or deletes, whatever the bot is set to.
+
+<p>
+<img src="docs/screenshots/bot-levels.png" width="49%" alt="A bot's page with the list under How much it does without asking open: Read only, Ask for everything, Auto inside its folder, Trusted, Full auto">
+<img src="docs/screenshots/bot-level-confirm.png" width="49%" alt="The same field set to Auto inside its folder, with the sentence that says what that level does without asking, the tick box for learned trust, and the question the app asks before it sets a bot to Trusted">
+</p>
+
+(The first of these two is a picture of the screen and not of the page, because the system draws an open list outside the page.)
+
+#### Learned trust: what you allow the same way three times in a row can stop asking
+
+Sending mail, and on Windows a Git command, ask at every level. The app counts your own answers for them.
+
+- **The offer.** After three "allow" in a row for the same narrow thing, the next request offers "Allow and stop asking for this" and says exactly what will stop asking. The narrow thing is one bot writing to one address from one mailbox, replies or new messages, with or without files; or one kind of Git command in one folder: looking, changing the repository without throwing anything away, or fetching from one address. For a business domain it also offers "anyone at" that domain; never for gmail.com and the like. Each address is trusted by itself: after messages to two people, a message to one of them goes too.
+- **How it ends.** One "Don't allow" ends it. That also holds for a request of your own chat that no rule covered at that moment: everything learned for those recipients, or for that folder, goes. (A no to a push or a reset takes nothing away from what you allowed for looking.) A rule not used for 60 days ends, and every rule is listed on the Approvals page with "Take back".
+- **At Full auto** a bot stops asking by itself at the third allow and tells you.
+- **Limits that stay.** No more by rule once the bot has sent 20 messages from that mailbox that day, and the mailbox's own daily ceiling. Never another recipient. A file only if it is from the bot's own folder and the app cannot find that it arrived from outside. A conversation that has read things other people wrote, in this turn or an earlier one, still asks (except at Full auto), and where the app has no record of what a conversation read it takes it that it has.
+- **Git is a list of what is known to be harmless:** the options a command may carry, the settings and attributes a repository may hold, what its `.git` folder may contain, and the address, which must be the one the rule was learned for. Anything else asks: an unknown or abbreviated option, an option whose value is written as a word of its own (`--max-count 5`; write `--max-count=5`), a path outside the bot's folder, any setting not on the list (an alias, a filter, a signing program, Git LFS), a half-done rebase or merge, a link (on Windows also a junction), another repository or a submodule inside, a Git setting in the private home folder other than your name and e-mail address. A `push`, a command that throws work away, and `clone` are never learned.
+- **With nobody there.** With a rule, a scheduled task may send that message with nobody there. Git is different: a Git rule answers only while you are at the app, and with nobody there a Git command outside the container is refused as it always was.
+- **Only your own answers in the app's window count:** nothing a model, a file or a message says can make or widen a rule. Learned trust can be switched off, for everything in Settings or for one bot on its page.
+
+<p>
+<img src="docs/screenshots/trust-offer.png" width="49%" alt="A request to send a reply, in the conversation. Under the message's fields a box says: You have allowed this 3 times in a row, names exactly what would stop asking (replies from Inbox helper to one address in existing threads, without attachments), and offers Allow and stop asking for this, or the same for anyone at that domain (the message's subject and text are in the part of the card above and below what is shown)">
+<img src="docs/screenshots/trust-learned-rules.png" width="49%" alt="Approvals page, What you stopped being asked about: one learned rule with what it covers, how it came about, how often it was used, and a Take back button">
+</p>
+
+#### A fourth place, if you want it: your own direct messages on Discord
+
+Off by default. On the Messaging page, under Discord, mark yourself with "This is me" and switch on "Send approval requests from all my bots to my Discord DMs". From then on, when **any of your bots** needs your OK, the bot you put on Discord also sends you one direct message with buttons. The message names the bot that asks, and adds "Passed on by …" when that is not the bot it comes from.
+
+- **It covers three situations.**
+  - A request a chat in the app is waiting on.
+  - A request the bot on Discord makes **while you talk to it in your own direct messages**: the turn then waits for your answer, up to ten minutes and up to three times in one turn, with the buttons right there in the conversation, and carries on with it (what you type meanwhile is answered afterwards and answers nothing).
+  - A request a **scheduled task, a mail-started task or a background task** of any bot (your Inbox helper at night, say) made while nobody was at the app, or one from a turn that answered somebody else on a platform. These offer "Approve" and "Decline" only, and "Approve" does what "Allow" on the Approvals page does for them: a waiting mail goes out, a background task is started again, anything else is allowed once for its next run.
+- **What somebody else set in motion on a platform is held to less:** a mail, a calendar entry or anything the message cannot show in full offers "Decline" only and asks you to read it in waivebot, and an "Approve" for a command, a file or an address from such a turn lasts one hour.
+- **The buttons:** "Approve" (once), "Always" and "Auto for this task" where the app's own card would offer them, and "Decline".
+- **What the message says:** which bot, what kind of action and what it is aimed at (the exact command line and its folder; the file; for a mail the mailbox, every recipient, the subject and whether files are attached; for a web request the address, without what follows a "?"), with the same warnings as the card, and where "Always" is offered, what that would allow from then on. It never shows the text of a mail or of a file, and for kinds it can only name in a line (an add-on tool, a change through a connection, a plan and the like) it says "There is more to read in waivebot". A command line, a folder, a path, an address or a list of recipients that is too long to show whole, or holds characters that cannot be shown as what they are, offers only "Decline" and says "Open waivebot to read all of it".
+- **What is not sent:** something you started yourself in the app, such as a draft you send from the Mail page.
+- **Only you can press.** The bot's main process checks that the press came from the account you marked, in your direct messages, on the message it sent, with a single-use code it made for that one request. Anybody else is told "This is not yours to answer". Typing "approve" or "yes" there answers nothing.
+- **Whichever place you answer in first counts;** the message is then edited to say what happened ("Approved", "Declined", "Answered in the app", "No longer needed") and loses its buttons.
+- **Nobody can fill your direct messages.** At most five requests have a message at one time and at most twenty are made in an hour (of which two and five for what other people set in motion); beyond that one line counts the rest. While "Pause all bots" is on, nothing is sent and nothing can be answered there.
+- **It never teaches the app anything.** An "Approve" given on Discord never counts toward learned trust, and "Allow and stop asking for this" exists in the app only.
+- **After a restart, and when you switch it off.** After the app was restarted, an old button answers "This request has to be answered in waivebot"; and when you switch this off, move the "This is me" mark or put another bot on Discord, every open message is withdrawn at once with the same words.
+
+![Messaging page, Discord: the owner is marked as You, and under Approvals in your direct messages the switch Send approval requests from all my bots to my Discord DMs is on, with the text that says what is sent, what the message shows and that only the buttons answer](docs/screenshots/discord-approvals-switch.png)
+
+There is no picture of the message itself: in the tests Discord is a stand-in that keeps messages in memory and draws nothing, so a picture of one would have to be made up.
+
+Gaps:
+
+- **Answering from Discord** was tried against a stand-in Discord service only, never the real one. Those tests ran on the hosted Linux and Windows runners. It rests on your Discord account (whoever can use it can answer what is sent there) and on the part of the app that holds the Discord connection: the main process takes that part's word for which account pressed a button, so code running inside that part, if it were taken over, could ask and answer for that bot ([SECURITY.md](SECURITY.md) says exactly what it could and could not do; a model cannot do this by what it writes). You answer from a short form, so a yes there is a yes to a mail or a file you have not read in full unless you open the app. That a conversation is your own direct messages is told to the main process by the part that holds the Discord connection. A request made while the bot was offline, or one still waiting after a restart, is sent when the connection is back; the message from before a restart stays there with buttons that no longer answer. Old messages keep their buttons across a restart until one is pressed.
+- **Learned trust** was tried with a scripted model and a stand-in mail service only. Its Git part needs the Windows container: it was tested piece by piece on every machine, and its one end-to-end test has run on the hosted Windows runner only, never on a Windows desktop. A recipient you trust can still receive something a bot was tricked into writing. For Git, the lists of what is harmless are the app's reading of Git 2.43: a listed setting or option that can start a program after all would not be caught, the check and the start of the command are two moments (which is why a Git rule answers only with you there, and never for a push), the system-wide Git settings are not read, and a rule for fetching trusts the computer it fetches from. Projects with links, submodules, nested repositories, Git LFS or more than 100,000 files never stop asking. The Windows forms of paths and command lines were tested as text only ([SECURITY.md](SECURITY.md) has the rules in full and what is left).
+- **Answering in the chat and from the bar** ran on the hosted Linux and Windows runners, and was not tried with a screen reader. A request a bot left while nobody was there is answered on the Approvals page, not from the bar.
+- **The levels.** Trusted and Full auto were tried with a scripted model only; what a bot at Full auto changes through a connection, a database, a web form or a coding program cannot be undone by the app. "Plan first" does not hold a plan for you at those two levels.
+
+State: Works (tested here). Learned trust and answering from Discord: Tested against mock services only
+
+### Budgets, the activity log and the safety rules
+
 - **Budgets held by the app.** Ceilings for tokens and cost per task and per day, a limit on bots running at once and on how deep hand-offs go. The model is never told the limits. A cost ceiling works only for a model you entered a price for; otherwise only the token ceilings apply. A local model shows "no charge".
 - **Activity log.** Every action a bot takes and every answer you give is a line in a hash-chained record (each line carries a fingerprint of the one before, so a changed or missing line shows) that you can check in the app. It lists what was touched, not the content. A request to the model that fails is a line too: what went wrong (for a fault the model server names, its short name) and the size of the request, never what it said. Two things you do yourself are not logged: test calls on a database connection, and edits to the known-contacts list.
 - **Saved keys and logins.** They are stored encrypted by the operating system, tied to the address they were saved for, and never shown to the page or the model. For most of them the part that works for a bot holds only a stand-in, and the app's main process (the "broker") puts the real value on the request as it leaves. Each bot's logins are held separately.
@@ -244,14 +332,14 @@ State: Tested against mock services only
 - **The risky combination.** A bot that reads text from strangers, sees private data and has an unasked way out is held back until you tick an override on its page. This holds at every level: for such a bot, Trusted and Full auto add nothing that reaches outside this PC, and the request says that this is why it asks. At Full auto only, a second box, "I accept this risk for this bot", stops that asking for that one bot; ticking or unticking it is written to the activity log.
 - **Unattended runs** (scheduled, background, messaging) do without asking only what their bot's level lets through, and send the messages a learned rule of yours covers. Whatever would ask is queued for you and not done; a Git command outside the container is refused.
 
+![Activity log with a green note that the record is in order, above a list of what the bot did and what was allowed](docs/screenshots/core-activity.png)
+
 <p>
-<img src="docs/screenshots/core-approvals-command.png" width="49%" alt="Approvals page with a request to run a command: the exact command, its folder, that it has no internet, a time limit, and three answer buttons">
-<img src="docs/screenshots/core-activity.png" width="49%" alt="Activity log with a green note that the record is in order, above a list of what the bot did and what was allowed">
+<img src="docs/screenshots/safety-risky-combination.png" width="49%" alt="A bot's page explaining the risky combination: the three abilities that are safe one at a time and risky together, and the first lines of what is held back">
+<img src="docs/screenshots/safety-risky-override.png" width="49%" alt="The lower half of the same card: what is held back for this bot, how to avoid it by taking one of the three away, and the tick box I understand, let this bot do all three">
 </p>
 
-![A bot's page explaining the risky combination of three abilities, what is held back, and the tick box to allow it (the tick box's own explanation is partly hidden by the Save bar)](docs/screenshots/safety-risky-combination.png)
-
-Gaps: answering from Discord was tried against a stand-in Discord service only, never the real one, and on the build machine (Linux) only. It rests on your Discord account (whoever can use it can answer what is sent there) and on the part of the app that holds the Discord connection: the main process takes that part's word for which account pressed a button, so code running inside that part, if it were taken over, could ask and answer for that bot ([SECURITY.md](SECURITY.md) says exactly what it could and could not do; a model cannot do this by what it writes). You answer from a short form, so a yes there is a yes to a mail or a file you have not read in full unless you open the app. That a conversation is your own direct messages is told to the main process by the part that holds the Discord connection. A request made while the bot was offline, or one still waiting after a restart, is sent when the connection is back; the message from before a restart stays there with buttons that no longer answer. Old messages keep their buttons across a restart until one is pressed. Learned trust was tried with a scripted model and a stand-in mail service only. Its Git part needs the Windows container and has not run end to end anywhere yet: here it was tested piece by piece, and its end-to-end test waits for the hosted Windows job. A recipient you trust can still receive something a bot was tricked into writing. For Git, the lists of what is harmless are the app's reading of Git 2.43: a listed setting or option that can start a program after all would not be caught, the check and the start of the command are two moments (which is why a Git rule answers only with you there, and never for a push), the system-wide Git settings are not read, and a rule for fetching trusts the computer it fetches from. Projects with links, submodules, nested repositories, Git LFS or more than 100,000 files never stop asking. The Windows forms of paths and command lines were tested as text only ([SECURITY.md](SECURITY.md) has the rules in full and what is left). Answering in the chat and from the bar was tested on the build machine (Linux) only, and not with a screen reader. A request a bot left while nobody was there is answered on the Approvals page, not from the bar. The pictures here are older than the bar and the buttons in the chat. There is no spending limit for outside services other than model use. Trusted and Full auto were tried with a scripted model only; what a bot at Full auto changes through a connection, a database, a web form or a coding program cannot be undone by the app. "Plan first" does not hold a plan for you at those two levels. There is no cap on a bot's fixed context overhead, and if today's usage file cannot be read, the day's totals start again from zero. The log check catches accidental damage and simple edits, not a program that rewrites the whole record. Mail, database, SSH and Discord secrets still reach the agent process. Conversations, the approvals inbox and the log are plain files, not encrypted.
+Gaps: there is no spending limit for outside services other than model use. There is no cap on a bot's fixed context overhead, and if today's usage file cannot be read, the day's totals start again from zero. The log check catches accidental damage and simple edits, not a program that rewrites the whole record. Mail, database, SSH and Discord secrets still reach the agent process. Conversations, the approvals inbox and the log are plain files, not encrypted.
 
 State: Works (tested here)
 
@@ -272,16 +360,18 @@ State: Works (tested here)
 - **Team page**: who is working, waiting or resting, with Stop, the conversation, and a side chat for each task. Resting bots collapse.
 - **Hand-offs**: a bot can hand a task to another bot in the background and gets a summary back. You can name a bot with @ to give it a task.
 - **Group chats**: two to six bots share one conversation and can pass a question on a limited number of times.
-- **A lead bot and goals** (stage 7): tick "This is the lead bot" on one bot. Give it a goal on the Team page and it plans the work as tasks, hands them to the bots it may hand work to or to copies of itself, waits for them and writes the final answer. The plan is shown as a tree: every task with its bot, its state, what it has used so far and a short result, with Stop on one task or on everything. Before the lead hands out tasks it asks for your OK and shows the whole plan.
+- **A lead bot and goals**: tick "This is the lead bot" on one bot. Give it a goal on the Team page and it plans the work as tasks, hands them to the bots it may hand work to or to copies of itself, waits for them and writes the final answer. The plan is shown as a tree: every task with its bot, its state, what it has used so far and a short result, with Stop on one task or on everything. Below the level Trusted, the lead asks for your OK before it hands out tasks, and shows the whole plan.
   - *Side by side, within limits.* Tasks run at the same time where the model server can take it: one at a time on a model on this computer or network, four on an online service, both yours to change; the rest wait their turn. A task has its own limits on tokens, minutes and model calls, the goal as a whole on tokens, minutes and model calls, and your app-wide limits apply on top. One task failing does not stop the others.
-  - *A helper never has more than the lead.* A task gets the tools, folders, internet access, mailboxes and permission mode that its bot and the lead both have. An "always allow" or a sending rule counts for a task only when the lead has it too. What a helper needs your OK for waits on the Approvals page, labelled with the goal and the task.
+  - *A helper never has more than the lead.* A task gets the tools, folders, internet access, mailboxes and permission mode that its bot and the lead both have. An "always allow" or a sending rule counts for a task only when the lead has it too. What a helper needs your OK for waits on the Approvals page, labelled with the goal and the task; the Team page shows which task waits and leads to its request.
   - *After a restart* a goal that was going is marked as interrupted, with every task that had not finished. Nothing starts again by itself; "Continue the goal" tells the lead where things stood.
   - *From Discord, Telegram or Slack*, when the bot that answers there is the lead: you, in a private conversation, can send "goal: ..." to start one and "progress" to see how it is going. The answer is posted there when the goal ends.
 
 <p>
-<img src="docs/screenshots/fleet-team.png" width="49%" alt="Team page: one bot working on a background task with stop and side-chat buttons, a daily token meter, and a finished result">
+<img src="docs/screenshots/fleet-team.png" width="49%" alt="Team page: one bot working on a background task with Stop, Open conversation and Side chat, its daily token meter, two resting bots folded away, and below them the place where a goal is given (no bot is the lead in this picture)">
 <img src="docs/screenshots/fleet-group-chat.png" width="49%" alt="A group conversation of three bots where a question is passed between them with @-mentions">
 </p>
+
+![A goal on the Team page: Find out why the March figures are off. The lead bot's three tasks are listed, two finished by copies of the lead with their token counts, one still worked on by another bot, with a note that this bot works without the lead's folder, and Stop for one task or for everything](docs/screenshots/fleet-goal.png)
 
 ![Part of a bot's page: the list of things it may do, each with a tick box and a plain sentence, and a note that web search cannot work while internet access is off](docs/screenshots/bots-tools.png)
 
@@ -298,6 +388,7 @@ State: Works (tested here)
 
 <p>
 <img src="docs/screenshots/core-routines.png" width="49%" alt="Scheduled tasks page with a task set for 08:00 on weekdays (shown in its advanced form, 0 8 * * 1-5) and one finished run">
+<img src="docs/screenshots/data-mail-task.png" width="49%" alt="The form of a task that new mail starts: the mailbox, fields for sender, recipient, subject and label, at most six runs an hour, a note that the bot gets a summary and never the message, and the switch Only from these people">
 </p>
 
 Gaps: tasks run only while the app is running (its window may be closed, see the next section). The token budget of a mail-started task is fixed at 200,000 with no field. Emailing a bot is not available on Microsoft 365 mailboxes, and on a mailbox connected with a password only after you enter the name your mail server signs its checks with. The sender check was never tried against a real mail service. Mail above the hourly limit still costs one summary call per message. The timed part needs no outside service; the mail part ran against stand-in mail servers.
@@ -314,7 +405,9 @@ State: Tested against mock services only
 - **Keep this computer awake while a bot is working** (off by default): only while a task is actually running, never while one waits for your answer.
 - **The installed app has no developer tools and no Reload**: not in its menu, not by F12, Ctrl+Shift+I or Ctrl+R. A run from the source code keeps them.
 
-Gaps: the icon, its menu, starting with Windows and real notifications were never run on a Windows desktop or on any real desktop; in the tests they ran against stand-ins that keep the menu and the notifications in memory. Whether a Linux desktop has a usable notification area is decided from the desktop's name (KDE, Xfce, Cinnamon, MATE, LXQt, Budgie, Ubuntu's GNOME and a few more count; plain GNOME does not), which can be wrong in either direction. Nothing runs while the app is not running: a time missed then is made up only at the next start. Waking the computer for a scheduled time is not built. "Pause all bots" drops mail and webhook events that arrive while it is on, like switching scheduled tasks off does. The app can still be driven through Chromium's debugging port by whoever starts it with that switch on its command line; that is a different door from the developer tools and is not closed.
+There is no picture of this part: the notification area is outside the app's window.
+
+Gaps: the icon, its menu, starting with Windows and real notifications were never run on a Windows desktop or on any real desktop; in the tests they ran against stand-ins that keep the menu and the notifications in memory (one test puts the real icon into the notification area of the hosted Windows runner, where nobody sees it). Whether a Linux desktop has a usable notification area is decided from the desktop's name (KDE, Xfce, Cinnamon, MATE, LXQt, Budgie, Ubuntu's GNOME and a few more count; plain GNOME does not), which can be wrong in either direction. Nothing runs while the app is not running: a time missed then is made up only at the next start. Waking the computer for a scheduled time is not built. "Pause all bots" drops mail and webhook events that arrive while it is on, like switching scheduled tasks off does. The app can still be driven through Chromium's debugging port by whoever starts it with that switch on its command line; that is a different door from the developer tools and is not closed.
 
 State: Tested against mock services only
 
@@ -323,10 +416,10 @@ State: Tested against mock services only
 - **Connect a mailbox**: any mailbox by IMAP and SMTP with a password or app password (the quickest way), or Gmail and Microsoft 365 by sign-in once you have registered an app of your own (or your copy of the app came with a registration; the source code holds none).
 - **Settings from the address**: the server settings of Gmail, Outlook.com and Microsoft 365, Yahoo, iCloud, Fastmail and Proton (through Proton Mail Bridge) are filled in from the address. For any other address, "Look up the settings for this address" asks that address's own domain and nobody else, and what it finds is a suggestion you check before anything connects.
 - **Certificates**: a mail server is reached only with encryption. On Windows the app also trusts the certificate authorities in the computer's own store (a company's or an antivirus program's), as the browser on the same PC does, and says so when that is what made a server trusted.
-- **Draft first**: a bot you allow can search, read summaries, label and write drafts. Sending is always a question that shows the whole message, unless a rule you wrote covers it. A message may carry up to 25 MB of attachments; through Gmail and Microsoft 365 a large message goes up in pieces.
+- **Draft first**: a bot you allow can search, read summaries, label and write drafts. Sending is a question that shows the whole message, at every level. Two things of your own making can answer it for you: a sending rule you wrote, and [learned trust](#approvals-levels-and-learned-trust), once you chose to stop being asked for exactly that kind of message. A message may carry up to 25 MB of attachments; through Gmail and Microsoft 365 a large message goes up in pieces.
 - **Mail is treated as untrusted**: a step with no tools reads each message and passes on a summary. One-time codes, password resets and security alerts are kept from every bot; you can release a held message yourself, which cannot be taken back.
 - **Attachments and documents**: PDF, Word, Excel, PowerPoint (current files, and the `.doc`, `.xls` and `.ppt` files from before 2007), CSV and text are read by a separate limited process. A CSV exported on a Windows PC in its own code page is read with its letters, and the reader is told which character set was assumed. You can look at a safe preview before sending a file to a bot.
-- **Calendar**: through the same Google or Microsoft sign-in a bot can read your day and ask to add, move, change or cancel an entry.
+- **Calendar**: through the same Google or Microsoft sign-in a bot can read your day and add, move, change or cancel an entry. It asks first below the level Trusted, and at Trusted whenever other people would be invited.
 
 <p>
 <img src="docs/screenshots/data-mail-access.png" width="49%" alt="Mail page, Who can do what: per-bot ticks for read, write drafts, tidy, ask to send and calendar">
@@ -345,9 +438,9 @@ State: Tested against mock services only
 ### Your data: web services, databases, folders, webhooks
 
 - **HTTP APIs**: connect a web service from its OpenAPI description (a standard file that lists what a web service offers) or a form, with an API key, a login or an OAuth sign-in. Each connection can reach only the addresses listed for it.
-- **Databases**: SQLite, PostgreSQL, MySQL or MariaDB, and Microsoft SQL Server, read-only unless you switch changes on. A change shows the exact statement and asks every time. A database whose certificate cannot be checked (one it made itself, say) can be trusted by its fingerprint: you are shown it, and any other certificate is refused from then on.
+- **Databases**: SQLite, PostgreSQL, MySQL or MariaDB, and Microsoft SQL Server, read-only unless you switch changes on. A change shows the exact statement and asks every time, unless you set that bot to Full auto. A database whose certificate cannot be checked (one it made itself, say) can be trusted by its fingerprint: you are shown it, and any other certificate is refused from then on.
 - **Tunnels**: a database on an office server can be reached through an SSH server, with the host key pinned.
-- **Watched folders**: a bot can list and query CSV files in a folder you share (Excel files read-only) and add a row after you say yes.
+- **Watched folders**: a bot can list and query CSV files in a folder you share (Excel files read-only) and add a row after you say yes (at Full auto, without asking).
 - **Webhooks**: a signed call from another program on this PC can start a task. The listener is off by default and bound to this computer.
 - Each bot sees only the connections you ticked for it.
 
@@ -363,8 +456,8 @@ State: Tested against mock services only
 
 - Put a bot in **Discord, Telegram or Slack**. Setup is a few steps with the token tested at once.
 - Unknown people are denied by default. A first direct message gets a short code, and the bot answers only after you approve that person in the app.
-- On a platform a bot gives words only. Tools are off unless you switch them on for that platform and tick them per person. Anything that changes something still waits in Approvals, and nothing typed on a platform can approve it. The one exception to the waiting is you, on Discord, once you switched "Send approval requests from all my bots to my Discord DMs" on: then the bot waits for your button in your own direct messages.
-- **Approvals in your own direct messages (Discord only, off by default).** "Send approval requests from all my bots to my Discord DMs" lets the bot on Discord send you, and only you, the requests of all your bots with buttons to answer them; see [Approvals](#approvals-budgets-activity-log-and-safety-rules). It needs "This is me" on your own name, and goes off again when that mark moves or the bot gets another token. Telegram and Slack have no such buttons.
+- On a platform a bot gives words only. Tools are off unless you switch them on for that platform and tick them per person. Whatever the bot's level does not let through still waits in Approvals (for people on a platform a bot never gets more than "Auto inside its folder", without commands or deletes), and nothing typed on a platform can approve it. The one exception to the waiting is you, on Discord, once you switched "Send approval requests from all my bots to my Discord DMs" on: then the bot waits for your button in your own direct messages.
+- **Approvals in your own direct messages (Discord only, off by default).** "Send approval requests from all my bots to my Discord DMs" lets the bot on Discord send you, and only you, the requests of all your bots with buttons to answer them; see [Approvals](#approvals-levels-and-learned-trust), which also has the picture of the switch. It needs "This is me" on your own name, and goes off again when that mark moves or the bot gets another token. Telegram and Slack have no such buttons.
 - **How the bot behaves** is set per platform, with three presets to start from ("Just me", "People I approved", "Anyone") and the settings themselves below them:
   - *What the bot knows.* By default nothing from this PC. You can let it use the answering bot's saved memory (read only). The notes about you, and a short recap of your latest chat with that bot in the app, go only to the approved person you marked with "This is me", and only in a direct message with them. Without that mark nobody gets either.
   - *When it answers.* By default direct messages, mentions and its command. It can also answer every message in the channels or groups you ticked. Each platform needs a switch of its own for that (Discord: the Message Content intent; Telegram: group privacy off; Slack: two more event subscriptions); the page lists the steps. If Discord refuses the intent the bot stops and says so.
@@ -376,6 +469,8 @@ State: Tested against mock services only
 <img src="docs/screenshots/gateway-overview.png" width="49%" alt="Messaging page with Discord, Telegram and Slack, all off, and the statement that nobody there can change a setting or approve anything">
 <img src="docs/screenshots/discord-setup.png" width="49%" alt="Step three of the Discord setup: the bot is online, channels are ticked, and a person waits with a code to be approved or denied">
 </p>
+
+![Messaging page, Telegram connected: the bot is online, one person waits with a code to be approved or declined, tools for people there are off, and the presets for how the bot behaves begin below](docs/screenshots/gateway-telegram.png)
 
 Gaps: none of the three real platforms was ever reached, so "every message in the ticked channels" and the buttons for approvals on Discord in particular rest on each platform's documentation alone. A bot is online only while the app is running (its window may be closed). On Discord, people waiting for approval are forgotten at a restart. Changing "When it answers" on Discord reconnects the bot. Kept conversations are not encrypted. A reply on a platform that uses tools no longer gets the bot's memory unless you choose "What the bot knows" for that platform. WhatsApp, Teams and Signal are not built.
 
@@ -407,11 +502,11 @@ Workflows and Power tools (coding programs, desktop control, Sign in with ChatGP
 |---|---|---|
 | Worktree review | A bot set to "review its changes first" works in a Git worktree (a second working copy of a Git project) of its folder. You accept or reject each file and can undo. Needs Git and a Git project. Ran with real Git on Linux and, in the end-to-end tests, on the hosted Windows runner; not on a Windows desktop. | Works (tested here) |
 | Workflow mode | A list of steps as data: ask, the same job for each item, check, repeat until a check passes, report. Limits on turns, tokens, cost and time. Stop and resume. Two ready-made workflows. | Works (tested here) |
-| External engines | Hand one task to your own Claude Code, Codex CLI or GitHub Copilot CLI. Every run asks first. Such a program is not contained by waivebot (on Windows with the command container in force it is started inside it, where it is expected to fail for lack of its own sign-in until you switch on "Run without the container" for it). Only stand-in programs were run. On Windows, where npm installs these as `.cmd` files, they can now be started (checked on the Windows CI job with stand-ins only); a task for such a program has to fit on one line. | Off until you supply the coding program |
+| External engines | Hand one task to your own Claude Code, Codex CLI or GitHub Copilot CLI. Every run asks first, at every level but Full auto. Such a program is not contained by waivebot (on Windows with the command container in force it is started inside it, where it is expected to fail for lack of its own sign-in until you switch on "Run without the container" for it). Only stand-in programs were run. On Windows, where npm installs these as `.cmd` files, they can now be started (checked on the Windows CI job with stand-ins only); a task for such a program has to fit on one line. | Off until you supply the coding program |
 | Voice | Hold a button to talk; the words land in the message box for you to send. Replies can be read aloud. | Off until you supply a speech service |
 | Sign in with ChatGPT | Meant to let you use a ChatGPT subscription as the model without an API key. The standard sign-in flow, with nothing built in. | Off until you supply your own enrolment in OpenAI's programme |
 | Relay client | A relay would pass approvals and messages between this PC and a phone. Pairing, sealed messages and plan limits exist. No relay service exists and the build has no address for one. | Interface only |
-| Desktop control | Per-app access levels and an approval for every click and key. No driver exists for any system, so the tools are never offered. | Interface only |
+| Desktop control | Per-app access levels and, below Full auto, an approval for every click and key. No driver exists for any system, so the tools are never offered. | Interface only |
 | Docker for commands | Can be named in the settings file only. Never run against Docker. | Interface only |
 
 <p>
@@ -420,6 +515,13 @@ Workflows and Power tools (coding programs, desktop control, Sign in with ChatGP
 </p>
 
 ![Approval to start a coding program with a task: the program (a test stand-in), its options, the folder it works in and the task text, with a warning that waivebot cannot limit what it does](docs/screenshots/power-engine-approval.png)
+
+<p>
+<img src="docs/screenshots/voice-talk.png" width="49%" alt="Chat with voice on: a Hold to talk button, and the words that were spoken waiting in the message box with the note Read it, then send it yourself">
+<img src="docs/screenshots/power-relay.png" width="49%" alt="The lower part of the Power tools page: the Relay panel says There is no relay service yet, nothing is connected and nothing is sent, and lists the limits the app would apply if one existed">
+</p>
+
+(The spoken words in the first of these came from a stand-in speech service and a made-up sound source, not from a microphone.)
 
 Gaps: the "check my code changes" workflow needs contained commands that can run Git, so it works on Linux with namespaces only (on Windows Git runs outside the container and only while you are there, never from a workflow) and has unit tests only. A review copy cannot be made for a project that uses Git LFS.
 
@@ -453,7 +555,7 @@ Gap: tried only on folders written by hand for the tests, never on a real instal
 
 State: Tested against mock services only
 
-More screenshots, not shown above: [core-bots](docs/screenshots/core-bots.png), [tools-web-search](docs/screenshots/tools-web-search.png), [gateway-telegram](docs/screenshots/gateway-telegram.png), [data-activity](docs/screenshots/data-activity.png), [data-helpers](docs/screenshots/data-helpers.png), [fleet-approval-rerun](docs/screenshots/fleet-approval-rerun.png), [fleet-needs-ok](docs/screenshots/fleet-needs-ok.png), [power-review-waiting](docs/screenshots/power-review-waiting.png), [power-tools](docs/screenshots/power-tools.png). Three more were taken in phase 3 (2026-12-05) and are not redrawn by the screenshot test, so they may be out of date: [phase3-voice-settings](docs/screenshots/phase3-voice-settings.png), [phase3-voice-talk](docs/screenshots/phase3-voice-talk.png), [phase3-relay-none](docs/screenshots/phase3-relay-none.png).
+More pictures, not shown above: [core-approvals](docs/screenshots/core-approvals.png) (the Approvals page with the invoice request), [core-bots](docs/screenshots/core-bots.png), [data-helpers](docs/screenshots/data-helpers.png), [data-activity](docs/screenshots/data-activity.png), [fleet-needs-ok](docs/screenshots/fleet-needs-ok.png), [fleet-approval-rerun](docs/screenshots/fleet-approval-rerun.png), [tools-web-search](docs/screenshots/tools-web-search.png), [power-review-waiting](docs/screenshots/power-review-waiting.png), [power-tools](docs/screenshots/power-tools.png), [settings-voice](docs/screenshots/settings-voice.png).
 
 ## Feature status table
 
@@ -470,11 +572,14 @@ This is the single reference for the state of every feature. The tour sections a
 | Managed model runner | Off until you supply `llama-server` and a model file | Download is switched off; no real runner was used |
 | Small-model profile | Tested against mock services only | Design values; never run with a real small model, so nothing is known about how often one finishes a task |
 | Chat, files, undo | Works (tested here) | Undo does not cover what a command changed |
-| Commands | Works (tested here) | Contained on Linux with namespaces (tested as root only; other files stay readable) and on Windows in an AppContainer where its start-up check passes (hosted CI only, no real desktop). Git on Windows runs outside the container, on a per-command approval or a rule learned from the owner's answers; without such a rule never unattended |
+| Commands | Works (tested here) | Contained on Linux with namespaces (tested as root only; other files stay readable) and on Windows in an AppContainer where its start-up check passes (hosted CI only, no real desktop). Git on Windows runs outside the container, on a per-command approval or, while the owner is at the app, a rule learned from their answers; never unattended |
 | Web fetch and bot browser | Tested against mock services only | No real web site; your own browser is an interface only |
 | Web search | Off until you supply a search service | Only stand-in services were used |
-| Approvals inbox | Works (tested here) | No spending limit for outside services. Answering from Discord direct messages: stand-in service only |
-| Budgets and meters | Works (tested here) | Cost ceilings need a price you entered; no cap on fixed context overhead; no subscription-limit states |
+| Approvals inbox, answered in the chat, in the bar and on its page | Works (tested here) | Not tried with a screen reader; what a bot left while nobody was there is not offered in the bar |
+| The five levels per bot | Works (tested here) | Trusted and Full auto were tried with a scripted model only; what Full auto changes outside the bot's folder cannot be undone by the app |
+| Learned trust (mail, and Git on Windows) | Tested against mock services only | Stand-in mail service and a scripted model; the Git part ran end to end on the hosted Windows runner only; its lists are a reading of Git 2.43 |
+| Answering a request from Discord direct messages | Tested against mock services only | Never met the real Discord; rests on your Discord account and on the part of the app that holds the connection |
+| Budgets and meters | Works (tested here) | Cost ceilings need a price you entered; no spending limit for outside services; no cap on fixed context overhead; no subscription-limit states |
 | Activity log | Works (tested here) | Cannot catch a rewrite of the whole record; database test calls and contact-list edits are not logged |
 | Risky-combination rule | Works (tested here) | Once overridden, the bot rests on approvals alone |
 | Credential vault and broker | Tested against mock services only | Real `safeStorage` (Electron's link to the operating system's key store) never exercised; mail, database, SSH and Discord secrets still reach the agent process |
@@ -507,14 +612,69 @@ This is the single reference for the state of every feature. The tour sections a
 | Hermes and OpenClaw import | Tested against mock services only | Hand-written folders only |
 | Traces and the friction report | Works (tested here) | Sending traces out was tried against a stand-in only |
 | A Windows service, or anything that runs while the app does not | Not built | The app stays in the notification area instead; when it quits, everything stops |
-| Windows sandbox | Built in stage 3; checked on the hosted Windows CI job only | Release-blocking until tried on real desktops (Windows 10 and 11, arm64, per-user tool installs, security products) |
+| Windows command container | Works (tested here), on the hosted Windows CI runner only | Release-blocking until tried on real desktops (Windows 10 and 11, arm64, per-user tool installs, security products) |
 | Windows installer | Built unsigned by the `windows-installer` CI job, and the packaged app started once there | Never installed on a PC; not signed; no auto-update; the app's own icon is in the build but nobody has looked at it on an installed copy |
+| Light and dark scheme | Works (tested here) | Only the two lists of colours are held together by a test; no test looks at a page in the dark scheme (one picture of it was taken and looked at), and nobody has seen either scheme on a Windows desktop |
 
 </details>
 
+## What was proven, and where
+
+Written on 2026-12-16. "Proven" here means that a test ran and passed in the place named. It never means more than that place.
+
+**The evidence is the CI workflow, [.github/workflows/ci.yml](.github/workflows/ci.yml).** It runs on every pull request and on every push to `main`. It has four jobs. Three test the app; the fourth only makes throwaway passwords for the database servers of the first:
+
+| Job | Machine | What it does |
+|---|---|---|
+| `check` | A hosted Linux runner (Ubuntu) | Type check, lint, the build, the unit tests (with real MySQL 8.4, MariaDB 11.4 and SQL Server 2022 servers started for the run, and a PostgreSQL the tests start themselves), then the end-to-end tests, which drive the built app |
+| `windows-test` | A hosted Windows runner | Type check, builds the helper of the command container, the build, the unit tests, then the same end-to-end tests on Windows. The linter is not run here |
+| `windows-installer` | A hosted Windows runner | Builds the unsigned Windows installer (`npm run dist:win`), starts the packaged app once (`npm run smoke:packaged`: a window opens, the page draws, one call through the app's bridge is answered), and keeps the installer as a download of that run |
+| `test-db-passwords` | A hosted Linux runner | Tests nothing. It makes the passwords the database servers of `check` are started with, new for each run |
+
+The hosted Windows runner is a **Windows Server** machine (the run read for this file said Windows Server 2025, build 26100), with an administrator account and nobody at the screen. It is not a Windows 11 desktop.
+
+### The numbers
+
+Every number in this table is from **one run of the four jobs, on 2026-12-16, on commit `8dbe803`**: the tree that holds every feature described in this file. All four jobs passed. The change that brought this file's pictures adds six tests that only retake pictures; an ordinary run skips them, so from that change on the end-to-end totals are six higher and all six are skipped. The checks shown on a pull request on GitHub are the current word.
+
+| Job | Unit tests | End-to-end tests | Also |
+|---|---|---|---|
+| `check` (Ubuntu 26.04) | 9,167 passed, 45 skipped, 2 marked to do: 9,214 tests in 376 files | 269 passed, 10 skipped: 279 tests in 53 files | Type check and lint clean |
+| `windows-test` (Windows Server 2025) | 8,945 passed, 267 skipped, 2 marked to do: the same 9,214 tests | 269 passed, 10 skipped: the same 279 tests | Type check clean |
+| `windows-installer` (Windows Server 2025) | none | none | The installer `waivebot Setup 0.1.0.exe` (x64 and arm64, unsigned) was built; the packaged x64 app started and reported its command container as in force |
+
+What was skipped, and why. On the Linux runner: the six tests that retake the pictures of this file, three that need the Linux command container (the runner may not create namespaces), and one that needs the Windows notification area. On the Windows runner: the same six, and four that are for Linux only (the Linux container, twice; a Linux notification area; and the test that records every network connection, which needs `strace`). Among the unit tests the Windows runner skips more because the real database servers are started for the Linux job only, and because some tests are for Linux only; [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) lists them under "Tests that do not run on Windows, and why".
+
+### What each place shows
+
+| Where | What ran there | What that shows |
+|---|---|---|
+| **Hosted Linux CI runner** | All of `check` | The app's logic, its database clients against real servers, and one test that records every network connection the app makes. The Linux command container cannot be set up on this runner, so the tests of that container skip there |
+| **Hosted Windows CI runner** (Windows Server) | All of `windows-test` and `windows-installer` | The app starts and works on Windows as far as tests can drive it. The Windows command container passes its own checks on that machine, runs PowerShell and Node inside, and ends a hung command; Git runs through the approved route outside it, also by a learned rule. The real notification area took the app's icon there, with nobody to see it. The installer can be built and the packaged app opens |
+| **The build machine** (a Linux container, running as root) | Everything in `check` except the tests against real MySQL, MariaDB and SQL Server servers (none was running for these runs), and `npm run evals`. On the tree of this file, on 2026-12-16: 9,140 unit tests passed, 72 were skipped and 2 are marked to do (9,214 tests in 376 files; the skipped ones need a MySQL, MariaDB or SQL Server test server, or run only on Windows); 272 end-to-end tests passed and 13 were skipped (285 tests in 53 files; the twelve that retake the pictures and the one that needs the Windows notification area); 11 evals passed | The same as the Linux runner without the three database servers, and also the Linux command container (root may create namespaces here) |
+| **Real servers** | PostgreSQL 16, MySQL 8.4, MariaDB 11.4 and SQL Server 2022 (Developer edition, on Linux): in service containers on the Linux CI runner, and at other times in containers on the build machine | Signing in, reading, the read-only rules, limits, value types, and trusting a self-made certificate by its fingerprint. No hosted database (Azure SQL, Amazon RDS and the like) was tried |
+| **Stand-ins only** | Mail servers (IMAP, SMTP, Gmail, Microsoft Graph), Google and Microsoft sign-in and calendars, Discord, Telegram, Slack, web sites, search services, add-on (MCP) servers, coding programs, a speech service, an SSH server, and (everywhere but in the one Windows test named above) the notification area and its notifications | That the app does the right thing when the other side behaves as its documentation says. Nothing about the real services |
+| **A script** | Every model answer in every test | That the app does what it should when a model asks for something. Nothing about how well a real model uses the tools or plans a goal, or about what a task costs |
+
+### Never run anywhere real
+
+- **A Windows 11 desktop session, by the developers.** The owner runs the app on their own PC; the developers have only the hosted Windows Server runner. Not tried at all: Windows 10, an arm64 PC, an ordinary account without administrator rights, a PC with a third-party security product, and an installed copy (the installer is built and the unpacked app is started, but nothing is installed on the runner).
+- **The icon in the notification area as a person sees it, real Windows notifications and the "Start with Windows" entry.** They are tested against stand-ins that keep the menu and the notifications in memory. One end-to-end test uses the real notification area and runs on Windows only; it passed on the hosted runner, where nobody is at the screen.
+- **A real model**, on this computer or hosted. No real Ollama, LM Studio, llama.cpp, vLLM or hosted API was called.
+- **A real mail account**: no real IMAP server, no Gmail or Microsoft 365 mailbox, no real Google or Microsoft sign-in.
+- **A hosted database**, a real SSH server, the real Discord, Telegram or Slack, a real MCP server, a real coding program, a real microphone or speech service.
+- **The operating system's key store.** The tests use a stand-in cipher; Electron's `safeStorage` (DPAPI on Windows) was never exercised by a test.
+
+### Other things to know
+
+- **Nothing runs while the app is not running.** Scheduled tasks, messaging bots, watched folders and the model runner live inside the app. On Windows, closing the window does not quit it (it stays in the notification area, see [Working with the window closed](#working-with-the-window-closed)); Quit does. There is no Windows service, and nothing runs before you sign in to Windows.
+- **The installer is not signed and there is no auto-update.** What a release still needs is listed in [Before a release](#before-a-release).
+- **The tests are not shown to be stable.** Before 2026-12-15 a few unit tests that waited a fixed length of time failed now and then and passed when run again (in `mailWire/imap.test.ts` and `discordIntegration.test.ts`; one run ended with an unhandled error from `approvalInbox.test.ts`), and three more failed on the slower hosted Windows machine. Those tests now wait for the thing they check. The run read for this file passed in full, which is one run and does not show that they are fixed. One end-to-end test ("Handle my inbox" in `workflows.spec.ts`) has failed now and then, cause not found.
+- Of the 101 written requirements, 55 are built, 43 are built in part, 2 are an interface only and 1 is not built. "Built" never means checked on a Windows desktop or against a real service. The list is in [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md).
+
 ## What is not built, and what is not proven
 
-Each line was checked against the code when this was written (2026-12-07).
+Each line was checked against the code on 2026-12-07, and looked up in the code again on 2026-12-16.
 
 **Not built**
 
@@ -530,6 +690,8 @@ Each line was checked against the code when this was written (2026-12-07).
 - **A low-integrity container** as a second line on Windows, should PowerShell prove unusable inside an AppContainer somewhere. Agreed as the fallback, not built.
 - **WhatsApp, Teams, Signal**, and email as a chat channel.
 - **Answering a request from Telegram or Slack.** Only Discord has the buttons. Also not built for Discord: "Always" for a request that was left for later, and a wait for your button in a turn with any bot other than the one that answers you there.
+- **Learned trust for anything but sending mail and Git on Windows.** A `push`, a command that throws work away and `clone` are never learned, and nothing is learned from an answer given on Discord.
+- **A switch for light or dark in the app.** The window follows the system's setting.
 - **Google Sheets, and writing Excel files.**
 - **Ready-made connectors** for shop or accounting tools, an add-on catalogue, and a publisher key that ships with the app.
 - **The newest MCP revisions** (2025-11-25 and 2026-07-28), and MCP resources and prompts.
@@ -540,12 +702,12 @@ Each line was checked against the code when this was written (2026-12-07).
 
 **Built, and not proven where it matters**
 
-- **Anything on a Windows desktop.** See [What was proven, and where](#what-was-proven-and-where): hosted Windows Server only.
+- **Anything on a Windows desktop.** See [What was proven, and where](#what-was-proven-and-where): hosted Windows Server only. That includes the command container, the Git route outside it and the rules learned for it.
 - **The notification area icon, Windows notifications and starting with Windows**: stand-ins only.
 - **Installing the app**: the installer is built; nobody has run it.
-- **Answering a request from Discord.** Proven only against the project's stand-in for Discord, with a scripted model, on Linux. Not known: whether the real service reports a pressed button in a direct message the way its documentation says (if it does not, no button answers and requests wait in the app as before), and how the messages look in the real app.
+- **Answering a request from Discord.** Proven only against the project's stand-in for Discord, with a scripted model, on the hosted Linux and Windows runners. Not known: whether the real service reports a pressed button in a direct message the way its documentation says (if it does not, no button answers and requests wait in the app as before), and how the messages look in the real app.
 - **Everything that talks to an outside service except the four database engines**: stand-ins only. For databases: no hosted service, no SQL Server on Windows, no certificate from a public authority.
-- **Everything a real model does**: how well it uses the tools, splits a goal into tasks, respects "this is data", or what any of it costs.
+- **Everything a real model does**: how well it uses the tools, splits a goal into tasks, respects "this is data", behaves at Trusted or Full auto, or what any of it costs.
 - **The Linux command container for an ordinary user**: tested as root in a container only.
 - **macOS**: never run.
 - **The operating system's key store**: the tests use a stand-in cipher.
@@ -579,7 +741,7 @@ flowchart TD
 - **Agent host** does everything that talks to a model or acts for a bot. It cannot approve anything and cannot write settings itself. Two narrow reports from it are written into settings by the main process: what it learned about a model server's quirks, and the entry for the built-in model runner. For most credentials it holds only a handle. It is restarted by the main process if it stops.
 - **Parser child**, **image worker** and **bot browser** are started by the main process only. The parser and image worker are limited processes, not operating-system sandboxes.
 
-**Secrets and policy.** Keys and logins are in `vault.json`, encrypted by the operating system through Electron `safeStorage`, and never shown to the page. If the system has no secure storage, the app refuses to save a secret. Each secret is tied to the address it was saved for. Approvals, standing permissions and send rules are kept by the main process, where a bot's command cannot write.
+**Secrets and policy.** Keys and logins are in `vault.json`, encrypted by the operating system through Electron `safeStorage`, and never shown to the page. If the system has no secure storage, the app refuses to save a secret. Each secret is tied to the address it was saved for. Approvals, standing permissions, send rules and the rules learned from your answers are kept by the main process, where a bot's command cannot write.
 
 **Data.** Everything is in the app's profile folder on your PC: `settings.json`, conversations as append-only files, memory as Markdown, the scheduler and the mail copy in SQLite, the activity log, usage counts and traces. Only `vault.json` holds keys and passwords. One exception: if you switch "keep sign-ins" on for the bots' browser, each bot's cookies are kept in Electron's own session storage for that bot. The rest is not encrypted. Nothing is sent anywhere except to the model and services you set up; there is no telemetry.
 
@@ -612,15 +774,15 @@ npm run smoke:packaged # start the packaged app under release/ once and check th
 Notes:
 
 - The end-to-end tests launch the bundle in `out/`, so run `npm run build` first. Eight unit tests start the built document reader as a process of its own and skip when `out/` is not there, so build before `npm test` too. (The CI jobs build before the unit tests, and with `CI` set a missing `out/` is a failure, not a skip.) On a machine without a display use `xvfb-run -a npm run test:e2e`.
-- The screenshots in this file are made on request with `WAIVEBOT_SCREENSHOTS=1 xvfb-run -a -s "-screen 0 2560x1800x24" npx playwright test test/e2e/screenshots.spec.ts --trace off`. They need the large screen.
+- The pictures in this file are made on request with `WAIVEBOT_SCREENSHOTS=1 xvfb-run -a -s "-screen 0 2560x1800x24" npx playwright test test/e2e/screenshots.spec.ts --trace off`, after `npm run build`. They need the large screen. One of them (the open list of levels) is a picture of the screen and needs ImageMagick's `import`; without it that one test is skipped. The pictures are taken at twice the pixels and then reduced to 256 colours, which more than halves the files and cannot be seen: `for f in docs/screenshots/*.png; do convert "$f" -strip -dither None -colors 256 "PNG8:$f"; done`.
 - Development mode is weaker than a built app: the strict content policy and request filter are not installed under the dev server. Do not use it with real data.
 - What ran where, and when, is in [What was proven, and where](#what-was-proven-and-where). `npm run dist:win` and `npm run smoke:packaged` on Windows have only ever been run by the `windows-installer` CI job.
 
 ## Before a release
 
-These need the owner. None can be done from the Linux machine this was built on.
+These need the owner and real machines. None can be done by a test on a hosted runner.
 
-1. **The Windows sandbox on real desktops.** The app and its command container (an AppContainer set up by the app's own helper, stage 3) have run on the hosted Windows Server CI machine only. Before a release they need trying on real Windows 10 and 11 PCs, on arm64, with tools installed per user, and beside common security products. Git has proved unusable inside the AppContainer on the CI machine (it cannot open the NUL device there), so a Git command runs outside it on a per-command approval and never unattended; that needs trying on real PCs too. If PowerShell proves unusable inside an AppContainer, the agreed fallback is a low-integrity container, which is not built (the earlier candidates are in [docs/PLAN.md](docs/PLAN.md), section 13.1). The same goes for the icon in the notification area, the notifications and starting with Windows (stage 4), which have only met stand-ins.
+1. **The Windows sandbox on real desktops.** The app and its command container (an AppContainer set up by the app's own helper) have run on the hosted Windows Server CI machine only. Before a release they need trying on real Windows 10 and 11 PCs, on arm64, with tools installed per user, and beside common security products. Git has proved unusable inside the AppContainer on the CI machine (it cannot open the NUL device there), so a Git command runs outside it, on a per-command approval or a rule learned from the owner's answers, and never unattended; that needs trying on real PCs too. If PowerShell proves unusable inside an AppContainer, the agreed fallback is a low-integrity container, which is not built. The same goes for the icon in the notification area, the notifications and starting with Windows, which have met stand-ins and a hosted runner with nobody at the screen.
 2. **Code signing and the installer.** The installer is built by CI and is unsigned; nobody has installed it. A signing identity is needed, then an installed copy tried on real PCs (its icon included) and an update channel.
 3. **Google and Microsoft app registration.** Gmail and Microsoft 365 sign-in work only with an app registration. Today each user must make their own, unless whoever packaged their copy put a registration into it (the source code holds none); the steps for both are in [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md). Whether Google's verification or Microsoft's publisher check applies to a shipped app is not settled.
 4. **OpenAI's sign-in programme.** "Sign in with ChatGPT" needs enrolment in the programme and its real details. A way to switch the route off remotely is also not built.
@@ -628,17 +790,21 @@ These need the owner. None can be done from the Linux machine this was built on.
 
 ## Documentation
 
+[docs/README.md](docs/README.md) is the index: it says which file answers which question.
+
 | File | What is in it |
 |---|---|
-| [docs/PLAN.md](docs/PLAN.md) | Strategy, positioning, roadmap and go-to-market |
-| [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) | Every requirement by ID with its status, and what was not verified |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Processes, storage, the provider layer, mail and connector design; section 3.1 lists every known limit |
+| [CHANGELOG.md](CHANGELOG.md) | What version 0.1.0 holds, in one sentence per feature, and what is not in it |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | How to build from source, what a change has to pass, and the rules that are not obvious from the code |
+| [SECURITY.md](SECURITY.md) | How to report a vulnerability, what is protected today, and the list of weaknesses |
 | [docs/ONBOARDING.md](docs/ONBOARDING.md) | The first-run guide, the health check and the importer |
 | [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md) | Registering your own app for Gmail or Microsoft 365, and the other sign-ins |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Processes, storage, the provider layer, mail and connector design; section 3.1 lists every known limit |
+| [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) | Every requirement by ID with its status, and what was not verified |
 | [docs/PORTING.md](docs/PORTING.md) | The behaviour ledger: 385 behaviours the app set out to have, each with its status and the test that proves it (373 done, 9 partial, 2 deferred, 1 rejected), and the register of practices it must not adopt |
 | [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) | Every package the app loads, and why |
-| [SECURITY.md](SECURITY.md) | How to report a vulnerability, what is protected today, and the list of weaknesses |
-| [.github/workflows/ci.yml](.github/workflows/ci.yml) | The three jobs that test every pull request: `check`, `windows-test`, `windows-installer` |
+| [docs/PLAN.md](docs/PLAN.md) | Who the app is for, the product's pillars and first workflows, its feature set, simple and power mode, and the phases it was built in, each with a dated note of what was really built |
+| [.github/workflows/ci.yml](.github/workflows/ci.yml) | The four jobs that run on every pull request: `check`, `windows-test`, `windows-installer`, and `test-db-passwords`, which makes the passwords for the first |
 
 ## Licence
 

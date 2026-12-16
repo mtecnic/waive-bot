@@ -72,6 +72,19 @@ const REPOSITORY_CONCERNS: readonly (readonly [RegExp, string])[] = [
   [/^git-folder-too-large$/, 'this repository holds more files of its own than the app looks through for links to other places'],
 ];
 
+/** The longest name of a setting that a warning shows. Git's own are far shorter. */
+const SETTING_NAME_SHOWN_MAX = 40;
+
+/** The parts Git's settings are divided into (the word before the first dot). A name from any other part is not shown. */
+const GIT_SETTING_SECTIONS: ReadonlySet<string> = new Set([
+  'add', 'advice', 'alias', 'am', 'apply', 'blame', 'branch', 'browser', 'bundle', 'checkout', 'clean', 'clone', 'color', 'column', 'commit', 'commitgraph', 'core',
+  'credential', 'diff', 'difftool', 'extensions', 'fastimport', 'feature', 'fetch', 'filter', 'format', 'fsck', 'gc', 'gpg', 'grep', 'gui', 'guitool', 'help', 'http',
+  'i18n', 'include', 'includeif', 'index', 'init', 'instaweb', 'interactive', 'lfs', 'log', 'mailinfo', 'mailmap', 'maintenance', 'man', 'merge', 'mergetool', 'notes',
+  'pack', 'pager', 'pretty', 'protocol', 'pull', 'push', 'rebase', 'receive', 'remote', 'remotes', 'repack', 'rerere', 'revert', 'safe', 'sendemail', 'sequence',
+  'showbranch', 'sparse', 'splitindex', 'ssh', 'stash', 'status', 'submodule', 'tag', 'tar', 'trace2', 'transfer', 'uploadarchive', 'uploadpack', 'url', 'user',
+  'versionsort', 'web', 'worktree',
+]);
+
 /** How every warning about a repository begins: the app's own words, the same on the card and in a direct message. */
 export const REPOSITORY_CONCERN_LEAD = 'Look before you allow this';
 
@@ -85,8 +98,15 @@ export function repositoryConcernLabel(code: string): string {
   const setting = /^(?:home-)?config-([a-z0-9.-]{1,80})( \(its value\))?$/.exec(code);
   if (setting !== null && setting[1] !== 'unreadable') {
     const where = code.startsWith('home-') ? 'the private home folder commands are given' : 'this repository';
+    // The name is whatever stands in the file, and a bot that can write the file chooses it. It is shown only
+    // when it is short and belongs to a part of Git's settings that exists; anything else is "a setting" with no
+    // name, so a made-up name cannot put words of its own into the app's warning.
+    const name = setting[1] as string;
+    const shown = name.length <= SETTING_NAME_SHOWN_MAX && GIT_SETTING_SECTIONS.has(name.split('.')[0] ?? '') ? name : null;
+    const unusual = setting[2] !== undefined;
+    const aside = shown !== null ? ` (${shown}${unusual ? ', with an unusual value' : ''})` : unusual ? ' (with an unusual value)' : '';
     // Kept short: on a card in a conversation every warning has to fit above the answers.
-    return `${REPOSITORY_CONCERN_LEAD}: ${where} has a Git setting the app does not know to be harmless (${setting[1] as string}${setting[2] !== undefined ? ', with an unusual value' : ''}). A setting can make Git start a program or go to another address`;
+    return `${REPOSITORY_CONCERN_LEAD}: ${where} has a Git setting the app does not know to be harmless${aside}. A setting can make Git start a program or go to another address`;
   }
   const known = REPOSITORY_CONCERNS.find(([pattern]) => pattern.test(code));
   return `${REPOSITORY_CONCERN_LEAD}: ${known !== undefined ? known[1] : 'the app could not read this repository\u2019s settings, so it cannot say what Git would do in it'}`;

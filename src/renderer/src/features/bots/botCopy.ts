@@ -32,7 +32,7 @@ export const TOOL_COPY: Record<BuiltinToolName, { label: string; hint: string }>
   mail_organise: { label: 'Tidy your mail', hint: 'Label messages, mark them read and move them between folders.' },
   mail_draft: { label: 'Write drafts', hint: 'Prepare a message for you to look at. A draft is not sent.' },
   mail_attach: { label: 'Attach files to a draft', hint: 'Add a file from its own folder to a draft.' },
-  mail_send: { label: 'Send mail', hint: 'Send a draft. It asks you first every time, at every level, unless you have set a sending rule that covers the message.' },
+  mail_send: { label: 'Send mail', hint: 'Send a draft. It asks you first every time, at every level, unless a sending rule you wrote covers the message or you chose to stop being asked for exactly that kind of message.' },
   calendar_events: { label: 'Look at your calendar', hint: 'See what is in the calendar of a mailbox you let it use.' },
   calendar_create: { label: 'Add calendar entries', hint: 'Put an entry in your calendar. It asks first below the level Trusted, and when other people would be invited at every level except Full auto.' },
   read_document: { label: 'Read documents', hint: 'Read PDF, Word, Excel and PowerPoint files in its folder as text.' },

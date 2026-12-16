@@ -43,7 +43,7 @@ Privacy alone will not carry the product. Reliability and ease of setup matter m
 
 ### 2.3 What waivebot does not claim
 
-It does not claim free compute, phone or wearable clients, meeting attendance, or work that continues while the PC is off. Section 10 lists what is conceded and why.
+It does not claim free compute, phone or wearable clients, meeting attendance, or work that continues while the PC is off.
 
 ## 3. Product pillars
 
