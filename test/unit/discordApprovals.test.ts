@@ -332,6 +332,38 @@ describe('when a message is sent', () => {
     expect(made.mock.messages).toEqual([]);
   });
 
+  it('sends nothing for a request the owner started themselves in the app: a draft sent from the Mail page waits there and nowhere else', async () => {
+    const made = await rig();
+    // As the agent host raises it for "Send" on the Drafts page: filed under the bot whose permission to send it uses, with no conversation.
+    const fromMailPage = ApprovalRequestInput.parse({ ...mail(), sessionId: undefined, runId: 'mail-send:draft-1', taskId: 'mail-send:draft-1', reason: '' });
+    expect(fromMailPage.sessionId).toBeUndefined();
+    const own = await ask(made, fromMailPage);
+    expect(own.item.state).toBe('pending');
+    await made.desk.settled();
+    expect(made.mock.messages).toEqual([]);
+    // The same message asked for by the bot in a conversation is sent: the difference is who started it, not what it is.
+    const asked = await ask(made, mail());
+    await messageFor(made, asked.item);
+    await made.desk.settled();
+    expect(withButtons(made)).toHaveLength(1);
+    // The owner's own request is answered in the app, and ending it touches nothing on Discord.
+    expect(await made.inbox.decide(own.item.id, { decision: 'allow', scope: 'allow-once' })).toBe(true);
+    expect((await own.decision).outcome).toBe('approved');
+    await made.desk.settled();
+    expect(made.mock.messages).toHaveLength(1);
+    expect(made.mock.messages[0]?.edits).toEqual([]);
+    // Nothing on Discord can answer it either: a made-up button for it is a button of a request that is not open there.
+    const again = await ask(made, ApprovalRequestInput.parse({ ...mail(), sessionId: undefined, runId: 'mail-send:draft-2', taskId: 'mail-send:draft-2' }));
+    const forged = made.mock.emitButton({ channelId: OWNER_DM, user: OWNER, messageId: made.mock.messages[0]?.id ?? '', customId: discordApprovalCustomId('once', again.item.id, 'A'.repeat(32)) });
+    expect(await whispered(made, forged)).toMatchObject({ content: DISCORD_APPROVAL_TEXT.inApp });
+    expect(made.inbox.list().map((entry) => entry.id)).toContain(again.item.id);
+    // The message it was pressed under belongs to a request that is still open, so it keeps its buttons and still answers.
+    await made.desk.settled();
+    expect(made.mock.messages[0]?.buttons).toHaveLength(2);
+    made.mock.pressButton(made.mock.messages[0] as BotMessage, 'Approve', OWNER);
+    expect((await asked.decision).outcome).toBe('approved');
+  });
+
   it('sends nothing while the bot is not online, and the request is answered in the app as always', async () => {
     const made = await rig({ offline: true });
     const { item, decision } = await ask(made, request());

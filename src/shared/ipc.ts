@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { ApprovalChoice, type ApprovalDecision, ApprovalKind, ApprovalRequestInput, ApprovalToken } from './approvals';
-import type { ApprovalItem, Grant } from './approvals';
+import type { ApprovalAnsweredElsewhere, ApprovalItem, Grant } from './approvals';
 import type { LearnedNotice, LearnedRule } from './learnedTrust';
 import { ParserJob, Sha256Hex } from './attachments';
 import type { ExtractionResult, ParserReply, PreviewResult } from './attachments';
@@ -127,6 +127,8 @@ export const IPC = {
   approvalsLearnedChanged: 'approvals:learnedChanged',
   /** main -> renderer: LearnedNotice, when a rule was made without a button at Full auto. */
   approvalsLearnedNotice: 'approvals:learnedNotice',
+  /** main -> page: a request was answered by the owner outside this window (shared/approvals.ts, ApprovalAnsweredElsewhere). */
+  approvalsAnsweredElsewhere: 'approvals:answeredElsewhere',
   auditList: 'audit:list',
   auditVerify: 'audit:verify',
   botSecretsSet: 'botSecrets:set',
@@ -860,6 +862,8 @@ export interface WaivebotApi {
     onLearnedChanged(cb: () => void): () => void;
     /** A rule was made by the app itself, at Full auto, after the owner's last counted yes. */
     onLearnedNotice(cb: (notice: LearnedNotice) => void): () => void;
+    /** The owner answered a request outside this window (on Discord): what the answer was, so the chat can say so. */
+    onAnsweredElsewhere(cb: (answer: ApprovalAnsweredElsewhere) => void): () => void;
   };
   audit: {
     /** Newest first. */

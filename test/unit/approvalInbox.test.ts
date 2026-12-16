@@ -673,7 +673,7 @@ describe('ApprovalInbox', () => {
       const endings: string[] = [];
       const { inbox, audit } = await rig(dir, {
         onWaiting: (item) => void waitingIds.push(item.id),
-        onSettled: (item, how) => void endings.push(`${item.summary}: ${how.outcome}${how.origin !== undefined ? ` (${how.origin})` : ''}`),
+        onSettled: (item, how) => void endings.push(`${item.summary}: ${how.outcome}${how.origin !== undefined ? ` (${how.origin})` : ''}${how.scope !== undefined ? ` ${how.scope}` : ''}`),
         expiryMsOverride: 60_000,
       });
       // Answered at once, or left for later: nobody is waited on, so nobody is told.
@@ -691,7 +691,16 @@ describe('ApprovalInbox', () => {
       await vi.waitFor(() => expect(waitingIds).toHaveLength(3), WAIT);
       inbox.cancel('r3');
       expect((await withdrawn).outcome).toBe('cancelled');
-      expect(endings).toEqual(['in the app: approved (app)', 'on discord: denied (discord)', 'withdrawn: cancelled']);
+      expect(endings).toEqual(['in the app: approved (app) allow-once', 'on discord: denied (discord)', 'withdrawn: cancelled']);
+      // "For this task", given on Discord: the answered request says what it covers; the run's other request, which
+      // that answer covered, ends as allowed from the same place and names no scope of its own.
+      const first = inbox.request(request({ summary: 'first of a task', runId: 'run-t', taskId: 'task-t' }), 'r4');
+      const second = inbox.request(request({ summary: 'second of a task', runId: 'run-t', taskId: 'task-t', payload: { path: 'two.txt', content: 'two' } }), 'r5');
+      await vi.waitFor(() => expect(waitingIds).toHaveLength(5), WAIT);
+      expect(await inbox.decide(waitingIds[3] as string, { decision: 'allow', scope: 'allow-for-task' }, 'discord')).toBe(true);
+      expect((await first).outcome).toBe('approved');
+      expect((await second).outcome).toBe('approved');
+      expect(endings.slice(3)).toEqual(['first of a task: approved (discord) allow-for-task', 'second of a task: approved (discord)']);
       // Only the answer given on Discord says so in the record.
       expect(audit.filter((entry) => entry.status === 'allowed-once').map((entry) => entry.detail)).toEqual([`approval ${app.item.id}`]);
       expect(audit.filter((entry) => entry.status === 'denied-by-user').map((entry) => entry.detail)).toEqual([`approval ${waitingIds[1] as string}; answered from Discord`]);

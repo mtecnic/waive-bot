@@ -99,6 +99,8 @@ export type AnswerOrigin = 'app' | 'discord';
 export interface Settled {
   outcome: 'approved' | 'denied' | 'expired' | 'cancelled';
   origin?: AnswerOrigin;
+  /** For a yes the owner gave to this very request: what it covers. Absent for a request another answer covered. */
+  scope?: ApprovalScope;
 }
 
 const STORE_VERSION = 1;
@@ -874,7 +876,8 @@ export class ApprovalInbox {
     const outcome: Settled['outcome'] = decision === null || decision.outcome === 'approved' ? 'approved' : decision.outcome === 'denied' ? 'denied' : decision.outcome === 'expired' ? 'expired' : 'cancelled';
     const answered = decision === null || (decision.outcome === 'approved' && decision.via !== 'rule') || (decision.outcome === 'denied' && decision.by === 'user');
     try {
-      this.deps.onSettled?.(item, { outcome, ...(answered ? { origin: origin ?? 'app' } : {}) });
+      const scope = decision !== null && decision.outcome === 'approved' && decision.via === 'user' ? decision.token.scope : undefined;
+      this.deps.onSettled?.(item, { outcome, ...(answered ? { origin: origin ?? 'app' } : {}), ...(scope !== undefined ? { scope } : {}) });
     } catch (err) {
       logFault(err);
     }

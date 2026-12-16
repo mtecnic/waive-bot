@@ -85,6 +85,8 @@ test('a bot asks, the owner switches approvals on for their own direct messages,
   const press = mock.pressButton(message, 'Approve', OWNER);
   await expect.poll(() => readWorkspaceFile(workspaceDir, 'note.txt'), { timeout: 20_000 }).toBe(FILE_BODY);
   await expect(card).toHaveAttribute('data-tool-status', 'done');
+  // The chat says how the request ended under its call, as it does for an answer given in the window, and where.
+  await expect(card.getByTestId('approval-outcome')).toHaveText('You allowed this once. Answered from Discord.');
   await turnOver(page);
   await expect(page.getByTestId('approvals-badge')).toHaveCount(0);
   // Acknowledged as Discord asks for a button (a deferred update), then the message says what happened and has no buttons left.
@@ -133,6 +135,8 @@ test('the app answers first: the Discord message says so and its buttons answer 
   await expect.poll(() => latest(first)).toContain('**Answered in the app.**');
   expect(first.buttons).toEqual([]);
   await turnOver(page);
+  // An answer given here says nothing of Discord.
+  await expect(toolCard(page, 'write_file').first().getByTestId('approval-outcome')).toHaveText('You allowed this once.');
 
   // An old button of that message, pressed by the owner themselves: nothing is allowed a second time.
   mock.emitButton({ channelId: OWNER_DM, user: OWNER, messageId: first.id, customId: first.sentButtons?.find((button) => button.label === 'Always')?.customId ?? '' });

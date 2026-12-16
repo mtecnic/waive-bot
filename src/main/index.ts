@@ -2,6 +2,7 @@ import { app, powerMonitor, shell, utilityProcess } from 'electron';
 import type { BrowserWindow } from 'electron';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { ApprovalAnsweredElsewhere } from '../shared/approvals';
 import { isAllowedExternalUrl } from '../shared/externalLinks';
 import { IPC } from '../shared/ipc';
 import type { FireResult, Routine } from '../shared/routines';
@@ -215,7 +216,16 @@ async function main(): Promise<void> {
   });
   const approvals: ApprovalInbox = new ApprovalInbox({
     onWaiting: (item) => discordApprovals.onWaiting(item),
-    onSettled: (item, how) => discordApprovals.onSettled(item, how),
+    onSettled: (item, how) => {
+      discordApprovals.onSettled(item, how);
+      // An answer given on Discord: the page only saw the request leave its list, so it is told what the answer
+      // was and can say so under the call, as it does for an answer given in the window. Only the request that
+      // was answered itself, as in the window; one that another answer covered says nothing there either.
+      if (how.origin === 'discord' && (how.outcome === 'denied' || how.scope !== undefined) && mainWindow !== null && !mainWindow.isDestroyed()) {
+        const answer: ApprovalAnsweredElsewhere = { id: item.id, kind: item.kind, choice: how.outcome === 'denied' ? { decision: 'deny' } : { decision: 'allow', ...(how.scope !== undefined ? { scope: how.scope } : {}) }, from: 'discord' };
+        mainWindow.webContents.send(IPC.approvalsAnsweredElsewhere, answer);
+      }
+    },
     dir: join(dir, 'approvals'),
     settings: () => store.get(),
     audit,

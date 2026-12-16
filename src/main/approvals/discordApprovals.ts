@@ -124,11 +124,17 @@ export class DiscordApprovals {
   /**
    * A request has started waiting for a person (the inbox's `onWaiting`). Only a request of the bot the owner
    * put on Discord is sent, through that bot's own connection: a helper or another bot asking is not, even when
-   * it works for that bot.
+   * it works for that bot. A request the owner started in the app's own window is not sent either.
    */
   onWaiting(item: ApprovalItem): void {
     const target = this.target();
     if (target === null || item.state !== 'pending' || item.botId !== target.botId) return;
+    // Not a bot asking in a conversation: the owner started this themselves in the app's window (a draft sent from
+    // the Mail page, an entry made on the calendar page) or the app raised it for them. They are at the app and
+    // are answered there. Such a request is known by having no conversation, the same sign learned trust goes by
+    // (learnedGate.ts). The agent host writes that field, and the main process cannot check it; the only thing a
+    // host gains by leaving it out is that the request is not sent to Discord and waits in the app.
+    if (item.sessionId === undefined) return;
     if (this.open.has(item.id) || this.ended.has(item.id) || this.over.includes(item.id)) return;
     if (this.open.size >= DISCORD_APPROVAL_MAX_OPEN) {
       this.over.push(item.id);
@@ -196,8 +202,10 @@ export class DiscordApprovals {
         if (before.place !== null && press.channelId === before.place.channelId && press.messageId === before.place.messageId) this.enqueue(() => this.finish(before));
         return this.refuse(undefined, 'pressed again after the request had ended', 'ignored');
       }
-      // Not a request this run of the app put on Discord: a button from before a restart, as a rule.
-      this.tidy(press);
+      // Not a request this run of the app put on Discord: a button from before a restart, as a rule. Its message
+      // loses its buttons, unless it is the message of a request that can still be answered there: a button that
+      // names another request must not cost that one its buttons.
+      if (![...this.open.values()].some((other) => other.place !== null && other.place.channelId === press.channelId && other.place.messageId === press.messageId)) this.tidy(press);
       return this.refuse(undefined, 'a button of a request that is not open here', 'in-app');
     }
     if (sent.ownerUserId !== press.userId) return this.refuse(sent, 'sent to another account', 'ignored');

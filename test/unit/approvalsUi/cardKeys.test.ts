@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { KEYS_ARM_DELAY_MS, TYPING_QUIET_MS, cardKeyAction, mayTakeFocus } from '../../../src/renderer/src/features/approvals/cardKeys';
 import type { CardKey, CardKeyState, FocusSnapshot } from '../../../src/renderer/src/features/approvals/cardKeys';
-import { outcomeWords } from '../../../src/renderer/src/features/approvals/outcomes';
+import { elsewhereWords, outcomeWords } from '../../../src/renderer/src/features/approvals/outcomes';
 
 /**
  * The keyboard on an approval card. The rule being tested from every side: a key that was meant for something
@@ -106,6 +106,13 @@ describe('how an answer is said where the request was', () => {
     expect(outcomeWords(left, { decision: 'allow', scope: 'allow-once' })).toBe('You allowed this for the next time it runs.');
     expect(outcomeWords(left, { decision: 'allow', scope: 'always-allow' })).toContain('Nothing was done this time');
     expect(outcomeWords(left, { decision: 'deny' })).toContain('Nothing was done');
+  });
+
+  it('an answer given on Discord is said in the same words, with where it was given', () => {
+    expect(elsewhereWords({ kind: 'tool-call', choice: { decision: 'allow', scope: 'allow-once' } })).toBe('You allowed this once. Answered from Discord.');
+    expect(elsewhereWords({ kind: 'command', choice: { decision: 'allow', scope: 'allow-for-task' } })).toBe('You allowed this for the rest of this task. Answered from Discord.');
+    expect(elsewhereWords({ kind: 'tool-call', choice: { decision: 'allow', scope: 'always-allow' } })).toBe('You allowed this, and this kind of action from now on. Answered from Discord.');
+    expect(elsewhereWords({ kind: 'plan', choice: { decision: 'deny' } })).toBe('You did not allow this plan. Answered from Discord.');
   });
 
   it('names a plan as a plan', () => {

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useStore } from 'zustand';
 import { createStore } from 'zustand/vanilla';
-import type { ApprovalChoice, ApprovalItem } from '../../../../shared/approvals';
+import type { ApprovalAnsweredElsewhere, ApprovalChoice, ApprovalItem } from '../../../../shared/approvals';
 
 /**
  * What the owner answered in this window, by request, so the place a request
@@ -29,6 +29,15 @@ export function outcomeWords(item: Pick<ApprovalItem, 'state' | 'kind'>, choice:
   if (choice.scope === 'always-allow') return 'You allowed this, and this kind of action from now on.';
   if (choice.scope === 'allow-for-task') return 'You allowed this for the rest of this task.';
   return plan ? 'You allowed this plan.' : 'You allowed this once.';
+}
+
+/**
+ * The same sentence for an answer the owner gave outside this window, with where. The main process says what
+ * the answer was (shared/approvals.ts, ApprovalAnsweredElsewhere); only a request somebody was waiting on can be
+ * answered there, so it is worded as one.
+ */
+export function elsewhereWords(answer: Pick<ApprovalAnsweredElsewhere, 'kind' | 'choice'>): string {
+  return `${outcomeWords({ state: 'pending', kind: answer.kind }, answer.choice)} Answered from Discord.`;
 }
 
 /** Answers are only worth remembering while their conversation can still be on screen. */
