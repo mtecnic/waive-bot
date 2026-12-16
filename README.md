@@ -63,7 +63,7 @@ Which stages had been through the hosted jobs when this was written: stages 1, 2
 
 **Added on 2026-12-15, after this was written:** answering an approval in the chat and from the bar at the bottom of the window (see [Approvals](#approvals-budgets-activity-log-and-safety-rules)). It ran on the build machine only: 8,444 unit tests passed and 70 were skipped, in 360 files; 252 end-to-end tests passed and 7 were skipped (259 tests in 50 files). It has not been through the hosted jobs, so nothing of it ran on Windows.
 
-**Added on 2026-12-16:** answering a request from your own direct messages on Discord (see [Approvals](#approvals-budgets-activity-log-and-safety-rules)). It ran on the build machine only, against the project's stand-in for Discord and with a scripted model: 8,962 unit tests passed and 71 were skipped, in 370 files; 272 end-to-end tests passed and 7 were skipped (279 tests in 53 files). It has not been through the hosted jobs, so nothing of it ran on Windows, and the real Discord was never reached.
+**Added on 2026-12-16:** answering a request from your own direct messages on Discord (see [Approvals](#approvals-budgets-activity-log-and-safety-rules)). It ran on the build machine only, against the project's stand-in for Discord and with a scripted model, on the tree that also holds learned trust and the new look: 9,140 unit tests passed and 72 were skipped, in 376 files; 272 end-to-end tests passed and 7 were skipped (279 tests in 53 files). It has not been through the hosted jobs, so nothing of it ran on Windows, and the real Discord was never reached.
 
 **Never run anywhere real:**
 
