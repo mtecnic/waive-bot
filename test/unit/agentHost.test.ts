@@ -626,6 +626,38 @@ describe('startAgentHost', () => {
     expect(asked.input).toEqual(input);
     expect(await denied).toEqual({ outcome: 'denied', by: 'user', reasonCode: 'user-denied' });
 
+    // Main says the request is waiting for a person: the asker hears it once, with the id, and it is not an answer.
+    const heard: string[] = [];
+    let settledEarly = false;
+    const waited = link.requestApproval(input, new AbortController().signal, (approvalId) => heard.push(approvalId));
+    void waited.then(() => {
+      settledEarly = true;
+    });
+    await until(() => sentOf('approval.request').length === 2);
+    const waitingId = sentOf('approval.request').at(-1)?.requestId;
+    // Not a notice at all, then one for a request nobody made: both dropped.
+    parent.deliver({ type: 'approval.waiting', requestId: waitingId, approvalId: '' });
+    parent.deliver({ type: 'approval.waiting', requestId: 'host-not-asked', approvalId: 'ap-0' });
+    expect(heard).toEqual([]);
+    parent.deliver({ type: 'approval.waiting', requestId: waitingId, approvalId: 'ap-42' });
+    parent.deliver({ type: 'approval.waiting', requestId: waitingId, approvalId: 'ap-43' });
+    expect(heard).toEqual(['ap-42']);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(settledEarly).toBe(false);
+    await deliverNext('approval.request', () => ({ type: 'approval.decided', decision: { outcome: 'expired' } }));
+    expect(await waited).toEqual({ outcome: 'expired' });
+    // Once answered, a late notice for the same request is nobody's.
+    parent.deliver({ type: 'approval.waiting', requestId: waitingId, approvalId: 'ap-44' });
+    expect(heard).toEqual(['ap-42']);
+    // A listener that throws does not break the request it belongs to.
+    const fragile = link.requestApproval(input, new AbortController().signal, () => {
+      throw new Error('the conversation is gone');
+    });
+    await until(() => sentOf('approval.request').length === 3);
+    parent.deliver({ type: 'approval.waiting', requestId: sentOf('approval.request').at(-1)?.requestId, approvalId: 'ap-45' });
+    await deliverNext('approval.request', () => ({ type: 'approval.decided', decision: { outcome: 'denied', by: 'user', reasonCode: 'user-denied' } }));
+    expect(await fragile).toEqual({ outcome: 'denied', by: 'user', reasonCode: 'user-denied' });
+
     // An answer that does not parse is a refusal, never an approval.
     const garbled = link.requestApproval(input, new AbortController().signal);
     await deliverNext('approval.request', () => ({ type: 'approval.decided', decision: { outcome: 'approved' } }));
@@ -634,7 +666,7 @@ describe('startAgentHost', () => {
     // Stopping the turn withdraws the request.
     const controller = new AbortController();
     const withdrawn = link.requestApproval(input, controller.signal);
-    await until(() => sentOf('approval.request').length === 3);
+    await until(() => sentOf('approval.request').length === 5);
     controller.abort();
     expect(await withdrawn).toEqual({ outcome: 'cancelled' });
     expect(sentOf('approval.cancel').at(-1)).toEqual({

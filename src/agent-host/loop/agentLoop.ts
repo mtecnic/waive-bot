@@ -160,6 +160,8 @@ interface Turn {
   definitions: ToolDefinition[];
   policy: SandboxPolicy | null;
   toolCtx: ToolRunContext | null;
+  /** Calls of the step in hand that are waiting for the owner's answer right now. The run waits while any of them does. */
+  waitingCalls: Set<string>;
   budget: ContextBudget;
   retention: Retention;
   marks: ContextMarks;
@@ -1677,6 +1679,8 @@ async function runTools(
       if (call === undefined) return;
       results.set(call.id, outcome.status === 'fulfilled' ? outcome.value : notRun(call, 'error', 'The tool failed unexpectedly and did not finish.', 'Failed'));
     });
+    // Every call of the step has ended, however it ended: nothing of it is waiting any more.
+    t.waitingCalls.clear();
     t.run.setState('running');
   }
 
@@ -1873,7 +1877,6 @@ function planDecision(decision: ApprovalDecision): 'approved' | 'rejected' | 'qu
 }
 
 async function askForPlanApproval(t: Turn, steps: PlanStep[]): Promise<Next> {
-  t.run.setState('waiting-approval');
   const chatLevel = t.state.get().controls.permissionMode;
   let decision: ApprovalDecision;
   try {
@@ -1895,6 +1898,8 @@ async function askForPlanApproval(t: Turn, steps: PlanStep[]): Promise<Next> {
         ...(chatLevel !== undefined && chatLevel !== t.bot.preset ? { chatPreset: chatLevel } : {}),
       },
       t.signal,
+      // The run counts as waiting for the owner only once the main process says a person is being asked.
+      () => t.run.setState('waiting-approval'),
     );
   } catch (err) {
     t.deps.log('plan approval failed', err);
@@ -2491,6 +2496,7 @@ export async function runAgentTurn(
       definitions,
       policy,
       toolCtx: null,
+      waitingCalls: new Set(),
       budget,
       retention: deps.context.createRetention(profile.retention),
       marks: emptyMarks(),
@@ -2640,8 +2646,13 @@ export async function runAgentTurn(
           if (value.length >= 4 && !t.secrets.includes(value)) t.secrets.push(value);
         },
         emit: (event) => {
-          // A call waiting for the user is not using the model: background work need not wait for it.
-          if (event.type === 'tool-run') live.setState(event.phase === 'waiting-approval' ? 'waiting-approval' : 'running');
+          // A call waiting for the user is not using the model: background work need not wait for it. Several
+          // calls of one step can wait at once: the run waits until the last of them has its answer.
+          if (event.type === 'tool-run') {
+            if (event.phase === 'waiting-approval') t.waitingCalls.add(event.callId);
+            else t.waitingCalls.delete(event.callId);
+            live.setState(t.waitingCalls.size > 0 ? 'waiting-approval' : 'running');
+          }
           send(event);
         },
       };

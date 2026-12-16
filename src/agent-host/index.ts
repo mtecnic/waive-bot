@@ -1250,14 +1250,14 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
     });
     {
       const askMain = services.approvals.request.bind(services.approvals);
-      services.approvals.request = async (input, signal) => {
+      services.approvals.request = async (input, signal, onWaiting) => {
         // A request from work on a goal says so, whichever tool or service asks: the inbox shows the goal and
         // the task, and holds standing answers to what every bot above the asker would be allowed too. Found
         // by the asking conversation, which the host names; nothing in the request itself can claim or drop it.
         const session = input.sessionId ?? runs.get(input.runId)?.sessionId;
         const { delegated: _claimed, ...asked } = input;
         const label = session === undefined ? undefined : goals.labelFor(session);
-        const decision = await askMain(label !== undefined ? { ...asked, delegated: label } : asked, signal);
+        const decision = await askMain(label !== undefined ? { ...asked, delegated: label } : asked, signal, onWaiting);
         if (decision.outcome === 'queued' && session !== undefined) {
           // Bounded: the oldest conversation's count goes first. Only a task that has just ended reads its own.
           if (!queuedBySession.has(session) && queuedBySession.size >= 500) {

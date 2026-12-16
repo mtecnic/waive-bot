@@ -305,7 +305,8 @@ export interface HarnessOptions {
   timers?: Timers;
   /** The meter's answer before each model call; `n` counts checks from 1. */
   meter?: (n: number) => BudgetVerdict;
-  approvals?: (input: ApprovalRequestInput, signal: AbortSignal) => Promise<ApprovalDecision>;
+  /** `onWaiting` is what the main process calls when it has put the request to a person; a fake that never calls it answers at once. */
+  approvals?: (input: ApprovalRequestInput, signal: AbortSignal, onWaiting?: (approvalId: string) => void) => Promise<ApprovalDecision>;
   compaction?: (state: CompactionState) => Promise<CompactionResult>;
   /** The bot's workspace policy; null makes the bot have no workspace (and so no tools). */
   workspaceRoot?: string | null;
@@ -527,9 +528,9 @@ export function createLoopHarness(options: HarnessOptions = {}): LoopHarness {
     },
     services: {
       approvals: {
-        request: (input, signal) => {
+        request: (input, signal, onWaiting) => {
           h.approvalRequests.push(input);
-          return options.approvals?.(input, signal) ?? Promise.resolve({ outcome: 'denied', by: 'policy', reasonCode: 'test-default' });
+          return options.approvals?.(input, signal, onWaiting) ?? Promise.resolve({ outcome: 'denied', by: 'policy', reasonCode: 'test-default' });
         },
         redeem: () => Promise.resolve(true),
         cancelRun: (runId) => {

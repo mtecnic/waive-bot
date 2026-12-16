@@ -338,6 +338,68 @@ export async function answerApproval(page: Page, choice: 'allow-once' | 'allow-t
   await openPlace(page, 'chat');
 }
 
+/** A request shown where it belongs in the conversation: inside the card of the call that waits on it, or with the plan. */
+export function inlineApproval(page: Page): Locator {
+  return page.getByTestId('inline-approval');
+}
+
+/**
+ * Answers the first approval waiting in the conversation the way a person would without leaving the chat: with the
+ * buttons inside the call's own card. `within` narrows it to one card (one of two calls waiting in the same reply).
+ *
+ * Like `answerApproval`, it returns only once the answered request has left the conversation, so a second call made
+ * straight away cannot click the request that was just answered.
+ */
+export async function answerApprovalInline(page: Page, choice: 'allow-once' | 'allow-task' | 'allow-always' | 'deny', within?: Locator): Promise<void> {
+  const first = (within ?? page).getByTestId('inline-approval').first();
+  await expect(first).toBeVisible();
+  const id = await first.getAttribute('data-approval-id');
+  expect(id).not.toBeNull();
+  const card = page.locator(`[data-testid="inline-approval"][data-approval-id="${id ?? ''}"]`);
+  await card.getByTestId(`approval-${choice}`).click();
+  await expect(card).toHaveCount(0);
+}
+
+export interface SeenStates {
+  /** Every status each tool card passed through, in order, as "tool:status". */
+  tools(): Promise<string[]>;
+  /** Every state the host reported for a running task, in order. */
+  runs(): Promise<string[]>;
+  /** Every page that was in front, in order, by the name on its menu entry. */
+  pages(): Promise<string[]>;
+}
+
+/**
+ * Records what the page showed, as it showed it: every status of every tool card, every state of a running task the
+ * host reported, and every page that was in front. Kept by the page itself on every change it draws, so a state
+ * that was on screen for one frame is in the list just as one that stayed. A test can then say "this was never
+ * shown" without having to be looking at the right moment.
+ */
+export async function recordStates(page: Page): Promise<SeenStates> {
+  await page.evaluate(`(() => {
+    const seen = { tools: [], runs: [], pages: [] };
+    window.__states = seen;
+    const last = new WeakMap();
+    const look = () => {
+      for (const card of document.querySelectorAll('[data-testid="tool-call"]')) {
+        const status = card.getAttribute('data-tool-status');
+        if (last.get(card) === status) continue;
+        last.set(card, status);
+        seen.tools.push(card.getAttribute('data-tool-name') + ':' + status);
+      }
+      const current = document.querySelector('.nav-rail-current')?.getAttribute('data-testid');
+      if (current && seen.pages.at(-1) !== current) seen.pages.push(current);
+    };
+    look();
+    new MutationObserver(look).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-tool-status', 'class'] });
+    window.waivebot.runs.onStatus((runs) => {
+      for (const run of runs) if (seen.runs.at(-1) !== run.state) seen.runs.push(run.state);
+    });
+  })()`);
+  const read = (key: string) => (): Promise<string[]> => page.evaluate(`window.__states.${key}`) as Promise<string[]>;
+  return { tools: read('tools'), runs: read('runs'), pages: read('pages') };
+}
+
 /** Waits until the turn is over and the composer is back. */
 export async function turnOver(page: Page, timeout = 15_000): Promise<void> {
   await expect(page.getByTestId('send-button')).toBeVisible({ timeout });

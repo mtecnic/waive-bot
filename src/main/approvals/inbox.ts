@@ -203,8 +203,15 @@ export class ApprovalInbox {
     });
   }
 
-  /** `requestRef` identifies the asking side's request, so it can withdraw it. */
-  request(input: ApprovalRequestInput, requestRef: string): Promise<ApprovalDecision> {
+  /**
+   * `requestRef` identifies the asking side's request, so it can withdraw it.
+   *
+   * `onWaiting` is called once, with the request's id, when the request has been put to a person and is
+   * waiting for the answer. It is not called for a request answered at once: one a rule or a standing
+   * permission allows, one that is refused, or one from an unattended run, which is queued. It tells the
+   * asker what to show while it waits and nothing else; the decision is still what this method resolves to.
+   */
+  request(input: ApprovalRequestInput, requestRef: string, onWaiting?: (approvalId: string) => void): Promise<ApprovalDecision> {
     let wait: Promise<ApprovalDecision> | null = null;
     return this.enqueue(async (): Promise<ApprovalDecision> => {
       const parsed = ApprovalRequestInput.safeParse(input);
@@ -385,6 +392,13 @@ export class ApprovalInbox {
       wait = new Promise<ApprovalDecision>((resolve) => {
         this.waiters.set(item.id, { requestRef, resolve });
       });
+      // Told only now: the request is saved, recorded and listed, so whoever shows "waiting" shows something
+      // a person can really answer. A fault in the asker's own notice changes nothing about the request.
+      try {
+        onWaiting?.(item.id);
+      } catch (err) {
+        logFault(err);
+      }
       return { outcome: 'cancelled' };
     }).then((immediate) => wait ?? immediate);
   }

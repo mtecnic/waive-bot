@@ -21,8 +21,12 @@ export interface ToolCallView {
   argsError?: string;
   /** The model has finished writing the call. */
   done: boolean;
-  /** What the host is doing with the call; absent before it is picked up and after the result. */
-  phase?: 'waiting-approval' | 'running';
+  /**
+   * What the host is doing with the call; absent before it is picked up and after the result. 'not-run': it was
+   * not allowed to run, and its result arrives with the results of the other calls of its step.
+   */
+  phase?: 'waiting-approval' | 'running' | 'not-run';
+  /** The request in the approvals inbox this call waits on, or last waited on. Set by the host once a person is being asked. */
   approvalId?: string;
   /** The host's one line on what is being asked for or run. */
   runSummary?: string;

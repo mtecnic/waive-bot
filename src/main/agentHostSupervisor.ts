@@ -649,7 +649,9 @@ export class AgentHostSupervisor {
         this.openApprovals.add(requestId);
         let decision: ApprovalDecision;
         try {
-          decision = await this.options.approvals.request(message.input, this.approvalRef(requestId));
+          // The host is told when its request starts waiting for a person, so that a chat says "waiting for your OK"
+          // for exactly those requests and never for one a rule answers a moment later.
+          decision = await this.options.approvals.request(message.input, this.approvalRef(requestId), (approvalId) => reply({ type: 'approval.waiting', requestId, approvalId }));
         } catch (err) {
           // A fault in the inbox is a refusal, never an approval.
           console.error('[approvals] request failed', err instanceof Error ? err.name : typeof err);

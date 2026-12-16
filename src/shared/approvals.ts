@@ -41,6 +41,9 @@ export function isDeferredKind(kind: ApprovalKind): kind is DeferredKind {
   return (DEFERRED_KINDS as readonly string[]).includes(kind);
 }
 
+/** The longest tool-call id a request may carry as its label. A call with a longer id asks without one. */
+export const MAX_CALL_ID_CHARS = 200;
+
 /**
  * What the agent host sends when it wants to do something that may need a
  * person's yes. The host only asks: rules, grants and the decision live in
@@ -52,6 +55,12 @@ export const ApprovalRequestInput = z.object({
   taskId: OpaqueId,
   botId: BotId,
   sessionId: SessionId.optional(),
+  /**
+   * The tool call this request belongs to, as the conversation names it. Set by the agent host, so the page can
+   * put the question beside that call instead of on another page. A label and nothing more: it takes no part in
+   * the decision, and it is not part of what an approval is bound to.
+   */
+  callId: z.string().min(1).max(MAX_CALL_ID_CHARS).optional(),
   kind: ApprovalKind,
   action: ActionClass,
   /** What a grant would cover, e.g. "run_command:git status" or "write_file". Never a blanket. */

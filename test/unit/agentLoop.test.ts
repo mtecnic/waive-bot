@@ -1193,6 +1193,34 @@ describe('P-238 plan first', () => {
     expect(h.requests).toHaveLength(3);
   });
 
+  it('the run counts as waiting for the plan only once the main process says a person is being asked', async () => {
+    const seen: string[] = [];
+    const state = (h: LoopHarness): string => h.deps.services.runs.list()[0]?.state ?? 'gone';
+    const h = agent({
+      script: [{ text: PLAN }, { text: 'Shall I go on?' }],
+      approvals: async (input, _signal, onWaiting) => {
+        seen.push(state(h));
+        onWaiting?.('ap-plan');
+        seen.push(state(h));
+        return approve(input);
+      },
+    });
+    await h.run({ planFirst: true });
+    expect(seen).toEqual(['running', 'waiting-approval']);
+
+    // A plan that is only left for later (nobody there) was never waiting on a person: the run never says it was.
+    const later: string[] = [];
+    const unattended = agent({
+      script: [{ text: PLAN }],
+      approvals: async () => {
+        later.push(state(unattended));
+        return { outcome: 'queued', approvalId: 'q1' };
+      },
+    });
+    await unattended.run({ planFirst: true, unattended: true, runKind: 'scheduled', sessionId: 'routine-1' });
+    expect(later).toEqual(['running']);
+  });
+
   it('treats a reply with no numbered list as an ordinary answer', async () => {
     const h = agent({ script: [{ text: 'Before I plan: which month do you mean?' }], approvals: approve });
     const result = await h.run({ planFirst: true });
@@ -1633,5 +1661,64 @@ describe('a turn whose caller owns the history (a gateway reply)', () => {
     expect(result.exit).toBe('completed');
     // The turn is still written down.
     expect(kinds(h.recordsOf('discord-1')).slice(1)).toEqual(['user', 'assistant', 'turn-end']);
+  });
+});
+
+describe('several calls of one step waiting for the owner at once', () => {
+  it('the run waits until the last of them has its answer, whichever is answered first', async () => {
+    const gates = new Map<string, () => void>();
+    const h = agent({
+      // Two reads of different files run side by side.
+      script: [{ calls: [{ name: 'read_file', args: { path: 'a.md' } }, { name: 'read_file', args: { path: 'b.md' } }] }, { text: 'Read what I was allowed to.' }],
+      handlers: {
+        read_file: async (call, ctx) => {
+          const path = (call.args as { path: string }).path;
+          ctx.emit({ type: 'tool-run', callId: call.id, name: call.name, phase: 'waiting-approval', approvalId: `ap-${path}` });
+          await new Promise<void>((resolve) => gates.set(path, resolve));
+          // The first is refused, the second allowed: neither ending may make the run look busy while the other waits.
+          ctx.emit({ type: 'tool-run', callId: call.id, name: call.name, phase: path === 'a.md' ? 'not-run' : 'running' });
+          return path === 'a.md' ? { ok: false, status: 'denied', modelText: 'NOT DONE: the user said no.', summary: 'Not done: you said no' } : {};
+        },
+      },
+    });
+    const state = (): string | undefined => h.deps.services.runs.list()[0]?.state;
+    const running = h.run();
+    await vi.waitFor(() => expect(gates.size).toBe(2));
+    expect(state()).toBe('waiting-approval');
+    gates.get('a.md')?.();
+    await sleep(15);
+    // One answered, one still with the owner: the task is still waiting for an answer.
+    expect(state()).toBe('waiting-approval');
+    gates.get('b.md')?.();
+    const result = await running;
+    expect(result.exit).toBe('completed');
+    // What the page was told, in order: both wait, the refused one says so at once, the other runs.
+    expect(h.eventsOf('tool-run').filter((event) => event.phase !== 'running' || event.approvalId !== undefined).map((event) => event.phase)).toEqual(['waiting-approval', 'waiting-approval', 'not-run']);
+    expect(h.deps.services.runs.list()).toEqual([]);
+  });
+
+  it('a step whose calls ended without saying so leaves nothing waiting for the next step', async () => {
+    // What the registry said at each point; read after the turn, because a failed check inside a tool would only be that tool's error.
+    const states: (string | undefined)[] = [];
+    let asked = 0;
+    const h = agent({
+      script: [read('a.md'), read('b.md'), { text: 'Done.' }],
+      handlers: {
+        read_file: (call, ctx) => {
+          asked += 1;
+          if (asked === 1) {
+            // Says it waits and then just ends, as a tool that threw would.
+            ctx.emit({ type: 'tool-run', callId: `${call.id}-first`, name: call.name, phase: 'waiting-approval', approvalId: 'ap-1' });
+          } else {
+            // Says it runs, for its own id: the first step's call must not still be counted as waiting.
+            ctx.emit({ type: 'tool-run', callId: call.id, name: call.name, phase: 'running' });
+          }
+          states.push(h.deps.services.runs.list()[0]?.state);
+          return {};
+        },
+      },
+    });
+    expect((await h.run()).exit).toBe('completed');
+    expect(states).toEqual(['waiting-approval', 'running']);
   });
 });

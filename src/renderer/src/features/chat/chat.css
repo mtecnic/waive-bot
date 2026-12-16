@@ -276,3 +276,18 @@
 .run-badge button {
   padding: 2px 8px;
 }
+
+/* How the owner answered the request this call waited on, once the request itself is gone. */
+.tool-answer {
+  margin-top: 4px;
+  color: var(--muted);
+}
+
+.tool-waiting button.ob-link {
+  font-weight: 400;
+}
+
+/* The request about a plan, inside the notice that the task is paused for it: full width, under the sentence. */
+.paused-banner .inline-approval {
+  flex-basis: 100%;
+}
