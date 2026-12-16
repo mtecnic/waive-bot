@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AuditEntry, AuditVerifyResult } from '../../../../shared/audit';
+import { EmptyHint } from '../../shell/EmptyHint';
 import { useAppStore } from '../../state/appStore';
 import { describeEntry, describeVerify, formatWhen, isRoutineNoise, kindLabel, technicalLines } from './describe';
 import type { EntryNames } from './describe';
@@ -127,9 +128,11 @@ export function ActivityView() {
       )}
 
       {loaded && shown.length === 0 && !failed ? (
-        <p className="muted" data-testid="activity-empty">
-          {entries.length === 0 ? 'Nothing has been recorded yet.' : 'Nothing recorded for this bot in the entries shown so far.'}
-        </p>
+        <EmptyHint icon="activity">
+          <p className="muted" data-testid="activity-empty">
+            {entries.length === 0 ? 'Nothing has been recorded yet.' : 'Nothing recorded for this bot in the entries shown so far.'}
+          </p>
+        </EmptyHint>
       ) : (
         <ol className="activity-list">
           {shown.map((entry) => {

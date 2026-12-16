@@ -5,7 +5,7 @@ import { useAppStore } from '../../state/appStore';
 import { gatewayCopy, PLATFORM_COPY, TIER_COPY } from './gatewayCopy';
 import { updateSettings } from './actions';
 import { Behaviour } from './Behaviour';
-import { allowToolsOf, platformBot, PLATFORMS, savedBotName, summaryLine, TIERS, withPlatformBot } from './model';
+import { allowToolsOf, cardFacts, platformBot, PLATFORMS, savedBotName, TIERS, withPlatformBot } from './model';
 import { ToolAccess } from './ToolAccess';
 import { useGatewayStatus } from './useGatewayStatus';
 import '../discord/discord.css';
@@ -341,7 +341,7 @@ function PlatformCard({ settings, platform, status, onStatus, refresh }: { setti
       <div className="gw-card-head">
         <h3>{PLATFORM_COPY[platform].name}</h3>
         {!running && (
-          <span className="muted" data-testid={`gateway-card-state-${platform}`}>
+          <span className="pill" data-state={state} data-testid={`gateway-card-state-${platform}`}>
             {status === undefined ? gatewayCopy.loading : STATE_LABEL[state]}
           </span>
         )}
@@ -352,6 +352,10 @@ function PlatformCard({ settings, platform, status, onStatus, refresh }: { setti
           </button>
         )}
       </div>
+      {/* Who answers here and who may write: on the card it is about. */}
+      <p className="muted gw-card-facts" data-testid={`gateway-summary-${platform}`}>
+        {cardFacts(settings, platform)}
+      </p>
       {(running || steps) && (
         <>
           <Untested platform={platform} />
@@ -377,12 +381,8 @@ export function GatewayView() {
         <p className="muted">{gatewayCopy.loading}</p>
       ) : (
         <>
-          <ul className="muted" data-testid="gateway-summary">
-            {PLATFORMS.map((platform) => (
-              <li key={platform}>{summaryLine(settings, platform, PLATFORM_COPY[platform].name)}</li>
-            ))}
-          </ul>
-          <div className="gw-cards">
+          {/* The summary that used to be a list above the cards is said by the cards themselves, one line each. */}
+          <div className="gw-cards" data-testid="gateway-summary">
             {PLATFORMS.map((platform) => (
               <PlatformCard key={platform} settings={settings} platform={platform} status={statuses[platform]} onStatus={accept} refresh={refresh} />
             ))}

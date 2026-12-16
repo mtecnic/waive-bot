@@ -1,10 +1,10 @@
 .settings-role p,
 .settings-line + p {
-  margin: 4px 0 0;
+  margin: var(--space-1) 0 0;
 }
 
 .settings-readiness {
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .settings-readiness-ready {
@@ -22,14 +22,14 @@
 
 .settings-check-table {
   width: 100%;
-  margin-top: 8px;
+  margin-top: var(--space-2);
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .settings-check-table th,
 .settings-check-table td {
-  padding: 4px 8px 4px 0;
+  padding: var(--space-1) var(--space-2) var(--space-1) 0;
   border-top: 1px solid var(--border);
   text-align: left;
   vertical-align: top;
@@ -59,38 +59,51 @@
 }
 
 .settings-fallbacks li > span:first-child {
-  margin-right: 8px;
+  margin-right: var(--space-2);
 }
 
 .settings-fallbacks button {
-  margin-left: 4px;
-  padding: 1px 8px;
+  margin-left: var(--space-1);
+  padding: 1px var(--space-2);
 }
 
 .settings-line {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-2);
   align-items: center;
   margin-top: 10px;
 }
 
+/* A switch with a sentence beside it: the box stays at the first line of its words, however they wrap. */
+.settings-check {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin-top: 10px;
+}
+
+.settings-check input {
+  flex: none;
+  margin-top: 3px;
+}
+
 .settings-learned {
   margin-top: 6px;
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .settings-learned ul {
-  margin: 4px 0;
+  margin: var(--space-1) 0;
   padding-left: 18px;
 }
 
 .settings-found {
   margin: 6px 0;
-  padding: 8px;
+  padding: var(--space-2);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .settings-found ul {
@@ -102,13 +115,13 @@
 .settings-found li {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 8px;
+  gap: var(--space-1) var(--space-2);
   align-items: baseline;
   padding: 2px 0;
 }
 
 .settings-found li button {
-  padding: 1px 8px;
+  padding: 1px var(--space-2);
 }
 
 .settings-find-row {

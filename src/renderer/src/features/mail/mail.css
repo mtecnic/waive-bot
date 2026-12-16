@@ -1,8 +1,13 @@
 /* The Mail page. Everything here is prefixed mail-. */
 .mail-view {
+  --view-gap: var(--space-3);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--view-gap);
+}
+
+.shell-page > .mail-view > h2 + p.muted {
+  margin-bottom: 0;
 }
 
 .mail-view h3,
@@ -11,25 +16,40 @@
   margin: 0;
 }
 
+/* Tabs: words on a line, the open one underlined in the app's blue. */
 .mail-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: var(--space-1);
+  margin-bottom: var(--space-2);
   border-bottom: 1px solid var(--border);
 }
 
-.mail-tab {
-  border: 1px solid transparent;
-  border-bottom: none;
-  border-radius: var(--radius) var(--radius) 0 0;
+.mail-tab,
+.mail-tab:hover:not(:disabled),
+.mail-tab:active:not(:disabled) {
+  position: relative;
+  margin-bottom: -1px;
+  padding: var(--space-2) var(--space-3);
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
   background: none;
-  padding: 6px 12px;
+  color: var(--muted);
+  font-weight: 500;
 }
 
-.mail-tab-on {
-  border-color: var(--border);
-  background: var(--surface);
-  font-weight: 600;
+.mail-tab:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.mail-tab-on,
+.mail-tab-on:hover:not(:disabled),
+.mail-tab-on:active:not(:disabled) {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+  font-weight: 650;
 }
 
 .mail-panel,
@@ -52,8 +72,8 @@
 .mail-field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: 13px;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
 }
 
 .mail-grow {
@@ -69,18 +89,19 @@
   display: flex;
   align-items: flex-start;
   gap: 6px;
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .mail-notice {
-  padding: 6px 10px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--warn-border);
   border-radius: var(--radius);
   background: var(--warn-bg);
   color: var(--warn-text);
 }
 
 .mail-promise {
-  padding: 8px 10px;
+  padding: var(--space-2) 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface-2);
@@ -90,7 +111,7 @@
 .mail-columns {
   display: grid;
   grid-template-columns: minmax(240px, 1fr) minmax(320px, 2fr);
-  gap: 12px;
+  gap: var(--space-3);
   align-items: start;
 }
 
@@ -100,7 +121,7 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
   max-height: 70vh;
   overflow-y: auto;
 }
@@ -112,14 +133,6 @@
   gap: 2px;
   width: 100%;
   text-align: left;
-  padding: 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
-}
-
-.mail-row-open {
-  border-color: var(--accent);
 }
 
 .mail-row-unread .mail-row-subject {
@@ -135,25 +148,28 @@
 }
 
 .mail-row-when {
-  font-size: 12px;
+  font-size: var(--text-xs);
 }
 
 .mail-withheld,
 .mail-state {
-  font-size: 12px;
-  padding: 1px 8px;
-  border-radius: 999px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  padding: 1px 10px;
+  border: 1px solid var(--warn-border);
+  border-radius: var(--radius-pill);
   background: var(--warn-bg);
   color: var(--warn-text);
 }
 
 .mail-state-sent {
-  background: none;
-  border: 1px solid var(--ok);
+  border-color: var(--ok-border);
+  background: var(--ok-bg);
   color: var(--ok);
 }
 
 .mail-state-failed {
+  border-color: var(--danger-border);
   background: var(--danger-bg);
   color: var(--danger);
 }
@@ -168,25 +184,27 @@
 .mail-reading {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px;
+  gap: var(--space-2);
+  padding: var(--space-4);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   background: var(--surface);
   min-height: 160px;
+  box-shadow: var(--shadow-1);
 }
 
 .mail-text {
   margin: 0;
-  padding: 10px;
+  padding: var(--space-3);
   max-height: 50vh;
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-family: var(--font);
-  font-size: 14px;
+  font-size: var(--text-md);
+  border: 1px solid var(--border);
   border-radius: var(--radius);
-  background: var(--bg);
+  background: var(--surface-2);
 }
 
 .mail-links ul,
@@ -206,12 +224,12 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .mail-link-href,
 .mail-hash {
-  font-size: 12px;
+  font-size: var(--text-xs);
   overflow-wrap: anywhere;
 }
 
@@ -224,8 +242,8 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  font-size: 13px;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
 }
 
 .mail-file-removed > span {
@@ -244,23 +262,29 @@
 .mail-table {
   border-collapse: collapse;
   width: 100%;
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .mail-table th,
 .mail-table td {
-  padding: 6px 8px;
+  padding: var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--border);
   text-align: left;
   vertical-align: middle;
+}
+
+.mail-table th {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: 600;
 }
 
 .mail-legend {
   margin: 0;
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 8px;
-  font-size: 13px;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
 }
 
 .mail-legend dt {
@@ -284,8 +308,9 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  margin: 0 0 12px;
-  padding: 10px 12px;
+  margin: 0 0 var(--space-3);
+  padding: 10px var(--space-3);
+  border: 1px solid var(--danger-border);
   border-radius: var(--radius);
   background: var(--danger-bg);
   color: var(--danger);
@@ -301,8 +326,8 @@
 
 /* Under the "who can do what" table: why a box cannot be ticked, in plain sight. */
 .mail-greyed {
-  margin: 8px 0;
-  padding: 8px 12px;
+  margin: var(--space-2) 0;
+  padding: var(--space-2) var(--space-3);
   border-radius: var(--radius);
   background: var(--warn-bg);
   color: var(--warn-text);
@@ -314,6 +339,6 @@
 }
 
 .mail-greyed > ul {
-  margin: 4px 0 6px;
+  margin: var(--space-1) 0 6px;
   padding-left: 18px;
 }

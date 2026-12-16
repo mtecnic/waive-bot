@@ -1,4 +1,5 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import type { ApprovalChoice, ApprovalItem } from '../../../../shared/approvals';
 import type { RunnerCapabilities } from '../../../../shared/sandbox';
 import { useAppStore } from '../../state/appStore';
@@ -6,6 +7,7 @@ import { watchRunnerStatus } from '../../state/runnerStatus';
 import { goalChainLine, goalLabelLine } from '../goals/goalsModel';
 import { actionFields, askedEveryTime, describeApproval, describeAsker, describeContainment, describeExpiry, fromBackgroundTask, learnWords, offersAlways, payloadFields, warningLabels } from './describe';
 import type { DescribeContext } from './describers';
+import { KindIcon } from './KindIcon';
 import './approvals.css';
 
 /**
@@ -27,10 +29,12 @@ interface DetailsProps {
   titles?: ReadonlyMap<string, string> | undefined;
   /** Whether to say who asked and from where. A conversation does not need telling that the request is its own. */
   showSource: boolean;
+  /** Shown right after the warnings and the reason, before the action itself: a note that matters less than a warning. */
+  afterWhy?: ReactNode;
 }
 
 /** Who asked and why, the warnings, and the complete action. Everything between the summary line and the buttons. */
-export function ApprovalDetails({ item, titles, showSource }: DetailsProps) {
+export function ApprovalDetails({ item, titles, showSource, afterWhy }: DetailsProps) {
   const queued = item.state === 'queued';
   const background = queued && fromBackgroundTask(item);
   const warnings = warningLabels(item);
@@ -70,7 +74,7 @@ export function ApprovalDetails({ item, titles, showSource }: DetailsProps) {
       {(item.reason !== '' || warnings.length > 0) && (
         <div className="approval-why" data-testid="approval-why">
           <div className="approval-label">Why it is asking</div>
-          {item.reason !== '' && <p className="approval-reason">{item.reason}</p>}
+          {/* The warnings come before the bot's own words: in a short window they are what must not be scrolled away. */}
           {warnings.length > 0 && (
             <ul className="approval-findings">
               {warnings.map((label) => (
@@ -80,8 +84,10 @@ export function ApprovalDetails({ item, titles, showSource }: DetailsProps) {
               ))}
             </ul>
           )}
+          {item.reason !== '' && <p className="approval-reason">{item.reason}</p>}
         </div>
       )}
+      {afterWhy}
       {kindTitle !== null && kindTitle.trim() !== item.summary.trim() && (
         <p className="approval-kind" data-testid="approval-kind">
           {kindTitle}
@@ -138,22 +144,6 @@ export function ApprovalButtons({ item, busy, onDecide }: ButtonsProps) {
   const queued = item.state === 'queued';
   const background = queued && fromBackgroundTask(item);
   const always = offersAlways(item);
-  const mailboxes = useAppStore((state) => state.settings?.mail.mailboxes);
-  const learn = useMemo(() => learnWords(item, { mailboxAddress: (id) => mailboxes?.find((mailbox) => mailbox.id === id)?.address }), [item, mailboxes]);
-  const learnId = useId();
-  // The one answer that is never given by a key: it is a button, with the sentence that says what it stops asking for beside it.
-  const learnButtons = learn !== null && learn.offer !== null && (
-    <>
-      <button type="button" data-testid="approval-allow-learn" aria-describedby={learnId} disabled={busy} onClick={() => onDecide({ decision: 'allow', scope: 'allow-once', learn: 'exact' })}>
-        Allow and stop asking for this
-      </button>
-      {learn.domains !== null && (
-        <button type="button" data-testid="approval-allow-learn-domain" aria-describedby={learnId} disabled={busy} onClick={() => onDecide({ decision: 'allow', scope: 'allow-once', learn: 'domain' })}>
-          …or for anyone at {learn.domains}
-        </button>
-      )}
-    </>
-  );
   return (
     <div className="approval-actions" role="group" aria-label={`Your answer to: ${item.summary}`}>
       {queued ? (
@@ -161,7 +151,6 @@ export function ApprovalButtons({ item, busy, onDecide }: ButtonsProps) {
           <button type="button" className="primary" data-testid="approval-allow-once" disabled={busy} onClick={() => onDecide({ decision: 'allow', scope: 'allow-once' })}>
             {background ? 'Allow, and run the task again' : 'Allow next time'}
           </button>
-          {learnButtons}
           {always && (
             <button type="button" data-testid="approval-allow-always" disabled={busy} onClick={() => onDecide({ decision: 'allow', scope: 'always-allow' })}>
               {background ? `Always allow this for ${item.botName}, and run the task again` : `Always allow this for ${item.botName}`}
@@ -189,23 +178,57 @@ export function ApprovalButtons({ item, busy, onDecide }: ButtonsProps) {
               Always allow this
             </button>
           )}
-          {learnButtons}
           <button type="button" className="danger" data-testid="approval-deny" disabled={busy} onClick={() => onDecide({ decision: 'deny' })}>
             Don’t allow
           </button>
         </>
       )}
-      {learn !== null && (
-        <p className="approval-learn muted" id={learnId} data-testid="approval-learn" data-learn-offered={learn.offer !== null ? 'yes' : 'no'}>
-          {learn.progress}
-          {learn.offer !== null && (
-            <>
-              {' '}
-              “Allow and stop asking for this” allows this one and stops the asking for exactly this: <span data-testid="approval-learn-what">{learn.offer}</span>. One “Don’t allow” for it, or “Take back” on the Approvals page, makes the bot ask again.
-            </>
-          )}
-        </p>
-      )}
+    </div>
+  );
+}
+
+/**
+ * Learned trust on a request: how often in a row the owner has allowed exactly this, and, once that is often
+ * enough, the one more answer the app offers: "Allow and stop asking for this", with the sentence that says
+ * what would stop asking right beside it.
+ *
+ * It is a part of the card of its own, between the complete action and the usual answers, and not one more
+ * button in their row. The usual answers stay in view while a long request scrolls (in a conversation the room
+ * for them is small, and what must never be pushed out of it is a warning); this answer is read before it is
+ * pressed, is never given by a key, and is found by reading the card to its end. Nothing is shown before the
+ * first allow, and nothing for a request the app does not count.
+ */
+export function ApprovalLearn({ item, busy, onDecide }: ButtonsProps) {
+  const mailboxes = useAppStore((state) => state.settings?.mail.mailboxes);
+  const learn = useMemo(() => learnWords(item, { mailboxAddress: (id) => mailboxes?.find((mailbox) => mailbox.id === id)?.address }), [item, mailboxes]);
+  if (learn === null) return null;
+  if (learn.offer === null) {
+    return (
+      <p className="approval-learn" data-testid="approval-learn" data-learn-offered="no">
+        {learn.progress}
+      </p>
+    );
+  }
+  const whatId = `approval-learn-what-${item.id}`;
+  return (
+    <div className="approval-learn approval-learn-offer" data-testid="approval-learn" data-learn-offered="yes" role="group" aria-label="Stop being asked for this">
+      <p id={whatId}>
+        {learn.progress} If you choose “Allow and stop asking for this”, this one is allowed and the app stops asking for exactly this:{' '}
+        <span className="approval-learn-what" data-testid="approval-learn-what">
+          {learn.offer}
+        </span>
+        . One “Don’t allow” for it, or “Take back” on the Approvals page, makes the bot ask again.
+      </p>
+      <div className="approval-learn-answers">
+        <button type="button" data-testid="approval-allow-learn" aria-describedby={whatId} disabled={busy} onClick={() => onDecide({ decision: 'allow', scope: 'allow-once', learn: 'exact' })}>
+          Allow and stop asking for this
+        </button>
+        {learn.domains !== null && (
+          <button type="button" data-testid="approval-allow-learn-domain" aria-describedby={whatId} disabled={busy} onClick={() => onDecide({ decision: 'allow', scope: 'allow-once', learn: 'domain' })}>
+            …or for anyone at {learn.domains}
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -219,9 +242,11 @@ export function ApprovalCard({ item, titles, busy, onDecide }: CardProps) {
   return (
     <li className="approval-item" data-testid="approval-item" data-approval-state={item.state} data-approval-id={item.id}>
       <h3 className="approval-summary" data-testid="approval-summary">
+        <KindIcon kind={item.kind} />
         {item.summary}
       </h3>
       <ApprovalDetails item={item} titles={titles} showSource />
+      <ApprovalLearn item={item} busy={busy} onDecide={onDecide} />
       <ApprovalButtons item={item} busy={busy} onDecide={onDecide} />
     </li>
   );

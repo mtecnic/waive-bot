@@ -1,7 +1,8 @@
 import { useId, useState } from 'react';
 import type { ApprovalChoice, ApprovalItem } from '../../../../shared/approvals';
 import { answerRequest } from './answer';
-import { ApprovalButtons, ApprovalDetails, ContainmentNote } from './ApprovalCard';
+import { ApprovalButtons, ApprovalDetails, ApprovalLearn, ContainmentNote } from './ApprovalCard';
+import { KindIcon } from './KindIcon';
 import { useCardKeys } from './useCardKeys';
 
 /** Said on a focused card, and read out with it. */
@@ -60,10 +61,14 @@ export function InlineApproval({ item, newest }: InlineApprovalProps) {
       {...keys.handlers}
     >
       <div className="approval-summary" id={summaryId} data-testid="approval-summary">
+        <KindIcon kind={item.kind} />
         {item.summary}
       </div>
-      {item.kind === 'command' && <ContainmentNote />}
-      <ApprovalDetails item={item} showSource={false} />
+      {/* The note about where commands run comes after the warnings: in a short window a warning must not be pushed out of view by it. */}
+      <ApprovalDetails item={item} showSource={false} afterWhy={item.kind === 'command' ? <ContainmentNote /> : undefined} />
+      {/* What the app says about no longer being asked, with its own answer: part of what scrolls, so that it
+          never takes room from a warning in a short window. */}
+      <ApprovalLearn item={item} busy={busy} onDecide={decide} />
       {/* Kept in view while a long request scrolls above it: the conversation shows a request from its start. */}
       <div className="inline-approval-foot">
         <ApprovalButtons item={item} busy={busy} onDecide={decide} />
@@ -72,13 +77,28 @@ export function InlineApproval({ item, newest }: InlineApprovalProps) {
             {notice}
           </p>
         )}
-        {asking && (
-          // Always there for a screen reader, and always taking its room: a line that came and went with the focus
-          // would move the buttons under the pointer between press and release. Seen only while the keys would answer.
-          <p className={keys.armed ? 'approval-keys-hint muted' : 'approval-keys-hint approval-keys-hint-off muted'} id={hintId} data-testid="approval-keys-hint">
-            {KEYS_HINT}
-          </p>
-        )}
+        <div className="inline-approval-hints">
+          {asking && (
+            // Always there for a screen reader, and always taking its room: a line that came and went with the focus
+            // would move the buttons under the pointer between press and release. Seen only while the keys would answer.
+            <p className={keys.armed ? 'approval-keys-hint muted' : 'approval-keys-hint approval-keys-hint-off muted'} id={hintId} data-testid="approval-keys-hint">
+              {KEYS_HINT}
+            </p>
+          )}
+          {item.learn?.offered === true && (
+            // The offer to stop being asked lies further down the card, in the part that scrolls. This only shows
+            // the way there: it answers nothing, and it does not move the keyboard onto that answer.
+            <button
+              type="button"
+              className="ob-link"
+              data-testid="approval-learn-jump"
+              aria-label="Go to the offer to stop being asked for this"
+              onClick={(event) => event.currentTarget.closest('.inline-approval')?.querySelector('[data-testid="approval-learn"]')?.scrollIntoView({ block: 'center' })}
+            >
+              Stop asking…
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

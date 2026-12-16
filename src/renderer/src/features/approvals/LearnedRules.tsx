@@ -66,14 +66,18 @@ export function LearnedRules() {
       )}
       {rules.length === 0 ? (
         <p className="muted" data-testid="learned-empty">
-          Nothing yet. Sending mail, and on Windows a Git command, ask every time. After you have allowed the same thing several times in a row, the request offers “Allow and stop asking for this”, and what you choose there is listed here.
+          Nothing yet. Sending mail, and on Windows a Git command, ask every time. After you have allowed the same thing several times in a row, the request offers “Allow and stop asking for this”, and what you choose there is listed here. A Git push, and
+          a Git command that can throw work away, always ask.
         </p>
       ) : (
         <>
           <p className="muted">
-            Each of these came from your own answers and covers exactly what it says. Each address stands by itself: where a message you allowed went to several people, every one of them is listed here on its own, and a later message to just one of
-            them goes without asking too. One “Don’t allow” for it ends it, it ends by itself when it was not used for {LEARNED_RULE_IDLE_DAYS} days, and you can take it back here. A message still asks when
-            the bot has read things other people wrote earlier in the same conversation or task (unless the bot is at Full auto), when it carries a file that came from outside, and after the daily limit.
+            Each of these came from your own answers and covers exactly what it says. One “Don’t allow” for it ends it, it ends by itself when it was not used for {LEARNED_RULE_IDLE_DAYS} days, and you can take it back here.
+          </p>
+          <p className="muted">
+            Each address stands by itself: a message you allowed to several people is listed once for each of them, and a later message to just one of them goes without asking too. A message still asks when the bot has read things other people wrote
+            earlier in the same conversation or task (unless the bot is at Full auto), when it carries a file that came from outside, and after the daily limit. A Git command goes without asking only while you are at the app (never in a scheduled
+            task), never for a push, and asks again whenever the app finds something in the folder it does not know to be harmless.
           </p>
           <ul className="approvals-grant-list">
             {rules.map((rule) => (
@@ -123,12 +127,14 @@ export function LearnedNoticeBar() {
         <strong>The app stopped asking about something.</strong> You allowed it several times in a row, and {current.botName} is at Full auto, so from now on this goes without asking:{' '}
         <span data-testid="learned-notice-what">{describeAtoms(current.rules.map((rule) => rule.atom), { botName: current.botName, mailboxAddress: names.mailboxAddress })}</span>. It is listed on the Approvals page.
       </p>
-      <button type="button" data-testid="learned-notice-undo" onClick={() => void takeBack()}>
-        Take back
-      </button>
-      <button type="button" data-testid="learned-notice-ok" onClick={done}>
-        OK
-      </button>
+      <div className="learned-notice-actions">
+        <button type="button" data-testid="learned-notice-undo" onClick={() => void takeBack()}>
+          Take back
+        </button>
+        <button type="button" className="primary" data-testid="learned-notice-ok" onClick={done}>
+          OK
+        </button>
+      </div>
     </aside>
   );
 }

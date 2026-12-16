@@ -49,9 +49,9 @@ describe('what an approval card says about learned trust', () => {
 
   it('what the app found in the repository of a Git command is said on the card in the app\'s own words, whoever answers', () => {
     expect(warningLabels({ repositoryConcern: 'config-gpg.ssh.defaultkeycommand' })).toEqual([
-      'Look before you allow this: This repository has a Git setting the app does not know to be harmless (gpg.ssh.defaultkeycommand). Through a setting Git can start a program or go to another address than the one you expect',
+      'Look before you allow this: this repository has a Git setting the app does not know to be harmless (gpg.ssh.defaultkeycommand). A setting can make Git start a program or go to another address',
     ]);
-    expect(repositoryConcernLabel('home-config-remote.pushurl')).toContain('The private home folder commands are given has a Git setting the app does not know to be harmless (remote.pushurl)');
+    expect(repositoryConcernLabel('home-config-remote.pushurl')).toContain('the private home folder commands are given has a Git setting the app does not know to be harmless (remote.pushurl)');
     expect(repositoryConcernLabel('config-core.bare (its value)')).toContain('(core.bare, with an unusual value)');
     // Every other thing the check can find has words of its own, and none of them is the fallback.
     const fallback = repositoryConcernLabel('something-new');

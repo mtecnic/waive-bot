@@ -76,8 +76,9 @@ const REPOSITORY_CONCERNS: readonly (readonly [RegExp, string])[] = [
 export function repositoryConcernLabel(code: string): string {
   const setting = /^(?:home-)?config-([a-z0-9.-]{1,80})( \(its value\))?$/.exec(code);
   if (setting !== null && setting[1] !== 'unreadable') {
-    const where = code.startsWith('home-') ? 'The private home folder commands are given' : 'This repository';
-    return `Look before you allow this: ${where} has a Git setting the app does not know to be harmless (${setting[1] as string}${setting[2] !== undefined ? ', with an unusual value' : ''}). Through a setting Git can start a program or go to another address than the one you expect`;
+    const where = code.startsWith('home-') ? 'the private home folder commands are given' : 'this repository';
+    // Kept short: on a card in a conversation every warning has to fit above the answers.
+    return `Look before you allow this: ${where} has a Git setting the app does not know to be harmless (${setting[1] as string}${setting[2] !== undefined ? ', with an unusual value' : ''}). A setting can make Git start a program or go to another address`;
   }
   const known = REPOSITORY_CONCERNS.find(([pattern]) => pattern.test(code));
   return `Look before you allow this: ${known !== undefined ? known[1] : 'the app could not read this repository\u2019s settings, so it cannot say what Git would do in it'}`;

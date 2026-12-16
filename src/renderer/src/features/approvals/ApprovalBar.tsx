@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ApprovalChoice, ApprovalItem } from '../../../../shared/approvals';
+import { Icon } from '../../shell/icons';
 import { useAppStore } from '../../state/appStore';
 import type { ChatItem } from '../chat/model';
 import { useChatStore } from '../chat/store';
 import { answerRequest } from './answer';
-import { ApprovalButtons, ApprovalDetails, ContainmentNote } from './ApprovalCard';
+import { ApprovalButtons, ApprovalDetails, ApprovalLearn, ContainmentNote } from './ApprovalCard';
 import { warningLabels } from './describe';
 import { KEYS_HINT } from './InlineApproval';
 import { outcomeWords } from './outcomes';
@@ -162,7 +163,10 @@ function BarRequest({ item, more, offerChat, said, onSaid }: BarRequestProps) {
       )}
       <div className="approval-bar-row">
         <div className="approval-bar-what">
-          <span className="approval-label">{BAR_COPY.label}</span>
+          <span className="approval-label">
+            <Icon name="approvals" size={14} />
+            {BAR_COPY.label}
+          </span>
           <span className="approval-bar-summary" id={summaryId} data-testid="approval-bar-summary">
             {item.botName}: {item.summary}
           </span>
@@ -178,6 +182,8 @@ function BarRequest({ item, more, offerChat, said, onSaid }: BarRequestProps) {
         </div>
         <ApprovalButtons item={item} busy={busy} onDecide={decide} />
       </div>
+      {/* Shown with the bar as it is, not only with the details open: the owner who is somewhere else gets the same offer. */}
+      <ApprovalLearn item={item} busy={busy} onDecide={decide} />
       <div className="approval-bar-links">
         <button type="button" className="ob-link" data-testid="approval-bar-toggle" aria-expanded={open} aria-controls={detailsId} onClick={() => setOpen(!open)}>
           {open ? BAR_COPY.hideDetails : BAR_COPY.showDetails}
