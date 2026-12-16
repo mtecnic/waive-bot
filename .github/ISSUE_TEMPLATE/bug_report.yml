@@ -1,0 +1,61 @@
+name: Something does not work
+description: The app did something wrong, or did not do something it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for taking the time. Please leave out passwords, keys, mail addresses and anything from your own mail or files.
+        A security problem does not belong here: see SECURITY.md for how to report it privately.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw instead. The words of an error message help most.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to see it again
+      description: The steps, from starting the app, if you know them.
+      placeholder: |
+        1. Open the Bots page
+        2. ...
+  - type: dropdown
+    id: os
+    attributes:
+      label: Your computer
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux
+        - macOS
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: how
+    attributes:
+      label: How you run the app
+      options:
+        - From source (npm run dev)
+        - From source (npm run build, then npm start)
+        - The installer from a CI run or a release
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model and where it runs
+      description: For example "Qwen 2.5 14B on Ollama" or "a hosted API". Leave empty if the problem has nothing to do with a model.
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: The version on the Settings page, or the commit you built from.
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: A screenshot, or lines from the Activity page. Check them for private details first.
