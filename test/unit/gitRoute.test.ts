@@ -282,6 +282,21 @@ describe('run_command: a Git command where the Windows container may not open NU
     expect(outside).toEqual([{ shell: 'powershell', command: 'git init; git add -A; git commit -m "first"', cwd: policy.workspaceRoot, timeoutMs: 30_000 }]);
   });
 
+  it('M2: what a command printed outside the container is marked as content from outside, whatever the bot\'s network setting; inside it is not', async () => {
+    // The bot's own network setting is "off" here (the fixture's policy). Outside the container that setting
+    // holds nothing back: a fetch, a pull or a log of fetched commits prints what somebody else wrote.
+    const { ctx, policy } = fixture('marks', WINDOWS_NUL_CLOSED);
+    expect(policy.network).toEqual({ mode: 'off' });
+    const fetched = await psTool.run(parse({ command: 'git fetch origin' }), ctx);
+    expect(fetched.meta).toMatchObject({ exitCode: 0, outside: 'content' });
+    // The same command line kept inside the container says nothing of the kind.
+    const inside = fixture('marks-inside', WINDOWS);
+    const kept = await psTool.run(parse({ command: 'git fetch origin' }), inside.ctx);
+    expect(kept.meta).toEqual({ exitCode: 0 });
+    const other = await psTool.run(parse({ command: 'Get-ChildItem' }), ctx);
+    expect(other.meta).toEqual({ exitCode: 0 });
+  });
+
   it('one Git part sends the whole command line outside, and the card says so for every part', async () => {
     const { ctx, inside, outside } = fixture('mixed', WINDOWS_NUL_CLOSED);
     const args = parse({ command: 'Get-ChildItem | Out-Null; git status' });
@@ -550,6 +565,9 @@ describe('what is said about it', () => {
     expect(closed).toMatch(/runs outside the container/);
     expect(closed).toMatch(/only after you allow that one command/);
     expect(closed).toMatch(/scheduled tasks cannot use Git/);
+    // The one other way is named as what it is: the owner's own choice, after their own answers, and only while they are there.
+    expect(closed).toMatch(/or, while you are at the app, for a kind of Git command in one folder that you chose to stop being asked about after allowing it several times in a row/);
+    expect(closed).toMatch(/and scheduled tasks cannot use Git\./);
     expect(describeContainment(WINDOWS)).not.toMatch(/Git/);
   });
 
@@ -646,25 +664,54 @@ describe('the runner: outside the container only for the one case', { timeout: 9
 const gitHere = (await findProgram('git')) !== null;
 
 describe('the settings that travel in the environment', { timeout: 90_000 }, () => {
-  it('are these, numbered the way Git reads them, with no empty value', () => {
-    const env = gitHardeningConfigEnv('C:\\Users\\Test User\\AppData\\waivebot\\git-no-hooks');
+  it('are these, numbered the way Git reads them, with no empty numbered value', () => {
+    const dir = 'C:\\Users\\Test User\\AppData\\waivebot\\git-no-hooks';
+    const env = gitHardeningConfigEnv(dir);
+    const settings: [string, string][] = [
+      ['core.hooksPath', dir],
+      ['core.fsmonitor', 'false'],
+      ['core.pager', 'cat'],
+      // A folder that is only laid out like a repository is not taken for one, and looking at a repository
+      // does not start Git inside another one that lies within it.
+      ['safe.bareRepository', 'explicit'],
+      ['diff.ignoreSubmodules', 'all'],
+      ['submodule.recurse', 'false'],
+      // Each of the rest pins a setting through which a repository could name a program of its own to the
+      // value Git uses when nothing is set (test/unit/learnedTrust/gitReal.test.ts tries every one of these
+      // with real Git: the pinned value wins, and the repository's program is not started).
+      ['core.sshCommand', 'ssh'],
+      ['gpg.program', 'gpg'],
+      ['gpg.ssh.program', 'ssh-keygen'],
+      ['gpg.x509.program', 'gpgsm'],
+      ['commit.gpgSign', 'false'],
+      ['tag.gpgSign', 'false'],
+      ['push.gpgSign', 'false'],
+      ['log.showSignature', 'false'],
+      ['merge.verifySignatures', 'false'],
+      ['protocol.ext.allow', 'never'],
+      ['init.templateDir', dir],
+      ['core.attributesFile', `${dir}/attributes`],
+    ];
+    const expected: Record<string, string> = { GIT_CONFIG_COUNT: String(settings.length) };
+    settings.forEach(([key, value], index) => {
+      expected[`GIT_CONFIG_KEY_${index}`] = key;
+      expected[`GIT_CONFIG_VALUE_${index}`] = value;
+    });
     expect(env).toEqual({
-      GIT_CONFIG_COUNT: '3',
-      GIT_CONFIG_KEY_0: 'core.hooksPath',
-      GIT_CONFIG_VALUE_0: 'C:\\Users\\Test User\\AppData\\waivebot\\git-no-hooks',
-      GIT_CONFIG_KEY_1: 'core.fsmonitor',
-      GIT_CONFIG_VALUE_1: 'false',
-      GIT_CONFIG_KEY_2: 'core.pager',
-      GIT_CONFIG_VALUE_2: 'cat',
+      ...expected,
       GIT_TERMINAL_PROMPT: '0',
       GIT_PAGER: 'cat',
       PAGER: 'cat',
       GIT_EDITOR: ':',
       GIT_SEQUENCE_EDITOR: ':',
       GIT_ASKPASS: 'echo',
+      GIT_LFS_SKIP_SMUDGE: '1',
+      // Empty on purpose: "no program for git:// addresses". Nothing depends on Windows handing it on.
+      GIT_PROXY_COMMAND: '',
     });
-    // Windows drops a variable with an empty value, and Git ends when a numbered value is missing.
-    expect(Object.values(env).every((value) => value !== '')).toBe(true);
+    // Git ends when a numbered value is missing, and Windows may drop a variable with an empty value: none of
+    // the numbered ones is empty, and no other variable but the one above.
+    expect(Object.entries(env).filter(([, value]) => value === '').map(([name]) => name)).toEqual(['GIT_PROXY_COMMAND']);
   });
 
   // Real Git through the plain runner with these settings, which is exactly what `runOutside` uses. It runs
@@ -708,6 +755,9 @@ describe('the settings that travel in the environment', { timeout: 90_000 }, () 
       expect(version.stdout, said(version)).toMatch(/^git version /);
       const init = await run('git init -q .', 'git config user.name Test', "git config user.email 'test@example.com'");
       expect(init.exitCode, said(init)).toBe(0);
+      // `git init` copies nothing from a template folder here (the settings name an empty one), so there is no
+      // hooks folder until somebody makes it.
+      mkdirSync(join(policy.workspaceRoot, '.git', 'hooks'), { recursive: true });
       for (const name of ['pre-commit', 'post-commit', 'commit-msg', 'post-index-change']) {
         writeFileSync(join(policy.workspaceRoot, '.git', 'hooks', name), `#!/bin/sh\necho ran > '${slashed(pwned)}'\n`);
         chmodSync(join(policy.workspaceRoot, '.git', 'hooks', name), 0o755);

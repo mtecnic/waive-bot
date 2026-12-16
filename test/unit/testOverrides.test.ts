@@ -99,15 +99,27 @@ describe('readTestOverrides', () => {
   it('reads the main-side overrides', () => {
     const env = {
       WAIVEBOT_TEST_APPROVAL_EXPIRY_MS: '1500',
+      WAIVEBOT_TEST_LEARN_GAP_MS: '0',
       WAIVEBOT_TEST_PICK_FOLDER: '/tmp/picked',
       WAIVEBOT_TEST_DOCUMENTS: '/tmp/documents',
     };
     expect(readTestOverrides(env, false)).toEqual({
       host: {},
       approvalExpiryMs: 1500,
+      learnGapMs: 0,
       pickFolder: '/tmp/picked',
       documentsDir: '/tmp/documents',
     });
+  });
+
+  it('refuses a gap between counted answers that is not a sensible number of milliseconds', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    for (const raw of ['never', '-1', '1.5', '60001']) {
+      expect(readTestOverrides({ WAIVEBOT_TEST_LEARN_GAP_MS: raw }, false)).toEqual({ host: {} });
+    }
+    expect(warn).toHaveBeenCalledTimes(4);
+    expect(readTestOverrides({ WAIVEBOT_TEST_LEARN_GAP_MS: '250' }, false)).toEqual({ host: {}, learnGapMs: 250 });
+    expect(readTestOverrides({ WAIVEBOT_TEST_LEARN_GAP_MS: '250' }, true)).toEqual({ host: {} });
   });
 
   it('refuses an approval expiry that is not a sensible number of milliseconds', () => {
@@ -359,6 +371,7 @@ describe('every test switch, taken from the source itself (phase 3 integration)'
     WAIVEBOT_TEST_HOST: JSON.stringify({ programPaths: { git: '/usr/bin/git', docker: '/usr/bin/docker' }, engineTimeoutMs: 500, worktreeStaleMs: 1000, imapIdleRefreshMs: 500, flowRetryDelayMs: 10 }),
     WAIVEBOT_TEST_HOST_TAP: '1',
     WAIVEBOT_TEST_IMPORT_HOMES: JSON.stringify({ hermes: '/tmp/hermes' }),
+    WAIVEBOT_TEST_LEARN_GAP_MS: '250',
     WAIVEBOT_TEST_OAUTH: JSON.stringify({ browser: 'fetch' }),
     WAIVEBOT_TEST_PARSER: JSON.stringify({ wallMs: 500 }),
     WAIVEBOT_TEST_PICK_FILE: '/tmp/picked.txt',

@@ -45,6 +45,10 @@ const IPC: typeof SharedIpc = {
   approvalsGrants: 'approvals:grants',
   approvalsRevokeGrant: 'approvals:revokeGrant',
   approvalsChanged: 'approvals:changed',
+  approvalsLearned: 'approvals:learned',
+  approvalsRevokeLearned: 'approvals:revokeLearned',
+  approvalsLearnedChanged: 'approvals:learnedChanged',
+  approvalsLearnedNotice: 'approvals:learnedNotice',
   auditList: 'audit:list',
   auditVerify: 'audit:verify',
   botSecretsSet: 'botSecrets:set',
@@ -349,17 +353,24 @@ const api: WaivebotApi = {
   },
   approvals: {
     list: () => ipcRenderer.invoke(IPC.approvalsList),
-    // Only the decision and its scope cross the bridge; the page cannot attach a payload to an approval.
+    // Only the decision, its scope and the one word for "and stop asking" cross the bridge; the page cannot
+    // attach a payload to an approval, and it cannot say what a learned rule is to cover.
     decide: (id, choice) =>
       ipcRenderer.invoke(IPC.approvalsDecide, {
         id,
-        choice: { decision: choice.decision, ...(choice.scope !== undefined ? { scope: choice.scope } : {}) },
+        choice: { decision: choice.decision, ...(choice.scope !== undefined ? { scope: choice.scope } : {}), ...(choice.learn !== undefined ? { learn: choice.learn } : {}) },
       }),
     grants: () => ipcRenderer.invoke(IPC.approvalsGrants),
     revokeGrant: async (id) => {
       await ipcRenderer.invoke(IPC.approvalsRevokeGrant, { id });
     },
     onChanged: (cb) => subscribe(IPC.approvalsChanged, cb),
+    learned: () => ipcRenderer.invoke(IPC.approvalsLearned),
+    revokeLearned: async (id) => {
+      await ipcRenderer.invoke(IPC.approvalsRevokeLearned, { id });
+    },
+    onLearnedChanged: (cb) => subscribe<null>(IPC.approvalsLearnedChanged, () => cb()),
+    onLearnedNotice: (cb) => subscribe(IPC.approvalsLearnedNotice, cb),
   },
   audit: {
     list: (query) =>

@@ -109,6 +109,12 @@ export interface TestOverrides {
   host: HostTestOverrides;
   /** WAIVEBOT_TEST_APPROVAL_EXPIRY_MS: how long an approval request waits, instead of the setting. */
   approvalExpiryMs?: number;
+  /**
+   * WAIVEBOT_TEST_LEARN_GAP_MS: how far apart two of the owner's answers must be to count as two for learned
+   * trust, instead of five seconds, so a test need not wait that long between its clicks. It changes nothing
+   * else: how many answers it takes, who may give them and what a rule covers are as in every build.
+   */
+  learnGapMs?: number;
   /** WAIVEBOT_TEST_PICK_FOLDER: what the folder picker "returns", since a test cannot click a system dialog. */
   pickFolder?: string;
   /** WAIVEBOT_TEST_DOCUMENTS: the folder default workspaces are created under, instead of the user's Documents. */
@@ -304,6 +310,13 @@ export function readTestOverrides(env: NodeJS.ProcessEnv, isPackaged: boolean): 
     const expiry = Number(expiryRaw);
     if (Number.isInteger(expiry) && expiry > 0 && expiry <= 86_400_000) out.approvalExpiryMs = expiry;
     else console.warn('[test] ignored WAIVEBOT_TEST_APPROVAL_EXPIRY_MS: expected a whole number of milliseconds');
+  }
+
+  const gapRaw = env.WAIVEBOT_TEST_LEARN_GAP_MS;
+  if (gapRaw !== undefined && gapRaw !== '') {
+    const gap = Number(gapRaw);
+    if (Number.isInteger(gap) && gap >= 0 && gap <= 60_000) out.learnGapMs = gap;
+    else console.warn('[test] ignored WAIVEBOT_TEST_LEARN_GAP_MS: expected a whole number of milliseconds');
   }
 
   const pickFolder = env.WAIVEBOT_TEST_PICK_FOLDER;

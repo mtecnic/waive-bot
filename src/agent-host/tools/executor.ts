@@ -230,6 +230,13 @@ export function reshapedCount(result: ExecutedCall): number {
   return reshapedByResult.get(result) ?? 0;
 }
 
+/** A result's notes without the one that is for the executor alone. */
+function withoutOutside(meta: NonNullable<ToolOutput['meta']>): NonNullable<ToolOutput['meta']> {
+  if (meta.outside === undefined) return meta;
+  const { outside: _counted, ...rest } = meta;
+  return rest;
+}
+
 export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
   const { registry, rateLimiter, gate, spill, profile, log } = options;
   const graceMs = options.settleGraceMs ?? 2000;
@@ -237,6 +244,63 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
   const secretsByRun = new WeakMap<ToolRunContext, string[]>();
   /** Results that are the owner's own file content, read or diffed: never passed through the secret scrub (P-172). */
   const verbatim = new WeakSet<object>();
+  /**
+   * What a conversation has taken in so far that other people wrote: anything from a tool whose results come
+   * from outside, what a helper bot reported, and what a command printed that could have fetched it. Kept by
+   * the code that runs the tools, in the conversation's own saved state (`TurnState.takenIn`), and sent along
+   * with a request to send something (`facts.untrusted`), where the main process reads it for learned trust.
+   *
+   * It is kept with the conversation and not with one turn, so a later turn, a resumed task and a start of the
+   * app after a restart still know. It only ever grows, and it can only make a request ask. Nothing a model
+   * writes is an input. Where there is no record, the answer is "it has": not known is never "nothing read".
+   */
+  const MAX_SENDERS_REMEMBERED = 200;
+  const noteTakenIn = (spec: AnyToolSpec, output: ToolOutput, ctx: ToolRunContext): void => {
+    const what = output.meta?.outside;
+    // A command that may use the network can print whatever it fetched, and so can one that ran outside the
+    // container, whatever the bot's network setting says. (A policy that does not say is not "off".)
+    const onlineCommand = spec.contentKind === 'command' && (ctx.policy as Partial<ToolRunContext['policy']>).network?.mode !== 'off';
+    const fromOutside = spec.contentKind === 'external' || spec.category === 'fleet' || spec.category === 'fleet-task' || onlineCommand || what === 'content';
+    if (!fromOutside || what === 'none') return;
+    try {
+      ctx.turnState.update((state) => {
+        const seen = { other: state.takenIn?.other ?? true, mailFrom: new Set(state.takenIn?.mailFrom ?? []) };
+        if (what === undefined || what === 'content' || spec.contentKind !== 'external') {
+          seen.other = true;
+        } else {
+          for (const address of what.mailFrom) {
+            const sender = typeof address === 'string' ? address.trim().toLowerCase() : '';
+            // A sender that cannot be kept (not an address, or one too many) counts as content of unknown origin.
+            if (sender === '' || sender.length > 320 || (seen.mailFrom.size >= MAX_SENDERS_REMEMBERED && !seen.mailFrom.has(sender))) seen.other = true;
+            else seen.mailFrom.add(sender);
+          }
+        }
+        state.takenIn = { other: seen.other, mailFrom: [...seen.mailFrom].sort() };
+      });
+    } catch (err) {
+      // A record that could not be written is a record that is not there, which reads as "it has".
+      log('what a tool brought in could not be noted', err);
+      try {
+        ctx.turnState.update((state) => {
+          delete state.takenIn;
+        });
+      } catch {
+        /* nothing more to do: `takenInBy` answers "it has" for a state it cannot read */
+      }
+    }
+  };
+  const takenInBy = (ctx: ToolRunContext): { other: boolean; mailFrom: string[] } => {
+    let seen: { other: boolean; mailFrom: string[] } | undefined;
+    try {
+      seen = ctx.turnState.get().takenIn;
+    } catch {
+      seen = undefined;
+    }
+    // No record: not known, which is "it has". A run that something from outside started, or whose task
+    // another bot wrote, has read a stranger's words before its first tool call.
+    if (seen === undefined) return { other: true, mailFrom: [] };
+    return { other: seen.other || ctx.outsideInput === true, mailFrom: [...seen.mailFrom].sort() };
+  };
 
   const secretsFor = (ctx: ToolRunContext): string[] => {
     let list = secretsByRun.get(ctx);
@@ -287,8 +351,12 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
   };
 
   /** Bounds what a tool returned and turns it into what the model, the page and the transcript get. */
-  const shape = async (spec: AnyToolSpec, output: ToolOutput, ctx: ToolRunContext, notes: string[]): Promise<Outcome> => {
+  const shape = async (spec: AnyToolSpec, output: ToolOutput, ctx: ToolRunContext, notes: string[], ran = true): Promise<Outcome> => {
     const ok = output.ok === true;
+    // Counted before anything is cut or framed: what the conversation took in is a fact about the call, not about
+    // its text. A call that failed counts as well when the tool ran: the error an outside service sent back
+    // is its words, and they reach the model.
+    if (ok || ran) noteTakenIn(spec, output, ctx);
     let status: ToolResultStatus = output.status ?? (ok ? 'ok' : 'error');
     // A tool cannot report success and failure at once; `ok` is what is logged, shown and counted.
     if (ok && status !== 'ok') status = 'ok';
@@ -369,7 +437,7 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
       ...(preview !== '' ? { preview } : {}),
       ...(ui?.success === true ? { ui: ui.data } : {}),
       ...(images !== undefined && images.length > 0 ? { images } : {}),
-      ...(output.meta !== undefined ? { meta: output.meta } : {}),
+      ...(output.meta !== undefined ? { meta: withoutOutside(output.meta) } : {}),
     };
     if (ok && spec.contentKind === 'own-file') verbatim.add(shaped);
     return shaped;
@@ -487,7 +555,8 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
         if (early === null || typeof early !== 'object' || typeof early.modelText !== 'string' || typeof early.summary !== 'string') {
           return refused('internalError', 'error', `${spec.name} failed unexpectedly`);
         }
-        return shape(spec, { ...early, ok: false }, ctx, []);
+        // The tool refused in its own fixed words before it did anything: nothing was brought in.
+        return shape(spec, { ...early, ok: false }, ctx, [], false);
       }
       const descriptor = described.descriptor;
       if (descriptor === null && spec.effect === 'write') {
@@ -517,7 +586,8 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
           reason: descriptor.reason.slice(0, 4000),
           unattended: ctx.unattended,
           alwaysAllowOffered: descriptor.alwaysAllowOffered,
-          ...(descriptor.facts !== undefined ? { facts: descriptor.facts } : {}),
+          // For something that is sent, the main process is also told what this conversation has taken in from outside so far.
+          ...(descriptor.action === 'send' ? { facts: { ...descriptor.facts, untrusted: takenInBy(ctx) } } : descriptor.facts !== undefined ? { facts: descriptor.facts } : {}),
           // The loop puts the chat's own permission mode here when the user changed it for this chat.
           ...(policy.preset !== ctx.bot.preset ? { chatPreset: policy.preset } : {}),
         };
@@ -668,6 +738,8 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
       // A failure of the tool: logged, shown and counted.
       log(`tool ${spec.name} threw`, outcome.error);
       facts.facts = { ...facts.facts, threw: true };
+      // What it reported goes to the model, and for a tool that talks to the outside those can be the outside's words.
+      noteTakenIn(spec, { ok: false, modelText: '', summary: '' }, ctx);
       return refused('internalError', 'error', `${spec.name} failed unexpectedly`, `- what it reported: ${errorMessage(outcome.error)}`);
     }
 
@@ -700,6 +772,9 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
         outcome = ctx.signal.aborted
           ? refused('cancelled', 'cancelled', 'Stopped')
           : refused('internalError', 'error', 'The tool failed unexpectedly', `- what it reported: ${errorMessage(err)}`);
+        // The same as for a tool that threw: what was reported reaches the model.
+        const around = registry.get(call.name);
+        if (around !== undefined && !ctx.signal.aborted) noteTakenIn(around, { ok: false, modelText: '', summary: '' }, ctx);
       }
 
       // Exact values the host was handed are replaced before anything is stored or shown.

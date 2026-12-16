@@ -5,7 +5,7 @@ import type { RunnerCapabilities } from '../../../../shared/sandbox';
 import { useAppStore } from '../../state/appStore';
 import { watchRunnerStatus } from '../../state/runnerStatus';
 import { goalChainLine, goalLabelLine } from '../goals/goalsModel';
-import { actionFields, askedEveryTime, describeApproval, describeAsker, describeContainment, describeExpiry, fromBackgroundTask, offersAlways, payloadFields, warningLabels } from './describe';
+import { actionFields, askedEveryTime, describeApproval, describeAsker, describeContainment, describeExpiry, fromBackgroundTask, learnWords, offersAlways, payloadFields, warningLabels } from './describe';
 import type { DescribeContext } from './describers';
 import { KindIcon } from './KindIcon';
 import './approvals.css';
@@ -187,6 +187,52 @@ export function ApprovalButtons({ item, busy, onDecide }: ButtonsProps) {
   );
 }
 
+/**
+ * Learned trust on a request: how often in a row the owner has allowed exactly this, and, once that is often
+ * enough, the one more answer the app offers: "Allow and stop asking for this", with the sentence that says
+ * what would stop asking right beside it.
+ *
+ * It is a part of the card of its own, between the complete action and the usual answers, and not one more
+ * button in their row. The usual answers stay in view while a long request scrolls (in a conversation the room
+ * for them is small, and what must never be pushed out of it is a warning); this answer is read before it is
+ * pressed, is never given by a key, and is found by reading the card to its end. Nothing is shown before the
+ * first allow, and nothing for a request the app does not count.
+ */
+export function ApprovalLearn({ item, busy, onDecide }: ButtonsProps) {
+  const mailboxes = useAppStore((state) => state.settings?.mail.mailboxes);
+  const learn = useMemo(() => learnWords(item, { mailboxAddress: (id) => mailboxes?.find((mailbox) => mailbox.id === id)?.address }), [item, mailboxes]);
+  if (learn === null) return null;
+  if (learn.offer === null) {
+    return (
+      <p className="approval-learn" data-testid="approval-learn" data-learn-offered="no">
+        {learn.progress}
+      </p>
+    );
+  }
+  const whatId = `approval-learn-what-${item.id}`;
+  return (
+    <div className="approval-learn approval-learn-offer" data-testid="approval-learn" data-learn-offered="yes" role="group" aria-label="Stop being asked for this">
+      <p id={whatId}>
+        {learn.progress} If you choose “Allow and stop asking for this”, this one is allowed and the app stops asking for exactly this:{' '}
+        <span className="approval-learn-what" data-testid="approval-learn-what">
+          {learn.offer}
+        </span>
+        . One “Don’t allow” for it, or “Take back” on the Approvals page, makes the bot ask again.
+      </p>
+      <div className="approval-learn-answers">
+        <button type="button" data-testid="approval-allow-learn" aria-describedby={whatId} disabled={busy} onClick={() => onDecide({ decision: 'allow', scope: 'allow-once', learn: 'exact' })}>
+          Allow and stop asking for this
+        </button>
+        {learn.domains !== null && (
+          <button type="button" data-testid="approval-allow-learn-domain" aria-describedby={whatId} disabled={busy} onClick={() => onDecide({ decision: 'allow', scope: 'allow-once', learn: 'domain' })}>
+            …or for anyone at {learn.domains}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 interface CardProps extends ButtonsProps {
   titles: ReadonlyMap<string, string>;
 }
@@ -200,6 +246,7 @@ export function ApprovalCard({ item, titles, busy, onDecide }: CardProps) {
         {item.summary}
       </h3>
       <ApprovalDetails item={item} titles={titles} showSource />
+      <ApprovalLearn item={item} busy={busy} onDecide={onDecide} />
       <ApprovalButtons item={item} busy={busy} onDecide={onDecide} />
     </li>
   );

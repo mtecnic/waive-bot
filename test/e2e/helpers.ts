@@ -229,7 +229,9 @@ export const BRIDGE_MEMBERS: Record<string, string[]> = {
   ],
   app: ['botFolder', 'onHostReady', 'openExternal', 'pickFolder', 'startupNotices', 'systemInfo'],
   sessions: ['list', 'onChanged', 'read', 'remove'],
-  approvals: ['decide', 'grants', 'list', 'onChanged', 'revokeGrant'],
+  // `learned`, `revokeLearned` and the two `onLearned…` came with learned trust: the page can list the learned
+  // rules and take one back. Nothing here makes a rule or adds to a count.
+  approvals: ['decide', 'grants', 'learned', 'list', 'onChanged', 'onLearnedChanged', 'onLearnedNotice', 'revokeGrant', 'revokeLearned'],
   audit: ['list', 'verify'],
   botSecrets: ['has', 'remove', 'set'],
   memory: [

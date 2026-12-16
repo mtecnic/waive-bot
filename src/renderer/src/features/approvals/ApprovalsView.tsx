@@ -8,6 +8,7 @@ import { FailedSendNotices } from '../mail/FailedSends';
 import { answerRequest } from './answer';
 import { ApprovalCard } from './ApprovalCard';
 import { describeContainment, describeGrant, formatWhen } from './describe';
+import { LearnedRules } from './LearnedRules';
 import './approvals.css';
 
 /**
@@ -154,6 +155,8 @@ export function ApprovalsView() {
           </>
         )}
       </section>
+
+      <LearnedRules />
     </section>
   );
 }

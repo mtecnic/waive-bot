@@ -457,6 +457,37 @@ describe('paths', () => {
     expect(keys(ps('dir'))).toEqual(keys(ps('Get-ChildItem')));
   });
 
+  it('H6: PowerShell: a path rooted on the current drive, one on another computer, and a path glued to a short flag are places outside the bot\'s folder like any other', () => {
+    // No drive letter, no ~, no "..": rooted on whatever drive the command starts on.
+    for (const line of [
+      'git diff \\Users\\owner\\.ssh\\id_rsa \\Users\\owner\\.ssh\\id_rsa.pub',
+      'git diff /Users/owner/.ssh/id_rsa /Users/owner/.ssh/id_rsa.pub',
+      'Get-Content \\Users\\owner\\.ssh\\id_rsa',
+      'type /Users/owner/.ssh/id_rsa',
+    ]) {
+      expect(ps(line).findings, line).toEqual(['protected-path', 'outside-workspace']);
+    }
+    for (const line of ['type \\boot.ini', 'git diff \\Users\\owner\\Documents\\tax.txt notes.txt', 'git log --format=/x', 'Copy-Item notes.txt \\Temp\\notes.txt']) {
+      expect(ps(line).findings, line).toContain('outside-workspace');
+    }
+    // Two slashes: a folder on another computer.
+    for (const line of ['git diff //host/share/a //host/share/b', 'git diff \\\\host\\share\\a notes.txt', 'Get-Content \\\\host\\share\\a']) {
+      expect(ps(line).findings, line).toContain('outside-workspace');
+    }
+    // A value written straight after a one-letter flag.
+    for (const line of ['git blame -FC:\\Users\\owner\\notes.txt a', 'git diff -OC:\\Users\\owner\\order.txt', 'git log -SC:\\x', 'git grep -fC:\\Users\\owner\\Documents\\patterns.txt']) {
+      expect(ps(line).findings, line).toContain('outside-workspace');
+    }
+    for (const line of ['git blame -f/etc/passwd a', 'git diff -O/etc/order', 'git log -S/etc', 'git grep -f../../patterns.txt']) {
+      expect(sh(line).findings, line).toContain('outside-workspace');
+    }
+    // The same forms inside the bot's own folder, and flags that carry no place, are not labelled.
+    for (const line of ['git diff \\Users\\owner\\Documents\\waivebot\\assistant\\a.txt b.txt', 'git log -n5', 'git commit -mfix', 'git diff -U3', 'Get-Content -Path notes.txt', 'ipconfig /all', 'findstr /i x notes.txt']) {
+      expect(ps(line).findings, line).toEqual([]);
+    }
+    for (const line of ['git log -n5', 'git commit -mfix', 'git blame -fnotes.txt a']) expect(sh(line).findings, line).toEqual([]);
+  });
+
   it('a parent of a denied folder counts for programs that walk into folders or delete them, not for ones that only look', () => {
     for (const line of ['rm -rf /home/owner', 'grep -r x /home', 'find /home/owner -name x', 'tar cf a.tar /home/owner', 'cp -r /home/owner backup', 'du -sh /home/owner', 'chmod -R 777 /home']) {
       expect(sh(line).findings, line).toContain('protected-path');
@@ -770,5 +801,98 @@ describe('what a standing permission may cover (X-38, X-02)', () => {
       // A nested command is a part of its own; only a line that is one grantable part can be offered a standing permission.
       expect(result.parts.length === 1 && result.parts[0]?.grantable === true, line).toBe(false);
     }
+  });
+});
+
+describe('the exact words of a part (for whoever must know what a command really asks of its program)', () => {
+  const argsOf = (result: CommandClassification): string[] | undefined => (result.parts.length === 1 ? result.parts[0]?.args : undefined);
+
+  it('sh: plain and quoted words are known exactly as the program will receive them', () => {
+    expect(argsOf(sh('git status'))).toEqual(['status']);
+    expect(argsOf(sh('git log --oneline -n 5'))).toEqual(['log', '--oneline', '-n', '5']);
+    expect(argsOf(sh("git commit -m 'a message; with | signs & more'"))).toEqual(['commit', '-m', 'a message; with | signs & more']);
+    expect(argsOf(sh('git commit -m "two words"'))).toEqual(['commit', '-m', 'two words']);
+    expect(argsOf(sh('git log --format=%H HEAD~2..HEAD^'))).toEqual(['log', '--format=%H', 'HEAD~2..HEAD^']);
+    expect(argsOf(sh('git fetch git@example.test:team/site.git'))).toEqual(['fetch', 'git@example.test:team/site.git']);
+    expect(argsOf(sh('git add a\\ b.txt'))).toEqual(['add', 'a b.txt']);
+    expect(argsOf(sh('git'))).toEqual([]);
+  });
+
+  it('sh: a word the shell works out itself leaves the list out', () => {
+    for (const line of [
+      'git log $BRANCH',
+      'git log "$BRANCH"',
+      'git log ${BRANCH}',
+      'git add *',
+      'git add src/*.ts',
+      'git add file?.txt',
+      'git add [ab].txt',
+      'git show HEAD:{a,b}',
+      'git log ~/notes',
+      'git log ~root/notes',
+      'git log @upstream',
+      'git log "a\\nb"',
+      'git log "a\\"b"',
+      "git commit -m $'a\\nb'",
+      "git commit -m ''",
+      'git commit -m ""',
+      'git status > out.txt',
+      'git status 2> err.txt',
+      'git commit -F - < msg.txt',
+      'git log <<< text',
+    ]) {
+      expect(argsOf(sh(line)), line).toBeUndefined();
+    }
+    // A nested command is a part of its own, and the part it stands in has no exact words either.
+    for (const line of ['git log $(cat x)', 'git log `cat x`', 'git log "$(cat x)"']) for (const part of sh(line).parts) if (part.program === 'git') expect(part.args, line).toBeUndefined();
+  });
+
+  it('PowerShell: plain and quoted words are known, in the forms that reach a program unchanged', () => {
+    expect(argsOf(ps('git status'))).toEqual(['status']);
+    expect(argsOf(ps('git log --oneline -n 5'))).toEqual(['log', '--oneline', '-n', '5']);
+    expect(argsOf(ps("git commit -m 'two words'"))).toEqual(['commit', '-m', 'two words']);
+    expect(argsOf(ps('git commit -m "two words"'))).toEqual(['commit', '-m', 'two words']);
+    expect(argsOf(ps('git -C src\\lib status'))).toEqual(['-C', 'src\\lib', 'status']);
+    expect(argsOf(ps('git log --format=%H HEAD~2'))).toEqual(['log', '--format=%H', 'HEAD~2']);
+    expect(argsOf(ps("git commit -m 'it''s done'"))).toEqual(['commit', '-m', "it's done"]);
+    expect(argsOf(ps('& git status'))).toEqual(['status']);
+  });
+
+  it('PowerShell: a word that would be split, changed or dropped on its way to the program leaves the list out', () => {
+    for (const line of [
+      // A double quote inside a word ends the word early for the program: one word here, three there.
+      "git log 'a\" --exec=evil \"b'",
+      'git log "a`" --exec=evil `"b"',
+      'git log "a"" --exec=evil ""b"',
+      // A backslash before the closing quote swallows it.
+      "git log 'C:\\dir\\' status",
+      // An empty word is not passed at all.
+      "git commit -m ''",
+      'git commit -m ""',
+      // PowerShell's own escapes and expansions.
+      'git log "a`nb"',
+      'git log a`nb',
+      'git log $branch',
+      'git log "$branch"',
+      'git log $env:BRANCH',
+      'git log @args',
+      'git log a,b',
+      'git add *.ts',
+      'git log --% --exec=evil',
+      'git log (Get-Content x)',
+      'git log $(Get-Content x)',
+      'git status > out.txt',
+      'git status 2>&1 > out.txt',
+      'git log -n:5!',
+      'git log a;b'.replace(';', '`;'),
+    ]) {
+      const result = ps(line);
+      for (const part of result.parts) if (part.program === 'git') expect(part.args, line).toBeUndefined();
+    }
+  });
+
+  it('the labels and the rule key do not depend on it', () => {
+    expect(sh('git add *').parts[0]).toMatchObject({ ruleKey: 'shell:git add', findings: [] });
+    expect(sh('git add .').parts[0]).toMatchObject({ ruleKey: 'shell:git add', findings: [], args: ['add', '.'] });
   });
 });

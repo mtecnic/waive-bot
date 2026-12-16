@@ -42,6 +42,8 @@ export interface LoadedFile {
   sha256: string;
   bytes: Uint8Array;
   mime: string;
+  /** The file lies in the bot's own folder and did not arrive by mail (outgoingAttachments.ts). Absent means not known, which counts as no. */
+  own?: boolean;
 }
 
 export type LoadedFiles = { ok: true; files: LoadedFile[] } | { ok: false; message: string };
@@ -146,11 +148,12 @@ export function createSender(parts: SenderParts): Sender {
         maxFileBytes,
         isQuarantinedMail: (sha256) => deps.attachments.isQuarantinedMail(sha256),
         isReleased: (sha256, botId) => Promise.resolve(db.isReleased(sha256, botId)),
+        wasHandedOver: (abs, botId) => db.isReleasedPath(abs, botId),
       });
       if (!file.ok) return { ok: false, message: `The attached file "${entry.name}" cannot be sent. ${file.message}` };
       total += file.sizeBytes;
       if (total > MAX_MESSAGE_ATTACHMENT_BYTES) return { ok: false, message: 'Together the files on this message are larger than 25 MB, which most mail servers refuse.' };
-      files.push({ name: entry.name, sizeBytes: file.sizeBytes, sha256: file.sha256, bytes: file.bytes, mime: mimeOf(entry.name) });
+      files.push({ name: entry.name, sizeBytes: file.sizeBytes, sha256: file.sha256, bytes: file.bytes, mime: mimeOf(entry.name), own: file.own });
     }
     return { ok: true, files };
   };
@@ -244,6 +247,7 @@ export function createSender(parts: SenderParts): Sender {
       const messageId = newMessageId(mailbox);
       const recipients = [...new Set([...payload.to, ...payload.cc, ...payload.bcc])];
       let serverId: string | undefined;
+      let serverFolder: string | undefined;
       try {
         // Composed from the payload that was hashed and the bytes that were hashed: nothing is read again after this point.
         const source: OutgoingMime = {
@@ -272,6 +276,7 @@ export function createSender(parts: SenderParts): Sender {
           signal,
         );
         serverId = sent.id;
+        serverFolder = sent.folder;
       } catch (err) {
         const kind = err instanceof MailConnectorError ? err.kind : 'error';
         if (NOT_SENT_KINDS.has(kind)) db.refundSendSlot(mailbox.id, deps.now());
@@ -289,7 +294,17 @@ export function createSender(parts: SenderParts): Sender {
 
       const sentAt = deps.now().toISOString();
       const done = update(draft, { state: 'sent', note: undefined, sentMessageId: messageId });
-      db.logSend({ draftId: draft.id, mailboxId: mailbox.id, ...(draft.botId !== undefined ? { botId: draft.botId } : {}), payloadHash: hash, messageId, sentAt });
+      db.logSend({
+        draftId: draft.id,
+        mailboxId: mailbox.id,
+        ...(draft.botId !== undefined ? { botId: draft.botId } : {}),
+        payloadHash: hash,
+        messageId,
+        sentAt,
+        // What later tells this very message from one that only carries its Message-ID (mail/service.ts).
+        ...(serverId !== undefined && serverId !== '' ? { serverId: serverId.slice(0, 512) } : {}),
+        ...(serverFolder !== undefined && serverFolder !== '' ? { serverFolder: serverFolder.slice(0, 255) } : {}),
+      });
       await audit({
         ...base,
         status: 'sent',
@@ -598,7 +613,8 @@ export function createMailSendTool(deps: { outbox: MailOutbox }): ToolSpec<SendA
         modelText: `Sent from mailbox ${draft.mailboxId}. ${result.message}${result.messageId !== undefined ? ` Message id: ${result.messageId}` : ''}`,
         summary: `Sent "${draft.subject.slice(0, 80)}"`,
         ui: { kind: 'mail', mailboxId: draft.mailboxId, draftId: draft.id, change: 'sent' },
-        meta: { spillExempt: true },
+        // That the bot's own message went out: nothing anybody else wrote.
+        meta: { spillExempt: true, outside: 'none' },
       };
     },
   };

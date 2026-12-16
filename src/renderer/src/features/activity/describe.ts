@@ -154,6 +154,15 @@ export function actionWords(resource: string | undefined, tool: string | undefin
     return name === 'compound' ? 'run a Git command made of several parts outside the protective container' : `run a Git command outside the protective container (${name})`;
   }
   if (key.startsWith('shell:')) return key === 'shell:compound' ? 'run a command made of several parts' : `run a command (${key.slice(6)})`;
+  // What a learned rule covers, by its kind (shared/learnedTrust.ts). Who a mail rule is for is not in the log.
+  if (key.startsWith('learned:mail:')) {
+    const [, , kind, files, whom] = key.split(':');
+    return `send ${kind === 'reply' ? 'replies in existing threads' : 'messages'} to ${whom === 'domain' ? 'anyone at one domain' : 'one address'}${files === 'files' ? ', with or without attachments' : ', without attachments'}`;
+  }
+  if (key === 'learned:git:read') return 'run Git commands that only look, in one folder, outside the protective container';
+  if (key === 'learned:git:local') return 'run Git commands that change the repository on this PC without throwing anything away, in one folder, outside the protective container';
+  if (key === 'learned:git:fetch') return 'run Git commands that fetch from one other computer, in one folder, outside the protective container';
+  if (key.startsWith('learned:message:')) return 'send messages to one place on a chat platform';
   if (key.startsWith('net:')) return `open a page on ${key.slice(4)}`;
   if (key === 'tool:delegate_tasks') return 'hand out the tasks of a goal to helpers';
   if (key.startsWith('tool:delegate:')) return `hand work to the bot “${key.slice('tool:delegate:'.length)}”`;
@@ -250,6 +259,8 @@ export function describeEntry(entry: Pick<AuditEntry, 'kind' | 'status' | 'tool'
         }
         case 'allowed-by-grant':
           return `${bot} was let through to ${what} by a standing permission you gave.`;
+        case 'allowed-by-learned-rule':
+          return `${bot} was let through to ${what} without asking, because you chose to stop being asked for exactly that.`;
         case 'denied-by-user':
           return `You said no when ${bot} asked to ${what}.`;
         case 'dismissed':
@@ -267,6 +278,12 @@ export function describeEntry(entry: Pick<AuditEntry, 'kind' | 'status' | 'tool'
       if (entry.status === 'allowed-always') return `You gave ${bot} a standing permission to ${what}.`;
       if (entry.status === 'allowed-next-run') return `You allowed ${bot} to ${what} the next time it runs, exactly as shown to you.`;
       if (entry.status === 'revoked') return `You took back a permission from ${bot}: to ${what}.`;
+      if (entry.status === 'learned-rule-made') return `You chose to stop being asked when ${bot} wants to ${what}. It is listed under Approvals, where you can take it back.`;
+      if (entry.status === 'learned-rule-made-automatically') return `The app stopped asking when ${bot} wants to ${what}: you had allowed it several times in a row and the bot is at Full auto. It is listed under Approvals, where you can take it back.`;
+      if (entry.status === 'learned-rule-taken-back') return `You took back what you had stopped being asked about for ${bot}: to ${what}. It asks again.`;
+      if (entry.status === 'learned-rule-removed') return `${bot} asks again before it may ${what}: what you had stopped being asked about ended (you said no to it, or the bot, its folder or the mailbox changed).`;
+      if (entry.status === 'learned-rule-expired') return `${bot} asks again before it may ${what}: that was not used for a long time, so it ended.`;
+      if (entry.status === 'learned-rules-unreadable') return 'The file of what you stopped being asked about could not be read. It was set aside, and every such request asks again.';
       return `A permission for ${bot} to ${what} changed.`;
     case 'guard':
       return entry.status === 'paused'

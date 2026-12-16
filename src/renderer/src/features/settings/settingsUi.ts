@@ -252,6 +252,11 @@ export const settingsCopy = {
   backupEmpty: 'No backups. When the chosen model does not answer, the task stops and tells you.',
   expiryLabel: 'A question the bot asks you waits for',
   expiryHint: 'After that it lapses unanswered and the bot does not go ahead.',
+  learningTitle: 'Things that always ask',
+  learningLabel: 'After I have allowed the same thing several times in a row, offer to stop asking for it',
+  learningCountLabel: 'How many times in a row',
+  learningHint:
+    'Sending mail, and on Windows a Git command, ask every time whatever a bot is set to. With this on, the app counts your own answers: once you have allowed the same narrow thing this many times in a row (the same recipient, or the same kind of Git command in the same folder), the next request offers “Allow and stop asking for this”. One “Don’t allow” starts the count again. A bot at Full auto stops asking by itself at the last answer and tells you. What you stopped being asked about is listed on the Approvals page, where you can take it back. Switched off, nothing is counted and nothing that was learned is used.',
   commandsTitle: 'How commands are kept in check on this PC',
 } as const;
 
@@ -394,4 +399,9 @@ export function spanTree(spans: readonly TraceSpan[]): { span: TraceSpan; depth:
   };
   for (const root of roots.sort(byStart)) walk(root, 0);
   return out;
+}
+
+/** The numbers offered for "how many times in a row": the usual few, and whatever is stored if it is another one. */
+export function learningCountChoices(current: number): number[] {
+  return [...new Set([2, 3, 4, 5, 7, 10, current])].sort((a, b) => a - b);
 }

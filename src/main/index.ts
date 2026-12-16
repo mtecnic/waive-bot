@@ -7,10 +7,15 @@ import { IPC } from '../shared/ipc';
 import type { FireResult, Routine } from '../shared/routines';
 import { commandsAreContained, commandsFullyContained, programsHeldOffline, RunnerCapabilities } from '../shared/sandbox';
 import type { TrifectaFacts } from '../shared/trifecta';
+import { grantFor } from '../shared/mail';
 import type { Settings } from '../shared/settings';
+import type { PolicyEnv } from './policy/protectedPaths';
+import { resolveSandboxPolicy } from './policy/sandboxPolicy';
 import { SignInRouteId } from '../shared/signin';
 import { AgentHostSupervisor } from './agentHostSupervisor';
 import { ApprovalInbox } from './approvals/inbox';
+import { LearnedTrust } from './approvals/learned';
+import { LearnedGate } from './approvals/learnedGate';
 import { createSendRules } from './approvals/sendRules';
 import { AuditLog } from './audit/auditLog';
 import { BotSecrets } from './botSecrets';
@@ -141,6 +146,54 @@ async function main(): Promise<void> {
    */
   let heldOffline = false;
   const trifectaFacts = (): TrifectaFacts => ({ programsHeldOffline: heldOffline && store.get().agent.executionBackend === 'local' });
+  /** What a bot's folders are resolved from. The same values the agent host's policies are made of. */
+  const policyEnv: PolicyEnv = {
+    platform: process.platform,
+    homeDir: homedir(),
+    documentsDir: documentsDir(),
+    userDataDir: dir,
+    tempDir: tmpdir(),
+    env: process.env,
+    trifectaFacts,
+  };
+  const sendRules = createSendRules({ settings: () => store.get(), dir: join(dir, 'approvals'), now: () => new Date(), trifectaFacts });
+  // Learned trust: counts of the owner's own answers and the rules made of them, kept beside the standing
+  // permissions. Only the approvals inbox adds to it, and only from an answer given in the app's window.
+  const learnedRules = new LearnedTrust({
+    dir: join(dir, 'approvals'),
+    now: () => new Date(),
+    audit,
+    onChange: () => {
+      if (mainWindow !== null && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.approvalsLearnedChanged, null);
+    },
+    ...(overrides.learnGapMs !== undefined ? { minGapMsOverride: overrides.learnGapMs } : {}),
+  });
+  await learnedRules.load().catch((err: unknown) => {
+    console.error('[approvals] could not read the learned rules', err instanceof Error ? err.name : typeof err);
+  });
+  /** What the learned rules stand on, read from settings: a removed bot, another folder or another mailbox ends them. */
+  const reconcileLearned = (settings: Settings): void => {
+    const workspaces = new Map<string, string>();
+    for (const bot of settings.bots) {
+      let root: string | undefined;
+      try {
+        root = resolveSandboxPolicy(settings, bot.id, policyEnv)?.workspaceRoot;
+      } catch {
+        root = undefined;
+      }
+      if (root !== undefined) workspaces.set(bot.id, root);
+    }
+    void learnedRules
+      .reconcile({
+        botIds: new Set(settings.bots.map((bot) => bot.id)),
+        workspaces,
+        mailboxes: new Map(settings.mail.mailboxes.map((mailbox) => [mailbox.id, mailbox.address.toLowerCase()])),
+        maySend: new Set(settings.mail.mailboxes.flatMap((mailbox) => settings.bots.filter((bot) => grantFor(settings, bot.id, mailbox.id).send).map((bot) => `${bot.id}|${mailbox.id}`))),
+      })
+      .catch((err: unknown) => console.error('[approvals] could not tidy the learned rules', err instanceof Error ? err.name : typeof err));
+  };
+  reconcileLearned(store.get());
+  store.onChange((settings) => reconcileLearned(settings));
   const approvals = new ApprovalInbox({
     dir: join(dir, 'approvals'),
     settings: () => store.get(),
@@ -152,7 +205,24 @@ async function main(): Promise<void> {
     trifectaFacts,
     now: () => new Date(),
     // The standing send rules are judged here, in the main process, on the exact message about to leave.
-    sendRules: createSendRules({ settings: () => store.get(), dir: join(dir, 'approvals'), now: () => new Date(), trifectaFacts }),
+    sendRules,
+    learned: new LearnedGate({
+      store: learnedRules,
+      settings: () => store.get(),
+      sendRules,
+      policy: (botId) => {
+        try {
+          return resolveSandboxPolicy(store.get(), botId, policyEnv);
+        } catch {
+          return null;
+        }
+      },
+      // The same folder the agent host keeps everything binary from outside in, each file named by the hash of its content.
+      quarantineDir: join(dir, 'attachments', 'quarantine'),
+    }),
+    onLearned: (notice) => {
+      if (mainWindow !== null && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.approvalsLearnedNotice, notice);
+    },
     // A message or an event the owner allowed from the inbox is carried out by the host once it is told.
     onQueuedApproved: (item) => supervisor?.notifyApprovalResolved(item, 'approved'),
     onQueuedDenied: (item) => supervisor?.notifyApprovalResolved(item, 'denied'),
@@ -458,15 +528,7 @@ async function main(): Promise<void> {
     desktop,
     signIn,
     mcpAuth,
-    policyEnv: {
-      platform: process.platform,
-      homeDir: homedir(),
-      documentsDir: documentsDir(),
-      userDataDir: dir,
-      tempDir: tmpdir(),
-      env: process.env,
-      trifectaFacts,
-    },
+    policyEnv,
     // The command container's helper on Windows: beside the archive in an installed copy; in a checkout, in the
     // build folder two levels above this bundle (out/main), wherever the app was started from. The host uses it
     // only if the file is there (and only after its self-test passed).
@@ -542,6 +604,7 @@ async function main(): Promise<void> {
     vault,
     supervisor: host,
     approvals,
+    learned: learnedRules,
     audit,
     botSecrets,
     oauth,

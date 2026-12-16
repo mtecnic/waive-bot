@@ -113,8 +113,8 @@ export function sessionStateBlock(bot: BotDefinition, ctx: SessionStateContext):
   if (!bot.chatOnly && offered.length > 0 && ctx.runKind !== 'gateway' && ctx.level !== undefined) {
     lines.push(
       ctx.level === 'full'
-        ? '- Asking: the owner set you to "Full auto". Most of what you do runs without the owner being asked first, even where a tool says the owner is asked: nobody looks at a change, a form or a program before it happens. Be sure of every step that cannot be taken back. Sending mail or a message still waits for the owner.'
-        : '- Asking: the owner set you to "Trusted". Reading the web, using your add-on tools and handing work to other bots run without the owner being asked first, even where a tool says the owner is asked. Sending anything, and changing anything outside your own folder, still waits for the owner.',
+        ? '- Asking: the owner set you to "Full auto". Most of what you do runs without the owner being asked first, even where a tool says the owner is asked: nobody looks at a change, a form or a program before it happens. Be sure of every step that cannot be taken back. Sending mail or a message still waits for the owner, except to a recipient the owner chose to stop being asked about: write every message as if nobody reads it before it goes.'
+        : '- Asking: the owner set you to "Trusted". Reading the web, using your add-on tools and handing work to other bots run without the owner being asked first, even where a tool says the owner is asked. Sending anything, and changing anything outside your own folder, still waits for the owner, except a message to a recipient the owner chose to stop being asked about.',
     );
   }
 

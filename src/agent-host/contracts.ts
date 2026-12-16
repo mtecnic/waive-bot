@@ -369,6 +369,16 @@ export interface ToolOutput {
      * so the executor does not add a second one. A flag, because the content itself must never be able to say so.
      */
     dataFramed?: boolean;
+    /**
+     * For a tool whose results count as coming from outside (`contentKind: 'external'`): what this one result
+     * really brought in. 'none': nothing other people wrote (the tool only did something and says that it did).
+     * `mailFrom`: mail, from these senders and from nobody else. Left out, the result counts as content from
+     * outside without further detail. 'content': this result holds content from outside although the tool is
+     * not of that kind (a command that ran outside the protective container, where it had the network whatever
+     * the bot's setting says). The executor keeps count of this per conversation for learned trust
+     * (shared/learnedTrust.ts) and does not pass it on; a tool sets it from what it did, never from its text.
+     */
+    outside?: 'none' | 'content' | { mailFrom: string[] };
   };
 }
 
@@ -457,6 +467,13 @@ export interface ToolRunContext {
   depth: number;
   runKind: RunKind;
   unattended: boolean;
+  /**
+   * The run's own instructions carry words somebody other than the owner wrote: something that happened
+   * started it (a mail that arrived, a call from another app, a file that appeared) and was put after the
+   * owner's prompt, or another bot wrote its task (a helper, a task of a goal, work handed over). Counted by
+   * the executor like content a tool brought in (learned trust, `facts.untrusted`).
+   */
+  outsideInput?: boolean;
   signal: AbortSignal;
   policy: SandboxPolicy;
   workspace: WorkspaceAccess;
@@ -1203,6 +1220,8 @@ export interface AgentTurnRequest {
   parent?: { runId: string; depth: number; taskId: string };
   /** Nobody is watching: anything that needs approval is queued and not done. */
   unattended?: boolean;
+  /** `input` carries words from outside beside the owner's own (what started an event-started run). See ToolRunContext.outsideInput. */
+  outsideInput?: boolean;
   tokenBudget?: number;
   planFirst?: boolean;
   /** Narrows the bot's allowlist for this turn; can never widen it. */

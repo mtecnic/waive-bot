@@ -1,4 +1,5 @@
 import type { ApprovalItem, Grant } from '../../../../shared/approvals';
+import { describeAtoms, describeProgress, LEARN_HELD_WORDS } from '../../../../shared/learnedTrust';
 import type { RunnerCapabilities } from '../../../../shared/sandbox';
 import type { ShellFinding } from '../../../../shared/tools';
 import { kindOfSessionId } from '../chat/sessionKinds';
@@ -40,10 +41,65 @@ export const SAFETY_GATE_LABEL =
   'It asks because this bot reads things written by strangers, can see your private information and has a way to send things out. While it can do all three, nothing that reaches outside this PC runs without your OK, whatever level the bot is set to';
 
 /** Why the app is asking, as a list of fixed labels: one per finding, what makes a delete special, and the rule on risky combinations. */
-export function warningLabels(item: Pick<ApprovalItem, 'findings' | 'facts'>): string[] {
+export function warningLabels(item: Pick<ApprovalItem, 'findings' | 'facts'> & { learn?: ApprovalItem['learn']; repositoryConcern?: string }): string[] {
   const labels = cautionLabels(item);
   if (item.facts?.safetyGate === true) labels.push(SAFETY_GATE_LABEL);
+  // What the app's own look at the repository found, for a Git command that runs outside the container.
+  if (item.repositoryConcern !== undefined) labels.push(repositoryConcernLabel(item.repositoryConcern));
+  // A learned rule covers this and it asks all the same: the card says which limit it is.
+  const held = item.learn?.held;
+  if (held !== undefined) labels.push(LEARN_HELD_WORDS[held]);
   return labels;
+}
+
+/** What each thing the app can find in a repository means, in its own fixed words. */
+const REPOSITORY_CONCERNS: readonly (readonly [RegExp, string])[] = [
+  [/^state-(rebase|sequencer|merge|cherry|revert|bisect)/, 'Git is in the middle of a step in this folder (a rebase, a merge or the like), and the rest of that step is written in a file a bot could have changed'],
+  [/^state-(commondir|objects|info)|^link-in-git-folder$/, 'this repository is set up to read its settings or its contents from another folder'],
+  [/^link-in-working-folder$/, 'this folder holds a link to another place, which Git would follow: files from there could be read into the repository or shown'],
+  [/^state-(modules|worktrees)|^submodules$|^repository-inside$/, 'there is another repository inside this one, which Git would run under its own settings'],
+  [/^hooks-present$/, 'this repository holds a program that Git would normally start by itself (a hook); the app switches hooks off, but it is there'],
+  [/^lfs-settings$|^attributes-filter$/, 'files in this repository are handed to another program on their way in or out (a filter, such as Git LFS)'],
+  [/^attributes-/, 'this repository marks files to be handled in a way the app does not know to be harmless'],
+  [/^folder-laid-out-as-a-repository$|^git-folder-is-not-a-folder$/, 'the folder this command starts in is not an ordinary repository: Git would take its settings from another place than it seems'],
+  [/^home-ssh-settings$/, 'the private home folder commands are given holds settings for connections (ssh), which a bot could have written'],
+  [/^home-/, 'the private home folder commands are given holds Git settings a bot could have written'],
+  [/^working-folder-too-large$/, 'this folder is too large for the app to look through for repositories inside it'],
+];
+
+/**
+ * Said on the card of a Git command that runs outside the container when the app's own look at the repository
+ * found something through which Git could start a program, read another folder or go to another address. The
+ * words are the app's own. The name of a setting is shown where that is what was found: it is made of letters,
+ * digits, dots and dashes only (the app's reader takes no other name).
+ */
+export function repositoryConcernLabel(code: string): string {
+  const setting = /^(?:home-)?config-([a-z0-9.-]{1,80})( \(its value\))?$/.exec(code);
+  if (setting !== null && setting[1] !== 'unreadable') {
+    const where = code.startsWith('home-') ? 'the private home folder commands are given' : 'this repository';
+    // Kept short: on a card in a conversation every warning has to fit above the answers.
+    return `Look before you allow this: ${where} has a Git setting the app does not know to be harmless (${setting[1] as string}${setting[2] !== undefined ? ', with an unusual value' : ''}). A setting can make Git start a program or go to another address`;
+  }
+  const known = REPOSITORY_CONCERNS.find(([pattern]) => pattern.test(code));
+  return `Look before you allow this: ${known !== undefined ? known[1] : 'the app could not read this repository\u2019s settings, so it cannot say what Git would do in it'}`;
+}
+
+/**
+ * What the card says about learned trust for a request whose pattern the app counts (shared/learnedTrust.ts), or
+ * null when there is nothing to say yet: `progress` is how far along the owner's answers are, `offer` what
+ * "Allow and stop asking for this" would stop asking for, and `domains` the wider choice where there is one.
+ * The words are the app's own; the addresses, the folder and the bot's name are data and are shown as text.
+ */
+export function learnWords(item: Pick<ApprovalItem, 'learn' | 'botName' | 'state'>, context: DescribeContext = {}): { progress: string; offer: string | null; domains: string | null } | null {
+  const learn = item.learn;
+  if (learn === undefined || (item.state !== 'pending' && item.state !== 'queued')) return null;
+  if (!learn.offered && learn.count < 1) return null;
+  const names = { botName: item.botName, ...(context.mailboxAddress !== undefined ? { mailboxAddress: context.mailboxAddress } : {}) };
+  return {
+    progress: describeProgress(learn),
+    offer: learn.offered ? describeAtoms(learn.atoms, names) : null,
+    domains: learn.offered && learn.domains !== undefined && learn.domains.length > 0 ? learn.domains.join(', ') : null,
+  };
 }
 
 /** The labels that are about this one action: what the command classifier noticed, and what makes a delete special. */
@@ -360,7 +416,7 @@ export function describeContainment(capabilities: RunnerCapabilities | null): st
     // Measured by the Windows container's check: what does not work inside it on this PC is said with the rest.
     const nul =
       capabilities.nulDeviceClosed === true
-        ? ' One exception: a Git command. Windows does not let a program inside the container open its "NUL" device, which Git needs, so a Git command runs outside the container, where it can reach what your account can. It does that only after you allow that one command; there is no "Always allow" for it, and scheduled tasks cannot use Git.'
+        ? ' One exception: a Git command. Windows does not let a program inside the container open its "NUL" device, which Git needs, so a Git command runs outside the container, where it can reach what your account can. It does that only after you allow that one command, or, while you are at the app, for a kind of Git command in one folder that you chose to stop being asked about after allowing it several times in a row; there is no "Always allow" for it, and scheduled tasks cannot use Git.'
         : '';
     return `On this PC, a command a bot runs can only change files in the bot's own folder, cannot open protected places such as saved passwords, and has no internet unless that bot is allowed to open any website.${tested}${nul}`;
   }

@@ -173,11 +173,12 @@ describe('what a bot is told about its level', () => {
     const trusted = sessionStateBlock(helper, { ...ctx, level: 'trusted' });
     expect(trusted).toContain('- Asking: the owner set you to "Trusted".');
     expect(trusted).toMatch(/run without the owner being asked first/);
-    expect(trusted).toMatch(/Sending anything, and changing anything outside your own folder, still waits for the owner\./);
+    // The one exception is named, so a bot does not take "the owner will see it first" for granted (learned trust).
+    expect(trusted).toMatch(/Sending anything, and changing anything outside your own folder, still waits for the owner, except a message to a recipient the owner chose to stop being asked about\./);
     const full = sessionStateBlock(helper, { ...ctx, level: 'full' });
     expect(full).toContain('- Asking: the owner set you to "Full auto".');
     expect(full).toMatch(/Be sure of every step that cannot be taken back\./);
-    expect(full).toMatch(/Sending mail or a message still waits for the owner\./);
+    expect(full).toMatch(/Sending mail or a message still waits for the owner, except to a recipient the owner chose to stop being asked about: write every message as if nobody reads it before it goes\./);
   });
 
   it('never says it to a turn on a messaging platform, or to a bot that only talks', () => {

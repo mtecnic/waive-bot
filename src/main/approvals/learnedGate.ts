@@ -1,0 +1,293 @@
+import { access } from 'node:fs/promises';
+import { isAbsolute, join, relative, resolve } from 'node:path';
+import type { ApprovalRequestInput } from '../../shared/approvals';
+import type { BotDefinition } from '../../shared/bots';
+import { atomKey, domainAtom, mailAtoms, mailDomainOf, LEARNED_SEND_DAILY_CAP } from '../../shared/learnedTrust';
+import type { LearnedAtom, LearnedRule, LearnProgress } from '../../shared/learnedTrust';
+import { grantFor, MailSendPayload } from '../../shared/mail';
+import type { PermissionPreset, SandboxPolicy } from '../../shared/sandbox';
+import { isMessagingSession } from '../../shared/sessions';
+import type { Settings } from '../../shared/settings';
+import { judgeGitRequest } from './gitCheck';
+import type { GitCheckFs, GitJudgement } from './gitCheck';
+import type { SendRuleGate } from './inbox';
+import type { LearnedTrust } from './learned';
+import { runsOutsideContainer } from './rules';
+
+/**
+ * Learned trust, as the approvals inbox consults it. Three questions, each answered by code from the request
+ * exactly as the inbox holds it, from settings, and from this process's own records:
+ *
+ * - `judge`: does this request belong to a pattern that is counted at all, and is there a limit that makes it
+ *   ask this time even with a rule;
+ * - `admit`: with a rule that covers it and no limit against it, may it go now (for mail this takes its place
+ *   against the daily caps);
+ * - `progress`: what the card of a request that does ask should say about it.
+ *
+ * Nothing here takes a model's word for anything. What the agent host reports about a request (the thread a
+ * reply belongs to, what the conversation has read) can only make a request ask; left out, the strict answer applies.
+ */
+
+export interface LearnedGateDeps {
+  store: LearnedTrust;
+  settings(): Settings;
+  /** The send-rule gate, for the mailbox checks, the counts and the daily ceilings it already keeps. Absent: no mail goes by learned rule. */
+  sendRules?: Pick<SendRuleGate, 'evaluateLearned'>;
+  /** A bot's folders as the main process resolves them from settings. Null: the bot has no usable folder, and no Git command of it is judged. */
+  policy(botId: string): Pick<SandboxPolicy, 'workspaceRoot' | 'writablePaths' | 'scratchDir' | 'deniedPaths' | 'readOnlyPaths' | 'readablePaths'> | null;
+  /** The folder where everything binary from outside is kept, named by the hash of its content. Absent: a message with files never goes by rule. */
+  quarantineDir?: string;
+  /** Swapped in tests. */
+  gitFs?: GitCheckFs;
+  /** Swapped in tests: whether a file with this content came from outside. */
+  cameFromOutside?(sha256: string): Promise<boolean>;
+}
+
+/** Where a request stands, as the inbox worked it out: the asking bot, the level in force, and what the rule on risky combinations says. */
+export interface LearnPlace {
+  bot: BotDefinition;
+  /** The level this request really runs at: the chat's or the bot's, and for work on a goal the strictest of its chain. */
+  level: PermissionPreset;
+  /** A turn that answers people on a messaging platform. */
+  messaging: boolean;
+  /** The owner ticked "I accept this risk" for the asker and every bot above it, at Full auto. */
+  gateAccepted: boolean;
+  /** The rule on risky combinations switches sending by rule off for the asker or a bot above it, and the risk was not accepted. */
+  sendGated: boolean;
+  /** The same for anything that reaches the network unasked. */
+  networkGated: boolean;
+}
+
+export interface Judged {
+  /** The pattern: what a rule would have to cover, part by part. */
+  atoms: LearnedAtom[];
+  /**
+   * Why this request asks even where a rule covers it, or null. The owner's answer still counts for the
+   * pattern: these are reasons about this moment (what the conversation has read, how much was sent today), not about
+   * the pattern.
+   */
+  held: NonNullable<LearnProgress['held']> | null;
+}
+
+/** One name for a whole pattern: two requests are the same pattern exactly when these are equal. */
+export function patternKey(atoms: readonly LearnedAtom[]): string {
+  return atoms.map(atomKey).sort().join('\n');
+}
+
+export class LearnedGate {
+  constructor(private readonly deps: LearnedGateDeps) {}
+
+  /**
+   * Looks at the repository of a Git command that would run outside the container: the same look a learned
+   * rule needs, whether or not learning is switched on. Undefined for any other request. What it finds wrong
+   * with the repository is also what the card of an ordinary request warns about.
+   */
+  async inspectGit(request: ApprovalRequestInput): Promise<GitJudgement | undefined> {
+    if (!(request.kind === 'command' && request.action === 'shell' && runsOutsideContainer(request))) return undefined;
+    const policy = this.deps.policy(request.botId);
+    if (policy === null) return { ok: false, why: 'no-folder' };
+    try {
+      return await judgeGitRequest({ request, policy, ...(this.deps.gitFs !== undefined ? { fs: this.deps.gitFs } : {}) });
+    } catch {
+      return { ok: false, why: 'check-failed' };
+    }
+  }
+
+  /**
+   * For a request the owner said no to and that has no pattern at that moment: which learned patterns it could
+   * have matched, as far as the stored request alone says. For a message: the same mailbox and any of its
+   * recipients, of whatever kind. For a Git command: any repository at, above or below the folder it was to
+   * start in.
+   *
+   * Null, so nothing is forgotten, wherever a no says nothing about what was learned: a request that is not a
+   * bot's own run in the app, or a turn that answers people on a messaging platform (somebody writing to the
+   * bot there could otherwise make it ask for something to be declined, and so take the owner's rules away);
+   * and a Git command of a kind that is never learned (a no to `reset --hard` is a no to that, not to `status`).
+   * `inspected`: what the look at a Git command's repository found, where the caller has it.
+   */
+  couldHaveMatched(request: ApprovalRequestInput, inspected?: GitJudgement): ((atom: LearnedAtom) => boolean) | null {
+    if (request.sessionId === undefined || isMessagingSession(request.sessionId)) return null;
+    if (request.kind === 'mail-send') {
+      const parsed = MailSendPayload.safeParse(request.payload);
+      if (!parsed.success) return null;
+      const recipients = new Set([...parsed.data.to, ...parsed.data.cc, ...parsed.data.bcc].map((address) => address.trim().toLowerCase()));
+      const domains = new Set([...recipients].map(mailDomainOf));
+      const mailboxId = parsed.data.mailboxId;
+      return (atom) => atom.type === 'mail' && atom.mailboxId === mailboxId && (atom.to.startsWith('@') ? domains.has(atom.to.slice(1)) : recipients.has(atom.to));
+    }
+    if (request.kind === 'command' && runsOutsideContainer(request)) {
+      // Only a command a rule could have answered, had the repository been in order.
+      if (inspected === undefined || !(inspected.ok || inspected.kind !== undefined)) return null;
+      const cwd = (request.payload as { cwd?: unknown } | null)?.cwd;
+      if (typeof cwd !== 'string' || cwd === '') return null;
+      const start = resolve(cwd);
+      const within = (parent: string, child: string): boolean => {
+        const rel = relative(parent, child);
+        return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+      };
+      return (atom) => atom.type === 'git' && (within(atom.repo, start) || within(start, atom.repo));
+    }
+    return null;
+  }
+
+  get store(): LearnedTrust {
+    return this.deps.store;
+  }
+
+  /** How many answers in a row make the offer, as the owner set it. */
+  needed(): number {
+    return this.deps.settings().approvals.learning.count;
+  }
+
+  /**
+   * The pattern a request belongs to, or null when it belongs to none: learning is switched off, the request
+   * does not come from a bot's own run in the app, the bot is read only, the turn answers people on a
+   * messaging platform, or the request is one a rule must never answer (see `mailPattern` and gitCheck.ts).
+   */
+  async judge(request: ApprovalRequestInput, place: LearnPlace, now: Date, inspected?: GitJudgement): Promise<Judged | null> {
+    const settings = this.deps.settings();
+    if (!settings.approvals.learning.enabled || place.bot.learnsTrust === false) return null;
+    if (place.level === 'locked' || place.messaging) return null;
+    // A request raised from the Mail page or by the app itself is not a bot's run. Only a run has a conversation.
+    if (request.sessionId === undefined) return null;
+    if (request.kind === 'mail-send' && request.action === 'send') return this.mailPattern(request, place, settings, now);
+    if (request.kind === 'command' && request.action === 'shell' && runsOutsideContainer(request)) return this.gitPattern(request, place, inspected);
+    return null;
+  }
+
+  /**
+   * Mail. No pattern (so: asked every time, and never counted) for a message that is not the canonical one of
+   * a connected mailbox this bot may send from, that has no readable recipient, that answers a thread started
+   * by an automatic sender, or that carries a file which is not from the bot's own folder or which arrived
+   * from outside, whoever handed it over.
+   */
+  private async mailPattern(request: ApprovalRequestInput, place: LearnPlace, settings: Settings, now: Date): Promise<Judged | null> {
+    const parsed = MailSendPayload.safeParse(request.payload);
+    if (!parsed.success) return null;
+    const payload = parsed.data;
+    const facts = request.facts?.mail;
+    if (facts === undefined || request.ruleKey !== `mail:send:${payload.mailboxId}`) return null;
+    const mailbox = settings.mail.mailboxes.find((entry) => entry.id === payload.mailboxId);
+    if (mailbox === undefined || !mailbox.enabled || payload.from !== mailbox.address.toLowerCase()) return null;
+    if (!grantFor(settings, request.botId, mailbox.id).send) return null;
+    if (facts.autoSubmittedThread) return null;
+    if (payload.attachments.length > 0) {
+      // The host says where each file lies; this process looks for itself whether the same content ever came in from outside.
+      if (facts.attachmentsOwn !== true) return null;
+      for (const file of payload.attachments) if (await this.fromOutside(file.sha256)) return null;
+    }
+    const atoms = mailAtoms({ mailboxId: mailbox.id, recipients: [...payload.to, ...payload.cc, ...payload.bcc], replyInThread: facts.replyInThread, attachmentCount: payload.attachments.length });
+    if (atoms === null) return null;
+
+    // Known means: the bot has a rule for writing to that address. The mailbox's own address is not known by
+    // being its own: anybody can put it in the From line of a message they send. What the mailbox really sent
+    // is left out of what the host reports, so it never has to be recognised here.
+    const known = (address: string): boolean => this.deps.store.knowsAddress(request.botId, mailbox.id, address);
+    let held: Judged['held'] = null;
+    if (place.level !== 'full') {
+      // What the conversation has read, as the agent host kept count of it across its turns. Nothing reported means nothing is known, which is not "nothing was read".
+      const read = request.facts?.untrusted;
+      if (read === undefined || read.other || read.mailFrom.some((address) => !known(address))) held = 'untrusted-content';
+      // A reply answers somebody. If the last thing that came in on that thread is from an address this bot has
+      // no rule for, the reply is an answer to a stranger's words, whether or not this run was the one that read them.
+      if (payload.inReplyTo !== undefined) {
+        const from = facts.latestInboundFrom;
+        if (from === undefined || (from !== null && !known(from))) held = 'untrusted-content';
+      }
+    }
+    if (held === null && place.sendGated) held = 'risky-combination';
+    if (held === null) {
+      const verdict = this.deps.sendRules?.evaluateLearned?.(request, now, { dailyCap: LEARNED_SEND_DAILY_CAP, gateAccepted: place.gateAccepted, reserve: false }) ?? { allow: false as const, reason: 'no-gate' };
+      if (!verdict.allow) {
+        if (verdict.reason === 'risky-combination') held = 'risky-combination';
+        else if (verdict.reason === 'counts-unreadable') held = 'counts-unreadable';
+        else if (verdict.reason === 'daily-cap-reached' || verdict.reason === 'mailbox-daily-limit-reached') held = 'daily-cap';
+        // Anything else is not about this moment: the message is not one a rule may answer.
+        else return null;
+      }
+    }
+    return { atoms, held };
+  }
+
+  /** Git outside the container. Everything about the command and its repository is decided in gitCheck.ts. */
+  private async gitPattern(request: ApprovalRequestInput, place: LearnPlace, inspected?: GitJudgement): Promise<Judged | null> {
+    // A rule answers for a Git command only while the owner is at the app. With nobody present such a command
+    // is refused as it always was (inbox.ts, and the command tool before that); it is not counted either.
+    if (request.unattended) return null;
+    const judged = inspected ?? (await this.inspectGit(request));
+    if (judged === undefined || !judged.ok) return null;
+    // Outside the container a command has the network whatever its kind says. A bot the rule on risky
+    // combinations holds back gets nothing that reaches outside without the owner.
+    return { atoms: [judged.atom], held: place.networkGated ? 'risky-combination' : null };
+  }
+
+  /**
+   * The last look before a request goes by rule. For mail this takes a place against the daily caps, so two
+   * messages judged at the same moment cannot both take the last one. False means: ask.
+   */
+  admit(request: ApprovalRequestInput, place: LearnPlace, now: Date): boolean {
+    if (request.kind !== 'mail-send') return true;
+    try {
+      return this.deps.sendRules?.evaluateLearned?.(request, now, { dailyCap: LEARNED_SEND_DAILY_CAP, gateAccepted: place.gateAccepted })?.allow === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * What a waiting card of a Git command says now, from the pattern it was drawn with: the count moves with the
+   * owner's answers, the pattern does not, and the repository is not looked through again for it (that look is
+   * for the moment a rule would answer and the moment the owner answers). Undefined when nothing is to be said
+   * any more: learning was switched off, or the bot was set to read only.
+   */
+  gitProgressFromShown(botId: string, shown: readonly LearnedAtom[], place: LearnPlace): LearnProgress | undefined {
+    const settings = this.deps.settings();
+    if (!settings.approvals.learning.enabled || place.bot.learnsTrust === false || place.level === 'locked' || place.messaging) return undefined;
+    if (shown.length === 0 || shown.some((atom) => atom.type !== 'git')) return undefined;
+    return this.progress(botId, { atoms: [...shown], held: place.networkGated ? 'risky-combination' : null }, place);
+  }
+
+  /** What the card of a request that asks should say about its pattern. */
+  progress(botId: string, judged: Judged, place: LearnPlace): LearnProgress {
+    const needed = this.needed();
+    const open = this.deps.store.uncovered(botId, judged.atoms);
+    const count = this.deps.store.count(botId, judged.atoms);
+    const offered = open.length > 0 && count >= needed;
+    const domains = offered ? this.domainsOf(open) : [];
+    return {
+      atoms: open.length > 0 ? open : judged.atoms,
+      pattern: judged.atoms,
+      count,
+      needed,
+      offered,
+      ...(domains.length > 0 ? { domains } : {}),
+      ...(place.level === 'full' ? { automatic: true } : {}),
+      // Covered, and asking all the same: the card says why.
+      ...(open.length === 0 && judged.held !== null ? { held: judged.held } : {}),
+    };
+  }
+
+  /** The domains "anyone at …" may be chosen for: those of the parts not covered yet, never a public mail provider. */
+  domainsOf(atoms: readonly LearnedAtom[]): string[] {
+    const domains = new Set<string>();
+    for (const atom of atoms) if (atom.type === 'mail' && domainAtom(atom) !== null) domains.add(mailDomainOf(atom.to));
+    return [...domains].sort();
+  }
+
+  rules(): LearnedRule[] {
+    return this.deps.store.rules();
+  }
+
+  private async fromOutside(sha256: string): Promise<boolean> {
+    if (this.deps.cameFromOutside !== undefined) return this.deps.cameFromOutside(sha256);
+    const dir = this.deps.quarantineDir;
+    // No way to look means not shown to be the bot's own.
+    if (dir === undefined || !/^[0-9a-f]{64}$/.test(sha256)) return true;
+    try {
+      await access(join(dir, sha256));
+      return true;
+    } catch (err) {
+      return (err as NodeJS.ErrnoException).code !== 'ENOENT';
+    }
+  }
+}

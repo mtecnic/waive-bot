@@ -90,6 +90,8 @@ export function mailSearchTool(deps: { mail: MailReadApi }): ToolSpec<SearchArgs
           ok: false,
           modelText: `FAILED: the folder "${oneLine(folder, 100)}" of mailbox ${mailbox.id} is not kept on this computer, so it cannot be searched. This says nothing about what is in it. Kept: ${keptFolders.map((name) => `"${oneLine(name, 100)}"`).join(', ')}. The owner chooses which folders are kept, under Mailboxes.`,
           summary: 'Not searched: that folder is not kept on this computer',
+          // The app's own words about its own folders: nothing anybody else wrote.
+          meta: { outside: 'none' },
         };
       }
       let found: Awaited<ReturnType<MailReadApi['search']>>;
@@ -130,6 +132,10 @@ export function mailSearchTool(deps: { mail: MailReadApi }): ToolSpec<SearchArgs
         modelText: lines.join('\n'),
         summary: rows.length === 0 ? 'No mail matched' : `Found ${rows.length} message${rows.length === 1 ? '' : 's'}`,
         ui: { kind: 'mail', mailboxId: mailbox.id, change: 'read' },
+        // Whose words this result holds: the senders of the rows that were returned, and nobody else's. A message
+        // the app itself sent from this mailbox is the bot's (or the owner's) own and is left out; one that only
+        // names the mailbox as its sender is not.
+        meta: { outside: { mailFrom: rows.filter((row) => row.sentHere !== true).map((row) => row.from.address) } },
       };
     },
   };
@@ -221,7 +227,8 @@ export function mailReadTool(deps: { mail: MailReadApi }): ToolSpec<ReadArgs> {
               ? 'That message is kept from bots (a security code, a password reset or similar). Only the owner can open it; tell the user if it matters.'
               : `There is no message with that id in mailbox ${mailbox.id}. Use mail_search to get the ids of messages that are there.`,
           summary: 'No such message',
-          meta: { spillExempt: true },
+          // The app's own words: nothing of any message is in them.
+          meta: { spillExempt: true, outside: 'none' },
         };
       }
       const lines = [
@@ -234,6 +241,8 @@ export function mailReadTool(deps: { mail: MailReadApi }): ToolSpec<ReadArgs> {
         modelText: lines.join('\n'),
         summary: `Read a thread of ${messages.length} message${messages.length === 1 ? '' : 's'}`,
         ui: { kind: 'mail', mailboxId: mailbox.id, messageId: args.message_id, change: 'read' },
+        // Whose words this result holds: the writers of the messages shown, without those the app itself sent.
+        meta: { outside: { mailFrom: messages.filter((message) => message.sentHere !== true).map((message) => message.from.address) } },
       };
     },
   };

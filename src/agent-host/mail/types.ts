@@ -185,7 +185,14 @@ export interface MailboxConnector {
    * (Microsoft Graph: the text first, then each file) composes those pieces from it; every other connector
    * sends `raw` and ignores it. Without it such a connector refuses a message that is too large for one request.
    */
-  send(raw: Uint8Array, envelope: { from: string; to: string[] }, opts: { threadId?: string; source?: OutgoingMime }, signal: AbortSignal): Promise<{ id?: string }>;
+  /**
+   * `id`: the service's own id for the message as it now lies in the mailbox, where the service gives one (the
+   * message id of Gmail; for a password mailbox the place of the copy this connector filed, with `folder` the
+   * folder it filed it in, named as people read it). It is what later tells the mailbox's own message from one
+   * that merely carries the same Message-ID (mail/service.ts, `sentHere`). Left out where nothing of the kind
+   * is known.
+   */
+  send(raw: Uint8Array, envelope: { from: string; to: string[] }, opts: { threadId?: string; source?: OutgoingMime }, signal: AbortSignal): Promise<{ id?: string; folder?: string }>;
   /** The folders the server has, for the owner to choose from. Empty where the provider has none to offer. */
   listFolders(signal: AbortSignal): Promise<MailFolderInfo[]>;
   /**
@@ -248,7 +255,14 @@ export interface MailReadApi {
     mailboxId: string,
     inReplyTo: string | undefined,
     recipients: string[],
-  ): { replyInThread: boolean; autoSubmittedThread: boolean; references: string[]; providerThreadId?: string };
+  ): {
+    replyInThread: boolean;
+    autoSubmittedThread: boolean;
+    references: string[];
+    providerThreadId?: string;
+    /** Who wrote the last message of that thread that did not come from the mailbox itself; null when none did. Left out when the thread is not known. */
+    latestInboundFrom?: string | null;
+  };
   attachmentRef(ref: MailAttachmentRef): Promise<{ sha256: string; filename: string; sniff: SniffResult; state: MailAttachmentState } | null>;
   /** Throws a MailConnectorError('unavailable') for a mailbox that is unknown or switched off. */
   connector(mailboxId: string): MailboxConnector;
@@ -282,6 +296,14 @@ export interface MailService extends MailReadApi {
   onPurge(hook: (mailboxId: string) => Promise<void>): void;
 }
 
+/** What the app wrote down about a message when it sent it (mail/outbox.ts, the send log). */
+export interface SentRecord {
+  /** The service's own id for the sent message, as the connector's `send` returned it. */
+  serverId?: string;
+  /** For a password mailbox: the folder the connector filed the copy in. */
+  folder?: string;
+}
+
 /**
  * Drafts and sending. A draft is only ever sent through `send`, which
  * rebuilds the canonical payload from what it is about to transmit
@@ -304,6 +326,12 @@ export interface MailOutbox {
   requestSendAsOwner(id: string): Promise<MailRequestSendResult>;
   /** Whether the owner released this quarantined attachment to this bot's workspace. */
   isReleased(sha256: string, botId: string): Promise<boolean>;
+  /**
+   * The app's own record of a message this mailbox sent through it, by Message-ID: the service's id for the
+   * message at the time (and the folder a copy was filed in), where the service gave one. Null when no message
+   * with this Message-ID was sent from here.
+   */
+  sentRecord?(mailboxId: string, messageId: string): SentRecord | null;
   /** Copies a checked attachment into a bot's workspace on the owner's say-so. */
   release(ref: MailAttachmentRef, botId: string): Promise<ReleaseAttachmentResult>;
   purgeMailbox(mailboxId: string): Promise<void>;

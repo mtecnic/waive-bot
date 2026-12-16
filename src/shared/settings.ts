@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { LearningSettings } from './learnedTrust';
 import { AttachmentSettings } from './attachments';
 import { BotDefinition, DEFAULT_BOT_ID, defaultBot } from './bots';
 import { BrowserSettings } from './browser';
@@ -258,6 +259,11 @@ export type FailoverSettings = z.infer<typeof FailoverSettings>;
 export const ApprovalSettings = z.object({
   /** How long a request waits in the inbox before it lapses unanswered. Lapsing is not a denial. */
   expiryMinutes: z.number().int().min(5).max(10_080).default(720),
+  /**
+   * Learned trust (shared/learnedTrust.ts): whether the owner's answers for sending and for Git outside the
+   * container are counted, and how many in a row it takes. Added later; a file without it reads as the defaults.
+   */
+  learning: LearningSettings.prefault({}),
 });
 export type ApprovalSettings = z.infer<typeof ApprovalSettings>;
 

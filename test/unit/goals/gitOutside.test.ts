@@ -97,6 +97,7 @@ const refusedEarly = async (step: Promise<unknown> | undefined): Promise<ToolOut
   throw new Error('expected the approval step to refuse');
 };
 
+
 interface OnWindows {
   ctx: ToolRunContext;
   inside: CommandRequest[];
