@@ -77,6 +77,12 @@ export const BotDefinition = z.object({
    */
   trustConfirmed: z.array(z.enum(['trusted', 'full'])).max(2).optional(),
   /**
+   * False switches learned trust off for this bot: its requests to send and to run Git outside the container
+   * are not counted and no learned rule answers for it (shared/learnedTrust.ts). Optional, so a file written
+   * before it existed is read unchanged; absent means on.
+   */
+  learnsTrust: z.boolean().optional(),
+  /**
    * The lead bot: given a goal, it splits the work into tasks, hands them to the bots in `delegateTo` (or to
    * copies of itself) and writes the final answer (shared/goals.ts). Optional, so a file written before goals
    * existed is read unchanged; absent means false. Only one bot is the lead: the first one marked counts.

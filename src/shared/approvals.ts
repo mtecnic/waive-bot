@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { DelegatedLabel } from './goals';
+import type { LearnProgress } from './learnedTrust';
 import { BotId, OpaqueId, SessionId } from './ids';
 import { ActionClass, ShellFinding } from './tools';
 
@@ -105,8 +106,22 @@ export const ApprovalRequestInput = z.object({
        * The card says so. Whatever the asker sent here is dropped.
        */
       safetyGate: z.boolean().optional(),
-      /** Computed by the host from its own mail store, never from what a model said. */
-      mail: z.object({ replyInThread: z.boolean(), autoSubmittedThread: z.boolean() }).optional(),
+      /**
+       * Computed by the host from its own mail store, never from what a model said. `latestInboundFrom`: who
+       * wrote the last message that came in on the thread being answered (null: nothing came in on it; left
+       * out: not known). `attachmentsOwn`: every attached file lies in the bot's own folder and none of them is
+       * a file that arrived from outside. Both are read only by learned trust, and only to make a request ask.
+       */
+      mail: z
+        .object({ replyInThread: z.boolean(), autoSubmittedThread: z.boolean(), latestInboundFrom: z.string().max(320).nullable().optional(), attachmentsOwn: z.boolean().optional() })
+        .optional(),
+      /**
+       * What the asking run has taken in so far that other people wrote, as the agent host's tool executor kept
+       * count of it: `other` for a web page, a document, an add-on's answer and the like; `mailFrom` for the
+       * senders of the mail it read. Read only by learned trust, and only to make a request ask; left out, the
+       * request is treated as if the run had read such things.
+       */
+      untrusted: z.object({ other: z.boolean(), mailFrom: z.array(z.string().max(320)).max(200) }).optional(),
     })
     .optional(),
   /**
@@ -131,6 +146,11 @@ export interface ApprovalItem extends ApprovalRequestInput {
   createdAt: string;
   expiresAt?: string;
   state: ApprovalState;
+  /**
+   * Set by the main process for a request whose pattern it counts (shared/learnedTrust.ts). What the card shows
+   * about it; no decision reads it.
+   */
+  learn?: LearnProgress;
 }
 
 export const ApprovalToken = z.object({
@@ -162,6 +182,13 @@ export type ApprovalDecision = z.infer<typeof ApprovalDecision>;
 export const ApprovalChoice = z.object({
   decision: z.enum(['allow', 'deny']),
   scope: ApprovalScope.optional(),
+  /**
+   * "Allow and stop asking for this": with an allow, also make the learned rule the request offered. 'exact' is
+   * for exactly the recipients (or the Git pattern) shown; 'domain' for anyone at the recipients' domains where
+   * the request offered that. Still only a word: what the rule covers is worked out by the main process from
+   * the request it stored, and it is made only if that request really offered it.
+   */
+  learn: z.enum(['exact', 'domain']).optional(),
 });
 export type ApprovalChoice = z.infer<typeof ApprovalChoice>;
 

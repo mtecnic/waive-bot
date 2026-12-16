@@ -109,7 +109,7 @@ describe('settings versions 1 to 3', () => {
     expect(s.limits).toEqual(DEFAULT_LIMITS);
     expect(s.prices).toEqual({});
     expect(s.failover).toEqual({ fallbacks: [] });
-    expect(s.approvals).toEqual({ expiryMinutes: 720 });
+    expect(s.approvals).toEqual({ expiryMinutes: 720, learning: { enabled: true, count: 3 } });
     expect(s.scheduler).toEqual({ enabled: true });
     expect(s.agent).toEqual({ thinking: 'auto', localProfile: 'auto', executionBackend: 'local', presummary: false, learnedTimeouts: true });
   });

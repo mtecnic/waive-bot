@@ -26,6 +26,14 @@ export interface CommandPart {
    * shell looks up itself. For whoever must know WHICH file a name like "git" stands for.
    */
   programPath?: string;
+  /**
+   * The words after the program, exactly as the shell will hand them over, set only when that is certain for
+   * every one of them: none comes from a variable or a nested command, none holds a pattern or an escape the
+   * shell works out itself, nothing is redirected, and (in PowerShell) none would be split or changed on its
+   * way to the program. Left out otherwise. For whoever must know what a command REALLY asks of its program
+   * (learned trust for Git, shared/gitTrust.ts); a part without it can only be judged as "not known".
+   */
+  args?: string[];
 }
 
 export interface CommandClassification {
@@ -69,6 +77,12 @@ interface Word {
   variable: boolean;
   /** Something in brackets follows the word directly, as in a method call: name(...). */
   called: boolean;
+  /**
+   * What the shell hands the program for this word may differ from `text`: a pattern it expands (`*`, `?`,
+   * `[`, a brace list, `~` or `@` at the start), an escape inside double quotes, a PowerShell escape, or a
+   * list written with a comma. The labels do not depend on it; an exact list of arguments does.
+   */
+  uncertain?: boolean;
 }
 
 interface Segment {
@@ -89,6 +103,8 @@ interface Segment {
   group: boolean;
   /** That group came before any word, so whatever follows is applied to its result. */
   groupFirst: boolean;
+  /** Text is fed to the command on its input from the command line itself (a here-string). */
+  fed?: boolean;
 }
 
 const MAX_DEPTH = 6;
@@ -225,7 +241,10 @@ function tokenize(text: string, dialect: Dialect): Segment[] {
     } else {
       const match = (sh ? /^[A-Za-z_][A-Za-z0-9_]*|^[0-9@*#?$!-]/ : /^[A-Za-z_][A-Za-z0-9_]*(:[A-Za-z_][A-Za-z0-9_]*)?|^[$?^_]/).exec(text.slice(dollar + 1));
       if (match === null) {
-        open().text += '$';
+        const literal = open();
+        literal.text += '$';
+        // `$'…'` and the like: what this stands for is the shell's to work out.
+        literal.uncertain = true;
         return dollar;
       }
       name = match[0];
@@ -263,7 +282,10 @@ function tokenize(text: string, dialect: Dialect): Segment[] {
         i += 2;
         continue;
       }
-      open().text += next;
+      const escaped = open();
+      escaped.text += next;
+      // PowerShell's escape can stand for another character altogether (a line end, a tab, nothing).
+      if (!sh) escaped.uncertain = true;
       i += 1;
       continue;
     }
@@ -295,6 +317,8 @@ function tokenize(text: string, dialect: Dialect): Segment[] {
         const d = text[j] as string;
         if (d === escape) {
           if (j + 1 < text.length) current.text += text[j + 1];
+          // Inside double quotes an escape may keep its backslash (sh) or stand for another character (PowerShell).
+          current.uncertain = true;
           j += 1;
         } else if (d === '"') {
           if (!sh && text[j + 1] === '"') {
@@ -414,6 +438,7 @@ function tokenize(text: string, dialect: Dialect): Segment[] {
           if (!sh || text[i + 2] !== '<') throw new Unparseable('here-document');
           i += 2;
           target = 'skip';
+          segment.fed = true;
           continue;
         }
         if (!sh) throw new Unparseable('input redirect');
@@ -433,7 +458,10 @@ function tokenize(text: string, dialect: Dialect): Segment[] {
       target = 'writes';
       continue;
     }
-    open().text += c;
+    const bare = open();
+    // Written outside quotes, these are the shell's to expand, or (a comma in PowerShell) to split.
+    if ('*?[]{}'.includes(c) || ((c === '~' || c === '@') && bare.text === '' && !bare.quoted) || (!sh && c === ',')) bare.uncertain = true;
+    bare.text += c;
   }
   endSegment(text.length, false);
   return segments;
@@ -1379,6 +1407,27 @@ function pathLabels(segment: Segment, args: Word[], rule: Rule | undefined, scop
   return labels;
 }
 
+/**
+ * Whether the words after the program are known exactly as the program will receive them (`CommandPart.args`).
+ * Anything that leaves room for doubt says no. In PowerShell a word that holds a double quote, ends in a
+ * backslash or is empty is not handed to a program the way it is written (it can arrive as several words, or
+ * not at all), so such a word says no as well.
+ */
+function exactArgs(segment: Segment, head: Word, args: Word[], dialect: Dialect): boolean {
+  if (segment.writes.length > 0 || segment.reads.length > 0 || segment.nested.length > 0 || segment.group || segment.groupFirst || segment.fed === true) return false;
+  if (head.dynamic || head.variable || head.called || head.uncertain === true) return false;
+  for (const word of args) {
+    if (word.dynamic || word.variable || word.called || word.uncertain === true) return false;
+    if (word.text === '' || /[\0\r\n]/.test(word.text)) return false;
+    if (dialect === 'powershell') {
+      if (word.text.includes('"') || word.text.endsWith('\\') || word.text === '--%') return false;
+      // Outside quotes PowerShell reads more than words: operators, numbers with suffixes, parameters with a colon.
+      if (!word.quoted && !/^[A-Za-z0-9_.:=+/\\^~@%-]+$/.test(word.text)) return false;
+    }
+  }
+  return true;
+}
+
 function isFlag(word: Word, dialect: Dialect): boolean {
   if (word.quoted) return false;
   if (word.text.startsWith('-') && word.text.length > 1) return true;
@@ -1611,6 +1660,7 @@ function classifySegment(segment: Segment, raw: string, scope: Scope, depth: num
       findings: unique(labels),
       grantable,
       ...(/[\\/]/.test(head.text) ? { programPath: head.text } : {}),
+      ...(exactArgs(segment, head, args, dialect) ? { args: argTexts } : {}),
     },
     { fetcher, runsCode, pipeline },
   );
