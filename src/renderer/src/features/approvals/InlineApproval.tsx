@@ -19,6 +19,20 @@ interface InlineApprovalProps {
 }
 
 /**
+ * Brings the offer to stop being asked, and with it the offer's own answer, into view. The answers that stay
+ * in place lie over the lower end of what scrolls, so the offer is given their height as room below it:
+ * without that it would come to rest underneath them.
+ */
+function showOffer(link: HTMLElement): void {
+  const card = link.closest('.inline-approval');
+  const offer = card?.querySelector<HTMLElement>('[data-testid="approval-learn"]');
+  if (offer === null || offer === undefined) return;
+  const foot = card?.querySelector<HTMLElement>('.inline-approval-foot');
+  offer.style.scrollMarginBottom = `${String(foot?.offsetHeight ?? 0)}px`;
+  offer.scrollIntoView({ block: 'end' });
+}
+
+/**
  * A request shown where it belongs in a conversation: inside the card of the
  * call that waits on it, or with the plan. It is the same request the
  * Approvals page lists, with the same content and the same answers, and the
@@ -93,7 +107,7 @@ export function InlineApproval({ item, newest }: InlineApprovalProps) {
               className="ob-link"
               data-testid="approval-learn-jump"
               aria-label="Go to the offer to stop being asked for this"
-              onClick={(event) => event.currentTarget.closest('.inline-approval')?.querySelector('[data-testid="approval-learn"]')?.scrollIntoView({ block: 'center' })}
+              onClick={(event) => showOffer(event.currentTarget)}
             >
               Stop asking…
             </button>

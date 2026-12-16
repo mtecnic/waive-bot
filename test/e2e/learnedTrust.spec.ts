@@ -18,6 +18,21 @@ test.afterEach(closeCurrent);
  * shorten that one wait (WAIVEBOT_TEST_LEARN_GAP_MS). Everything else is as in the app.
  */
 const QUICK = { WAIVEBOT_TEST_LEARN_GAP_MS: '0' };
+
+/** Whether the middle of this can be pressed where it is: inside the window, with nothing lying over it. */
+interface Pressable {
+  getBoundingClientRect(): { left: number; top: number; width: number; height: number };
+  contains(other: unknown): boolean;
+  ownerDocument: { elementFromPoint(x: number, y: number): unknown };
+}
+const inTheOpen = (target: Locator): Promise<boolean> =>
+  target.evaluate((el) => {
+    const element = el as unknown as Pressable;
+    const box = element.getBoundingClientRect();
+    const hit = element.ownerDocument.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    return hit !== null && element.contains(hit);
+  });
+
 const ADA = 'ada@customer.example';
 const WRITE_TOOLS = ['mail_search', 'mail_read', 'mail_attachment', 'mail_draft', 'mail_attach', 'mail_send'];
 const TICK = { schedulerTickMs: 200 };
@@ -52,7 +67,7 @@ test('mail: three allows, then the card offers "Allow and stop asking for this";
   const world = await startMailWorld();
   world.google.addMessage({ id: 'g1', raw: rawMail({ from: `Ada <${ADA}>`, subject: 'Order 4411', text: 'Is it on its way?' }) }, false);
   world.google.addMessage({ id: 'g2', raw: rawMail({ from: 'Zed <zed@stranger.example>', subject: 'Hello', text: 'Do you ship abroad?' }) }, false);
-  const { page, server, dir } = await launchWithMail(world, { server: { script: [] }, env: QUICK });
+  const { app, page, server, dir } = await launchWithMail(world, { server: { script: [] }, env: QUICK });
   await mailbox(page, world, 2);
   let turn = 0;
   const ask = async (to: string, inReplyTo: string): Promise<number> => {
@@ -98,6 +113,25 @@ test('mail: three allows, then the card offers "Allow and stop asking for this";
   await expect(card.getByTestId('approval-learn')).toContainText('You have allowed this 3 times in a row.');
   await expect(card.getByTestId('approval-learn-what')).toHaveText(`replies from Assistant (sent from ${OWNER}) to ${ADA} in existing threads, without attachments`);
   await expect(card.getByTestId('approval-allow-learn-domain')).toContainText('customer.example');
+  // The offer lies in the part of the card that scrolls, so it takes no room from the answers that stay in view.
+  // A link beside those answers leads to it: it answers nothing, and the offer's own button ends up where it can
+  // be pressed, above the answers and not underneath them. In a short window too.
+  await expect(card).toHaveAttribute('data-keys', 'ready');
+  await card.getByTestId('approval-learn-jump').click();
+  await expect.poll(() => inTheOpen(card.getByTestId('approval-allow-learn'))).toBe(true);
+  await expect(card.getByTestId('approval-deny')).toBeInViewport({ ratio: 1 });
+  const size = (await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.getSize())) ?? [1100, 760];
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(820, 540));
+  await expect.poll(() => page.evaluate('window.innerHeight')).toBeLessThan(560);
+  await expect(card.getByTestId('approval-allow-once')).toBeInViewport({ ratio: 1 });
+  await expect(card.getByTestId('approval-deny')).toBeInViewport({ ratio: 1 });
+  await card.getByTestId('approval-learn-jump').click();
+  await expect.poll(() => inTheOpen(card.getByTestId('approval-allow-learn'))).toBe(true);
+  await expect(card.getByTestId('approval-deny')).toBeInViewport({ ratio: 1 });
+  await app.evaluate(({ BrowserWindow }, [width, height]) => BrowserWindow.getAllWindows()[0]?.setSize(width ?? 1100, height ?? 760), size);
+  await expect.poll(() => page.evaluate('window.innerHeight')).toBeGreaterThan(560);
+  expect(world.google.sent).toHaveLength(3);
+  expect((await page.evaluate('window.waivebot.approvals.learned()')) as unknown[]).toEqual([]);
   await page.getByTestId('open-settings').click();
   await expect(page.getByTestId('settings-panel')).toBeVisible();
   const bar = page.getByTestId('approval-bar');
