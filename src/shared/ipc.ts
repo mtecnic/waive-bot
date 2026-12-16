@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { ApprovalChoice, type ApprovalDecision, ApprovalKind, ApprovalRequestInput, ApprovalToken } from './approvals';
-import type { ApprovalItem, Grant } from './approvals';
+import type { ApprovalAnsweredElsewhere, ApprovalItem, Grant } from './approvals';
 import type { LearnedNotice, LearnedRule } from './learnedTrust';
 import { ParserJob, Sha256Hex } from './attachments';
 import type { ExtractionResult, ParserReply, PreviewResult } from './attachments';
@@ -27,6 +27,8 @@ import { ConnectorId, ConnectorSecretInput } from './connectors';
 import type { ConnectorTestResult, ConnectorVerifyResult, DbSchema, OpenApiImportResult } from './connectors';
 import type { StreamEvent } from './events';
 import type { DiscordStatus, DiscordTokenCheck } from './discord';
+import { DiscordApprovalEdit, DiscordApprovalPost, DiscordApprovalPress } from './discordApprovals';
+import type { DiscordApprovalVerdict } from './discordApprovals';
 import type { DeletedFile, FileChange, RestoreResult, UndoTaskResult } from './files';
 import { FleetTaskRequest } from './fleet';
 import type { FleetBoard, FleetStartResult } from './fleet';
@@ -125,6 +127,8 @@ export const IPC = {
   approvalsLearnedChanged: 'approvals:learnedChanged',
   /** main -> renderer: LearnedNotice, when a rule was made without a button at Full auto. */
   approvalsLearnedNotice: 'approvals:learnedNotice',
+  /** main -> page: a request was answered by the owner outside this window (shared/approvals.ts, ApprovalAnsweredElsewhere). */
+  approvalsAnsweredElsewhere: 'approvals:answeredElsewhere',
   auditList: 'audit:list',
   auditVerify: 'audit:verify',
   botSecretsSet: 'botSecrets:set',
@@ -858,6 +862,8 @@ export interface WaivebotApi {
     onLearnedChanged(cb: () => void): () => void;
     /** A rule was made by the app itself, at Full auto, after the owner's last counted yes. */
     onLearnedNotice(cb: (notice: LearnedNotice) => void): () => void;
+    /** The owner answered a request outside this window (on Discord): what the answer was, so the chat can say so. */
+    onAnsweredElsewhere(cb: (answer: ApprovalAnsweredElsewhere) => void): () => void;
   };
   audit: {
     /** Newest first. */
@@ -1564,6 +1570,12 @@ export const HostControlRequest = z.union([
   z.object({ type: z.literal('desktop.command'), requestId: RequestId, botId: BotId, command: DesktopCommand }),
   /** Asks main to check that a bot's browser window can be made and is isolated. Answered by `browser.checked`. */
   z.object({ type: z.literal('browser.selfCheck'), requestId: RequestId }),
+  /**
+   * Somebody pressed a button under one of the bot's approval messages on Discord (shared/discordApprovals.ts).
+   * The host only reports it; main checks who, where and with which code, and decides. Answered by
+   * `discord.approvalPressed`, which says what to tell the presser and nothing about the request.
+   */
+  z.object({ type: z.literal('discord.approvalPress'), requestId: RequestId, press: DiscordApprovalPress }),
 ]);
 export type HostControlRequest = z.infer<typeof HostControlRequest>;
 export type BrokerFetchRequest = z.infer<typeof BrokerFetchRequest>;
@@ -1594,7 +1606,8 @@ export type HostControlResponse =
   /** Certificates as base64 of their DER form. Empty when the store could not be read or this is not Windows. */
   | { type: 'system.trustRoots'; requestId: string; roots: string[] }
   | { type: 'desktop.result'; requestId: string; result: DesktopResult }
-  | { type: 'browser.checked'; requestId: string; ok: boolean; reason?: string };
+  | { type: 'browser.checked'; requestId: string; ok: boolean; reason?: string }
+  | { type: 'discord.approvalPressed'; requestId: string; verdict: DiscordApprovalVerdict };
 
 /** The start of an answer to `broker.fetch`. Response headers that could carry a credential back are removed by main. */
 export type BrokerHead =
@@ -1622,6 +1635,13 @@ export const HostRpcCall = z.discriminatedUnion('method', [
   z.object({ method: z.literal('discord.status') }),
   z.object({ method: z.literal('discord.approvePairing'), code: DiscordPairingCode }),
   z.object({ method: z.literal('discord.denyPairing'), code: DiscordPairingCode }),
+  /**
+   * Post one message into the direct-message conversation with the owner's account, or take the buttons off
+   * one the bot posted there (shared/discordApprovals.ts). Text and buttons are written by main; the host
+   * carries them to Discord and keeps nothing of them. Answered `{ ok: false }` while the bot is not online.
+   */
+  z.object({ method: z.literal('discord.approvalPost'), message: DiscordApprovalPost }),
+  z.object({ method: z.literal('discord.approvalEdit'), edit: DiscordApprovalEdit }),
   z.object({ method: z.literal('providers.selfCheck') }),
   z.object({ method: z.literal('providers.identify'), input: IdentifyReq.shape.input }),
   z.object({ method: z.literal('sessions.list') }),

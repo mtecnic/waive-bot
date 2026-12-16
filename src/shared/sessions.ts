@@ -77,6 +77,21 @@ export interface SessionView {
   paused?: { exit: TurnExitReason; open?: { done: number; total: number }; reason?: string };
 }
 
+/**
+ * The kind of a conversation by the way the agent host names it. The page uses it to say what a conversation is;
+ * the main process uses it to say, in a request it sends to the owner, where the request arose. The id is the
+ * host's own, so this is a label and never a reason to allow anything.
+ */
+export function sessionKindOfId(id: string): SessionSummary['kind'] {
+  if (id.startsWith('discord-') || id.startsWith('telegram-') || id.startsWith('slack-')) return 'gateway';
+  if (id.startsWith('routine-')) return 'scheduled';
+  if (id.startsWith('sub-')) return 'subagent';
+  if (id.startsWith('task-')) return 'background';
+  if (id.startsWith('group-')) return 'group';
+  if (id.startsWith('flow-')) return 'workflow';
+  return 'chat';
+}
+
 /** The ids of conversations held with people on a messaging platform start with the platform's name. */
 const MESSAGING_SESSION_PREFIXES: readonly string[] = ['discord-', 'telegram-', 'slack-'];
 

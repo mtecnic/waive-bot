@@ -6,6 +6,7 @@ import { payloadHash } from '../../src/main/approvals/hash';
 import { ApprovalInbox, QUEUED_LIFETIME_MS, TOKEN_LIFETIME_MS } from '../../src/main/approvals/inbox';
 import type { ApprovalInboxDeps } from '../../src/main/approvals/inbox';
 import { ApprovalRequestInput } from '../../src/shared/approvals';
+import { OWNER_DM_WAIT_MS } from '../../src/shared/discordApprovals';
 import type { ApprovalItem, ApprovalToken } from '../../src/shared/approvals';
 import type { AuditInput } from '../../src/shared/audit';
 import { defaultBot } from '../../src/shared/bots';
@@ -664,6 +665,113 @@ describe('ApprovalInbox', () => {
       const { inbox } = await rig(dir);
       expect(await inbox.request({ ...request(), callId: 'x'.repeat(201) }, 'r1')).toEqual({ outcome: 'denied', by: 'policy', reasonCode: 'malformed-request' });
       expect(inbox.list()).toEqual([]);
+    });
+  });
+
+  describe('where an answer was given, and telling whoever listens', () => {
+    it('tells a listener when a request starts waiting and how it ended, with where the answer came from', async () => {
+      const waitingIds: string[] = [];
+      const endings: string[] = [];
+      const { inbox, audit } = await rig(dir, {
+        onWaiting: (item) => void waitingIds.push(item.id),
+        onSettled: (item, how) => void endings.push(`${item.summary}: ${how.outcome}${how.origin !== undefined ? ` (${how.origin})` : ''}${how.scope !== undefined ? ` ${how.scope}` : ''}`),
+        expiryMsOverride: 60_000,
+      });
+      // Answered at once, or left for later: nobody is waited on, so nobody is told.
+      await inbox.request(request({ action: 'read', ruleKey: 'tool:read_file' }), 'r0');
+      await inbox.request(request({ unattended: true, summary: 'left for later' }), 'r0b');
+      expect(waitingIds).toEqual([]);
+
+      const app = await ask(inbox, request({ summary: 'in the app' }), { decision: 'allow', scope: 'allow-once' }, 'r1');
+      expect(waitingIds).toEqual([app.item.id]);
+      const pending = inbox.request(request({ summary: 'on discord' }), 'r2');
+      await vi.waitFor(() => expect(waitingIds).toHaveLength(2), WAIT);
+      expect(await inbox.decide(waitingIds[1] as string, { decision: 'deny' }, 'discord')).toBe(true);
+      expect(await pending).toEqual({ outcome: 'denied', by: 'user', reasonCode: 'user-denied' });
+      const withdrawn = inbox.request(request({ summary: 'withdrawn' }), 'r3');
+      await vi.waitFor(() => expect(waitingIds).toHaveLength(3), WAIT);
+      inbox.cancel('r3');
+      expect((await withdrawn).outcome).toBe('cancelled');
+      expect(endings).toEqual(['in the app: approved (app) allow-once', 'on discord: denied (discord)', 'withdrawn: cancelled']);
+      // "For this task", given on Discord: the answered request says what it covers; the run's other request, which
+      // that answer covered, ends as allowed from the same place and names no scope of its own.
+      const first = inbox.request(request({ summary: 'first of a task', runId: 'run-t', taskId: 'task-t' }), 'r4');
+      const second = inbox.request(request({ summary: 'second of a task', runId: 'run-t', taskId: 'task-t', payload: { path: 'two.txt', content: 'two' } }), 'r5');
+      await vi.waitFor(() => expect(waitingIds).toHaveLength(5), WAIT);
+      expect(await inbox.decide(waitingIds[3] as string, { decision: 'allow', scope: 'allow-for-task' }, 'discord')).toBe(true);
+      expect((await first).outcome).toBe('approved');
+      expect((await second).outcome).toBe('approved');
+      expect(endings.slice(3)).toEqual(['first of a task: approved (discord) allow-for-task', 'second of a task: approved (discord)']);
+      // Only the answer given on Discord says so in the record.
+      expect(audit.filter((entry) => entry.status === 'allowed-once').map((entry) => entry.detail)).toEqual([`approval ${app.item.id}`]);
+      expect(audit.filter((entry) => entry.status === 'denied-by-user').map((entry) => entry.detail)).toEqual([`approval ${waitingIds[1] as string}; answered from Discord`]);
+    });
+
+    it('an answer from Discord to a request that was left for later is "allow this, as shown" or "dismiss", never "always", and whoever listens is told of the request', async () => {
+      const queuedIds: string[] = [];
+      const told: string[] = [];
+      const { inbox, audit } = await rig(dir, { onQueued: (item) => void queuedIds.push(item.id), onQueuedApproved: (item) => void told.push(`approved ${item.kind}`), onQueuedDenied: (item) => void told.push(`denied ${item.kind}`) });
+      expect(await inbox.request(request({ unattended: true }), 'r1')).toMatchObject({ outcome: 'queued' });
+      // The same request asked again by the next run is the same line in the inbox, and nobody is told twice.
+      expect(await inbox.request(request({ unattended: true, runId: 'run-2' }), 'r1b')).toMatchObject({ outcome: 'queued' });
+      const [queued] = inbox.list();
+      expect(queuedIds).toEqual([(queued as ApprovalItem).id]);
+      // "Always" from there is taken as a yes to exactly this, for the next run: no standing permission is made.
+      expect(await inbox.decide((queued as ApprovalItem).id, { decision: 'allow', scope: 'always-allow', learn: 'exact' }, 'discord')).toBe(true);
+      expect(inbox.list()).toEqual([]);
+      expect(inbox.grants()).toMatchObject([{ scope: 'next-run', payloadHash: (queued as ApprovalItem).payloadHash }]);
+      expect(audit.filter((entry) => entry.status === 'allowed-always')).toEqual([]);
+      expect(audit.find((entry) => entry.status === 'allowed-next-run')?.detail).toContain('; answered from Discord');
+      // In the window the same answer makes the standing permission, as it always did.
+      expect(await inbox.request(request({ unattended: true, payload: { path: 'other.txt', content: 'x' } }), 'r2')).toMatchObject({ outcome: 'queued' });
+      expect(await inbox.decide(inbox.list()[0]?.id ?? '', { decision: 'allow', scope: 'always-allow' })).toBe(true);
+      expect(inbox.grants().map((grant) => grant.scope).sort()).toEqual(['always-allow', 'next-run']);
+      // A message that waited is carried out on a yes from there, and told not to go on a no, as from the window.
+      const send = (text: string) => request({ unattended: true, kind: 'mail-send', action: 'send', ruleKey: 'mail:send:shop', alwaysAllowOffered: false, payload: { to: ['a@b.test'], text } });
+      await inbox.request(send('one'), 'r3');
+      expect(await inbox.decide(inbox.list()[0]?.id ?? '', { decision: 'allow' }, 'discord')).toBe(true);
+      await inbox.request(send('two'), 'r4');
+      expect(await inbox.decide(inbox.list()[0]?.id ?? '', { decision: 'deny' }, 'discord')).toBe(true);
+      expect(told).toEqual(['approved mail-send', 'denied mail-send']);
+      expect(audit.find((entry) => entry.status === 'dismissed')?.detail).toContain('; answered from Discord');
+    });
+
+    it('a turn on a messaging platform is waited on only where the main process agrees that the owner is at the other end, and then for a bounded time', async () => {
+      const asked: string[] = [];
+      let there = false;
+      const { inbox } = await rig(dir, { ownerAtMessaging: (input) => (asked.push(input.sessionId ?? ''), there), expiryMsOverride: 60 * 60_000 });
+      // The host says somebody is there; the main process does not agree: left for later.
+      expect(await inbox.request(request({ sessionId: 'discord-500000000000000001' }), 'r1')).toMatchObject({ outcome: 'queued' });
+      expect(inbox.list().map((item) => [item.state, item.unattended])).toEqual([['queued', true]]);
+      // It agrees: the request waits, and for no longer than such a turn waits, whatever the setting for requests in the app says.
+      there = true;
+      const waitingOn = inbox.request(request({ sessionId: 'discord-500000000000000001', payload: { path: 'two.txt', content: 'x' } }), 'r2');
+      const items = await waiting(inbox, 2);
+      const pendingItem = items.find((item) => item.state === 'pending') as ApprovalItem;
+      expect(Date.parse(pendingItem.expiresAt ?? '') - Date.parse(pendingItem.createdAt)).toBe(OWNER_DM_WAIT_MS);
+      expect(await inbox.decide(pendingItem.id, { decision: 'deny' })).toBe(true);
+      expect((await waitingOn).outcome).toBe('denied');
+      // Nobody is asked about a conversation in the app, or about a turn that says nobody is there.
+      const chat = inbox.request(request({ payload: { path: 'three.txt', content: 'x' } }), 'r3');
+      const chatItem = (await waiting(inbox, 2)).find((item) => item.state === 'pending') as ApprovalItem;
+      expect(Date.parse(chatItem.expiresAt ?? '') - Date.parse(chatItem.createdAt)).toBe(60 * 60_000);
+      inbox.cancel('r3');
+      await chat;
+      await inbox.request(request({ sessionId: 'discord-500000000000000001', unattended: true, payload: { path: 'four.txt', content: 'x' } }), 'r4');
+      expect(asked).toEqual(['discord-500000000000000001', 'discord-500000000000000001']);
+    });
+
+    it('a listener that throws changes nothing about the request or its answer', async () => {
+      const { inbox } = await rig(dir, {
+        onWaiting: () => {
+          throw new Error('no connection');
+        },
+        onSettled: () => {
+          throw new Error('no connection');
+        },
+      });
+      const { decision } = await ask(inbox, request(), { decision: 'allow', scope: 'allow-once' });
+      expect(decision).toMatchObject({ outcome: 'approved', via: 'user' });
     });
   });
 

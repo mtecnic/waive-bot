@@ -198,6 +198,22 @@ export const ApprovalChoice = z.object({
 });
 export type ApprovalChoice = z.infer<typeof ApprovalChoice>;
 
+/**
+ * main -> page: a request was answered by the owner somewhere other than this window (a button in their own
+ * direct messages on Discord). The page could not know: it only ever saw the request leave the list. With this
+ * it can say under the call what the answer was, as it does for an answer given in the window. A note for the
+ * page and nothing else: it is sent after the main process has taken the answer, and nothing reads it to decide.
+ */
+export interface ApprovalAnsweredElsewhere {
+  id: string;
+  kind: ApprovalKind;
+  /** Whether a run was waiting on the request, or it had been left for later: the same answer means another thing for each. */
+  state: 'pending' | 'queued';
+  /** The answer as the main process applied it. */
+  choice: { decision: 'allow' | 'deny'; scope?: ApprovalScope };
+  from: 'discord';
+}
+
 export interface Grant {
   id: string;
   botId: string;

@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { ActivityView } from './features/activity/ActivityView';
 import { ApprovalBar } from './features/approvals/ApprovalBar';
 import { LearnedNoticeBar } from './features/approvals/LearnedRules';
+import { elsewhereWords, noteOutcome } from './features/approvals/outcomes';
 import { ApprovalsView } from './features/approvals/ApprovalsView';
 import { BotsView } from './features/bots/BotsView';
 import { ChatView } from './features/chat/ChatView';
@@ -71,6 +72,10 @@ export function App() {
     const offApprovals = window.waivebot.approvals.onChanged((items) => {
       useAppStore.getState().acceptApprovals(items);
     });
+    // An answer given on Discord leaves the same line under its call as one given here.
+    const offAnswered = window.waivebot.approvals.onAnsweredElsewhere((answer) => {
+      noteOutcome(answer.id, elsewhereWords(answer));
+    });
     const offRuns = window.waivebot.runs.onStatus((runs) => {
       useAppStore.getState().acceptRuns(runs);
     });
@@ -94,6 +99,7 @@ export function App() {
       offHealth();
       offDiscord();
       offApprovals();
+      offAnswered();
       offRuns();
       offMeter();
     };

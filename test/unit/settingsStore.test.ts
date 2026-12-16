@@ -184,6 +184,41 @@ describe('SettingsStore', () => {
     expect(onDisk.bots).toHaveLength(1);
   });
 
+  it('"Send approval requests from all my bots to my Discord DMs" survives a save only while the owner mark is the same approved account as before it', async () => {
+    const ME = '600000000000000001';
+    const OTHER = '600000000000000002';
+    const discordOf = (s: Settings) => s.integrations.discord;
+    const withDiscord = (s: Settings, change: Record<string, unknown>): Settings => Settings.parse({ ...s, integrations: { ...s.integrations, discord: { ...discordOf(s), ...change } } });
+    const store = new SettingsStore(dir);
+    await store.load();
+    // Mark and switch in one save: the mark is new in that save, so the switch stays off.
+    let now = await store.set(withDiscord(DEFAULTS, { enabled: true, allowedUserIds: [ME, OTHER], ownerUserId: ME, approvalsInDm: true }));
+    expect(discordOf(now)).toMatchObject({ ownerUserId: ME, approvalsInDm: false });
+    // With the mark already saved, the switch can be turned on, by any of the three ways to save.
+    now = await store.update((current) => withDiscord(current, { approvalsInDm: true }));
+    expect(discordOf(now).approvalsInDm).toBe(true);
+    // An unrelated save leaves it on.
+    now = await store.update((current) => ({ ...current, ui: { ...current.ui, sendKey: 'ctrl-enter' } }));
+    expect(discordOf(now).approvalsInDm).toBe(true);
+    // The mark moves, whoever saves it and whatever they say about the switch: off.
+    const moved = await store.merge(withDiscord(now, { ownerUserId: OTHER, approvalsInDm: true }), now);
+    expect(discordOf(moved)).toMatchObject({ ownerUserId: OTHER, approvalsInDm: false });
+    expect(JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8')).integrations.discord.approvalsInDm).toBe(false);
+    // On for the new account, then that account is taken off the approved list, or the mark is taken away: off.
+    now = await store.update((current) => withDiscord(current, { approvalsInDm: true }));
+    expect(discordOf(now).approvalsInDm).toBe(true);
+    expect(discordOf(await store.update((current) => withDiscord(current, { allowedUserIds: [ME] }))).approvalsInDm).toBe(false);
+    await store.update((current) => withDiscord(current, { allowedUserIds: [ME, OTHER] }));
+    now = await store.update((current) => withDiscord(current, { approvalsInDm: true }));
+    const { ownerUserId: _gone, ...unmarked } = discordOf(now);
+    expect(discordOf(await store.set(Settings.parse({ ...now, integrations: { ...now.integrations, discord: unmarked } }))).approvalsInDm).toBe(false);
+    // Whoever listens is told what was really saved.
+    const seen: boolean[] = [];
+    store.onChange((s) => seen.push(discordOf(s).approvalsInDm));
+    await store.update((current) => withDiscord(current, { ownerUserId: ME, approvalsInDm: true }));
+    expect(seen).toEqual([false]);
+  });
+
   it('leaves no temp files behind', async () => {
     const store = new SettingsStore(dir);
     await store.set(withProvider('a'));

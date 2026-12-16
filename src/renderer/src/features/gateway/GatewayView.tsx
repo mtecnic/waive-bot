@@ -4,6 +4,7 @@ import type { Settings } from '../../../../shared/settings';
 import { useAppStore } from '../../state/appStore';
 import { gatewayCopy, PLATFORM_COPY, TIER_COPY } from './gatewayCopy';
 import { updateSettings } from './actions';
+import { ApprovalsInDm } from './ApprovalsInDm';
 import { Behaviour } from './Behaviour';
 import { allowToolsOf, cardFacts, platformBot, PLATFORMS, savedBotName, TIERS, withPlatformBot } from './model';
 import { ToolAccess } from './ToolAccess';
@@ -282,6 +283,8 @@ function Connected({ settings, platform, status, onStatus, refresh }: { settings
       </div>
 
       <ToolAccess settings={settings} platform={platform} status={status} />
+
+      {platform === 'discord' && <ApprovalsInDm settings={settings} />}
 
       <Behaviour settings={settings} platform={platform} />
 

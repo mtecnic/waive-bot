@@ -5,6 +5,7 @@ import { copy } from '../discord/copy';
 import { DiscordSetup } from '../discord/DiscordSetup';
 import { ChannelPicker, PairingList, SavedCheckbox, Spinner, StatusLine } from '../discord/parts';
 import { updateDiscordSettings } from '../discord/settingsActions';
+import { ApprovalsInDm } from '../gateway/ApprovalsInDm';
 import { Behaviour } from '../gateway/Behaviour';
 import { ToolAccess } from '../gateway/ToolAccess';
 import { useGatewayStatus } from '../gateway/useGatewayStatus';
@@ -71,6 +72,7 @@ function DiscordToolAccess() {
     <div className="dc-block" data-testid="discord-tool-access">
       <h4 className="dc-block-title">{copy.toolsTitle}</h4>
       <ToolAccess settings={settings} platform="discord" status={statuses.discord} scope="discord-settings" pickPlaces={false} />
+      <ApprovalsInDm settings={settings} scope="discord-settings" />
       <Behaviour settings={settings} platform="discord" scope="discord-settings" />
     </div>
   );

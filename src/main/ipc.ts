@@ -370,7 +370,8 @@ export function registerIpc(deps: IpcDeps): () => void {
         d.applicationId !== undefined && check.applicationId !== undefined && d.applicationId !== check.applicationId;
       return {
         ...d,
-        ...(otherBot ? { allowedUserIds: [], allowedUserNames: {}, allowedChannelIds: [], userPolicies: {}, channelPolicies: {}, ownerUserId: undefined } : {}),
+        // Approvals in the owner's direct messages were switched on for the bot they had then, and for nobody yet on this one.
+        ...(otherBot ? { allowedUserIds: [], allowedUserNames: {}, allowedChannelIds: [], userPolicies: {}, channelPolicies: {}, ownerUserId: undefined, approvalsInDm: false } : {}),
         enabled: true,
         applicationId: check.applicationId ?? d.applicationId,
         botUserId: check.botUserId ?? d.botUserId,
@@ -405,8 +406,9 @@ export function registerIpc(deps: IpcDeps): () => void {
         userPolicies: {},
         channelPolicies: {},
         allowTools: false,
-        // Who the owner is on Discord is forgotten with everyone else.
+        // Who the owner is on Discord is forgotten with everyone else, and with them the switch that sent them requests to answer.
         ownerUserId: undefined,
+        approvalsInDm: false,
       }));
     } else {
       await updateDiscord((d) => ({ ...d, enabled: false }));

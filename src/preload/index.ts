@@ -49,6 +49,7 @@ const IPC: typeof SharedIpc = {
   approvalsRevokeLearned: 'approvals:revokeLearned',
   approvalsLearnedChanged: 'approvals:learnedChanged',
   approvalsLearnedNotice: 'approvals:learnedNotice',
+  approvalsAnsweredElsewhere: 'approvals:answeredElsewhere',
   auditList: 'audit:list',
   auditVerify: 'audit:verify',
   botSecretsSet: 'botSecrets:set',
@@ -371,6 +372,7 @@ const api: WaivebotApi = {
     },
     onLearnedChanged: (cb) => subscribe<null>(IPC.approvalsLearnedChanged, () => cb()),
     onLearnedNotice: (cb) => subscribe(IPC.approvalsLearnedNotice, cb),
+    onAnsweredElsewhere: (cb) => subscribe(IPC.approvalsAnsweredElsewhere, cb),
   },
   audit: {
     list: (query) =>

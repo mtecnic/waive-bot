@@ -417,12 +417,24 @@ async function inspectPlaceInner(
   try {
     // With links followed, `.git` is still exactly there, and what Git keeps in it are real folders and files
     // of its own. A link directly under `.git`, or under `.git/objects` (a `pack` folder, or one of the folders
-    // of loose objects, that is really another repository's), makes Git read from another place just as
-    // `alternates` does.
+    // of loose objects, that is really another repository's), or inside one of those folders, makes Git read
+    // from another place just as `alternates` does.
     if ((await fs.realpath(gitDir)) !== gitDir) return repo('git-folder-is-not-a-folder');
     if ((await fs.kind(join(gitDir, 'objects'))) !== 'dir' || (await fs.kind(join(gitDir, 'refs'))) !== 'dir' || (await fs.kind(join(gitDir, 'HEAD'))) !== 'file') return repo('git-folder-is-not-a-folder');
-    for (const dir of [gitDir, join(gitDir, 'objects')]) {
-      if ((await fs.entries(dir)).some((entry) => entry.kind === 'link')) return repo('link-in-git-folder');
+    if ((await fs.entries(gitDir)).some((entry) => entry.kind === 'link')) return repo('link-in-git-folder');
+    const objects = await fs.entries(join(gitDir, 'objects'));
+    if (objects.some((entry) => entry.kind === 'link')) return repo('link-in-git-folder');
+    // One level further, where Git keeps what it reads as the repository's own content: the pack folder and
+    // the folders of loose objects. A link there (a pack file, its index, or one object that is really a file
+    // somewhere else) makes Git read another place's content just as a linked folder does. Bounded like the
+    // look through the working folder: past the bound the answer is "ask", never "nothing found".
+    let seen = objects.length;
+    for (const entry of objects) {
+      if (entry.kind !== 'dir') continue;
+      const inside = await fs.entries(join(gitDir, 'objects', entry.name));
+      seen += inside.length;
+      if (seen > MAX_WALK_ENTRIES) return repo('git-folder-too-large');
+      if (inside.some((file) => file.kind === 'link')) return repo('link-in-git-folder');
     }
     const info = await fs.read(join(gitDir, 'info', 'attributes'));
     const infoProblems = info === null ? [] : gitAttributesProblems(info);

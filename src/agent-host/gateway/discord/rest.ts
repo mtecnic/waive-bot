@@ -64,6 +64,22 @@ export interface OutgoingMessage {
   replyTo?: string;
 }
 
+/** One button under a message (components/reference.mdx, Button). The id is what Discord hands back when it is pressed. */
+export interface OutgoingButton {
+  label: string;
+  style: 'primary' | 'secondary' | 'success' | 'danger';
+  customId: string;
+}
+
+/** Primary (1), Secondary (2), Success (3) and Danger (4): the button styles that carry a `custom_id`. */
+const BUTTON_STYLES: Record<OutgoingButton['style'], number> = { primary: 1, secondary: 2, success: 3, danger: 4 };
+
+/** One action row (type 1) of buttons (type 2), or no components at all, which on an edit takes the old ones away. */
+function componentsBody(buttons: readonly OutgoingButton[]): unknown[] {
+  if (buttons.length === 0) return [];
+  return [{ type: 1, components: buttons.map((button) => ({ type: 2, style: BUTTON_STYLES[button.style], label: button.label, custom_id: button.customId })) }];
+}
+
 export interface RestOptions {
   /** Without a trailing slash, e.g. https://discord.com/api/v10. */
   apiBase: string;
@@ -246,6 +262,26 @@ export class DiscordRest {
     );
   }
 
+  /**
+   * A message with a row of buttons under it (or none). Used only for the owner's approval messages, whose text
+   * the main process wrote; mentions are switched off as for every message.
+   */
+  async createMessageWithButtons(channelId: string, content: string, buttons: readonly OutgoingButton[]): Promise<DiscordMessageRef> {
+    return this.request<DiscordMessageRef>('POST', `/channels/${id(channelId)}/messages`, {
+      body: { ...messageBody({ content }), components: componentsBody(buttons) },
+    });
+  }
+
+  /**
+   * Takes every button off one of the bot's own messages and, when `content` is given, replaces its text
+   * (resources/message.mdx, Edit Message: a field left out stays as it is).
+   */
+  async clearMessageButtons(channelId: string, messageId: string, content?: string): Promise<void> {
+    await this.request<unknown>('PATCH', `/channels/${id(channelId)}/messages/${id(messageId)}`, {
+      body: { ...(content !== undefined ? messageBody({ content }) : {}), components: [] },
+    });
+  }
+
   /** resources/user.mdx, "Create DM": returns the DM channel for that person. */
   async createDm(userId: string): Promise<DiscordChannel> {
     return this.request<DiscordChannel>('POST', '/users/@me/channels', {
@@ -312,6 +348,20 @@ export class DiscordRest {
       `/interactions/${id(interactionId)}/${encodeURIComponent(interactionToken)}/callback`,
       { body, auth: false },
     );
+  }
+
+  /**
+   * First answer to a pressed button: type 6, DEFERRED_UPDATE_MESSAGE, "ACK an interaction and edit a response
+   * later, the user does not see a loading state" (interactions/receiving-and-responding.mdx). Due within 3
+   * seconds like every first answer.
+   */
+  async deferComponentUpdate(interactionId: string, interactionToken: string): Promise<void> {
+    await this.request<unknown>('POST', `/interactions/${id(interactionId)}/${encodeURIComponent(interactionToken)}/callback`, { body: { type: 6 }, auth: false });
+  }
+
+  /** A follow-up only the person who pressed can see (flag 1 << 6, EPHEMERAL). Fixed text from the caller. */
+  async createEphemeralFollowup(applicationId: string, interactionToken: string, content: string): Promise<void> {
+    await this.request<unknown>('POST', `/webhooks/${id(applicationId)}/${encodeURIComponent(interactionToken)}`, { body: { ...messageBody({ content }), flags: 64 }, auth: false });
   }
 
   /** Fills in or updates the deferred answer. The token is valid for 15 minutes. */

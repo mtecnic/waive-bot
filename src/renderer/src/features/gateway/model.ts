@@ -158,7 +158,9 @@ export function discordWithoutPerson(d: Settings['integrations']['discord'], use
   const { [userId]: _name, ...names } = d.allowedUserNames;
   const { [userId]: _policy, ...policies } = d.userPolicies;
   const { ownerUserId, ...rest } = d;
-  return { ...rest, ...(ownerUserId !== undefined && ownerUserId !== userId ? { ownerUserId } : {}), allowedUserIds: d.allowedUserIds.filter((id) => id !== userId), allowedUserNames: names, userPolicies: policies };
+  const stillOwner = ownerUserId !== undefined && ownerUserId !== userId;
+  // With the owner gone, the switch that sent them requests to answer goes too: whoever is marked next opts in afresh.
+  return { ...rest, ...(stillOwner ? { ownerUserId } : { approvalsInDm: false }), allowedUserIds: d.allowedUserIds.filter((id) => id !== userId), allowedUserNames: names, userPolicies: policies };
 }
 
 /** Takes back an approval: the person's direct messages are no longer answered and their permissions are forgotten. */
@@ -193,9 +195,22 @@ export function withOwner(settings: Settings, platform: GatewayPlatform, userId:
     const { ownerUserId: _dropped, ...rest } = current;
     return (userId !== undefined ? { ...rest, ownerUserId: userId } : rest) as T;
   };
-  if (platform === 'discord') return withIntegration(settings, 'discord', set);
+  // On Discord the mark also decides who is sent requests to answer. That was switched on for one account: marking
+  // another, or nobody, switches it off, so it is never carried over to somebody the owner did not choose it for.
+  if (platform === 'discord') return withIntegration(settings, 'discord', (d) => (d.ownerUserId === userId ? d : { ...set(d), approvalsInDm: false }));
   if (platform === 'telegram') return withIntegration(settings, 'telegram', set);
   return withIntegration(settings, 'slack', set);
+}
+
+/** Whether "Send approval requests from all my bots to my Discord DMs" is on for Discord. */
+export function approvalsInDmOf(settings: Settings): boolean {
+  return settings.integrations.discord.approvalsInDm;
+}
+
+/** Switches "Send approval requests from all my bots to my Discord DMs". It can only be switched on while somebody on the approved list is marked as the owner. */
+export function withApprovalsInDm(settings: Settings, on: boolean): Settings {
+  if (on && ownerOf(settings, 'discord') === undefined) return settings;
+  return withIntegration(settings, 'discord', (d) => (d.approvalsInDm === on ? d : { ...d, approvalsInDm: on }));
 }
 
 function withBehaviour(settings: Settings, platform: GatewayPlatform, change: (current: GatewayBehaviour) => GatewayBehaviour): Settings {

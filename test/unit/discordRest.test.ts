@@ -246,6 +246,44 @@ describe('DiscordRest', () => {
     expect(logs.join('\n')).not.toContain(MOCK_DISCORD_TOKEN);
   });
 
+  it('posts a message with a row of buttons, takes them off again, and leaves the text alone when none is given', async () => {
+    const rest = client();
+    const sent = await rest.createMessageWithButtons(CHANNEL, 'Assistant wants to run a command.', [
+      { label: 'Approve', style: 'success', customId: 'wba:o:one' },
+      { label: 'Decline', style: 'danger', customId: 'wba:d:one' },
+    ]);
+    const posted = mock.requests.at(-1)?.body as { components: unknown; allowed_mentions: unknown };
+    // One action row (type 1) of buttons (type 2); success is style 3, danger style 4. Mentions stay switched off.
+    expect(posted.components).toEqual([
+      {
+        type: 1,
+        components: [
+          { type: 2, style: 3, label: 'Approve', custom_id: 'wba:o:one' },
+          { type: 2, style: 4, label: 'Decline', custom_id: 'wba:d:one' },
+        ],
+      },
+    ]);
+    expect(posted.allowed_mentions).toEqual({ parse: [] });
+    const message = mock.messages[0];
+    expect(message?.buttons.map((b) => b.label)).toEqual(['Approve', 'Decline']);
+
+    await rest.clearMessageButtons(CHANNEL, sent.id);
+    expect(mock.requests.at(-1)?.body).toEqual({ components: [] });
+    expect(message).toMatchObject({ content: 'Assistant wants to run a command.', buttons: [] });
+    await rest.clearMessageButtons(CHANNEL, sent.id, 'Assistant wants to run a command.\n\n**Approved.**');
+    expect(message?.content).toContain('**Approved.**');
+    expect(message?.sentButtons).toHaveLength(2);
+  });
+
+  it('acknowledges a pressed button with a deferred update and tells only the presser something, without the bot token', async () => {
+    const rest = client();
+    await rest.deferComponentUpdate('900000000000000009', 'itoken-9');
+    await rest.createEphemeralFollowup(mock.applicationId, 'itoken-9', 'This is not yours to answer.');
+    expect(mock.interactionCallbacks).toEqual([{ interactionId: '900000000000000009', token: 'itoken-9', type: 6, ephemeral: false }]);
+    expect(mock.messagesIn('interaction:itoken-9')).toMatchObject([{ content: 'This is not yours to answer.', ephemeral: true, allowedMentions: { parse: [] } }]);
+    expect(mock.requests.map((r) => r.authorization)).toEqual([undefined, undefined]);
+  });
+
   it('refuses ids that are not Discord ids before any request is made', async () => {
     await expect(client().createMessage('../users/@me', { content: 'x' })).rejects.toMatchObject({
       kind: 'bad_request',

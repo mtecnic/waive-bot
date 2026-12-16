@@ -41,7 +41,8 @@ export function createDiscordIntegrationWithTimers(deps: DiscordIntegrationDeps,
   // Looked up at call time, so a test that replaces the global is honoured.
   const fetchImpl: typeof fetch = deps.fetch ?? ((input, init) => fetch(input, init));
   const resolveIdentifyToken = deps.resolveIdentifyToken?.bind(deps);
-  const adapter = createDiscordAdapter({ random: clock.random, ...(resolveIdentifyToken !== undefined ? { identifyToken: resolveIdentifyToken } : {}) });
+  const onApprovalPress = deps.onApprovalPress?.bind(deps);
+  const adapter = createDiscordAdapter({ random: clock.random, ...(resolveIdentifyToken !== undefined ? { identifyToken: resolveIdentifyToken } : {}), ...(onApprovalPress !== undefined ? { onApprovalPress } : {}) });
   const tools = deps.gateway;
 
   let current: DiscordStatus = discordOff();
@@ -108,5 +109,7 @@ export function createDiscordIntegrationWithTimers(deps: DiscordIntegrationDeps,
     approvePairing: (code: string) => runner.approvePairing(code),
     denyPairing: (code: string) => runner.denyPairing(code),
     onSettingsChanged: (settings: Settings) => runner.onSettingsChanged(settings),
+    postApproval: (message) => adapter.postApproval(message),
+    editApproval: (edit) => adapter.editApproval(edit),
   };
 }

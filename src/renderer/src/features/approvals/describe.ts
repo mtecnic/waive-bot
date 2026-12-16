@@ -1,88 +1,14 @@
 import type { ApprovalItem, Grant } from '../../../../shared/approvals';
-import { describeAtoms, describeProgress, LEARN_HELD_WORDS } from '../../../../shared/learnedTrust';
+import { describeAtoms, describeProgress } from '../../../../shared/learnedTrust';
 import type { RunnerCapabilities } from '../../../../shared/sandbox';
-import type { ShellFinding } from '../../../../shared/tools';
 import { kindOfSessionId } from '../chat/sessionKinds';
 import { APPROVAL_DESCRIBERS } from './describers';
 import type { ApprovalDescription, DescribeContext } from './describers';
 
-/**
- * Plain labels for what the app noticed about a command. Fixed sentences
- * chosen by the app: they never contain text from the command or the bot.
- */
-export const FINDING_LABELS: Record<ShellFinding, string> = {
-  destructive: 'This deletes things',
-  publishes: 'This sends something off this PC',
-  'fetches-and-executes': 'This downloads and runs something',
-  'protected-path': 'This touches a protected place, such as saved passwords or keys',
-  'environment-injection': 'This changes the settings the command runs with',
-  'opaque-shell': 'Part of this command could not be checked',
-  'outside-workspace': "This reaches outside the bot's own folder",
-  network: 'This uses the internet',
-};
-
-/** Said on the card of a command that leaves the container on the owner's yes (a Git command on Windows). */
-export const OUTSIDE_CONTAINER_LABEL = 'This runs outside the protective container, so it can read and change whatever your account can';
-
-/** Whether a request is asked about every single time, with no "for this task" and no "always": the main process honours neither for it. */
-export function askedEveryTime(item: Pick<ApprovalItem, 'kind' | 'facts'>): boolean {
-  return item.kind === 'engine-run' || item.kind === 'desktop' || item.facts?.outsideContainer === true;
-}
-
-const MANY_FILES = 200;
-const MANY_BYTES = 500 * 1024 * 1024;
-
-/**
- * Said on the card of a request that this bot's level would have run without asking, and that is put to the
- * owner only because the rule on risky combinations holds the bot back. The main process sets the fact; the
- * words are the app's own.
- */
-export const SAFETY_GATE_LABEL =
-  'It asks because this bot reads things written by strangers, can see your private information and has a way to send things out. While it can do all three, nothing that reaches outside this PC runs without your OK, whatever level the bot is set to';
-
-/** Why the app is asking, as a list of fixed labels: one per finding, what makes a delete special, and the rule on risky combinations. */
-export function warningLabels(item: Pick<ApprovalItem, 'findings' | 'facts'> & { learn?: ApprovalItem['learn']; repositoryConcern?: string }): string[] {
-  const labels = cautionLabels(item);
-  if (item.facts?.safetyGate === true) labels.push(SAFETY_GATE_LABEL);
-  // What the app's own look at the repository found, for a Git command that runs outside the container.
-  if (item.repositoryConcern !== undefined) labels.push(repositoryConcernLabel(item.repositoryConcern));
-  // A learned rule covers this and it asks all the same: the card says which limit it is.
-  const held = item.learn?.held;
-  if (held !== undefined) labels.push(LEARN_HELD_WORDS[held]);
-  return labels;
-}
-
-/** What each thing the app can find in a repository means, in its own fixed words. */
-const REPOSITORY_CONCERNS: readonly (readonly [RegExp, string])[] = [
-  [/^state-(rebase|sequencer|merge|cherry|revert|bisect)/, 'Git is in the middle of a step in this folder (a rebase, a merge or the like), and the rest of that step is written in a file a bot could have changed'],
-  [/^state-(commondir|objects|info)|^link-in-git-folder$/, 'this repository is set up to read its settings or its contents from another folder'],
-  [/^link-in-working-folder$/, 'this folder holds a link to another place, which Git would follow: files from there could be read into the repository or shown'],
-  [/^state-(modules|worktrees)|^submodules$|^repository-inside$/, 'there is another repository inside this one, which Git would run under its own settings'],
-  [/^hooks-present$/, 'this repository holds a program that Git would normally start by itself (a hook); the app switches hooks off, but it is there'],
-  [/^lfs-settings$|^attributes-filter$/, 'files in this repository are handed to another program on their way in or out (a filter, such as Git LFS)'],
-  [/^attributes-/, 'this repository marks files to be handled in a way the app does not know to be harmless'],
-  [/^folder-laid-out-as-a-repository$|^git-folder-is-not-a-folder$/, 'the folder this command starts in is not an ordinary repository: Git would take its settings from another place than it seems'],
-  [/^home-ssh-settings$/, 'the private home folder commands are given holds settings for connections (ssh), which a bot could have written'],
-  [/^home-/, 'the private home folder commands are given holds Git settings a bot could have written'],
-  [/^working-folder-too-large$/, 'this folder is too large for the app to look through for repositories inside it'],
-];
-
-/**
- * Said on the card of a Git command that runs outside the container when the app's own look at the repository
- * found something through which Git could start a program, read another folder or go to another address. The
- * words are the app's own. The name of a setting is shown where that is what was found: it is made of letters,
- * digits, dots and dashes only (the app's reader takes no other name).
- */
-export function repositoryConcernLabel(code: string): string {
-  const setting = /^(?:home-)?config-([a-z0-9.-]{1,80})( \(its value\))?$/.exec(code);
-  if (setting !== null && setting[1] !== 'unreadable') {
-    const where = code.startsWith('home-') ? 'the private home folder commands are given' : 'this repository';
-    // Kept short: on a card in a conversation every warning has to fit above the answers.
-    return `Look before you allow this: ${where} has a Git setting the app does not know to be harmless (${setting[1] as string}${setting[2] !== undefined ? ', with an unusual value' : ''}). A setting can make Git start a program or go to another address`;
-  }
-  const known = REPOSITORY_CONCERNS.find(([pattern]) => pattern.test(code));
-  return `Look before you allow this: ${known !== undefined ? known[1] : 'the app could not read this repository\u2019s settings, so it cannot say what Git would do in it'}`;
-}
+// The warnings and which answers a card offers follow from the request alone. They live in shared code, because the
+// main process writes the same request into a direct message on Discord and must offer exactly what the card does.
+export { askedEveryTime, FINDING_LABELS, offersAlways, OUTSIDE_CONTAINER_LABEL, repositoryConcernLabel, SAFETY_GATE_LABEL, warningLabels } from '../../../../shared/approvalCard';
+import { GRANT_ALWAYS_WORDS, grantWords } from '../../../../shared/approvalCard';
 
 /**
  * What the card says about learned trust for a request whose pattern the app counts (shared/learnedTrust.ts), or
@@ -100,36 +26,6 @@ export function learnWords(item: Pick<ApprovalItem, 'learn' | 'botName' | 'state
     offer: learn.offered ? describeAtoms(learn.atoms, names) : null,
     domains: learn.offered && learn.domains !== undefined && learn.domains.length > 0 ? learn.domains.join(', ') : null,
   };
-}
-
-/** The labels that are about this one action: what the command classifier noticed, and what makes a delete special. */
-function cautionLabels(item: Pick<ApprovalItem, 'findings' | 'facts'>): string[] {
-  const labels: string[] = [];
-  for (const finding of item.findings ?? []) {
-    const label = FINDING_LABELS[finding];
-    if (!labels.includes(label)) labels.push(label);
-  }
-  const facts = item.facts;
-  if (facts?.outsideContainer === true) labels.push(OUTSIDE_CONTAINER_LABEL);
-  if (facts?.isWorkspaceRoot === true) labels.push("This deletes the bot's whole folder");
-  if (facts?.isTrash === true) labels.push('This deletes from Recently deleted and cannot be undone');
-  if (facts?.trashFailed === true) labels.push('It could not be moved to Recently deleted, so allowing this deletes it for good');
-  if ((facts?.fileCount ?? 0) > MANY_FILES) labels.push(`This deletes more than ${MANY_FILES} files`);
-  if ((facts?.totalBytes ?? 0) > MANY_BYTES) labels.push('This deletes more than 500 MB');
-  return labels;
-}
-
-/**
- * Whether "Always allow" is shown. The main process decides again when the
- * answer arrives; this only keeps the page from offering a button that would
- * be treated as "Allow once".
- */
-export function offersAlways(item: Pick<ApprovalItem, 'alwaysAllowOffered' | 'findings' | 'facts' | 'state'>): boolean {
-  // Also on a request a scheduled task left behind: "next time" is for exactly the content shown, and a task
-  // that writes something new on every run would otherwise wait for the owner for ever.
-  // The rule on risky combinations is a reason for asking, not a warning about this action: where the main
-  // process still offers "always" for a request it holds, so does the card.
-  return (item.state === 'pending' || item.state === 'queued') && item.alwaysAllowOffered && cautionLabels(item).length === 0;
 }
 
 /** Where the request came from, in words. Session ids say which kind of conversation it was. */
@@ -184,14 +80,6 @@ export function describeApproval(item: Pick<ApprovalItem, 'payload' | 'kind'>, c
     return null;
   }
 }
-
-/** Standing permissions for the built-in tools, said as what the bot may do. */
-const TOOL_GRANT_WORDS: Record<string, string> = {
-  write_file: 'Create and replace files in the folders it may use',
-  edit_file: 'Change files in the folders it may use',
-  delete_file: 'Delete files in the folders it may use (they go to Recently deleted)',
-  delegate_tasks: 'Hand out the tasks of a goal to helpers',
-};
 
 export interface PayloadField {
   name: string;
@@ -389,16 +277,10 @@ export function actionFields(item: Pick<ApprovalItem, 'payload' | 'kind'>, conte
 
 /** What a standing permission covers, in words. The key is shown as text; it is exact and covers nothing else. */
 export function describeGrant(grant: Pick<Grant, 'ruleKey' | 'scope' | 'expiresAt'>): { what: string; howLong: string } {
-  const key = grant.ruleKey;
-  let what: string;
-  if (key.startsWith('tool:')) what = TOOL_GRANT_WORDS[key.slice(5)] ?? (key.startsWith('tool:delegate:') ? `Hand work to the bot “${key.slice('tool:delegate:'.length)}”` : `Use “${key.slice(5).replace(/_/g, ' ')}”`);
-  else if (key.startsWith('shell:')) what = `Run the command “${key.slice(6)}”`;
-  else if (key.startsWith('net:')) what = `Open pages on ${key.slice(4)}`;
-  else if (key.startsWith('mcp:')) what = `Use the connected tool “${key.slice(4)}”`;
-  else what = `Do “${key}”`;
+  const what = grantWords(grant.ruleKey);
   const until = formatWhen(grant.expiresAt);
   let howLong: string;
-  if (grant.scope === 'always-allow') howLong = 'Always, without asking';
+  if (grant.scope === 'always-allow') howLong = GRANT_ALWAYS_WORDS;
   else if (grant.scope === 'allow-for-task') howLong = 'For the task it is working on now';
   else howLong = `Once, the next time it asks for exactly what you saw${until !== '' ? ` (until ${until})` : ''}`;
   return { what, howLong };

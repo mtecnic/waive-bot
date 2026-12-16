@@ -178,7 +178,7 @@ describe('learned trust: the words on the card', () => {
   });
 
   it('has fixed words for every reason a covered request still asks, and for how a rule came about', () => {
-    expect(Object.keys(LEARN_HELD_WORDS).sort()).toEqual(['counts-unreadable', 'daily-cap', 'risky-combination', 'untrusted-content']);
+    expect(Object.keys(LEARN_HELD_WORDS).sort()).toEqual(['counts-unreadable', 'daily-cap', 'risky-combination', 'untrusted-content', 'window-away']);
     for (const words of Object.values(LEARN_HELD_WORDS)) expect(words).toMatch(/^You stopped being asked for this, but /);
     expect(describeHow({ how: 'offered' })).toContain('Allow and stop asking for this');
     expect(describeHow({ how: 'full-auto' })).toContain('Full auto');

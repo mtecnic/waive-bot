@@ -134,6 +134,19 @@ export const BEHAVIOUR_COPY = {
   notMeLabel: (name: string): string => `${name} is not me`,
 } as const;
 
+/** "Send approval requests from all my bots to my Discord DMs" (Discord). Fixed words; the name is the owner's own display name on Discord, shown as text. */
+export const APPROVALS_IN_DM_COPY = {
+  title: 'Approvals in your direct messages',
+  label: 'Send approval requests from all my bots to my Discord DMs',
+  intro:
+    'When any of your bots needs your OK, the request can also be sent to your own direct messages on Discord, through the bot you connected here, with buttons to answer it: Approve, Always, Auto for this task and Decline. The message names the bot that asks. That includes what a bot asks in a chat in the app, what this bot asks while you talk to it on Discord (it then waits for your answer, up to ten minutes), and what a scheduled task or a task in the background asks while nobody is at the app (Approve and Decline only). You can still answer in waivebot; whichever comes first counts.',
+  needsOwner: 'Nobody is marked as you yet, so there is nobody to send requests to. Under "People you approved", press "This is me" next to your own name. Then you can switch this on.',
+  onFor: (name: string): string => `On. Requests go to ${name} in a direct message, and only that account can answer them there.`,
+  offFor: (name: string): string => `Off. Nothing is sent. If you switch it on, requests go to ${name} in a direct message.`,
+  limits:
+    'The message shows what the bot wants to do and what it is aimed at (a command, a file, who a mail goes to and its subject, a site). It never shows the text of a mail or of a file. A direct message is kept by Discord: switch this on only if that is fine for what this bot works on. Typing "yes" or "approve" there answers nothing; only the buttons do. "Allow and stop asking for this" exists in waivebot only.',
+} as const;
+
 /**
  * What a platform itself needs before the bot is sent every message of a
  * channel or group. Steps the owner takes outside this app, in order.
