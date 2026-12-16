@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createMcpClient } from '../../../src/agent-host/mcp/client';
 import { createStdioTransport, MCP_MAX_LINE_BYTES } from '../../../src/agent-host/mcp/transport';
 import type { McpClient } from '../../../src/agent-host/mcp/types';
@@ -11,6 +11,7 @@ import type { StdioService } from '../../../src/agent-host/sandbox/stdioService'
 import type { SandboxPolicy } from '../../../src/shared/sandbox';
 import { servicePolicyIn, STDIO_SERVER } from '../../fixtures/mcp/helpers';
 import { NO_POSIX_SHELL, WINDOWS } from '../../fixtures/platform';
+import { WAIT, WAIT_MS, until } from '../../fixtures/waits';
 
 const logs: string[] = [];
 const log = (message: string): void => void logs.push(message);
@@ -253,8 +254,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     for (const platform of (NO_POSIX_SHELL ? [process.platform] : [process.platform, 'darwin']) as NodeJS.Platform[]) {
       rmSync(pidFile, { force: true });
       const service = await startStdioService(program, servicePolicyIn(base, `tree${n}`), { ...serviceOptions, platform });
-      for (let i = 0; i < 500 && !existsSync(pidFile); i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(existsSync(pidFile)).toBe(true);
+      await until(() => existsSync(pidFile), 'the program to write down the id of what it started', Math.max(WAIT_MS, 10_000));
       const exited = new Promise<void>((resolve) => service.onExit(() => resolve()));
       await service.stop();
       await exited;
@@ -262,8 +262,9 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       if (!service.contained) {
         // Outside the container the child's process id is the host's own, so it can be looked for directly.
         const pid = Number(readFileSync(pidFile, 'utf8').trim());
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        expect(() => process.kill(pid, 0)).toThrow();
+        expect(pid).toBeGreaterThan(1);
+        // The signal has been sent; the system ends the process a moment later. Wait for that, not for a tenth of a second.
+        await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), WAIT);
       }
     }
   }, 120_000);

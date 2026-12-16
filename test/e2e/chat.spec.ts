@@ -3,7 +3,8 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startMockLlmServer } from '../fixtures/mockLlmServer';
 import { closeCurrent, launch, TEST_KEY } from './harness';
-import { assistantText, BRIDGE_MEMBERS, chatRequests, killHost, openPlace, send, turnOver, waitForNewHost, waitForPicker } from './helpers';
+import { SLOW_MACHINE } from '../fixtures/waits';
+import { assistantText, BRIDGE_MEMBERS, chatRequests, killHost, openPlace, send, stillFor, turnOver, waitForNewHost, waitForPicker } from './helpers';
 
 test.afterEach(closeCurrent);
 
@@ -385,7 +386,8 @@ test('the page cannot navigate away, open windows or weaken its base URL', async
 
   const violated = await page.evaluate(`new Promise((resolve) => {
     document.addEventListener('securitypolicyviolation', (e) => resolve(e.effectiveDirective), { once: true });
-    setTimeout(() => resolve('none'), 2000);
+    // A limit for a failure, not a delay: the event ends this the moment it fires.
+    setTimeout(() => resolve('none'), 10000);
     const base = document.createElement('base');
     base.href = 'https://example.com/';
     document.head.appendChild(base);
@@ -395,7 +397,8 @@ test('the page cannot navigate away, open windows or weaken its base URL', async
   // Last, and checked from the main process: Playwright keeps waiting for a
   // navigation that the app cancelled, so the page handle is not used after it.
   await page.evaluate(`void (location.href = 'https://example.com/')`).catch(() => undefined);
-  await new Promise((r) => setTimeout(r, 500));
+  // A real wait, for what must NOT happen: long enough for the window to have left its page, if it was going to.
+  await new Promise((r) => setTimeout(r, SLOW_MACHINE ? 1000 : 500));
   const state = await app.evaluate(async ({ BrowserWindow }) => {
     const windows = BrowserWindow.getAllWindows();
     const contents = windows[0]?.webContents;
@@ -414,7 +417,8 @@ test('with the Ctrl+Enter setting, Enter adds a line and Ctrl+Enter sends', asyn
   const input = page.getByTestId('chat-input');
   await input.fill('hello');
   await input.press('Enter');
-  await page.waitForTimeout(200);
+  // Long enough for the message to have been sent, if Enter was going to send it.
+  await stillFor(page, 200);
   await expect(page.getByTestId('message-user')).toHaveCount(0);
   await input.fill('hello');
   await input.press('Control+Enter');

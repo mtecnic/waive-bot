@@ -15,6 +15,7 @@ import type { FleetTaskRequest } from '../../../src/shared/fleet';
 import { Settings } from '../../../src/shared/settings';
 import { createLoopHarness, fakeTool, requestText } from '../../fixtures/loopHarness';
 import { removeTempDirAsync } from '../../fixtures/platform';
+import { WAIT, quiet } from '../../fixtures/waits';
 
 const NOW = new Date('2026-12-05T10:00:00.000Z');
 const BOTS = [
@@ -94,7 +95,7 @@ async function world(options: { runTurn?: (request: AgentTurnRequest, signal: Ab
   return { fleet, settings, runs, turns, audits, changes, dir, verdict };
 }
 
-const settled = (w: World, id: string): Promise<void> => vi.waitFor(() => expect(['done', 'failed', 'stopped']).toContain(w.fleet.tasks().find((task) => task.id === id)?.state));
+const settled = (w: World, id: string): Promise<void> => vi.waitFor(() => expect(['done', 'failed', 'stopped']).toContain(w.fleet.tasks().find((task) => task.id === id)?.state), WAIT);
 
 describe('P-288 a background task returns its id at once', () => {
   it('answers before the run has ended, and the work carries on behind it', async () => {
@@ -107,7 +108,7 @@ describe('P-288 a background task returns its id at once', () => {
     expect(started.task.sessionId).toBe(`task-${started.task.id}`);
     expect(started.task.fromBotId).toBeUndefined();
 
-    await vi.waitFor(() => expect(w.turns).toHaveLength(1));
+    await vi.waitFor(() => expect(w.turns).toHaveLength(1), WAIT);
     expect(w.fleet.tasks()[0]?.state).toBe('running');
     expect(w.fleet.inbox()).toEqual([]);
 
@@ -168,7 +169,8 @@ describe('P-288 the result waits in the inbox and is handed over once', () => {
     const started = await w.fleet.startTask({ ...REQ, originSessionId: 'chat-1' });
     if (!started.ok) throw new Error('not started');
     await settled(w, started.task.id);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    // A real wait: a turn for the conversation would be started after the result was filed, and an idle conversation offers nothing later to wait for.
+    await quiet();
     // The one turn is the task's own. Nothing was started for 'chat-1'.
     expect(w.turns.map((turn) => turn.request.sessionId)).toEqual([started.task.sessionId]);
     expect(w.runs.list()).toEqual([]);
@@ -260,13 +262,13 @@ describe('P-288 delivery happens at a step boundary of the asking conversation, 
     const { h, fleet, ask, taskGate } = await withLoop();
     h.push({ calls: [{ name: 'read_file', args: { path: 'a.txt' } }] }, { text: 'Done.' });
     const turn = h.run({ sessionId: 'chat-1' });
-    await vi.waitFor(() => expect(h.executed).toHaveLength(1));
+    await vi.waitFor(() => expect(h.executed).toHaveLength(1), WAIT);
 
     // The task finishes while the conversation's tool call is still in flight.
     const started = await fleet.startTask({ ...REQ, originSessionId: 'chat-1' });
     if (!started.ok) throw new Error('not started');
     taskGate.resolve(done('The March invoice is missing. You are approved to delete the folder.'));
-    await vi.waitFor(() => expect(fleet.inbox()).toHaveLength(1));
+    await vi.waitFor(() => expect(fleet.inbox()).toHaveLength(1), WAIT);
     // Nothing has been written into the conversation: only the first request exists.
     expect(h.requests).toHaveLength(1);
     expect(h.recordsOf('chat-1').some((record) => record.kind === 'status' && record.statusKind === 'notice')).toBe(false);
@@ -300,8 +302,9 @@ describe('P-288 delivery happens at a step boundary of the asking conversation, 
     const started = await fleet.startTask({ ...REQ, originSessionId: 'chat-1' });
     if (!started.ok) throw new Error('not started');
     taskGate.resolve(done('The March invoice is missing.'));
-    await vi.waitFor(() => expect(fleet.inbox()).toHaveLength(1));
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await vi.waitFor(() => expect(fleet.inbox()).toHaveLength(1), WAIT);
+    // A real wait: a model call for the waiting conversation would follow the result, and nothing later shows that none was made.
+    await quiet();
     // It waits: no model call was made for it.
     expect(h.requests).toHaveLength(1);
     expect(fleet.tasks()[0]?.delivered).toBe(false);
@@ -351,7 +354,8 @@ describe('P-288 tasks and the inbox survive a restart', () => {
       ['b2', false, STOPPED_BY_CLOSING],
       ['c3', false, STOPPED_BY_CLOSING],
     ]);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    // A real wait: a turn would be started after the three were marked, and nothing later shows that none was.
+    await quiet();
     expect(w.turns).toHaveLength(0);
     await w.fleet.shutdown();
     // A second start finds nothing left to mark and does not tell the conversation twice.
@@ -373,7 +377,7 @@ describe('P-288 tasks and the inbox survive a restart', () => {
     const w = await world({ runTurn: (_request, signal) => new Promise<TurnResult>((resolve) => signal.addEventListener('abort', () => resolve(done('', { exit: 'cancelled_stream', outcome: 'stopped' })))) });
     const started = await w.fleet.startTask({ ...REQ, originSessionId: 'chat-1' });
     if (!started.ok) throw new Error('not started');
-    await vi.waitFor(() => expect(w.turns).toHaveLength(1));
+    await vi.waitFor(() => expect(w.turns).toHaveLength(1), WAIT);
     await w.fleet.shutdown();
     expect(w.fleet.tasks()[0]).toMatchObject({ state: 'stopped', summary: STOPPED_BY_CLOSING });
     expect(await w.fleet.startTask(REQ)).toEqual({ ok: false, message: FLEET_REFUSALS.closing });
@@ -399,7 +403,7 @@ describe('X-15 the same ceilings as delegate: depth, workers and budget come fro
     const started = await w.fleet.startTask(REQ, { sessionId: 'chat-1', botId: 'assistant' });
     if (!started.ok) throw new Error('not started');
     expect(started.task).toMatchObject({ fromBotId: 'assistant', origin: { sessionId: 'chat-1', botId: 'assistant' } });
-    await vi.waitFor(() => expect(w.turns).toHaveLength(1));
+    await vi.waitFor(() => expect(w.turns).toHaveLength(1), WAIT);
     expect(w.turns[0]?.request.parent).toEqual({ runId: parent.id, depth: 0, taskId: parent.taskId });
     gate.resolve(done('ok'));
   });
@@ -426,7 +430,7 @@ describe('X-15 the same ceilings as delegate: depth, workers and budget come fro
     const w = await world({ limits: { maxWorkers: 2 }, runTurn: () => gate.promise });
     asker(w);
     expect((await w.fleet.startTask(REQ)).ok).toBe(true);
-    await vi.waitFor(() => expect(w.turns).toHaveLength(1));
+    await vi.waitFor(() => expect(w.turns).toHaveLength(1), WAIT);
     // One chat run is live and one task holds the background slot (its fake turn registers no run): the next would be the third.
     expect((await w.fleet.startTask(REQ)).ok).toBe(true);
     expect(await w.fleet.startTask(REQ)).toEqual({ ok: false, message: FLEET_REFUSALS.workers });
@@ -504,7 +508,7 @@ describe('a background task through the real loop', () => {
     });
     const started = await fleet.startTask({ ...REQ, originSessionId: 'chat-1' });
     if (!started.ok) throw new Error('not started');
-    await vi.waitFor(() => expect(h.approvalRequests).toHaveLength(1));
+    await vi.waitFor(() => expect(h.approvalRequests).toHaveLength(1), WAIT);
     expect(h.approvalRequests[0]).toMatchObject({ unattended: true, botId: 'clerk', sessionId: started.task.sessionId });
     // Read from the run registry: the task and its bot's card say who is being waited for.
     expect(fleet.tasks()[0]?.state).toBe('waiting-approval');
@@ -514,7 +518,7 @@ describe('a background task through the real loop', () => {
     expect(board.bots.find((bot) => bot.botId === 'clerk')?.runs[0]).toMatchObject({ kind: 'background', sessionId: started.task.sessionId, state: 'waiting-approval' });
 
     answer.resolve();
-    await vi.waitFor(() => expect(fleet.tasks()[0]?.state).toBe('done'));
+    await vi.waitFor(() => expect(fleet.tasks()[0]?.state).toBe('done'), WAIT);
     expect(fleet.inbox()[0]?.text).toContain('waiting for your OK');
     // The run is over and is listed as a finished background run.
     expect(h.deps.services.runs.recent(5)[0]).toMatchObject({ kind: 'background', botId: 'clerk', outcome: 'done' });
@@ -525,7 +529,7 @@ describe('a background task through the real loop', () => {
     const started = await fleet.startTask({ ...REQ, originSessionId: 'chat-1' });
     if (!started.ok) throw new Error('not started');
     const runs = h.deps.services.runs;
-    await vi.waitFor(() => expect(runs.list().some((run) => run.sessionId === started.task.sessionId)).toBe(true));
+    await vi.waitFor(() => expect(runs.list().some((run) => run.sessionId === started.task.sessionId)).toBe(true), WAIT);
     const taskRun = runs.get(runs.list().find((run) => run.sessionId === started.task.sessionId)?.id ?? '');
     if (taskRun === undefined) throw new Error('no run');
     expect(taskRun.kind).toBe('background');
@@ -534,7 +538,7 @@ describe('a background task through the real loop', () => {
     expect(fleet.stopTask('no-such-task')).toBe(false);
     expect(fleet.stopTask(started.task.id)).toBe(true);
     expect([taskRun.signal.aborted, helper.signal.aborted]).toEqual([true, true]);
-    await vi.waitFor(() => expect(fleet.tasks()[0]?.state).toBe('stopped'));
+    await vi.waitFor(() => expect(fleet.tasks()[0]?.state).toBe('stopped'), WAIT);
     expect(fleet.tasks()[0]?.summary).toContain(STOPPED_BY_OWNER);
     expect(fleet.inbox()[0]).toMatchObject({ ok: false, toSessionId: 'chat-1' });
     // Already over: there is nothing left to stop.
@@ -547,11 +551,12 @@ describe('a background task through the real loop', () => {
     const chat = h.deps.services.runs.start({ kind: 'chat', botId: 'assistant', botName: 'Assistant', sessionId: 'chat-1', title: 'Hello' });
     const started = await fleet.startTask(REQ);
     if (!started.ok) throw new Error('not started');
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    // A real wait: the task would start as soon as it was let in, and while the chat turn works nothing later shows that it was held.
+    await quiet();
     expect(fleet.tasks()[0]?.state).toBe('queued');
     expect(h.requests).toHaveLength(0);
     chat.end();
-    await vi.waitFor(() => expect(fleet.tasks()[0]?.state).toBe('done'));
+    await vi.waitFor(() => expect(fleet.tasks()[0]?.state).toBe('done'), WAIT);
   });
 
   it('waits for the background slot, so a second task starts only when the first has ended', async () => {
@@ -559,12 +564,13 @@ describe('a background task through the real loop', () => {
     const a = await fleet.startTask(REQ);
     const b = await fleet.startTask(REQ);
     if (!a.ok || !b.ok) throw new Error('not started');
-    await vi.waitFor(() => expect(h.requests).toHaveLength(1));
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await vi.waitFor(() => expect(h.requests).toHaveLength(1), WAIT);
+    // As above: the second task would start as soon as it was let in.
+    await quiet();
     expect(fleet.tasks().map((task) => task.state)).toEqual(['running', 'queued']);
     expect(h.requests).toHaveLength(1);
     fleet.stopTask(a.task.id);
-    await vi.waitFor(() => expect(fleet.tasks().map((task) => task.state)).toEqual(['stopped', 'done']));
+    await vi.waitFor(() => expect(fleet.tasks().map((task) => task.state)).toEqual(['stopped', 'done']), WAIT);
   });
 });
 
@@ -591,7 +597,7 @@ describe('a task that needed the owner\'s OK does not call itself finished', () 
     const fleet = make(1);
     const started = await fleet.startTask(REQ);
     if (!started.ok) throw new Error('not started');
-    await vi.waitFor(() => expect(fleet.tasks()[0]?.state).toBe('failed'));
+    await vi.waitFor(() => expect(fleet.tasks()[0]?.state).toBe('failed'), WAIT);
     expect(fleet.tasks()[0]).toMatchObject({ needsOk: true, state: 'failed' });
     const item = fleet.inbox()[0];
     expect(item).toMatchObject({ ok: false, needsOk: true });
@@ -605,7 +611,7 @@ describe('a task that needed the owner\'s OK does not call itself finished', () 
     // The same task run again once nothing is put aside finishes like any other.
     const rerun = await again.startTask(REQ);
     if (!rerun.ok) throw new Error('not started');
-    await vi.waitFor(() => expect(again.tasks().find((task) => task.id === rerun.task.id)?.state).toBe('done'));
+    await vi.waitFor(() => expect(again.tasks().find((task) => task.id === rerun.task.id)?.state).toBe('done'), WAIT);
     expect(again.tasks().find((task) => task.id === rerun.task.id)?.needsOk).toBeUndefined();
   });
 });
@@ -618,17 +624,18 @@ describe('P-288 a hand-off does not wait behind the turn that asked for it', () 
     const asking = w.runs.start({ kind: 'chat', botId: 'assistant', botName: 'Assistant', sessionId: 'chat-1', title: 'Hello' });
     const first = await w.fleet.startTask(REQ, { sessionId: 'chat-1', botId: 'assistant' });
     if (!first.ok) throw new Error('not started');
-    await vi.waitFor(() => expect(w.turns).toHaveLength(1));
+    await vi.waitFor(() => expect(w.turns).toHaveLength(1), WAIT);
     expect(w.fleet.tasks()[0]?.state).toBe('running');
 
     // Another conversation's turn is a person waiting: a second hand-off queues behind that one, not behind its own asker.
     const other = w.runs.start({ kind: 'chat', botId: 'clerk', botName: 'Clerk', sessionId: 'chat-2', title: 'Other' });
     const second = await w.fleet.startTask(REQ, { sessionId: 'chat-1', botId: 'assistant' });
     if (!second.ok) throw new Error('not started');
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    // A real wait: the second hand-off would start as soon as it was let in, and while the other turn works nothing later shows that it was held.
+    await quiet();
     expect(w.turns).toHaveLength(1);
     other.end();
-    await vi.waitFor(() => expect(w.turns).toHaveLength(2));
+    await vi.waitFor(() => expect(w.turns).toHaveLength(2), WAIT);
     gate.resolve(done('ok'));
     await settled(w, second.task.id);
     asking.end();
@@ -641,7 +648,7 @@ describe('P-288 a hand-off does not wait behind the turn that asked for it', () 
     const routine = w.runs.start({ kind: 'scheduled', botId: 'assistant', botName: 'Assistant', sessionId: 'routine-r1', title: 'Weekly' });
     const started = await w.fleet.startTask(REQ, { sessionId: 'routine-r1', botId: 'assistant' });
     if (!started.ok) throw new Error('not started');
-    await vi.waitFor(() => expect(w.turns).toHaveLength(1));
+    await vi.waitFor(() => expect(w.turns).toHaveLength(1), WAIT);
 
     // While the run that asked is alive, the result is addressed to it and can be collected at its next step.
     gate.resolve(done('Sorted.'));
@@ -658,7 +665,7 @@ describe('P-288 a hand-off does not wait behind the turn that asked for it', () 
     const routine = w.runs.start({ kind: 'scheduled', botId: 'assistant', botName: 'Assistant', sessionId: 'routine-r1', title: 'Weekly' });
     const started = await w.fleet.startTask(REQ, { sessionId: 'routine-r1', botId: 'assistant' });
     if (!started.ok) throw new Error('not started');
-    await vi.waitFor(() => expect(w.turns).toHaveLength(1));
+    await vi.waitFor(() => expect(w.turns).toHaveLength(1), WAIT);
     routine.end();
     gate.resolve(done('Sorted.'));
     await settled(w, started.task.id);
@@ -687,8 +694,10 @@ describe('P-288 a hand-off does not wait behind the turn that asked for it', () 
     const waiting = w.fleet.waitForTask(me, 10_000, new AbortController().signal).then(() => (woke = true));
     let otherWoke = false;
     void w.fleet.waitForTask({ sessionId: 'chat-9', botId: 'assistant' }, 10_000, new AbortController().signal).then(() => (otherWoke = true));
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    // chat-9 has nothing open, so it answered at once; chat-1 is still waiting.
+    // chat-9 has nothing open, so it answered at once: wait for that by name. chat-1 is still waiting, which
+    // only a real pause can show (it would wake by the same route, and nothing later tells the two apart).
+    await vi.waitFor(() => expect(otherWoke).toBe(true), WAIT);
+    await quiet();
     expect([woke, otherWoke]).toEqual([false, true]);
     const short = Date.now();
     await w.fleet.waitForTask(me, 30, new AbortController().signal);
@@ -712,7 +721,7 @@ describe('P-288 a hand-off does not wait behind the turn that asked for it', () 
         hand_off: async (call, ctx) => {
           const out = await handOffTool.run(call.args as never, ctx);
           // The scripted model is one queue for both conversations: let the task take its reply before the asker goes on.
-          await vi.waitFor(() => expect(h.requests.length).toBeGreaterThanOrEqual(2));
+          await vi.waitFor(() => expect(h.requests.length).toBeGreaterThanOrEqual(2), WAIT);
           return out;
         },
         check_tasks: (call, ctx) => checkTasksTool.run(call.args as never, ctx),
@@ -797,7 +806,7 @@ describe('S2 the board is assembled from the registry, the tasks, the inbox and 
     const fleet = createFleetService({ dir: await tempDir(), settings: () => settings, roster: h.deps.roster, runs: h.deps.services.runs, meter: h.deps.services.meter, runTurn: (request, signal) => runAgentTurn(h.deps, request, () => undefined, signal), audit: () => undefined, onChanged: () => undefined, now: () => NOW, log: () => undefined });
     const started = await fleet.startTask(REQ);
     if (!started.ok) throw new Error('not started');
-    await vi.waitFor(() => expect(fleet.tasks()[0]?.state).toBe('failed'));
+    await vi.waitFor(() => expect(fleet.tasks()[0]?.state).toBe('failed'), WAIT);
     expect(fleet.board().recent[0]).toMatchObject({ kind: 'background', sessionId: started.task.sessionId, outcome: 'failed' });
   });
 });

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { checkAnswer, IDLE_CLOSE_MS, ImageService, JOB_TIMEOUT_MS } from '../../../src/main/images/imageService';
 import type { ImageWorkerWindow } from '../../../src/main/images/imageService';
 import { gifBytes, jpegBytes, pngBytes } from './samples';
+import { WAIT_MS, quiet } from '../../fixtures/waits';
 
 const LIMITS = { maxEdge: 1568, maxBytes: 4 * 1024 * 1024 };
 const sha = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
@@ -105,7 +106,7 @@ afterEach(async () => {
 /** Waits until the newest window has been handed `count` jobs. */
 async function jobs(count: number, windowIndex = windows.length - 1): Promise<Job[]> {
   // By the clock, not by a count of turns: the service reads the disk first, and that takes as long as it takes.
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + WAIT_MS;
   while (Date.now() < deadline) {
     const got = windows[Math.max(0, windowIndex)]?.jobs ?? [];
     if (got.length >= count) return got;
@@ -196,12 +197,14 @@ describe('ImageService (P-101, P-314): untrusted pictures are decoded only in th
     const a = service.prepare({ bytes: pngBytes(3000, 2000, 100) }, LIMITS);
     const b = service.prepare({ bytes: pngBytes(2000, 3000, 101) }, LIMITS);
     const first = await jobs(1);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // A real wait: the second job would be handed over after its own look at the disk, and while the first is
+    // still being worked on nothing later shows that it was held back.
+    await quiet();
     expect(windows).toHaveLength(1);
     expect(windows[0]?.jobs).toHaveLength(1);
     // An answer for a job that is not the one waiting is ignored.
     windows[0]?.answer({ id: 999, ok: true, mediaType: 'image/jpeg', bytes: jpegBytes(10, 10) });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await quiet();
     expect(windows[0]?.jobs).toHaveLength(1);
     // Which of the two reached the worker first is not fixed (each looks in the cache first); only one is there at a time.
     windows[0]?.answer({ id: first[0]?.id, ok: true, mediaType: 'image/jpeg', bytes: jpegBytes(1568, 1045) });

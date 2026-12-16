@@ -13,6 +13,7 @@ import { encodePng } from '../../../src/parser-child/png';
 import { testImage } from '../../fixtures/docs/make';
 import { makeTempDir, removeTempDirAsync } from '../../fixtures/platform';
 import { fixture, text } from './helpers';
+import { WAIT, quiet, until } from '../../fixtures/waits';
 
 const log = (): void => undefined;
 
@@ -72,8 +73,24 @@ async function stored(supervisor: ParserSupervisor, bytes: Uint8Array = text('he
   return { mode, sha256, declaredName: name };
 }
 
-/** Lets the supervisor's own awaits (reading the file, taking a turn) finish. */
-const settle = (): Promise<void> => new Promise((done) => setTimeout(done, 15));
+/**
+ * Waits until `count` parsers have been started and each has been handed its job. Waited for, not slept for: a
+ * parser starts only after its file was read, however busy the machine is, and an answer or an exit given to
+ * one before that would reach nobody.
+ */
+const started = (count: number): Promise<void> =>
+  vi.waitFor(() => {
+    expect(children).toHaveLength(count);
+    expect(children.every((child) => child.posted.length > 0)).toBe(true);
+  }, WAIT);
+
+/** Asks for a job and waits until its parser is there and has the job. */
+async function begin(supervisor: ParserSupervisor, job: ParserJob): Promise<{ pending: Promise<ParserReply> }> {
+  const before = children.length;
+  const pending = supervisor.run(job);
+  await started(before + 1);
+  return { pending };
+}
 
 describe('ParserSupervisor', () => {
   it('putBytes stores under the hash, once, owner-only, with no extension', async () => {
@@ -88,8 +105,7 @@ describe('ParserSupervisor', () => {
   it('starts one process per job with the heap cap, one marker variable and nothing of the app\'s environment, and hands it the bytes and the limits', async () => {
     const supervisor = new ParserSupervisor({ quarantineDir: dir, fork: fakeFork, childPath: '/app/parserChild.js', limits: { heapMb: 128 }, log });
     const job = await stored(supervisor);
-    const pending = supervisor.run(job);
-    await settle();
+    const { pending } = await begin(supervisor, job);
     expect(forks).toHaveLength(1);
     expect(forks[0]).toMatchObject({ path: '/app/parserChild.js', args: [], options: { execArgv: ['--js-flags=--max-old-space-size=128'], env: { DOCUMENT_READER: '1' }, stdio: 'ignore' } });
     // An empty object would hand the child the app's whole environment (observed with Electron 45), so it must never be one.
@@ -135,14 +151,12 @@ describe('ParserSupervisor', () => {
   it('E14 memory: a process that dies of heap exhaustion fails the file with "memory"; any other death is "crash"', async () => {
     const supervisor = new ParserSupervisor({ quarantineDir: dir, fork: fakeFork, log });
     for (const [code, reason] of [[5, 'memory'], [134, 'memory'], [1, 'crash'], [139, 'crash'], [0, 'crash']] as const) {
-      const pending = supervisor.run(await stored(supervisor));
-      await settle();
+      const { pending } = await begin(supervisor, await stored(supervisor));
       children[children.length - 1]?.exit(code);
       expect(await pending, String(code)).toMatchObject({ ok: false, reason });
     }
     // The child's own cooperative "memory" and "timeout" answers pass through as they are.
-    const pending = supervisor.run(await stored(supervisor));
-    await settle();
+    const { pending } = await begin(supervisor, await stored(supervisor));
     children[children.length - 1]?.reply({ type: 'result', reply: { ok: false, reason: 'memory', message: 'stopped' } });
     expect(await pending).toEqual({ ok: false, reason: 'memory', message: 'stopped' });
   });
@@ -150,8 +164,7 @@ describe('ParserSupervisor', () => {
   it('E14 output cap: an oversized reply is refused, not passed on', async () => {
     const supervisor = new ParserSupervisor({ quarantineDir: dir, fork: fakeFork, limits: { maxOutputChars: 1000 }, log });
     const ask = async (message: unknown, mode: ParserJob['mode'] = 'extract'): Promise<ParserReply> => {
-      const pending = supervisor.run(await stored(supervisor, text('hello'), 'a.pdf', mode));
-      await settle();
+      const { pending } = await begin(supervisor, await stored(supervisor, text('hello'), 'a.pdf', mode));
       children[children.length - 1]?.reply(message);
       return pending;
     };
@@ -168,8 +181,7 @@ describe('ParserSupervisor', () => {
   it('checks the shape of the answer: unknown fields are dropped, a wrong shape or the wrong kind of answer is a "crash"', async () => {
     const supervisor = new ParserSupervisor({ quarantineDir: dir, fork: fakeFork, log });
     const ask = async (message: unknown, mode: ParserJob['mode'] = 'extract'): Promise<ParserReply> => {
-      const pending = supervisor.run(await stored(supervisor, text('hello'), 'a.pdf', mode));
-      await settle();
+      const { pending } = await begin(supervisor, await stored(supervisor, text('hello'), 'a.pdf', mode));
       children[children.length - 1]?.reply(message);
       return pending;
     };
@@ -190,8 +202,7 @@ describe('ParserSupervisor', () => {
   it('stores the pictures of text-less pages in quarantine and returns them by hash; pictures for other pages, or that are not PNGs, are dropped', async () => {
     const supervisor = new ParserSupervisor({ quarantineDir: dir, fork: fakeFork, log });
     const png = encodePng(testImage(4, 4), 4, 4, 3) ?? new Uint8Array();
-    const pending = supervisor.run(await stored(supervisor));
-    await settle();
+    const { pending } = await begin(supervisor, await stored(supervisor));
     children[0]?.reply({
       ...(okText('note', { pages: 3, textlessPages: [2] }) as object),
       pageImages: [
@@ -211,8 +222,7 @@ describe('ParserSupervisor', () => {
   it('a process that ends while the pictures of its answer are still being stored has answered: the exit is not a crash (seen on Windows, where files are slower than the process is to end)', async () => {
     const supervisor = new ParserSupervisor({ quarantineDir: dir, fork: fakeFork, log });
     const png = encodePng(testImage(4, 4), 4, 4, 3) ?? new Uint8Array();
-    const pending = supervisor.run(await stored(supervisor));
-    await settle();
+    const { pending } = await begin(supervisor, await stored(supervisor));
     children[0]?.reply({ ...(okText('note', { pages: 1, textlessPages: [1] }) as object), pageImages: [{ page: 1, mediaType: 'image/png', bytes: png }] });
     // The exit arrives before a single file operation of the storing has finished.
     children[0]?.exit(0);
@@ -222,8 +232,7 @@ describe('ParserSupervisor', () => {
     expect(new Uint8Array(await readFile(join(dir, reply.pageImages?.[0]?.sha256 ?? '')))).toEqual(png);
 
     // An exit with no answer before it is still that file's failure.
-    const dead = supervisor.run(await stored(supervisor, text('other')));
-    await settle();
+    const { pending: dead } = await begin(supervisor, await stored(supervisor, text('other')));
     children[1]?.exit(1);
     expect(await dead).toMatchObject({ ok: false, reason: 'crash' });
   });
@@ -232,21 +241,13 @@ describe('ParserSupervisor', () => {
     const supervisor = new ParserSupervisor({ quarantineDir: dir, fork: fakeFork, log });
     const jobs = await Promise.all([1, 2, 3, 4].map((n) => stored(supervisor, text(`file ${n}`))));
     const pending = jobs.map((job) => supervisor.run(job));
-    // Waited for, not slept for: a parser starts only after its file was read, however busy the machine is.
-    const started = (count: number): Promise<void> =>
-      vi.waitFor(
-        () => {
-          expect(children).toHaveLength(count);
-          // "Started" means it was handed its job: an answer given before that would reach nobody.
-          expect(children.every((child) => child.posted.length > 0)).toBe(true);
-        },
-        { timeout: 5000 },
-      );
     // Which job a parser was handed is read from the job itself: files are read side by side, so the order the
     // parsers start in is not the order the jobs were asked in.
     const jobOf = (child: FakeChild): number => jobs.findIndex((job) => job.sha256 === (child.posted[0] as { job: ParserJob }).job.sha256);
     await started(MAX_PARSERS);
-    await settle();
+    // A real wait: a third parser would be started once its file had been read, and while two are at work
+    // nothing later shows that it was held back.
+    await quiet();
     expect(children).toHaveLength(MAX_PARSERS);
     const crashed = jobOf(children[0] as FakeChild);
     children[0]?.exit(139);
@@ -268,8 +269,7 @@ describe('ParserSupervisor', () => {
   it('dispose ends what is running and starts nothing afterwards', async () => {
     const supervisor = new ParserSupervisor({ quarantineDir: dir, fork: fakeFork, limits: { wallMs: 80 }, log });
     const job = await stored(supervisor);
-    const pending = supervisor.run(job);
-    await settle();
+    const { pending } = await begin(supervisor, job);
     supervisor.dispose();
     expect(children[0]?.killed).toBeGreaterThanOrEqual(1);
     children[0]?.exit(1);
@@ -387,7 +387,8 @@ describe.skipIf(!built)('the built parser in its own process (plain Node fork of
     const reply = await starved.run(await stored(starved, fixture('text.pdf'), 'text.pdf'));
     // A process that dies of its heap is recognised by its exit code, which differs between systems (see
     // OUT_OF_MEMORY_EXITS in the supervisor): when this fails, the message says which code it was here.
-    await settle();
+    // Only for the message of a failure: how the process ended is noted a moment after its answer is in.
+    await until(() => exits.length > 0, 'the reader process to end').catch(() => undefined);
     expect(reply, ended()).toMatchObject({ ok: false, reason: 'memory' });
     const fed = real();
     expect(await fed.run(await stored(fed, fixture('text.pdf'), 'text.pdf'))).toMatchObject({ ok: true });

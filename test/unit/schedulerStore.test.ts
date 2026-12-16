@@ -384,7 +384,8 @@ describe('scheduler store: event claims (P-323)', () => {
     expect(store.clearQueue('a')).toBe(199);
     store.remove('b');
     expect(store.queuedHeads()).toEqual([]);
-  });
+    // Hundreds of rows written one by one: 2 to 4.5 seconds on the hosted Windows machine, close to half of the usual 10.
+  }, 30_000);
 
   it('old claims are forgotten only after the longest retention window', () => {
     const store = fresh();

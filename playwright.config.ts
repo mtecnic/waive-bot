@@ -1,11 +1,15 @@
 import { defineConfig } from '@playwright/test';
 
 // A hosted CI runner is slower than a developer machine, and a Windows one slower again: starting Electron
-// alone can take several seconds there. The limits are doubled on CI and nowhere else, so a slow test still
-// shows up as slow where it is written. No display server is set up here: on Linux the caller wraps the run
-// in xvfb-run (see .github/workflows/ci.yml); Windows and macOS need none.
+// alone can take several seconds there. The limits are doubled on CI, tripled on Windows CI, and left alone
+// everywhere else, so a slow test still shows up as slow where it is written. Tripled, because the hosted
+// Windows runner now and then stands still for about ten seconds: tests that take two or three seconds there
+// have taken ten to thirteen in three runs out of five, and ten seconds was the whole of what one expectation
+// waited. These are limits for a failure, not delays: a real hang still fails, at 15 seconds for an
+// expectation and three minutes for a test. No display server is set up here: on Linux the caller wraps the
+// run in xvfb-run (see .github/workflows/ci.yml); Windows and macOS need none.
 const ci = !!process.env.CI;
-const scale = ci ? 2 : 1;
+const scale = ci ? (process.platform === 'win32' ? 3 : 2) : 1;
 
 export default defineConfig({
   testDir: 'test/e2e',

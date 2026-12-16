@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { closeCurrent, launch } from './harness';
-import { assistantText, auditLines, chatBodies, send, toolCard, transcriptRecords, turnOver, waitForPicker, wireText } from './helpers';
+import { assistantText, auditOnce, chatBodies, send, stillFor, toolCard, transcriptRecords, turnOver, waitForPicker, wireText } from './helpers';
 
 test.afterEach(closeCurrent);
 
@@ -124,7 +124,7 @@ test('a model that repeats one identical call is blocked, then stopped with a su
     expect(text).not.toMatch(/step \d+ of \d+|\d+ (steps?|calls?|turns?) (left|remaining)|remaining (budget|steps)|step budget|iteration \d+/i);
   }
   // One guard row per blocked call in the activity log.
-  expect(auditLines(dir).filter((line) => line.kind === 'guard').length).toBeGreaterThanOrEqual(5);
+  await auditOnce(dir, (lines) => lines.filter((line) => line.kind === 'guard').length >= 5, 'a guard row for each of the five blocked calls');
 });
 
 test('a long task carries on by itself while it makes progress, pauses saying what is left, and Continue finishes it', async () => {
@@ -201,7 +201,8 @@ test('a message typed during a run joins the current task; Stop followed at once
   await send(page, 'new question');
   await expect(page.getByTestId('message-assistant').last()).toContainText('Fresh answer.');
   await turnOver(page);
-  await page.waitForTimeout(600);
+  // Long enough for a late piece of the stopped reply to have turned up, if one was going to.
+  await stillFor(page, 600);
   expect(await page.getByTestId('message-assistant').last().textContent()).not.toContain('ten');
   const stopped = page.getByTestId('message-assistant').nth(-2);
   expect(await stopped.textContent()).not.toContain('ten');

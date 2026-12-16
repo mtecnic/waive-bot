@@ -9,6 +9,7 @@ import type { MainToHostMessage } from '../../src/shared/ipc';
 import { IPC } from '../../src/shared/ipc';
 import { gatewayOff } from '../../src/shared/gateway';
 import { Settings } from '../../src/shared/settings';
+import { WAIT } from '../fixtures/waits';
 
 /** The utility process as the supervisor sees it: something to post to, that emits what the host posts back. */
 class FakeChild extends EventEmitter {
@@ -344,7 +345,7 @@ describe('the supervisor answers for what only main may decide', () => {
     w.child.say({ type: 'policy.service', requestId: 'p2', kind: 'mcp', id: 'gone' });
     w.child.say({ type: 'system.hardware', requestId: 'h1' });
     // Making the folder goes to the disk: wait for both answers rather than for a number of turns of the loop.
-    await vi.waitFor(() => expect(w.child.of('policy.service')).toHaveLength(2));
+    await vi.waitFor(() => expect(w.child.of('policy.service')).toHaveLength(2), WAIT);
     await settle();
     const [known, unknown] = w.child.of('policy.service').sort((a, b) => a.requestId.localeCompare(b.requestId));
     expect(known?.policy).toMatchObject({ botId: 'mcp-files', workspaceRoot: join(dir, 'mcp-work', 'files'), network: { mode: 'off' } });
@@ -406,7 +407,7 @@ describe('the supervisor and phase 3: review copies, the desktop, the browser ch
     const workspace = join(dir, 'docs', 'waivebot', 'assistant');
     w.child.say({ type: 'policy.sandbox', requestId: 'plain', botId: 'assistant' });
     // The answer waits for the bot's folder to be made on disk.
-    await vi.waitFor(() => expect(w.child.of('policy.sandbox')).toHaveLength(1));
+    await vi.waitFor(() => expect(w.child.of('policy.sandbox')).toHaveLength(1), WAIT);
     const plain = w.child.of('policy.sandbox').at(-1);
     const root = plain?.policy?.workspaceRoot ?? '';
     expect(root.endsWith(join('docs', 'waivebot', 'assistant'))).toBe(true);
@@ -417,7 +418,7 @@ describe('the supervisor and phase 3: review copies, the desktop, the browser ch
     w.child.say({ type: 'policy.sandbox', requestId: 'nobody', botId: 'no-such-bot', worktreeId: 'review-1' });
     // Not an id at all: the message is dropped before anything looks at a folder.
     w.child.say({ type: 'policy.sandbox', requestId: 'escape', botId: 'assistant', worktreeId: '../../..' });
-    await vi.waitFor(() => expect(w.child.of('policy.sandbox')).toHaveLength(4));
+    await vi.waitFor(() => expect(w.child.of('policy.sandbox')).toHaveLength(4), WAIT);
     await settle();
     const byId = Object.fromEntries(w.child.of('policy.sandbox').map((answer) => [answer.requestId, answer.policy]));
     expect(byId.moved?.workspaceRoot).toBe(join(root, '.git', 'waivebot-worktrees', 'review-1'));

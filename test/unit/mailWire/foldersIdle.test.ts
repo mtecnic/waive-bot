@@ -6,7 +6,7 @@
  * mail provider.
  */
 import { createHash, X509Certificate } from 'node:crypto';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createImapSmtpConnector, parseImapCursor } from '../../../src/agent-host/mail/connectors/imapSmtp';
 import { idleRefreshMs, idleRetryDelayMs, IDLE_REFRESH_MAX_MS, keepIdle, MailIdleUnsupportedError } from '../../../src/agent-host/mail/idle';
 import type { IdleState } from '../../../src/agent-host/mail/idle';
@@ -18,6 +18,7 @@ import type { MockMail, MockMailOptions } from '../../fixtures/mockImapSmtp';
 import type { TestCertificate } from '../../fixtures/mockWeb';
 import { depsFor, failure, kindOf, mailboxFor, never, PASSWORD, plainMessage, testCertificate } from './helpers';
 import type { TestDeps } from './helpers';
+import { WAIT_MS } from '../../fixtures/waits';
 
 let cert: TestCertificate;
 let stranger: TestCertificate;
@@ -71,7 +72,7 @@ const stopper = (): AbortController => {
   return stop;
 };
 
-async function until(condition: () => boolean, what: string, ms = 4000): Promise<void> {
+async function until(condition: () => boolean, what: string, ms = WAIT_MS): Promise<void> {
   const deadline = Date.now() + ms;
   while (!condition()) {
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
@@ -339,13 +340,27 @@ describe('E3 IMAP IDLE: keeping the wait going', () => {
     const { connector } = connect(m);
     const stop = stopper();
     const logs: string[] = [];
-    const kept = keepIdle({ connector, folder: 'INBOX', retryBaseMs: 25, retryCapMs: 100, onChange: () => undefined, signal: stop.signal, log: (line) => void logs.push(line) });
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    stop.abort();
-    await kept;
-    // 25, 50, 100, 100... : a handful of tries in 400 ms, not hundreds.
+    // Not "how many tries fit in 400 ms", which depends on how long a connection takes on this machine. The
+    // pauses themselves are read off the system's timer as they are asked for (nothing is changed about it):
+    // no other timer in this test is 25, 50 or 100 ms long.
+    const timer = vi.spyOn(globalThis, 'setTimeout');
+    const asked = (): number[] => timer.mock.calls.map((call) => Number(call[1])).filter((ms) => ms === 25 || ms === 50 || ms === 100);
+    let pauses: number[];
+    try {
+      const kept = keepIdle({ connector, folder: 'INBOX', retryBaseMs: 25, retryCapMs: 100, onChange: () => undefined, signal: stop.signal, log: (line) => void logs.push(line) });
+      await until(() => asked().length >= 4, 'the pause after the fourth try');
+      stop.abort();
+      await kept;
+      pauses = asked();
+    } finally {
+      timer.mockRestore();
+    }
+    // 25, 50, 100, 100... : growing, then capped.
+    expect(pauses.slice(0, 4)).toEqual([25, 50, 100, 100]);
+    // A handful of tries, not hundreds, and never a tight loop: every try after the first followed one of those pauses.
     expect(m.connections.imap).toBeGreaterThanOrEqual(3);
     expect(m.connections.imap).toBeLessThanOrEqual(8);
+    expect(m.connections.imap).toBeLessThanOrEqual(pauses.length + 1);
     expect(logs.length).toBeGreaterThan(0);
     expect(logs.join('\n')).not.toMatch(/app-password/);
     expect([1, 2, 3, 4, 20].map((n) => idleRetryDelayMs(n, 5000, 900_000))).toEqual([5000, 10_000, 20_000, 40_000, 900_000]);

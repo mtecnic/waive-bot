@@ -29,6 +29,7 @@ import { mailboxesFor } from '../../../src/shared/mail';
 import { SandboxPolicy } from '../../../src/shared/sandbox';
 import { Settings } from '../../../src/shared/settings';
 import type { OfferCtx } from '../../../src/agent-host/contracts';
+import { WAIT_MS } from '../../fixtures/waits';
 
 /**
  * The real pieces wired together the way the app wires them, with only the
@@ -255,6 +256,12 @@ export interface Rig {
   /** Answers the next request that shows up in the inbox, after running `before`. */
   answer(decision: 'allow' | 'deny', before?: () => Promise<void> | void): Promise<ApprovalItem>;
   waiting(count: number): Promise<ApprovalItem[]>;
+  /**
+   * Resolves when nothing the app started without waiting for it is still under way: the steps in the inbox's
+   * queue, what follows an answer given there (a deferred send), the count of a send, a copy to a Drafts folder.
+   * For a check that something was NOT done: after this, whatever an answer leads to has happened.
+   */
+  quiet(): Promise<void>;
   setMail(mail: unknown): void;
   close(): Promise<void>;
 }
@@ -278,11 +285,25 @@ export async function createRig(options: RigOptions = {}): Promise<Rig> {
     return Promise.resolve();
   };
 
+  // Work the app starts without waiting for it: what follows an answer given in the inbox (a deferred send),
+  // and the count of a send, which is written just after the send itself. Kept here so a test can wait for
+  // exactly that work to end (`quiet`) instead of for a length of time.
+  const started = new Set<Promise<unknown>>();
+  const track = <T>(work: Promise<T>): Promise<T> => {
+    const seen = work.then(
+      () => undefined,
+      () => undefined,
+    );
+    started.add(seen);
+    void seen.then(() => started.delete(seen));
+    return work;
+  };
   const handlers: ((event: ApprovalResolved) => Promise<void>)[] = [];
   const tell = (item: ApprovalItem, outcome: 'approved' | 'denied'): void => {
-    for (const handler of handlers) void handler({ type: 'approval.resolved', approvalId: item.id, botId: item.botId, kind: item.kind, payload: item.payload, payloadHash: item.payloadHash, outcome });
+    for (const handler of handlers) void track(handler({ type: 'approval.resolved', approvalId: item.id, botId: item.botId, kind: item.kind, payload: item.payload, payloadHash: item.payloadHash, outcome }));
   };
-  const sendRules = createSendRules({ settings, dir: join(dir, 'approvals'), now: () => clock.now });
+  const rules = createSendRules({ settings, dir: join(dir, 'approvals'), now: () => clock.now });
+  const sendRules: typeof rules = { ...rules, noteSend: (request) => track(rules.noteSend(request)) };
   const inbox = new ApprovalInbox({
     dir: join(dir, 'approvals'),
     settings,
@@ -392,13 +413,26 @@ export async function createRig(options: RigOptions = {}): Promise<Rig> {
     } as unknown as ToolRunContext;
   };
 
+  /** Waits for the list to hold that many. The limit is for a failure: it returns the moment the list does. */
   const waiting = async (count: number): Promise<ApprovalItem[]> => {
-    for (let i = 0; i < 400; i += 1) {
+    for (const deadline = Date.now() + WAIT_MS; ; ) {
       const items = inbox.list();
       if (items.length === count) return items;
+      if (Date.now() > deadline) throw new Error(`expected ${count} waiting, have ${items.length}`);
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
-    throw new Error(`expected ${count} waiting, have ${inbox.list().length}`);
+  };
+
+  // Each of these can start another (an answer starts a send, a send starts a count), so it goes round until a
+  // whole round finds nothing left.
+  const quiet = async (): Promise<void> => {
+    for (;;) {
+      await inbox.settled();
+      await Promise.all([...started]);
+      await outbox.idle();
+      await inbox.settled();
+      if (started.size === 0) return;
+    }
   };
 
   let n = 0;
@@ -426,7 +460,7 @@ export async function createRig(options: RigOptions = {}): Promise<Rig> {
     },
     async answer(decision, before) {
       let item: ApprovalItem | undefined;
-      for (let i = 0; i < 400 && item === undefined; i += 1) {
+      for (const deadline = Date.now() + WAIT_MS; item === undefined && Date.now() <= deadline; ) {
         item = inbox.list().at(-1);
         if (item === undefined) await new Promise((resolve) => setTimeout(resolve, 5));
       }
@@ -439,21 +473,24 @@ export async function createRig(options: RigOptions = {}): Promise<Rig> {
     setMail(next) {
       state.settings = Settings.parse({ ...state.settings, mail: next });
     },
+    quiet,
     async close() {
       // The count of a send is written just after the send itself; let that finish before the folder goes.
-      await new Promise((resolve) => setTimeout(resolve, 25));
-      await outbox.idle();
+      await quiet();
       outbox.close();
       await rm(dir, { recursive: true, force: true });
     },
   };
 }
 
-/** Lets promise chains that were started without being awaited (a deferred send) run to their end. */
+/**
+ * Waits for what a promise chain that was started without being awaited (a deferred send) leads to. The limit
+ * is for a failure, not a delay: it returns the moment the state is there.
+ */
 export async function settle(until: () => boolean, what = 'the expected state'): Promise<void> {
-  for (let i = 0; i < 400; i += 1) {
+  for (const deadline = Date.now() + WAIT_MS; ; ) {
     if (until()) return;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
-  throw new Error(`timed out waiting for ${what}`);
 }

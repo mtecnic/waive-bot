@@ -264,8 +264,9 @@ describe('sending traces elsewhere is off unless the owner turns it on and names
     const mock = await collector();
     for (const settings of [{}, { otlpEndpoint: mock.url }, { exportEnabled: true }, { enabled: false, exportEnabled: true, otlpEndpoint: mock.url }]) {
       const r = await recorder(settings, (input, init) => fetch(input, init));
+      // Ends with the recorder's own flush, which sends whatever is waiting and returns when the collector has
+      // answered: after it, anything that was going to be sent has arrived. No length of time is needed.
       await taskWithHelper(r);
-      await new Promise((resolve) => setTimeout(resolve, 40));
     }
     expect(mock.bodies).toEqual([]);
   });
@@ -298,8 +299,9 @@ describe('sending traces elsewhere is off unless the owner turns it on and names
     const started = Date.now();
     down.traces.runStarted(run());
     down.traces.runEnded('run-1', 'done');
-    // The caller got control back at once: nothing waited for the network.
-    expect(Date.now() - started).toBeLessThan(50);
+    // The caller got control back at once: nothing waited for the network. (A second, not 50 ms: the two calls
+    // take no time at all, and a slow machine's hiccup between two lines must not read as "waited".)
+    expect(Date.now() - started).toBeLessThan(1000);
     await down.traces.flush();
     expect(calls).toBeGreaterThan(0);
     expect(down.logs.some((line) => line.includes('could not be sent'))).toBe(true);

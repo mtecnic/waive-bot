@@ -6,6 +6,7 @@ import { MOCK_TELEGRAM_TOKEN, startMockTelegram } from '../../fixtures/mockTeleg
 import type { MockTelegram, MockTelegramUser } from '../../fixtures/mockTelegram';
 import { makeRig, OWNER, pairingCode } from './harness';
 import type { Rig, RigOptions } from './harness';
+import { quiet } from '../../fixtures/waits';
 
 /**
  * The Telegram adapter under the real gateway core, against the stand-in
@@ -65,7 +66,8 @@ describe('checking a token', () => {
     const { mock, rig } = await setup({}, WRONG_TOKEN);
     await rig.core.start('telegram');
     expect(rig.status()).toMatchObject({ state: 'error', error: expect.stringMatching(/BotFather/) as string });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // A real wait: the first poll would be a request to the stand-in server, and nothing later shows that none was made.
+    await quiet();
     expect(mock.calls('getUpdates')).toHaveLength(0);
     expect(existsSync(join(rig.stateDir, 'telegram', 'state.json'))).toBe(false);
   });
@@ -274,7 +276,8 @@ describe('long polling', () => {
     expect(rig.status().error).toMatch(/one place at a time/);
     const polls = mock.calls('getUpdates').length;
     rig.clock.advance(10 * 60_000);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // A real wait: a new poll would be a request to the stand-in server, and nothing later shows that none was made.
+    await quiet();
     expect(mock.calls('getUpdates')).toHaveLength(polls);
 
     await rig.core.start('telegram');

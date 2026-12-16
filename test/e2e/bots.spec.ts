@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeTempDir, removeTempDir } from '../fixtures/platform';
 import { closeCurrent, launch, onClose } from './harness';
-import { answerApproval, chatBodies, openPlace, send, toolCard, transcriptRecords, turnOver, waitForPicker, wireText } from './helpers';
+import { answerApproval, chatBodies, openPlace, send, stillFor, toolCard, transcriptRecords, turnOver, waitForPicker, wireText } from './helpers';
 import type { WireBody } from './helpers';
 
 test.afterEach(closeCurrent);
@@ -19,7 +19,8 @@ const isHelper = (body: unknown): boolean => systemOf(body).includes('helper for
 /** Says yes to every request that turns up until the chat is idle again. */
 async function allowUntilDone(page: Page, max = 8): Promise<number> {
   let answered = 0;
-  for (let i = 0; i < 200; i += 1) {
+  // By the clock, not by a count of looks: a limit for a failure, inside the limit of the test itself.
+  for (const deadline = Date.now() + 45_000; Date.now() < deadline; ) {
     if ((await page.getByTestId('approvals-badge').count()) > 0 && answered < max) {
       await answerApproval(page, 'allow-once');
       answered += 1;
@@ -27,7 +28,7 @@ async function allowUntilDone(page: Page, max = 8): Promise<number> {
     }
     if ((await page.getByTestId('stop-button').count()) === 0 && (await page.getByTestId('send-button').count()) > 0) {
       // Idle for two looks in a row: the turn is over, not between two steps.
-      await page.waitForTimeout(150);
+      await stillFor(page, 150);
       if ((await page.getByTestId('stop-button').count()) === 0 && (await page.getByTestId('approvals-badge').count()) === 0) return answered;
     }
     await page.waitForTimeout(50);

@@ -5,6 +5,7 @@ import { PAIRING_TTL_MS } from '../../../src/agent-host/gateway/core/pairing';
 import { DELIVERY_GRACE_MS } from '../../../src/agent-host/gateway/core/replyStream';
 import { defaultBot } from '../../../src/shared/bots';
 import { FakeAdapter, flush, makeRig, OWNER, pairingCode } from './harness';
+import { WAIT } from '../../fixtures/waits';
 
 const OWNER_DM = `D${OWNER}`;
 
@@ -96,7 +97,7 @@ describe('people waiting for approval outlive the app', () => {
     first.adapter.dm('2002', 'hello, may I order?', 'Mallory');
     await flush();
     const code = pairingCode(first.adapter.textsIn('D2002')[0]);
-    await vi.waitFor(() => expect(existsSync(waitingFile(first))).toBe(true));
+    await vi.waitFor(() => expect(existsSync(waitingFile(first))).toBe(true), WAIT);
     const stored = readFileSync(waitingFile(first), 'utf8');
     // Who waits, with which code, until when and where to answer; nothing of what they wrote.
     expect(JSON.parse(stored)).toEqual({ version: 1, waiting: [{ code, userId: '2002', userName: 'Mallory', expiresAt: first.clock.now() + PAIRING_TTL_MS, where: { channelId: 'D2002' } }] });
@@ -111,7 +112,7 @@ describe('people waiting for approval outlive the app', () => {
     await flush();
     expect(second.adapter.textsIn('D2002')).toHaveLength(1);
     expect(second.status().pendingPairings).toEqual([]);
-    await vi.waitFor(() => expect(existsSync(waitingFile(second))).toBe(false));
+    await vi.waitFor(() => expect(existsSync(waitingFile(second))).toBe(false), WAIT);
   });
 
   it('takes nothing from a file that was edited: a made-up code, a time too far ahead, an expired one, a person already approved, or more than three', async () => {

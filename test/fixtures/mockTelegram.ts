@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { WAIT_MS } from './waits';
 
 /**
  * A stand-in for the Telegram Bot API, written from its public documentation
@@ -76,9 +77,9 @@ export class MockTelegram {
     return `http://127.0.0.1:${this.port}`;
   }
 
-  /** Polls until `check` returns something truthy; rejects after `timeoutMs`. */
+  /** Polls until `check` returns something truthy; rejects when it has not by the limit, which is at least WAIT_MS (a limit for a failure, not a delay). */
   async waitFor<T>(check: () => T | undefined | null | false, timeoutMs = 4000, what = 'condition'): Promise<T> {
-    const deadline = Date.now() + timeoutMs;
+    const deadline = Date.now() + Math.max(timeoutMs, WAIT_MS);
     for (;;) {
       const value = check();
       if (value !== undefined && value !== null && value !== false) return value;

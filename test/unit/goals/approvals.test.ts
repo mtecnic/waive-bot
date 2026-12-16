@@ -9,6 +9,7 @@ import type { ApprovalDecision, ApprovalItem } from '../../../src/shared/approva
 import type { AuditInput } from '../../../src/shared/audit';
 import { Settings } from '../../../src/shared/settings';
 import { removeTempDirAsync } from '../../fixtures/platform';
+import { WAIT_MS } from '../../fixtures/waits';
 
 /**
  * Requests from work on a goal, as the main process judges them: labelled
@@ -75,13 +76,14 @@ async function rig(bots: Record<string, unknown>[], over: Partial<ApprovalInboxD
   return { inbox, audit, state };
 }
 
+/** Waits for the list to hold that many. The limit is for a failure: it returns the moment the list does. */
 async function waiting(inbox: ApprovalInbox, count: number): Promise<ApprovalItem[]> {
-  for (let i = 0; i < 200; i += 1) {
+  for (const deadline = Date.now() + WAIT_MS; ; ) {
     const items = inbox.list();
     if (items.length === count) return items;
+    if (Date.now() > deadline) throw new Error(`expected ${String(count)} waiting, have ${String(items.length)}`);
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
-  throw new Error(`expected ${String(count)} waiting, have ${String(inbox.list().length)}`);
 }
 
 /** Asks, waits for the request to show, answers it. */

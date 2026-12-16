@@ -17,6 +17,7 @@ import type { BotDefinition } from '../../src/shared/bots';
 import { canonicalJson } from '../../src/shared/canonical';
 import type { StreamEvent } from '../../src/shared/events';
 import { NEUTRAL_STATUSES } from '../../src/shared/tools';
+import { WAIT } from '../fixtures/waits';
 
 const hash = (payload: unknown): string => createHash('sha256').update(canonicalJson(payload), 'utf8').digest('hex');
 
@@ -605,7 +606,7 @@ describe('executor: limits taken after approval (P-163, P-133, P-094)', () => {
         }),
     });
     const waiting = h.execute('writer');
-    await vi.waitFor(() => expect(asked).toBeDefined());
+    await vi.waitFor(() => expect(asked).toBeDefined(), WAIT);
     expect(h.gate.inFlight()).toBe(0);
     // The only slot is free for other work while the user thinks.
     expect((await h.execute('other')).status).toBe('ok');
@@ -613,7 +614,7 @@ describe('executor: limits taken after approval (P-163, P-133, P-094)', () => {
     answer?.({ outcome: 'denied', by: 'user', reasonCode: 'no' });
     expect((await waiting).status).toBe('denied');
     const second = h.execute('writer');
-    await vi.waitFor(() => expect(h.requests).toHaveLength(2));
+    await vi.waitFor(() => expect(h.requests).toHaveLength(2), WAIT);
     answer?.(approve()(asked!, new AbortController().signal) as ApprovalDecision);
     expect((await second).status).toBe('ok');
   });
@@ -654,10 +655,10 @@ describe('executor: limits taken after approval (P-163, P-133, P-094)', () => {
     });
     const h = harness([spec], { slots: 2 });
     const all = [h.execute('slow'), h.execute('slow'), h.execute('slow'), h.execute('slow'), h.execute('slow')];
-    await vi.waitFor(() => expect(releases).toHaveLength(2));
+    await vi.waitFor(() => expect(releases).toHaveLength(2), WAIT);
     expect(h.gate.inFlight()).toBe(2);
     for (let done = 0; done < 5; done += 1) {
-      await vi.waitFor(() => expect(releases.length).toBeGreaterThan(done));
+      await vi.waitFor(() => expect(releases.length).toBeGreaterThan(done), WAIT);
       releases[done]?.();
     }
     const results = await Promise.all(all);
@@ -719,7 +720,7 @@ describe('executor: failures, cancellation and time limits (P-091, P-107, P-168)
       }),
     ]);
     const pending = stopped.execute('slow');
-    await vi.waitFor(() => expect(stopped.gate.inFlight()).toBe(1));
+    await vi.waitFor(() => expect(stopped.gate.inFlight()).toBe(1), WAIT);
     stopped.abort.abort();
     const r = await pending;
     expect(r.status).toBe('cancelled');

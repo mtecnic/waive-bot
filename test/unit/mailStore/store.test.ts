@@ -358,5 +358,6 @@ describe('mail cache: retention and purge (E5)', () => {
     expect(store.search({ mailboxIds: ['shop', 'other'], text: canary, view: 'owner', limit: 5 }).rows).toEqual([]);
     store.close();
     for (const entry of filesUnder(folder)) expect(entry.bytes.includes(canary), entry.path).toBe(false);
-  });
+    // Database files written and read back whole: 1 to 2 seconds on the hosted Windows machine, and 7 once.
+  }, 30_000);
 });
