@@ -33,6 +33,24 @@ describe('outbox store: layout and migration (X-17)', () => {
     store.close();
   });
 
+  it('L4, M3: the store knows the place a file from a mail was handed over to, without regard to case, and which messages it sent, per mailbox', () => {
+    const store = openOutboxStore(openSqlite(join(dir, 'outbox.sqlite')));
+    store.addRelease({ sha256: 'a'.repeat(64), botId: 'assistant', ref: { mailboxId: 'shop', messageId: 'm1', attachmentId: 'a1' }, path: '/ws/from-mail/Invoice.pdf', at: '2026-06-01T10:00:00.000Z' });
+    expect(store.isReleasedPath('/ws/from-mail/Invoice.pdf', 'assistant')).toBe(true);
+    // Windows and a Mac open the same file under both spellings.
+    expect(store.isReleasedPath('/WS/From-Mail/INVOICE.PDF', 'assistant')).toBe(true);
+    expect(store.isReleasedPath('/ws/from-mail/Invoice.pdf', 'clerk')).toBe(false);
+    expect(store.isReleasedPath('/ws/from-mail/Invoice-2.pdf', 'assistant')).toBe(false);
+    expect(store.isReleasedPath('', 'assistant')).toBe(false);
+
+    store.logSend({ draftId: 'd1', mailboxId: 'shop', payloadHash: 'f'.repeat(64), messageId: 'one@shop.test', sentAt: '2026-06-01T10:00:00.000Z' });
+    expect(store.wasSent('shop', 'one@shop.test')).toBe(true);
+    expect(store.wasSent('office', 'one@shop.test')).toBe(false);
+    expect(store.wasSent('shop', 'two@shop.test')).toBe(false);
+    expect(store.wasSent('shop', '')).toBe(false);
+    store.close();
+  });
+
   it('X-17: a file from version 1 is brought up to date with its drafts and releases intact, and what version 2 added works on it', () => {
     const file = join(dir, 'outbox.sqlite');
     const old = openSqlite(file);

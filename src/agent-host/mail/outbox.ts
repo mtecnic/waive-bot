@@ -307,7 +307,15 @@ export function openOutboxStore(db: SqliteDb): OutboxStore {
       ).run(row.sha256, row.botId, row.ref.mailboxId, row.ref.messageId, row.ref.attachmentId, row.path, row.at);
     },
     isReleased: (sha256, botId) => db.prepare('SELECT 1 AS found FROM releases WHERE sha256 = ? AND bot_id = ?').get(sha256, botId) !== undefined,
-    isReleasedPath: (path, botId) => db.prepare('SELECT 1 AS found FROM releases WHERE path = ? AND bot_id = ?').get(path, botId) !== undefined,
+    // Compared without regard to case: on Windows and on a Mac the same file answers to both spellings. (Where
+    // case does tell two files apart, a file beside a handed-over one that differs only in case counts as it.)
+    isReleasedPath: (path, botId) => {
+      const wanted = path.toLowerCase();
+      return db
+        .prepare('SELECT path FROM releases WHERE bot_id = ?')
+        .all(botId)
+        .some((row) => String((row as { path?: unknown }).path).toLowerCase() === wanted);
+    },
     wasSent: (mailboxId, messageId) => messageId !== '' && db.prepare('SELECT 1 AS found FROM send_log WHERE mailbox_id = ? AND message_id = ?').get(mailboxId, messageId) !== undefined,
     logSend(row) {
       db.prepare('INSERT INTO send_log (draft_id, mailbox_id, bot_id, payload_hash, message_id, sent_at) VALUES (?, ?, ?, ?, ?, ?)').run(
