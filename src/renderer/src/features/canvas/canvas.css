@@ -5,7 +5,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 4px 12px;
+  padding: var(--space-1) var(--space-3);
   font-size: 0.9em;
 }
 
@@ -31,8 +31,8 @@
   width: min(46vw, 720px);
   display: flex;
   flex-direction: column;
-  background: var(--surface, #fff);
-  border-left: 1px solid var(--border, #d5d9e0);
+  background: var(--surface);
+  border-left: 1px solid var(--border);
   z-index: 5;
 }
 
@@ -51,8 +51,8 @@
   gap: 2px;
   padding: 6px 6px 0;
   overflow-x: auto;
-  border-bottom: 1px solid var(--border, #d5d9e0);
-  background: var(--surface-2, #eef0f4);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
 }
 
 .canvas-tab-wrap {
@@ -65,8 +65,8 @@
 }
 
 .canvas-tab-wrap.active {
-  background: var(--surface, #fff);
-  border-color: var(--border, #d5d9e0);
+  background: var(--surface);
+  border-color: var(--border);
 }
 
 .canvas-tab,
@@ -76,7 +76,7 @@
   color: inherit;
   font: inherit;
   cursor: pointer;
-  padding: 4px 6px;
+  padding: var(--space-1) 6px;
 }
 
 .canvas-tab {
@@ -87,7 +87,7 @@
 }
 
 .canvas-close {
-  color: var(--muted, #5d6675);
+  color: var(--muted);
 }
 
 .canvas-toolbar {
@@ -96,12 +96,12 @@
   align-items: center;
   gap: 6px;
   padding: 6px 10px;
-  border-bottom: 1px solid var(--border, #d5d9e0);
+  border-bottom: 1px solid var(--border);
 }
 
 .canvas-modes button[aria-pressed='true'],
 .canvas-revision-list button[aria-pressed='true'] {
-  background: var(--surface-2, #eef0f4);
+  background: var(--surface-2);
   font-weight: 600;
 }
 
@@ -109,7 +109,7 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 10px 12px;
+  padding: 10px var(--space-3);
   display: flex;
   flex-direction: column;
 }
@@ -122,26 +122,26 @@
 }
 
 .canvas-note {
-  margin: 0 0 8px;
+  margin: 0 0 var(--space-2);
   font-size: 0.9em;
 }
 
 .canvas-notice {
-  margin: 0 0 8px;
-  color: var(--ok, #1a7f37);
+  margin: 0 0 var(--space-2);
+  color: var(--ok);
 }
 
 .canvas-warning {
-  margin: 0 0 8px;
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: var(--warn-bg, #fff4d6);
-  color: var(--warn-text, #5c4400);
+  margin: 0 0 var(--space-2);
+  padding: 6px var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--warn-bg);
+  color: var(--warn-text);
 }
 
 .canvas-error {
-  margin: 0 0 8px;
-  color: var(--danger, #b3261e);
+  margin: 0 0 var(--space-2);
+  color: var(--danger);
 }
 
 .canvas-code {
@@ -159,7 +159,7 @@
 .canvas-line-numbers {
   flex: none;
   text-align: right;
-  color: var(--muted, #5d6675);
+  color: var(--muted);
   user-select: none;
 }
 
@@ -180,10 +180,10 @@
   font-family: var(--mono, monospace);
   font-size: 0.9em;
   line-height: 1.45;
-  padding: 8px;
-  border: 1px solid var(--border, #d5d9e0);
-  border-radius: 6px;
-  background: var(--surface, #fff);
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
   color: inherit;
 }
 
@@ -199,8 +199,8 @@
   flex: 1;
   min-height: 320px;
   width: 100%;
-  border: 1px solid var(--border, #d5d9e0);
-  border-radius: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
   background: #fff;
 }
 
@@ -224,15 +224,15 @@
 
 .canvas-table th,
 .canvas-table td {
-  border: 1px solid var(--border, #d5d9e0);
-  padding: 3px 8px;
+  border: 1px solid var(--border);
+  padding: 3px var(--space-2);
   text-align: left;
   vertical-align: top;
   white-space: pre-wrap;
 }
 
 .canvas-table th {
-  background: var(--surface-2, #eef0f4);
+  background: var(--surface-2);
   position: sticky;
   top: 0;
 }
@@ -253,12 +253,12 @@
 }
 
 .json-key {
-  color: var(--accent, #1f5fd1);
+  color: var(--accent);
 }
 
 .json-size,
 .json-null {
-  color: var(--muted, #5d6675);
+  color: var(--muted);
 }
 
 .canvas-revision-list {
@@ -276,7 +276,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-2);
   margin: 6px 0;
 }
 
@@ -292,16 +292,16 @@
 /* The mark at the start of each line says the same as the colour, for anyone who does not see the colour. */
 .diff-removed {
   display: block;
-  background: var(--danger-bg, #fbe9e7);
+  background: var(--danger-bg);
 }
 
 .diff-added {
   display: block;
-  background: rgba(26, 127, 55, 0.14);
+  background: var(--ok-bg);
 }
 
 .diff-same,
 .diff-gap {
   display: block;
-  color: var(--muted, #5d6675);
+  color: var(--muted);
 }

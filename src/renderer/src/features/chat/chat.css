@@ -15,12 +15,17 @@
 
 .tool-subject {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--text-xs);
   overflow-wrap: anywhere;
 }
 
 .tool-card-done {
   border-style: solid;
+  border-color: var(--border);
+}
+
+.message > .tool-card:first-child {
+  margin-top: 0;
 }
 
 .tool-card-failed {
@@ -28,11 +33,12 @@
   border-color: var(--danger);
 }
 
+/* A call that waits for the owner: the card turns to the app's blue, and the request itself sits inside it. */
 .tool-card-waiting {
   border-style: solid;
-  border-color: var(--accent);
-  background: var(--warn-bg);
-  color: var(--warn-text);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--text);
 }
 
 .tool-waiting {
@@ -44,7 +50,7 @@
 }
 
 .tool-summary {
-  margin-top: 4px;
+  margin-top: var(--space-1);
   overflow-wrap: anywhere;
 }
 
@@ -60,13 +66,14 @@
 /* The app's own lines: boxed and labelled, so they cannot be taken for the bot's words. */
 .run-status {
   display: flex;
-  gap: 8px;
+  gap: var(--space-2);
   align-items: baseline;
   margin: 6px 0;
-  padding: 6px 8px;
-  border-left: 3px solid var(--border);
+  padding: 6px 10px;
+  border-left: 3px solid var(--control-border);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   background: var(--surface-2);
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .run-status-passing {
@@ -94,27 +101,29 @@
 
 .served-by {
   display: inline-block;
-  margin-bottom: 4px;
-  padding: 1px 8px;
+  margin-bottom: var(--space-1);
+  padding: 1px var(--space-2);
   border: 1px solid var(--border);
-  border-radius: 999px;
-  font-size: 12px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  font-size: var(--text-xs);
   color: var(--muted);
 }
 
 .round-indicator {
   margin-top: 6px;
-  font-size: 12px;
+  font-size: var(--text-xs);
 }
 
 .paused-banner {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 12px;
+  gap: var(--space-2) var(--space-3);
   align-items: center;
   justify-content: space-between;
-  margin-top: 8px;
-  padding: 8px 10px;
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--warn-border);
   border-radius: var(--radius);
   background: var(--warn-bg);
   color: var(--warn-text);
@@ -122,14 +131,14 @@
 
 .turn-ending {
   display: flex;
-  gap: 8px;
+  gap: var(--space-2);
   align-items: baseline;
   margin-top: 6px;
 }
 
 .steer-note {
-  margin-top: 4px;
-  font-size: 12px;
+  margin-top: var(--space-1);
+  font-size: var(--text-xs);
 }
 
 .message-queued {
@@ -139,17 +148,17 @@
 
 .todo-card,
 .plan-card {
-  margin: 8px 0;
-  padding: 8px 10px;
+  margin: var(--space-2) 0;
+  padding: 10px var(--space-3);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  background: var(--surface);
-  font-size: 13px;
+  background: var(--surface-2);
+  font-size: var(--text-sm);
 }
 
 .todo-head {
   display: flex;
-  gap: 8px;
+  gap: var(--space-2);
   align-items: baseline;
 }
 
@@ -161,7 +170,7 @@
 
 .todo-item {
   display: flex;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 2px 0;
 }
 
@@ -176,9 +185,9 @@
 
 .context-meter {
   display: flex;
-  gap: 8px;
+  gap: var(--space-2);
   align-items: center;
-  font-size: 12px;
+  font-size: var(--text-xs);
 }
 
 .context-meter-bar {
@@ -186,7 +195,7 @@
   width: 120px;
   height: 6px;
   border-radius: 3px;
-  background: var(--border);
+  background: var(--surface-3);
   overflow: hidden;
 }
 
@@ -199,12 +208,13 @@
 .chat-controls {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 14px;
+  gap: 6px var(--space-4);
   align-items: center;
-  padding: 6px 12px 0;
+  padding: var(--space-2) var(--space-4) 0;
   background: var(--surface);
   border-top: 1px solid var(--border);
-  font-size: 13px;
+  font-size: var(--text-sm);
+  color: var(--muted);
 }
 
 .chat-controls label {
@@ -214,13 +224,18 @@
 }
 
 .chat-controls select {
-  padding: 2px 6px;
-  font-size: 13px;
+  padding: 3px 26px 3px var(--space-2);
+  border-radius: var(--radius-sm);
+  background-position:
+    right 12px center,
+    right 7px center;
+  font-size: var(--text-sm);
+  color: var(--text);
 }
 
 /* Said beside the "Asking" picker when this chat runs at another level than its bot. */
 .chat-level-note {
-  font-size: 12px;
+  font-size: var(--text-xs);
 }
 
 /* The question put before a chat is set to "Trusted" or "Full auto" for the first time: a full row, in the warning colours. */
@@ -230,11 +245,22 @@
   flex-wrap: wrap;
   gap: 6px 10px;
   align-items: center;
-  padding: 6px 10px;
-  border: 1px solid var(--warn-text);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--warn-border);
   border-radius: var(--radius);
   background: var(--warn-bg);
   color: var(--warn-text);
+}
+
+/* The two answers sit on the amber, in the page's own ink. */
+.chat-level-confirm button,
+.bot-level-confirm button {
+  color: var(--text);
+}
+
+.chat-level-confirm button.primary,
+.bot-level-confirm button.primary {
+  color: var(--accent-text);
 }
 
 .chat-controls + .composer {
@@ -249,13 +275,15 @@
 
 .run-badge {
   display: inline-flex;
-  gap: 8px;
+  gap: var(--space-2);
   align-items: center;
-  padding: 4px 10px;
-  font-size: 13px;
+  padding: var(--space-1) 10px;
+  font-size: var(--text-sm);
 }
 
 .run-badge-text {
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 46ch;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -263,23 +291,27 @@
 }
 
 .run-badge-dot {
+  flex: none;
   width: 8px;
   height: 8px;
   border-radius: 50%;
   background: var(--ok);
+  box-shadow: 0 0 0 3px var(--ok-bg);
 }
 
 .run-badge[data-run-state='waiting-approval'] .run-badge-dot {
-  background: var(--warn-text);
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .run-badge button {
-  padding: 2px 8px;
+  flex: none;
+  padding: 2px var(--space-2);
 }
 
 /* How the owner answered the request this call waited on, once the request itself is gone. */
 .tool-answer {
-  margin-top: 4px;
+  margin-top: var(--space-1);
   color: var(--muted);
 }
 

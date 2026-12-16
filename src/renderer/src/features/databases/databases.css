@@ -18,14 +18,14 @@
 .db-field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: 13px;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
 }
 
 .db-grid {
   display: grid;
   grid-template-columns: minmax(160px, 2fr) minmax(100px, 1fr);
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .db-narrow input {
@@ -36,14 +36,14 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .db-check {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  font-size: 13px;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
 }
 
 .db-check input {
@@ -51,14 +51,14 @@
 }
 
 .db-note {
-  font-size: 12px;
+  font-size: var(--text-xs);
 }
 
 .db-path,
 .db-fingerprint code,
 .db-ok code {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--text-xs);
   overflow-wrap: anywhere;
 }
 
@@ -68,12 +68,12 @@
   padding: 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .db-tunnel legend {
-  padding: 0 4px;
-  font-size: 12px;
+  padding: 0 var(--space-1);
+  font-size: var(--text-xs);
   color: var(--muted);
 }
 
@@ -81,39 +81,39 @@
 .db-code,
 .db-key {
   margin: 0;
-  padding: 8px;
+  padding: var(--space-2);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface-2, var(--bg));
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--text-xs);
   white-space: pre;
   overflow-x: auto;
 }
 
 .db-warning {
-  padding: 8px 10px;
+  padding: var(--space-2) 10px;
   border-radius: var(--radius);
   background: var(--warn-bg);
   color: var(--warn-text);
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .db-ok {
   color: var(--ok);
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .db-table summary {
   cursor: pointer;
   font-weight: 600;
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .db-columns,
 .db-rows {
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: var(--text-xs);
 }
 
 .db-columns td,
