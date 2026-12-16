@@ -55,6 +55,40 @@ describe('managed model runner: start to ready (S1)', () => {
     expect(await reply.text()).toContain('[DONE]');
   });
 
+  it('"ready" is said only once the entry main keeps for the runner is in force, and "stopped" only once it is out of force', async () => {
+    // The host never writes settings: the entry is written by main and comes back. Until it has, a message for the
+    // runner's model finds no provider; while it is still there after a stop, a message goes to a runner that is gone.
+    const gates: { info: unknown; open: () => void }[] = [];
+    rig = await makeRig({
+      deps: {
+        reportProvider: (info) =>
+          new Promise<void>((resolve) => {
+            gates.push({ info, open: resolve });
+          }),
+      },
+    });
+    const states = (): string[] => rig!.statuses.map((status) => status.state).filter((state) => state !== 'installed');
+
+    const starting = rig.runtime.start();
+    await until(() => gates.length === 1);
+    // The runner itself answers by now. Nobody has been told it is ready.
+    await quiet();
+    expect(states()).toEqual(['starting']);
+    gates[0]!.open();
+    expect((await starting).state).toBe('ready');
+    expect(states()).toEqual(['starting', 'ready']);
+
+    const stopping = rig.runtime.stop();
+    await until(() => gates.length === 2);
+    expect(gates[1]!.info).toEqual({ remove: true });
+    // The process is ended; "stopped" waits for the entry to be gone. What would be wrong: 'stopped' in the list.
+    await quiet();
+    expect(states()).toEqual(['starting', 'ready']);
+    gates[1]!.open();
+    expect((await stopping).state).toBe('stopped');
+    expect(states()).toEqual(['starting', 'ready', 'stopped']);
+  });
+
   it('no secret and nothing but the base names reaches the runner (the host had a key and a token set)', async () => {
     rig = await makeRig({ standInEnv: (dir) => ({ MOCK_LLAMA_ARGS_FILE: join(dir, 'args.json') }) });
     await rig.runtime.start();
@@ -417,7 +451,7 @@ describe('managed model runner: stop, shutdown and settings', () => {
         return p;
       },
       fetch: (input, init) => fetch(input, init),
-      reportProvider: (info) => reported.push(info),
+      reportProvider: (info) => void reported.push(info),
       onStatus: () => undefined,
       audit: () => undefined,
       overrides: { nodeBinary: true },
