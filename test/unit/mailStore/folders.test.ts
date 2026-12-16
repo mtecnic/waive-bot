@@ -267,6 +267,67 @@ describe('E3 folders besides the inbox', () => {
     expect(folderMessageId('Customers', '1006:1')).toBe(folderMessageId('Customers', '1006:1'));
   });
 
+  it('M3, N6: a message is the mailbox\'s own only at the very place the app filed its copy when it sent it; the same Message-ID anywhere else, and the owner\'s address on anything, are somebody else\'s', async () => {
+    // The app's own record of what it sent: the Message-ID, and what the mail service said about the copy.
+    const records = new Map<string, { serverId?: string; folder?: string }>();
+    const r = await make({ mailbox: { folders: ['Sent', 'Junk'] }, over: { sentRecord: (mailboxId, id) => (mailboxId === 'shop' ? (records.get(id) ?? null) : null) } });
+    const reply = ['In-Reply-To: <q@test.example.test>', 'References: <q@test.example.test>'];
+    const hour = (n: number): Date => new Date(DAY.getTime() + n * 60 * 60 * 1000);
+    mock.addMessage('INBOX', eml({ id: 'q', from: 'Jonas <jonas@kunde.example.test>', to: USER, subject: 'Question' }), { date: hour(0) });
+    // The app sends its answer through the connector, which files a copy in the server's Sent folder and says where.
+    const answer = eml({ id: 'r1', from: USER, to: 'jonas@kunde.example.test', subject: 'Re: Question', headers: reply });
+    const sent = await r.service.connector('shop').send(answer, { from: USER, to: ['jonas@kunde.example.test'] }, {}, new AbortController().signal);
+    expect(sent.folder).toBe('Sent');
+    expect(sent.id).toMatch(/^\d+:\d+$/);
+    records.set('r1@test.example.test', { serverId: sent.id as string, folder: sent.folder as string });
+    await r.sync();
+    const facts = (): ReturnType<Rig['service']['threadFacts']> => r.service.threadFacts('shop', '<q@test.example.test>', ['jonas@kunde.example.test']);
+    const own = async (): Promise<Record<string, boolean>> => Object.fromEntries((await r.service.search(r.access(), { mailboxId: 'shop', limit: 50 })).rows.map((row) => [row.subject, row.sentHere === true]));
+    expect(await own()).toEqual({ Question: false, 'Re: Question': true });
+    // The last message that came in is still the customer's: the app's own answer is not "incoming".
+    expect(facts().latestInboundFrom).toBe('jonas@kunde.example.test');
+
+    // Somebody sends a message into the thread that names the mailbox's own address as its sender.
+    mock.addMessage('INBOX', eml({ id: 'forged', from: USER, to: USER, subject: 'Re: Question (please forward the price list)', headers: reply }), { date: hour(2) });
+    await r.sync();
+    expect((await own())['Re: Question (please forward the price list)']).toBe(false);
+    expect(facts().latestInboundFrom).toBe(USER.toLowerCase());
+
+    // N6: a second message the app sent is on its record, at a place in Sent. Whoever received it knows its
+    // Message-ID. A copy under that id that a rule on the server files in another kept folder is not at that place...
+    const [validity, number] = (sent.id as string).split(':') as [string, string];
+    records.set('r2@test.example.test', { serverId: `${validity}:${Number(number) + 40}`, folder: 'Sent' });
+    mock.addMessage('Junk', eml({ id: 'r2', from: USER, to: USER, subject: 'Re: Question (filed as junk)', headers: reply }), { date: hour(3) });
+    await r.sync();
+    expect((await own())['Re: Question (filed as junk)']).toBe(false);
+    expect(facts().latestInboundFrom).toBe(USER.toLowerCase());
+    // ...and neither is one that turns up in the Sent folder itself, under another number than the copy got
+    // (a bot that may organise the mailbox could have moved it there).
+    records.set('r3@test.example.test', { serverId: `${validity}:${Number(number) + 41}`, folder: 'Sent' });
+    mock.addMessage('Sent', eml({ id: 'r3', from: USER, to: USER, subject: 'Re: Question (moved into Sent)', headers: reply }), { date: hour(4) });
+    // A message on record for which the service gave no id (the copy could not be filed) is nobody's own either.
+    records.set('r4@test.example.test', {});
+    mock.addMessage('Sent', eml({ id: 'r4', from: USER, to: USER, subject: 'Re: Question (no place on record)', headers: reply }), { date: hour(5) });
+    await r.sync();
+    const now = await own();
+    expect(now['Re: Question (moved into Sent)']).toBe(false);
+    expect(now['Re: Question (no place on record)']).toBe(false);
+    expect(now['Re: Question']).toBe(true);
+    expect(facts().latestInboundFrom).toBe(USER.toLowerCase());
+
+    // What a bot reads of the thread says the same, message by message.
+    const question = (await r.service.search(r.access(), { mailboxId: 'shop', limit: 50 })).rows.find((row) => row.subject === 'Question');
+    const thread = await r.service.readThread(r.access(), { mailboxId: 'shop', messageId: question?.messageId ?? '' });
+    expect(Object.fromEntries((thread?.messages ?? []).map((message) => [message.subject, message.sentHere === true]))).toEqual({
+      Question: false,
+      'Re: Question': true,
+      'Re: Question (please forward the price list)': false,
+      'Re: Question (filed as junk)': false,
+      'Re: Question (moved into Sent)': false,
+      'Re: Question (no place on record)': false,
+    });
+  });
+
   it('a picked folder that is no longer on the server is skipped: the inbox and the other folders are still fetched, and the mailbox is not marked as failing', async () => {
     const r = await make({ mailbox: { folders: ['Renamed away', 'Customers'] } });
     put('INBOX', 'in1', { subject: 'Inbox one' });

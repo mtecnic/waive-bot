@@ -562,10 +562,29 @@ export function createPlatformRunner(adapter: GatewayAdapter, deps: PlatformDeps
     const onStop = (): void => controller.abort();
     runAbort.signal.addEventListener('abort', onStop, { once: true });
     let timedOut = false;
-    const timeout = clock.setTimeout(() => {
+    const giveUp = (): void => {
       timedOut = true;
       controller.abort();
-    }, TURN_TIMEOUT_MS);
+    };
+    let timeout: unknown = clock.setTimeout(giveUp, TURN_TIMEOUT_MS);
+    // What is left of the turn's own time, and since when it is running: a wait for the owner stops the count
+    // and does not start it afresh.
+    let timeLeft = TURN_TIMEOUT_MS;
+    let countingSince = clock.now();
+    // The owner's own direct messages, with answering requests from there switched on (Discord only): a request
+    // of this turn that needs a yes is waited on. Decided from the settings and the envelope of the message.
+    const ownerPresent =
+      platform === 'discord' &&
+      cfg.integrations.discord.approvalsInDm &&
+      withTools &&
+      direct &&
+      job.inbound.shared !== true &&
+      current.state === 'online' &&
+      cfg.integrations.discord.ownerUserId !== undefined &&
+      job.inbound.sender.id === cfg.integrations.discord.ownerUserId &&
+      approvedPeople(cfg, platform).includes(job.inbound.sender.id);
+    /** Calls of this turn that wait for the owner's answer. While one does, the turn's own time limit stands still. */
+    const waitingCalls = new Set<string>();
 
     let text = '';
     let errorKind: ProviderErrorKind | null = null;
@@ -575,6 +594,22 @@ export function createPlatformRunner(adapter: GatewayAdapter, deps: PlatformDeps
         stream.update(text);
       } else if (event.type === 'error') {
         errorKind = event.error.kind;
+      } else if (event.type === 'tool-run' || event.type === 'tool-result') {
+        // The wait for the owner is bounded by the main process (ten minutes for one request, and a few requests
+        // for one turn: OWNER_DM_WAIT_MS, OWNER_DM_WAITS_PER_TURN), not by this turn's limit. The limit is for the
+        // work itself: it stands still while the owner is asked and goes on, with what was left of it, when the
+        // answer is in. A turn that asks, works and asks again therefore still runs out of time.
+        const waits = event.type === 'tool-run' && event.phase === 'waiting-approval';
+        const was = waitingCalls.size;
+        if (waits) waitingCalls.add(event.callId);
+        else waitingCalls.delete(event.callId);
+        if (was === 0 && waitingCalls.size > 0) {
+          clock.clearTimeout(timeout);
+          timeLeft = Math.max(0, timeLeft - (clock.now() - countingSince));
+        } else if (was > 0 && waitingCalls.size === 0 && !timedOut) {
+          countingSince = clock.now();
+          timeout = clock.setTimeout(giveUp, timeLeft);
+        }
       }
     };
 
@@ -591,6 +626,7 @@ export function createPlatformRunner(adapter: GatewayAdapter, deps: PlatformDeps
         toolNames: policy.toolNames,
         messages,
         ...(adapter.surfaceRules !== undefined ? { surfaceRules: adapter.surfaceRules } : {}),
+        ...(ownerPresent ? { ownerPresent: true } : {}),
         emit,
         signal: controller.signal,
       });

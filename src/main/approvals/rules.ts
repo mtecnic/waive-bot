@@ -322,10 +322,11 @@ function measured(input: Pick<RuleInput, 'request' | 'commandsContained' | 'comm
 export const ENGINE_QUESTION_RULE_SUFFIX = ':question';
 
 /**
- * The reasons that stand at every level today and that a later change may answer from what the owner allowed
- * before ("learned trust"): a message to a person, and a command outside the container. They are named here so
- * that such a change has one place to start from. Until then nothing but the owner, or for a message a send
- * rule the owner wrote (the inbox), answers a request that carries one of them.
+ * The two reasons that stand at every level and that learned trust may answer (learned.ts, learnedGate.ts): a
+ * message to a person, and a command outside the container. For a request that carries one of them, and for no
+ * other, the inbox looks, after the level and every grant have had their say, whether a rule made of the
+ * owner's own counted answers covers it. Nothing else answers such a request but the owner, or for a message a
+ * send rule the owner wrote.
  */
 export const LEARNED_TRUST_REASONS: readonly string[] = ['send-needs-approval', 'outside-container'];
 

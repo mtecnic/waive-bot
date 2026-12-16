@@ -16,6 +16,8 @@ import type { DesktopCommand, DesktopElement, DesktopRefusal, DesktopResult } fr
 import type { HardwareInfo } from '../shared/runtime';
 import type { SkillContent, SkillIndexEntry, SkillInstallResult } from '../shared/skills';
 import type { TrustAnswer } from '../shared/trust';
+import { DiscordApprovalVerdict } from '../shared/discordApprovals';
+import type { DiscordApprovalPress } from '../shared/discordApprovals';
 import { ApprovalResolved, HostRpcCall, HostTestOverrides } from '../shared/ipc';
 import type {
   BrokerFetchRequest,
@@ -337,6 +339,21 @@ export class MainLink {
       /* answered below */
     }
     return { ok: false, reason: 'The check of the browser was not answered.' };
+  }
+
+  /**
+   * Reports a pressed button under one of the bot's approval messages on Discord. Main decides what it means;
+   * the answer says only what to tell the presser. Never rejects: no answer, or one that does not read as a
+   * verdict, is "say nothing", and the press has changed nothing.
+   */
+  async discordApprovalPress(press: DiscordApprovalPress): Promise<DiscordApprovalVerdict> {
+    try {
+      const response = await this.request((requestId) => ({ type: 'discord.approvalPress', requestId, press }), 'discord.approvalPressed');
+      if (response.type === 'discord.approvalPressed') return response.verdict;
+    } catch {
+      /* answered below */
+    }
+    return 'ignored';
   }
 
   /**
@@ -900,6 +917,12 @@ export class MainLink {
       case 'desktop.result': {
         if (typeof raw.requestId !== 'string') return;
         this.settle(raw.requestId, { type: 'desktop.result', requestId: raw.requestId, result: readDesktopResult(raw.result) });
+        return;
+      }
+      case 'discord.approvalPressed': {
+        if (typeof raw.requestId !== 'string') return;
+        const verdict = DiscordApprovalVerdict.safeParse(raw.verdict);
+        this.settle(raw.requestId, { type: 'discord.approvalPressed', requestId: raw.requestId, verdict: verdict.success ? verdict.data : 'ignored' });
         return;
       }
       case 'browser.checked': {

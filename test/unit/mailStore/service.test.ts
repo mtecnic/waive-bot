@@ -440,13 +440,16 @@ describe('mail service: what a bot gets (E10, E11, P-320, P-321)', () => {
       msg('q', { from: 'Jonas <jonas@kunde.example.test>', to: 'owner@shop.example.test, Helper <helper@shop.example.test>', subject: 'Question', body: 'When?' }),
       msg('auto', { from: 'bot@lists.example.test', subject: 'Automatic reply', body: 'Away.', headers: ['Auto-Submitted: auto-replied'] }),
     ]);
-    expect(r.service.threadFacts('shop', '<q@test.example.test>', ['JONAS@kunde.example.test'])).toEqual({ replyInThread: true, autoSubmittedThread: false, references: ['<q@test.example.test>'] });
+    // Who wrote the last message that came in on the thread is part of the answer (read by learned trust only).
+    expect(r.service.threadFacts('shop', '<q@test.example.test>', ['JONAS@kunde.example.test'])).toEqual({ replyInThread: true, autoSubmittedThread: false, references: ['<q@test.example.test>'], latestInboundFrom: 'jonas@kunde.example.test' });
     // The id mail_search gives a bot names the same message, and the references still carry its own Message-ID.
-    expect(r.service.threadFacts('shop', 'q', ['jonas@kunde.example.test'])).toEqual({ replyInThread: true, autoSubmittedThread: false, references: ['<q@test.example.test>'] });
+    expect(r.service.threadFacts('shop', 'q', ['jonas@kunde.example.test'])).toEqual({ replyInThread: true, autoSubmittedThread: false, references: ['<q@test.example.test>'], latestInboundFrom: 'jonas@kunde.example.test' });
     expect(r.service.threadFacts('shop', '<q@test.example.test>', ['jonas@kunde.example.test', 'stranger@elsewhere.test']).replyInThread).toBe(false);
     expect(r.service.threadFacts('shop', '<q@test.example.test>', []).replyInThread).toBe(false);
     expect(r.service.threadFacts('shop', '<auto@test.example.test>', ['bot@lists.example.test'])).toMatchObject({ replyInThread: true, autoSubmittedThread: true });
+    // A thread this mailbox does not hold: nothing is said about who wrote last, which is not the same as "nobody".
     expect(r.service.threadFacts('shop', '<unknown@x.test>', ['a@b.test'])).toEqual({ replyInThread: false, autoSubmittedThread: false, references: [] });
+    expect('latestInboundFrom' in r.service.threadFacts('shop', '<unknown@x.test>', ['a@b.test'])).toBe(false);
     expect(r.service.threadFacts('shop', undefined, ['a@b.test']).replyInThread).toBe(false);
     // A withheld message is no anchor for a bot's reply.
     expect(r.service.threadFacts('shop', '<code@test.example.test>', ['no-reply@northwind.example.test']).replyInThread).toBe(false);

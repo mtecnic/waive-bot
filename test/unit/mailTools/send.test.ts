@@ -5,7 +5,7 @@ import { hashPayload } from '../../../src/agent-host/mail/payload';
 import { MailConnectorError } from '../../../src/agent-host/mail/types';
 import { MailSendPayload } from '../../../src/shared/mail';
 import type { MailDraft } from '../../../src/shared/mail';
-import { FULL_GRANT, SHOP, createRig, settle, sha } from './rig';
+import { FULL_GRANT, SHOP, SUMMARY, createRig, meta, settle, sha } from './rig';
 import type { Rig } from './rig';
 import { NO_SYMLINKS } from '../../fixtures/platform';
 import { WAIT } from '../../fixtures/waits';
@@ -119,6 +119,17 @@ describe('sending: the message sent is the message approved (E9, X-28, P-318)', 
     expect(Buffer.from(sent?.message.attachments[0]?.content ?? '', 'base64').equals(pdf)).toBe(true);
     expect(sent?.message.attachments[0]).toMatchObject({ filename: 'order.pdf', mime: 'application/pdf' });
     expect(await state(draft.id)).toBe('sent');
+    // M3, N6: the app keeps its own record of what it sent, by Message-ID and mailbox, with the id the mail
+    // service gave the message. That record, and never the address in a "From" line, is what says a message is
+    // the mailbox's own.
+    const messageId = sent?.message.messageId ?? '';
+    expect(messageId).toMatch(/^[0-9a-f-]{36}@shop\.test$/);
+    expect(rig.outbox.sentRecord?.('shop', messageId)).toEqual({ serverId: 'server-1' });
+    // As the header carries it, between angle brackets, it is the same id.
+    expect(rig.outbox.sentRecord?.('shop', `<${messageId}>`)).toEqual({ serverId: 'server-1' });
+    expect(rig.outbox.sentRecord?.('office', messageId)).toBeNull();
+    expect(rig.outbox.sentRecord?.('shop', '<somebody-else@shop.test>')).toBeNull();
+    expect(rig.outbox.sentRecord?.('shop', '')).toBeNull();
     // The copy in the mailbox's Drafts folder is gone once the message is.
     await rig.outbox.idle();
     expect(rig.mail.serverDrafts.size).toBe(0);
@@ -230,7 +241,8 @@ describe('sending: the message sent is the message approved (E9, X-28, P-318)', 
     const draft = await rig.outbox.save({ ...EDIT, inReplyTo: 'b@shop.test' }, 'bot', 'assistant');
     const pending = rig.call('mail_send', { draft_id: draft.id });
     const item = await rig.answer('allow');
-    expect(item.facts).toEqual({ mail: { replyInThread: true, autoSubmittedThread: false } });
+    // With them goes what this run has taken in from outside so far, as the executor counted it: nothing.
+    expect(item.facts).toEqual({ mail: { replyInThread: true, autoSubmittedThread: false }, untrusted: { other: false, mailFrom: [] } });
     expect(rig.mail.factsAsked.at(-1)).toEqual({ mailboxId: 'shop', inReplyTo: 'b@shop.test', recipients: ['bo@supplier.test', 'dana@supplier.test', 'accounts@shop.test'] });
     expect((await pending).ok).toBe(true);
     expect(rig.mail.sent[0]?.message).toMatchObject({ inReplyTo: 'b@shop.test', references: ['a@supplier.test', 'b@shop.test'] });
@@ -242,6 +254,88 @@ describe('sending: the message sent is the message approved (E9, X-28, P-318)', 
     // A draft that answers nothing is never "a reply", whatever the store would say.
     const fresh = await draftWith({ subject: 'New' });
     expect((await rig.outbox.payloadFor(fresh.id)).facts).toEqual({ mail: { replyInThread: false, autoSubmittedThread: false } });
+  });
+});
+
+describe('sending: what the conversation has read goes along with the request, as the executor counted it (learned trust)', () => {
+  const askedWith = async (sessionId: string, before: () => Promise<unknown>, runId = `run-of-${sessionId}`): Promise<unknown> => {
+    await before();
+    const draft = await draftWith({ subject: `From ${sessionId}` });
+    const pending = rig.call('mail_send', { draft_id: draft.id }, { runId, sessionId });
+    const item = await rig.answer('deny');
+    await pending;
+    return item.facts?.untrusted;
+  };
+
+  it('mail that was read is named by its senders; the bot\'s own draft, tidy-up and attached file count for nothing', async () => {
+    rig.mail.rows = [meta(), meta({ messageId: 'm2', from: { address: 'bo@supplier.test' } })];
+    rig.mail.thread = [{ ...meta(), summary: SUMMARY, attachments: [] }];
+    const untrusted = await askedWith('chat-reads-mail', async () => {
+      expect((await rig.call('mail_search', { mailbox: 'shop' }, { sessionId: 'chat-reads-mail' })).ok).toBe(true);
+      expect((await rig.call('mail_read', { mailbox: 'shop', message_id: 'm1' }, { sessionId: 'chat-reads-mail' })).ok).toBe(true);
+    });
+    expect(untrusted).toEqual({ other: false, mailFrom: ['bo@supplier.test', 'dana.order@supplier.test'] });
+    // The note the executor counts by is not passed on with the result.
+    const result = await rig.call('mail_search', { mailbox: 'shop' }, { sessionId: 'chat-x' });
+    expect(result.meta?.outside).toBeUndefined();
+  });
+
+  it('M1: what an earlier turn of the conversation read still counts in a later one, under another run', async () => {
+    rig.mail.rows = [meta()];
+    await rig.call('mail_search', { mailbox: 'shop' }, { sessionId: 'chat-two-turns', runId: 'run-turn-1', turnId: 'turn-1' });
+    expect(await askedWith('chat-two-turns', async () => undefined, 'run-turn-2')).toEqual({ other: false, mailFrom: ['dana.order@supplier.test'] });
+  });
+
+  it('M3: a message the mailbox itself sent is not somebody else\'s words; one that arrived saying it is from the mailbox\'s own address is', async () => {
+    // Found in the mailbox with the owner's own address as its sender, and not something this app sent or a
+    // folder of sent mail holds: whoever wrote that line may be anybody.
+    rig.mail.rows = [meta({ messageId: 'forged', from: { address: 'owner@shop.test' } })];
+    rig.mail.thread = [{ ...meta({ messageId: 'forged', from: { address: 'owner@shop.test' } }), summary: SUMMARY, attachments: [] }];
+    expect(
+      await askedWith('chat-forged', async () => {
+        await rig.call('mail_search', { mailbox: 'shop' }, { sessionId: 'chat-forged' });
+        await rig.call('mail_read', { mailbox: 'shop', message_id: 'forged' }, { sessionId: 'chat-forged' });
+      }),
+    ).toEqual({ other: false, mailFrom: ['owner@shop.test'] });
+    // The mail store says the mailbox sent it (its Sent folder, or the app's own record of the message): it is the owner's.
+    rig.mail.rows = [meta({ messageId: 'own', from: { address: 'owner@shop.test' }, sentHere: true })];
+    rig.mail.thread = [{ ...meta({ messageId: 'own', from: { address: 'owner@shop.test' }, sentHere: true }), summary: SUMMARY, attachments: [] }];
+    expect(
+      await askedWith('chat-own', async () => {
+        await rig.call('mail_search', { mailbox: 'shop' }, { sessionId: 'chat-own' });
+        await rig.call('mail_read', { mailbox: 'shop', message_id: 'own' }, { sessionId: 'chat-own' });
+      }),
+    ).toEqual({ other: false, mailFrom: [] });
+  });
+
+  it('a conversation that read nothing from outside says so, and one conversation\'s reading is not another\'s', async () => {
+    rig.mail.rows = [meta()];
+    await rig.call('mail_search', { mailbox: 'shop' }, { sessionId: 'chat-other' });
+    expect(await askedWith('chat-clean', async () => undefined)).toEqual({ other: false, mailFrom: [] });
+    // Writing a draft, and sending one, are the bot's own doing: a second request still reports nothing read.
+    expect(await askedWith('chat-clean', async () => undefined)).toEqual({ other: false, mailFrom: [] });
+  });
+
+  it('a run that something from outside started, or whose task another bot wrote, has read other people\'s words before its first tool call', async () => {
+    const draft = await draftWith({ subject: 'Started by an event' });
+    const pending = rig.call('mail_send', { draft_id: draft.id }, { sessionId: 'chat-event', outsideInput: true });
+    const item = await rig.answer('deny');
+    await pending;
+    expect(item.facts?.untrusted).toEqual({ other: true, mailFrom: [] });
+    // And it stays so, whatever else the run reads.
+    rig.mail.rows = [meta()];
+    await rig.call('mail_search', { mailbox: 'shop' }, { sessionId: 'chat-event', outsideInput: true });
+    const again = await draftWith({ subject: 'Started by an event, again' });
+    const second = rig.call('mail_send', { draft_id: again.id }, { sessionId: 'chat-event', outsideInput: true });
+    const next = await rig.answer('deny');
+    await second;
+    expect(next.facts?.untrusted).toEqual({ other: true, mailFrom: ['dana.order@supplier.test'] });
+  });
+
+  it('a search that found nothing, and a message that is not there, brought nothing in', async () => {
+    rig.mail.rows = [];
+    expect(await askedWith('chat-empty', async () => void (await rig.call('mail_search', { mailbox: 'shop' }, { sessionId: 'chat-empty' })))).toEqual({ other: false, mailFrom: [] });
+    expect(await askedWith('chat-missing', async () => void (await rig.call('mail_read', { mailbox: 'shop', message_id: 'nope' }, { sessionId: 'chat-missing' })))).toEqual({ other: false, mailFrom: [] });
   });
 });
 

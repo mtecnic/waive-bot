@@ -8,6 +8,7 @@ import { canonicalJson } from '../../shared/canonical';
 import type { BotDefinition } from '../../shared/bots';
 import type { PermissionPreset } from '../../shared/sandbox';
 import { levelAtLeast } from '../../shared/sandbox';
+import { OWNER_DM_WAIT_MS } from '../../shared/discordApprovals';
 import { isMessagingSession } from '../../shared/sessions';
 import type { Settings } from '../../shared/settings';
 import { stricterPreset } from '../../shared/goals';
@@ -17,7 +18,10 @@ import type { TrifectaGate, TrifectaFacts } from '../../shared/trifecta';
 import type { AuditLog } from '../audit/auditLog';
 import { quarantineFile, readFileIfExists, writeFileAtomic } from '../settingsStore';
 import { payloadHash } from './hash';
-import { GATE_HELD_CLASSES, grantCovers, levelUnderGate, mustAlwaysAsk, resolveRequest, ruleFor, runsOutsideContainer } from './rules';
+import type { LearnedNotice, LearnedRule, LearnProgress } from '../../shared/learnedTrust';
+import { patternKey } from './learnedGate';
+import type { Judged, LearnedGate, LearnPlace } from './learnedGate';
+import { GATE_HELD_CLASSES, grantCovers, LEARNED_TRUST_REASONS, levelUnderGate, mustAlwaysAsk, resolveRequest, ruleFor, runsOutsideContainer } from './rules';
 
 /**
  * The standing send rules (see sendRules.ts). Deterministic code in the main
@@ -29,6 +33,14 @@ export interface SendRuleGate {
   evaluate(request: ApprovalRequestInput, now: Date): { allow: true; ruleId: string } | { allow: false; reason: string };
   /** A send was let through (by a rule or by the owner) and is about to happen: count it against the daily caps. */
   noteSend(request: ApprovalRequestInput): Promise<void>;
+  /**
+   * The same gate for a send that a learned rule covers (learned.ts): the same checks of the mailbox, the same
+   * counts, the same "counts unreadable means no" and the mailbox's own daily ceiling, with `dailyCap` in the
+   * place of a written rule's cap. Which recipients are covered is not decided here. `gateAccepted`: the owner
+   * ticked "I accept this risk" for every bot the request is held to. `reserve: false` only asks, and holds
+   * no place against the caps.
+   */
+  evaluateLearned?(request: ApprovalRequestInput, now: Date, options: { dailyCap: number; gateAccepted: boolean; reserve?: boolean }): { allow: true } | { allow: false; reason: string };
 }
 
 export interface ApprovalInboxDeps {
@@ -60,6 +72,57 @@ export interface ApprovalInboxDeps {
   onQueuedApproved?(item: ApprovalItem): void;
   /** The owner dismissed such a request: the host can mark the draft or event as not going ahead. */
   onQueuedDenied?(item: ApprovalItem): void;
+  /**
+   * Learned trust (learnedGate.ts): the owner's answers for sending and for Git outside the container are
+   * counted, and a rule made of them answers before a person is asked. Absent: nothing is counted and every
+   * such request asks, as it did before learned trust existed.
+   */
+  learned?: LearnedGate;
+  /** A learned rule was made without a button, at Full auto: the owner is told, once, with a way to take it back. */
+  onLearned?(notice: LearnedNotice): void;
+  /**
+   * A request has just started waiting for a person: it is saved, recorded and listed, and its asker is told
+   * the same. Not called for a request answered at once or queued for later. Whoever listens (the owner's
+   * direct messages on Discord, discordApprovals.ts) is only told; it can answer through `decide` and no other way.
+   */
+  onWaiting?(item: ApprovalItem): void;
+  /**
+   * A request was left for later by a run with nobody present: it is saved, recorded and listed, and nothing
+   * runs. Not called when the same request was already waiting. As with `onWaiting`, whoever listens is only told.
+   */
+  onQueued?(item: ApprovalItem): void;
+  /**
+   * Whether the owner is at the other end of this conversation on a messaging platform, so that a request from
+   * it may be waited on. Asked only for a request that comes from such a conversation and says somebody is
+   * there. The agent host says so for a turn that answers the owner's own direct messages; this is the main
+   * process's own look at its settings (is answering from there switched on, for this bot, on that platform).
+   * False, a fault, or nobody to ask: the request is left for later, as every request from a messaging platform
+   * was before. Absent (tests of the inbox alone): the request is taken as it says.
+   */
+  ownerAtMessaging?(request: ApprovalRequestInput): boolean;
+  /** A request left the inbox: how it ended and, for an answer, where it was given. Called after the list was told. */
+  onSettled?(item: ApprovalItem, how: Settled): void;
+}
+
+/**
+ * Where an answer was given. 'app': the app's own window, which is the only place that can count toward
+ * learned trust or make a learned rule. 'discord': a button in the owner's own direct messages, checked by the
+ * main process (discordApprovals.ts) before it comes here.
+ */
+export type AnswerOrigin = 'app' | 'discord';
+
+/** How a request ended. `origin` is there for an answer a person gave, and for a request their answer for the task covered. */
+export interface Settled {
+  outcome: 'approved' | 'denied' | 'expired' | 'cancelled';
+  origin?: AnswerOrigin;
+  /** For a yes the owner gave to this very request: what it covers. Absent for a request another answer covered. */
+  scope?: ApprovalScope;
+}
+
+/** The request a stored item was made from: the item without what this process added to it. */
+function requestOf(item: ApprovalItem): ApprovalRequestInput {
+  const { learn: _shown, id: _id, botName: _name, payloadText: _text, payloadHash: _hash, createdAt: _at, expiresAt: _until, state: _state, repositoryConcern: _concern, ...asked } = item;
+  return asked;
 }
 
 const STORE_VERSION = 1;
@@ -94,6 +157,8 @@ function acceptsGateRisk(bot: BotDefinition, level: PermissionPreset): boolean {
 
 /** How long a request from an unattended run stays in the inbox, and how long the "next time" permission it becomes lasts. */
 export const QUEUED_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
+/** How long "allow next time" lasts when it was given from Discord for a request from a turn that answered people on a messaging platform. */
+export const MESSAGING_NEXT_RUN_LIFETIME_MS = 60 * 60 * 1000;
 /** A token is used at once by the action it was issued for; this only bounds a stuck caller. */
 export const TOKEN_LIFETIME_MS = 5 * 60 * 1000;
 /** "For this task" does not outlive a working day; a task still going after that asks again. */
@@ -112,6 +177,8 @@ const StoredItem = ApprovalRequestInput.extend({
   createdAt: z.string(),
   expiresAt: z.string().optional(),
   state: z.enum(['pending', 'queued']),
+  // What this process found in the repository of a Git command when the request came in (a short code).
+  repositoryConcern: z.string().max(120).optional(),
 });
 const InboxFile = z.object({ version: z.literal(STORE_VERSION), items: z.array(StoredItem) });
 
@@ -197,6 +264,8 @@ export class ApprovalInbox {
         this.items.set(item.id, { ...item, payloadText: payloadTextOf(item.payload) });
       }
       this.grantList = (storedGrants?.grants ?? []).filter((grant) => !isPast(grant.expiresAt, now)).map((grant) => ({ ...grant }));
+      // What a card says about learned trust is never read from the file: it is worked out again from this process's own records.
+      await this.refreshLearn(undefined, true);
       if (dropped) await this.saveItems();
       for (const item of this.items.values()) this.armExpiry(item);
       this.changed();
@@ -216,7 +285,18 @@ export class ApprovalInbox {
     return this.enqueue(async (): Promise<ApprovalDecision> => {
       const parsed = ApprovalRequestInput.safeParse(input);
       if (!parsed.success) return denied('malformed-request');
-      const asked = parsed.data;
+      let asked = parsed.data;
+      // A turn on a messaging platform is waited on in one case only: the owner's own direct messages, where
+      // answering from there is switched on. Whatever else says somebody is there is left for later instead.
+      if (!asked.unattended && isMessagingSession(asked.sessionId) && this.deps.ownerAtMessaging !== undefined) {
+        let there = false;
+        try {
+          there = this.deps.ownerAtMessaging(asked);
+        } catch (err) {
+          logFault(err);
+        }
+        if (!there) asked = { ...asked, unattended: true };
+      }
       const settings = this.deps.settings();
       const bot = findBot(settings, asked.botId);
       if (bot === undefined) return this.refuse(asked, '', 'unknown-bot');
@@ -351,9 +431,56 @@ export class ApprovalInbox {
       }
 
       // A command that would run outside the protective container is never left waiting for later: by the time
-      // somebody answered, it would run with nobody watching. The host refuses it before asking; this is the
-      // same rule held here, where the decision is made.
+      // somebody answered, it would run with nobody watching. Nor does a learned rule answer for it: a rule
+      // answers for a Git command only while the owner is at the app. The host refuses it before asking; this
+      // is the same rule held here, where the decision is made.
       if (request.unattended && runsOutsideContainer(request)) return this.refuse(request, hash, 'outside-container-unattended');
+
+      // Learned trust: a send, or a Git command outside the container, that the owner has allowed the same way
+      // several times in a row and then chose to stop being asked about (learned.ts). Consulted here and nowhere
+      // else: after the level and every grant have had their say, only for the two reasons named in
+      // LEARNED_TRUST_REASONS, and never for a request the rule on risky combinations holds. Everything it
+      // decides on is this process's own: the request as stored here, settings, the repository's files as they
+      // are on disk now, and the record of the owner's own answers.
+      let learn: LearnProgress | undefined;
+      /** Something about the repository of a Git command that the card should warn about, whoever answers. */
+      let repositoryConcern: string | undefined;
+      // The repository is looked at once, for the rule and for the card alike, and for the card also where no
+      // rule could apply: what it finds can run a program for an owner who clicks Allow just the same.
+      let inspected: Awaited<ReturnType<LearnedGate['inspectGit']>>;
+      if (this.deps.learned !== undefined && resolution.mustAsk !== null) {
+        try {
+          inspected = await this.deps.learned.inspectGit(request);
+          if (inspected !== undefined && !inspected.ok) repositoryConcern = inspected.repository === true ? inspected.why : inspected.concern;
+        } catch (err) {
+          logFault(err);
+        }
+      }
+      if (this.deps.learned !== undefined && resolution.mustAsk !== null && LEARNED_TRUST_REASONS.includes(resolution.mustAsk) && !gateHolds) {
+        const place = this.placeOf(bot, holders, own, level, messaging, settings);
+        let judged: Judged | null = null;
+        try {
+          judged = await this.deps.learned.judge(request, place, now, inspected);
+        } catch (err) {
+          // A fault while judging is "no pattern": the owner is asked.
+          logFault(err);
+        }
+        if (judged !== null) {
+          const rules = this.deps.learned.store.covering(bot.id, judged.atoms);
+          if (rules !== null && judged.held === null && this.deps.learned.admit(request, place, now)) {
+            const approvalId = newId();
+            const recorded = await this.recordStrict({
+              ...auditBase(request, hash),
+              status: 'allowed-by-learned-rule',
+              detail: `learned rule ${rules.map((rule) => rule.id).join(', ').slice(0, 400)}; approval ${approvalId}${request.unattended ? '; nobody was present' : ''}${runsOutsideContainer(request) ? '; runs outside the container' : ''}`,
+            });
+            if (!recorded) return denied('audit-unavailable');
+            this.deps.learned.store.noteUsed(rules);
+            return { outcome: 'approved', token: this.issueToken(approvalId, hash, 'allow-once', request, now), via: 'rule' };
+          }
+          learn = this.deps.learned.progress(bot.id, judged, place);
+        }
+      }
 
       // Only a person can answer from here.
       const open = [...this.items.values()];
@@ -367,7 +494,8 @@ export class ApprovalInbox {
       }
       if (open.length >= MAX_OPEN_ITEMS) return this.refuse(request, hash, 'inbox-full');
 
-      const lifetime = request.unattended ? QUEUED_LIFETIME_MS : this.expiryMs();
+      // The owner's direct-message turn waits for a bounded time; then the turn goes on without an answer.
+      const lifetime = request.unattended ? QUEUED_LIFETIME_MS : messaging ? Math.min(this.expiryMs(), OWNER_DM_WAIT_MS) : this.expiryMs();
       const item: ApprovalItem = {
         ...request,
         id: newId(),
@@ -377,6 +505,8 @@ export class ApprovalInbox {
         createdAt: now.toISOString(),
         expiresAt: new Date(now.getTime() + lifetime).toISOString(),
         state: request.unattended ? 'queued' : 'pending',
+        ...(learn !== undefined ? { learn } : {}),
+        ...(repositoryConcern !== undefined ? { repositoryConcern: repositoryConcern.slice(0, 120) } : {}),
       };
       this.items.set(item.id, item);
       await this.saveItems();
@@ -385,7 +515,14 @@ export class ApprovalInbox {
       this.changed();
 
       // An unattended run never waits: the request stays for the user and the action does not run.
-      if (item.state === 'queued') return { outcome: 'queued', approvalId: item.id };
+      if (item.state === 'queued') {
+        try {
+          this.deps.onQueued?.(item);
+        } catch (err) {
+          logFault(err);
+        }
+        return { outcome: 'queued', approvalId: item.id };
+      }
 
       // Registered before this step of the queue ends, so no decision, cancel or expiry can arrive first.
       // The wait itself happens outside the queue: other requests and decisions go on meanwhile.
@@ -396,6 +533,11 @@ export class ApprovalInbox {
       // a person can really answer. A fault in the asker's own notice changes nothing about the request.
       try {
         onWaiting?.(item.id);
+      } catch (err) {
+        logFault(err);
+      }
+      try {
+        this.deps.onWaiting?.(item);
       } catch (err) {
         logFault(err);
       }
@@ -427,15 +569,30 @@ export class ApprovalInbox {
   }
 
   /**
-   * The user's answer, from the app's own window. Called only by the trusted
-   * IPC handler. It names one request id; the payload is the one stored when
-   * the request was made, so the page cannot change what is being approved.
-   * False when the request is no longer waiting.
+   * The user's answer. Called by the trusted IPC handler for an answer given in the app's own window, and by
+   * the main process's own check of a button pressed in the owner's direct messages on Discord
+   * (discordApprovals.ts), which says so with `origin`. Either way it names one request id; the payload is the
+   * one stored when the request was made, so neither can change what is being approved. False when the request
+   * is no longer waiting.
+   *
+   * An answer from Discord goes through every step an answer from the window does (the record first, the
+   * grant, the single-use token; for a request left for later the permission for its next run, and for a
+   * message or an event the word to the host that it may now be carried out). Three things differ, all on the
+   * strict side: for a request left for later it is "allow this, as shown" or "dismiss" and never "always";
+   * it carries no "and stop asking"; and a yes from there is not counted toward learned trust (see
+   * `learnFrom`). The record says where the answer came from.
    */
-  decide(id: string, choice: ApprovalChoice): Promise<boolean> {
+  decide(id: string, choice: ApprovalChoice, origin: AnswerOrigin = 'app'): Promise<boolean> {
     return this.enqueue(async () => {
       const item = this.items.get(id);
       if (item === undefined || (item.state !== 'pending' && item.state !== 'queued')) return false;
+      if (origin !== 'app') {
+        // "Allow and stop asking for this" is never offered there; a word to that effect is dropped, not honoured.
+        if (choice.learn !== undefined) choice = { decision: choice.decision, ...(choice.scope !== undefined ? { scope: choice.scope } : {}) };
+        // A request left for later is allowed from there as exactly what was shown, never as a kind of thing from now on.
+        if (item.state === 'queued' && choice.decision === 'allow') choice = { decision: 'allow', scope: 'allow-once' };
+      }
+      const from = origin === 'discord' ? '; answered from Discord' : '';
       const now = this.deps.now();
       if (isPast(item.expiresAt, now.getTime())) {
         await this.close(id, 'expired', 'no-answer');
@@ -444,8 +601,11 @@ export class ApprovalInbox {
 
       if (choice.decision === 'deny') {
         const wasQueued = item.state === 'queued';
-        await this.record(item, wasQueued ? 'dismissed' : 'denied-by-user', `approval ${item.id}`);
-        await this.settle(item, { outcome: 'denied', by: 'user', reasonCode: 'user-denied' });
+        await this.record(item, wasQueued ? 'dismissed' : 'denied-by-user', `approval ${item.id}${from}`);
+        // One no is enough to unlearn: the count for this pattern starts again and a rule that covers it is gone.
+        // That holds for a no given on Discord too: unlearning is the safe direction.
+        await this.learnFrom(item, choice, now, origin);
+        await this.settle(item, { outcome: 'denied', by: 'user', reasonCode: 'user-denied' }, origin);
         if (wasQueued && isDeferredKind(item.kind)) this.tellDeferred('denied', item);
         return true;
       }
@@ -474,12 +634,18 @@ export class ApprovalInbox {
           scope: 'next-run',
           payloadHash: item.payloadHash,
           createdAt: now.toISOString(),
-          expiresAt: new Date(now.getTime() + QUEUED_LIFETIME_MS).toISOString(),
+          // A request that a turn answering people on a messaging platform left behind, allowed from Discord:
+          // the permission is for the action, not for the person who asked, so whoever gets the bot to ask for
+          // exactly this next uses it. It is kept for an hour, not for a week.
+          expiresAt: new Date(now.getTime() + (origin === 'discord' && isMessagingSession(item.sessionId) ? MESSAGING_NEXT_RUN_LIFETIME_MS : QUEUED_LIFETIME_MS)).toISOString(),
         };
-        if (!(await this.recordStrict({ ...auditBase(item, item.payloadHash), kind: 'grant', status: 'allowed-next-run', detail: `approval ${item.id}; grant ${grant.id}` }))) return false;
+        if (!(await this.recordStrict({ ...auditBase(item, item.payloadHash), kind: 'grant', status: 'allowed-next-run', detail: `approval ${item.id}; grant ${grant.id}${from}` }))) return false;
         this.addGrant(grant);
         await this.saveGrants();
-        await this.settle(item, null);
+        // The owner read the whole request and said yes to it: that counts for its pattern like any other yes
+        // (in the window; a yes from Discord is not counted, see `learnFrom`).
+        await this.learnFrom(item, choice, now, origin);
+        await this.settle(item, null, origin);
         // Only now, with the permission saved: the host asks again for this exact payload and is let through once.
         if (isDeferredKind(item.kind)) this.tellDeferred('approved', item);
         return true;
@@ -509,7 +675,7 @@ export class ApprovalInbox {
       }
 
       const status = scope === 'always-allow' ? 'allowed-always' : scope === 'allow-for-task' ? 'allowed-for-task' : 'allowed-once';
-      const detail = `approval ${item.id}${grant !== undefined ? `; grant ${grant.id}` : ''}${runsOutsideContainer(item) ? '; runs outside the container on the owner\u2019s approval' : ''}`;
+      const detail = `approval ${item.id}${grant !== undefined ? `; grant ${grant.id}` : ''}${runsOutsideContainer(item) ? '; runs outside the container on the owner\u2019s approval' : ''}${from}`;
       if (!(await this.recordStrict({ ...auditBase(item, item.payloadHash), status, detail }))) {
         // No record, no action. The request is closed as refused; the user can ask the bot again.
         await this.settle(item, denied('audit-unavailable'));
@@ -519,7 +685,9 @@ export class ApprovalInbox {
         this.addGrant(grant);
         if (grant.scope === 'always-allow') await this.saveGrants();
       }
-      await this.settle(item, { outcome: 'approved', token: this.issueToken(item.id, item.payloadHash, scope, item, now), via: 'user' });
+      // Counted before the asker hears the yes, so the very next request of this pattern is judged on it.
+      await this.learnFrom(item, choice, now, origin);
+      await this.settle(item, { outcome: 'approved', token: this.issueToken(item.id, item.payloadHash, scope, item, now), via: 'user' }, origin);
 
       if (grant?.scope === 'allow-for-task') {
         // The same run's other open requests of the same kind, and only those.
@@ -527,7 +695,7 @@ export class ApprovalInbox {
           if (other.state !== 'pending' || other.runId !== item.runId || !grantCovers(grant, other, now.getTime())) continue;
           if (mustAlwaysAsk(other) !== null) continue;
           if (!(await this.recordStrict({ ...auditBase(other, other.payloadHash), status: 'allowed-by-grant', detail: `grant ${grant.id} (allow-for-task); approval ${other.id}` }))) continue;
-          await this.settle(other, { outcome: 'approved', token: this.issueToken(other.id, other.payloadHash, 'allow-for-task', other, now), via: 'grant' });
+          await this.settle(other, { outcome: 'approved', token: this.issueToken(other.id, other.payloadHash, 'allow-for-task', other, now), via: 'grant' }, origin);
         }
       }
       return true;
@@ -585,6 +753,161 @@ export class ApprovalInbox {
       }
     }
     return true;
+  }
+
+  /**
+   * Where a request stands for learned trust: the level it really runs at and what the rule on risky
+   * combinations says about the asker and every bot above it.
+   */
+  private placeOf(bot: BotDefinition, holders: readonly BotDefinition[], own: PermissionPreset, level: PermissionPreset, messaging: boolean, settings: Settings): LearnPlace {
+    const facts = this.deps.trifectaFacts?.() ?? {};
+    const gates = [readGate(settingsAtLevel(settings, bot, own), bot.id, facts), ...holders.map((holder) => readGate(settings, holder.id, facts))];
+    const gateAccepted = [bot, ...holders].every((entry) => acceptsGateRisk(entry, level));
+    return { bot, level, messaging, gateAccepted, sendGated: !gateAccepted && gates.some((gate) => gate.sendRulesOff), networkGated: !gateAccepted && gates.some((gate) => gate.networkAsks) };
+  }
+
+  /**
+   * The owner answered a request. If it belongs to a pattern that is counted, the answer is: a no unlearns; a
+   * yes is one more in a row; "Allow and stop asking for this" makes the rule, when the request really offered
+   * it; and at Full auto the rule is made by itself at the last yes, and the owner is told.
+   *
+   * This is the only way a count or a rule comes about, and only an answer given in the app's own window can
+   * add to a count or make a rule. `decide` is reached from two places: that window, and the main process's
+   * check of a button pressed in the owner's direct messages on Discord. `origin` says which, and it is set by
+   * the caller in this process, never by anything a page, the agent host or a message sent. A yes from Discord
+   * is not counted and makes no rule, at any level: there the owner sees a short form of the request, not all
+   * of it, and the account that pressed is known only by the agent host's word. A no from Discord unlearns
+   * exactly where a no in the window does (below: not for a request from a turn on a messaging platform, and
+   * not for one the rule on risky combinations holds), because that is the safe direction.
+   *
+   * Everything used here is worked out again from the stored request: nothing the page was shown, and nothing
+   * the asker said about learning, is read. A fault in here never changes the answer.
+   */
+  private async learnFrom(item: ApprovalItem, choice: ApprovalChoice, now: Date, origin: AnswerOrigin = 'app'): Promise<void> {
+    const gate = this.deps.learned;
+    if (gate === undefined) return;
+    if (origin !== 'app' && choice.decision !== 'deny') return;
+    try {
+      // For a Git command the repository is looked at once more now, at the answer, and only once.
+      const asked = requestOf(item);
+      const inspected = await gate.inspectGit(asked);
+      const found = await this.judgeItem(item, now, inspected);
+      // What the card showed when the owner answered. An answer is for that, and for nothing else.
+      const shown = item.learn?.pattern;
+
+      if (choice.decision === 'deny') {
+        // One no unlearns, whatever state things are in at this moment: the pattern as it is now, the pattern
+        // the card showed, and, where there is no pattern to go by (the repository's settings are not ones a
+        // rule may run under just now, learning is switched off, a file is not the bot's own), everything of
+        // this bot the request could have matched. That last, wider step is taken only for a request learned
+        // trust is about in the first place: not one the rule on risky combinations holds, not one from a turn
+        // on a messaging platform, and not a Git command of a kind that is never learned (`couldHaveMatched`).
+        if (found !== null) await gate.store.noteDenied(item.botId, found.judged.atoms);
+        if (shown !== undefined && (found === null || patternKey(shown) !== patternKey(found.judged.atoms))) await gate.store.noteDenied(item.botId, shown);
+        if (found === null && this.learnable(item)) {
+          const matches = gate.couldHaveMatched(asked, inspected);
+          if (matches !== null) await gate.store.forget(item.botId, matches);
+        }
+      } else if (found !== null && shown !== undefined && patternKey(shown) === patternKey(found.judged.atoms)) {
+        // A yes counts only when the request still has the very pattern the card showed. Something changed in
+        // between (a remote pointed elsewhere after the card was drawn): the yes stands for this one request,
+        // and nothing is counted and no rule is made from it.
+        const { judged, place } = found;
+        const botId = place.bot.id;
+        const needed = gate.needed();
+        let made: LearnedRule[] = [];
+        // Offered means: enough answers in a row before this one. A request that did not offer it gets a plain yes.
+        const open = gate.store.uncovered(botId, judged.atoms);
+        if (choice.learn !== undefined && open.length > 0 && gate.store.count(botId, judged.atoms) >= needed) {
+          made = await gate.store.create(botId, judged.atoms, 'offered', choice.learn === 'domain' ? gate.domainsOf(open) : []);
+        }
+        if (made.length === 0) {
+          const count = await gate.store.noteAllowed(botId, judged.atoms);
+          if (count >= needed && place.level === 'full') {
+            made = await gate.store.create(botId, judged.atoms, 'full-auto');
+            if (made.length > 0) {
+              try {
+                this.deps.onLearned?.({ rules: made, botName: place.bot.name });
+              } catch (err) {
+                logFault(err);
+              }
+            }
+          }
+        }
+      }
+      // Other requests of the same pattern that are still waiting say where the count stands now.
+      await this.refreshLearn(item.id);
+    } catch (err) {
+      logFault(err);
+    }
+  }
+
+  /** Whether a request is one of the two kinds learned trust is about at all (the same check as when it came in). */
+  private learnable(item: ApprovalItem): boolean {
+    const reason = mustAlwaysAsk(item);
+    return reason !== null && LEARNED_TRUST_REASONS.includes(reason) && item.facts?.safetyGate !== true;
+  }
+
+  /** The pattern of a stored request and where it stands, worked out from the request itself; null when it has none. */
+  private async judgeItem(item: ApprovalItem, now: Date, inspected?: Awaited<ReturnType<LearnedGate['inspectGit']>>): Promise<{ judged: Judged; place: LearnPlace } | null> {
+    const gate = this.deps.learned;
+    if (gate === undefined) return null;
+    const place = this.placeOfItem(item);
+    if (place === null) return null;
+    const judged = await gate.judge(requestOf(item), place, now, inspected);
+    return judged === null ? null : { judged, place };
+  }
+
+  /** Where a stored request stands now (its bot, the level in force, what the rule on risky combinations says); null when learned trust is not about it. */
+  private placeOfItem(item: ApprovalItem): LearnPlace | null {
+    // Only what must always be asked is learned.
+    if (!this.learnable(item)) return null;
+    const settings = this.deps.settings();
+    const bot = findBot(settings, item.botId);
+    if (bot === undefined) return null;
+    const above = [...new Set((item.delegated?.chain ?? []).filter((id) => id !== item.botId))].map((id) => findBot(settings, id));
+    if (above.some((holder) => holder === undefined)) return null;
+    const holders = above.filter((holder) => holder !== undefined);
+    const own: PermissionPreset = bot.preset === 'locked' ? 'locked' : (item.chatPreset ?? bot.preset);
+    const level = holders.reduce((strictest, holder) => stricterPreset(strictest, holder.preset), own);
+    return this.placeOf(bot, holders, own, level, isMessagingSession(item.sessionId), settings);
+  }
+
+  /**
+   * Brings what each waiting card says about learned trust up to date: the count moves with the owner's
+   * answers. The pattern a card shows does not move. If a request no longer has the pattern its card was
+   * drawn with, the card stops saying anything about learning, and an answer to it counts for nothing.
+   * `except`: a request that is being closed. `fromScratch`: after a start of the app, when no card has been
+   * drawn yet and each is worked out anew.
+   *
+   * A Git command's repository is not looked through again here. That look can be long, and this runs for
+   * every waiting card after every answer. Its card keeps the pattern it was drawn with and only the numbers
+   * move; the repository is looked at when the request comes in and again when the owner answers it. After a
+   * start of the app such a card says nothing about learning, and an answer to it is not counted.
+   */
+  private async refreshLearn(except?: string, fromScratch = false): Promise<void> {
+    const gate = this.deps.learned;
+    if (gate === undefined) return;
+    const now = this.deps.now();
+    for (const item of [...this.items.values()]) {
+      if (item.id === except) continue;
+      if (item.learn === undefined && !fromScratch) continue;
+      let next: LearnProgress | undefined;
+      try {
+        if (runsOutsideContainer(item)) {
+          const place = item.learn === undefined ? null : this.placeOfItem(item);
+          if (place !== null && item.learn !== undefined) next = gate.gitProgressFromShown(place.bot.id, item.learn.pattern, place, item.learn.held);
+        } else {
+          const found = await this.judgeItem(item, now);
+          if (found !== null && (item.learn === undefined || patternKey(item.learn.pattern) === patternKey(found.judged.atoms))) next = gate.progress(found.place.bot.id, found.judged, found.place);
+        }
+      } catch (err) {
+        logFault(err);
+      }
+      if (JSON.stringify(next) === JSON.stringify(item.learn)) continue;
+      const { learn: _old, ...rest } = item;
+      this.items.set(item.id, next === undefined ? rest : { ...rest, learn: next });
+    }
   }
 
   private tellDeferred(outcome: 'approved' | 'denied', item: ApprovalItem): void {
@@ -648,8 +971,11 @@ export class ApprovalInbox {
     await this.settle(item, { outcome });
   }
 
-  /** Removes the item, saves, tells the page, and only then answers the asker. */
-  private async settle(item: ApprovalItem, decision: ApprovalDecision | null): Promise<void> {
+  /**
+   * Removes the item, saves, tells the page, and only then answers the asker. `origin`: where the owner's
+   * answer was given, when the request ended by one.
+   */
+  private async settle(item: ApprovalItem, decision: ApprovalDecision | null, origin?: AnswerOrigin): Promise<void> {
     this.items.delete(item.id);
     const waiter = this.waiters.get(item.id);
     this.waiters.delete(item.id);
@@ -658,6 +984,15 @@ export class ApprovalInbox {
     this.timers.delete(item.id);
     await this.saveItems().catch(logFault);
     this.changed();
+    // A request left for later that the owner allowed has no decision to hand on: for whoever listens it is an allow all the same.
+    const outcome: Settled['outcome'] = decision === null || decision.outcome === 'approved' ? 'approved' : decision.outcome === 'denied' ? 'denied' : decision.outcome === 'expired' ? 'expired' : 'cancelled';
+    const answered = decision === null || (decision.outcome === 'approved' && decision.via !== 'rule') || (decision.outcome === 'denied' && decision.by === 'user');
+    try {
+      const scope = decision !== null && decision.outcome === 'approved' && decision.via === 'user' ? decision.token.scope : undefined;
+      this.deps.onSettled?.(item, { outcome, ...(answered ? { origin: origin ?? 'app' } : {}), ...(scope !== undefined ? { scope } : {}) });
+    } catch (err) {
+      logFault(err);
+    }
     if (decision !== null) waiter?.resolve(decision);
   }
 

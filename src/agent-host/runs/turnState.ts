@@ -75,6 +75,15 @@ export const TurnState = z.object({
    * server's cache of everything after it.
    */
   frozenPrompt: z.object({ key: z.string().max(128), text: z.string().max(400_000), date: z.string().max(10).optional() }).optional(),
+  /**
+   * What this conversation has taken in so far that somebody other than the owner wrote: `other` for a web
+   * page, a document, an add-on's answer, another bot's words and the like; `mailFrom` for the senders of the
+   * mail it read. Kept with the conversation, not with one turn: what was read in an earlier turn is still in
+   * front of the model in a later one, after a resume and after a restart. It only ever grows. Written when
+   * the conversation's first turn starts (learned trust; tools/executor.ts). ABSENT MEANS NOT KNOWN, and not
+   * known counts as "it has": a conversation from before this was kept, or one whose state was lost.
+   */
+  takenIn: z.object({ other: z.boolean(), mailFrom: z.array(z.string().max(320)).max(200) }).optional(),
   /** Tools the bot may use that were not offered last turn because the list had to stay short; the owner is told when this changes. */
   leftOutTools: z.array(z.string().max(64)).max(200).optional(),
 });

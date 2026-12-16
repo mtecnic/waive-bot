@@ -1,4 +1,5 @@
 import type { DiscordStatus, DiscordTokenCheck } from '../../../shared/discord';
+import type { DiscordApprovalEdit, DiscordApprovalPost, DiscordApprovalPosted, DiscordApprovalPress, DiscordApprovalVerdict } from '../../../shared/discordApprovals';
 import type { ChatMessage, StreamEvent } from '../../../shared/events';
 import type { ModelRef, Settings } from '../../../shared/settings';
 import type { GatewayCoreDeps } from '../types';
@@ -57,6 +58,11 @@ export interface DiscordIntegrationDeps {
    * `resolveToken` serves both.
    */
   resolveIdentifyToken?(): Promise<string | null>;
+  /**
+   * A button under one of the bot's approval messages was pressed. Handed on to the main process, which
+   * decides; the answer only says what to tell the presser. Absent means such a press is dropped.
+   */
+  onApprovalPress?(press: DiscordApprovalPress): Promise<DiscordApprovalVerdict>;
 }
 
 export interface DiscordIntegration {
@@ -80,4 +86,11 @@ export interface DiscordIntegration {
   denyPairing(code: string): void;
   /** New settings arrived (allowed channels, people, model). */
   onSettingsChanged(settings: Settings): void;
+  /**
+   * Posts a message the main process wrote into the direct-message conversation with one account, and takes
+   * the buttons off such a message later (shared/discordApprovals.ts). No model and no tool reaches these: only
+   * the main process calls them.
+   */
+  postApproval(message: DiscordApprovalPost): Promise<DiscordApprovalPosted>;
+  editApproval(edit: DiscordApprovalEdit): Promise<boolean>;
 }

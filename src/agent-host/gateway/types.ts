@@ -162,6 +162,14 @@ export interface GatewayTurnArgs {
   messages: Pick<ChatMessage, 'role' | 'content'>[];
   /** Rules for answering on this platform (length, no markup it cannot show). Written by the core, never taken from a message. */
   surfaceRules?: string;
+  /**
+   * True when this turn answers the owner in their own direct messages and the owner switched on answering
+   * requests there: the sender is the account marked as the owner and still on the approved list, the message
+   * is a direct one nobody else reads, and the connection is up. Decided by the core from the settings and the
+   * envelope of the message, never from its text. With it, a request of this turn that needs a yes is waited on
+   * (the owner gets it with buttons in that same conversation) and not left for later.
+   */
+  ownerPresent?: boolean;
   /** Receives the normalized stream; ends with exactly one `finish`. */
   emit(event: StreamEvent): void;
   signal: AbortSignal;

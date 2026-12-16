@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
+import type { ApprovalRequestInput } from '../../shared/approvals';
 import type { MailboxConfig, SendRule } from '../../shared/mail';
 import { grantFor, MailSendPayload, ownDomainsOf, sendCapsFor, sendRuleCovers } from '../../shared/mail';
 import type { Settings } from '../../shared/settings';
@@ -151,31 +152,72 @@ export function createSendRules(deps: SendRulesDeps): SendRuleGate {
 
   const no = (reason: string): { allow: false; reason: string } => ({ allow: false, reason });
 
+  /**
+   * What every send that goes without a person has to be first, whichever kind of rule lets it through: the
+   * canonical message, asked for under its own mailbox's key, with the host's facts about its thread, from a
+   * mailbox that is connected, under that mailbox's own address, by a bot that may send from it.
+   */
+  const sendable = (
+    request: ApprovalRequestInput,
+  ): { ok: true; payload: MailSendPayload; mailbox: MailboxConfig; facts: NonNullable<NonNullable<ApprovalRequestInput['facts']>['mail']> } | { ok: false; reason: string } => {
+    const bad = (reason: string): { ok: false; reason: string } => ({ ok: false, reason });
+    if (request.kind !== 'mail-send' || request.action !== 'send') return bad('not-a-send');
+    const parsed = MailSendPayload.safeParse(request.payload);
+    if (!parsed.success) return bad('payload-not-a-message');
+    const payload = parsed.data;
+    if (request.ruleKey !== `mail:send:${payload.mailboxId}`) return bad('key-does-not-match-mailbox');
+    // Without the host's facts nothing is known about the thread, and an unknown thread is not a reply.
+    const facts = request.facts?.mail;
+    if (facts === undefined) return bad('no-thread-facts');
+    const settings = deps.settings();
+    const mailbox: MailboxConfig | undefined = settings.mail.mailboxes.find((entry) => entry.id === payload.mailboxId);
+    if (mailbox === undefined || !mailbox.enabled) return bad('mailbox-not-connected');
+    if (payload.from !== mailbox.address.toLowerCase()) return bad('sender-is-not-the-mailbox');
+    if (!grantFor(settings, request.botId, mailbox.id).send) return bad('bot-may-not-send');
+    return { ok: true, payload, mailbox, facts };
+  };
+
+  /** Whether the rule on risky combinations switches this bot's rules off. A fault while working it out says yes. */
+  const gateOff = (settings: Settings, botId: string): boolean => {
+    try {
+      return trifectaGate(settings, botId, deps.trifectaFacts?.() ?? {}).sendRulesOff;
+    } catch {
+      return true;
+    }
+  };
+
+  /** Today's sends by this bot from this mailbox, and from this mailbox by anyone, with the allowances given and not yet used. */
+  const usedToday = (botId: string, mailboxId: string, now: Date): { byBot: number; byMailbox: number } => {
+    const counted = today(now);
+    const waiting = reserved(now.getTime());
+    const key = botKey(botId, mailboxId);
+    return {
+      byBot: (counted.perBot[key] ?? 0) + waiting.filter((entry) => entry.botKey === key).length,
+      byMailbox: (counted.perMailbox[mailboxId] ?? 0) + waiting.filter((entry) => entry.mailboxId === mailboxId).length,
+    };
+  };
+
+  /** Held against the caps from this moment, so two requests judged before either is sent cannot both take the last place. */
+  const reserve = (request: ApprovalRequestInput, mailboxId: string, now: Date): boolean => {
+    let hash: string;
+    try {
+      hash = payloadHash(request.payload);
+    } catch {
+      return false;
+    }
+    reservations.push({ hash, botKey: botKey(request.botId, mailboxId), mailboxId, expiresMs: now.getTime() + RESERVATION_MS });
+    return true;
+  };
+
   return {
     evaluate(request, now) {
-      if (request.kind !== 'mail-send' || request.action !== 'send') return no('not-a-send');
-      const parsed = MailSendPayload.safeParse(request.payload);
-      if (!parsed.success) return no('payload-not-a-message');
-      const payload = parsed.data;
-      if (request.ruleKey !== `mail:send:${payload.mailboxId}`) return no('key-does-not-match-mailbox');
-      // Without the host's facts nothing is known about the thread, and an unknown thread is not a reply.
-      const facts = request.facts?.mail;
-      if (facts === undefined) return no('no-thread-facts');
-
+      const message = sendable(request);
+      if (!message.ok) return no(message.reason);
+      const { payload, mailbox, facts } = message;
       const settings = deps.settings();
       // SEC5: a rule is a way out that nobody is asked about. A bot that also reads strangers' content and holds
       // private data, without the owner's explicit yes for that combination, has no rule: every message asks.
-      let gated: boolean;
-      try {
-        gated = trifectaGate(settings, request.botId, deps.trifectaFacts?.() ?? {}).sendRulesOff;
-      } catch {
-        gated = true;
-      }
-      if (gated) return no('risky-combination');
-      const mailbox: MailboxConfig | undefined = settings.mail.mailboxes.find((entry) => entry.id === payload.mailboxId);
-      if (mailbox === undefined || !mailbox.enabled) return no('mailbox-not-connected');
-      if (payload.from !== mailbox.address.toLowerCase()) return no('sender-is-not-the-mailbox');
-      if (!grantFor(settings, request.botId, mailbox.id).send) return no('bot-may-not-send');
+      if (gateOff(settings, request.botId)) return no('risky-combination');
 
       const rules: SendRule[] = settings.mail.sendRules.filter((rule) => rule.enabled && rule.botId === request.botId && rule.mailboxId === mailbox.id);
       if (rules.length === 0) return no('no-rule');
@@ -185,11 +227,7 @@ export function createSendRules(deps: SendRulesDeps): SendRuleGate {
 
       const recipients = [...new Set([...payload.to, ...payload.cc, ...payload.bcc])];
       const context = { knownContacts: settings.mail.knownContacts, ownDomains: ownDomainsOf(mailbox) };
-      const counted = today(now);
-      const waiting = reserved(now.getTime());
-      const key = botKey(request.botId, mailbox.id);
-      const usedByBot = (counted.perBot[key] ?? 0) + waiting.filter((entry) => entry.botKey === key).length;
-      const usedByMailbox = (counted.perMailbox[mailbox.id] ?? 0) + waiting.filter((entry) => entry.mailboxId === mailbox.id).length;
+      const used = usedToday(request.botId, mailbox.id, now);
 
       let reason = 'no-rule';
       for (const rule of rules) {
@@ -212,25 +250,34 @@ export function createSendRules(deps: SendRulesDeps): SendRuleGate {
           reason = 'mailbox-not-connected';
           continue;
         }
-        if (usedByBot >= caps.ruleDailyCap) {
+        if (used.byBot >= caps.ruleDailyCap) {
           reason = 'daily-cap-reached';
           continue;
         }
-        if (usedByMailbox >= caps.mailboxDailyMax) {
+        if (used.byMailbox >= caps.mailboxDailyMax) {
           reason = 'mailbox-daily-limit-reached';
           continue;
         }
-        // Held against the cap from this moment, so two requests judged before either is sent cannot both take the last place.
-        let hash: string;
-        try {
-          hash = payloadHash(request.payload);
-        } catch {
-          return no('payload-not-a-message');
-        }
-        reservations.push({ hash, botKey: key, mailboxId: mailbox.id, expiresMs: now.getTime() + RESERVATION_MS });
+        if (!reserve(request, mailbox.id, now)) return no('payload-not-a-message');
         return { allow: true, ruleId: rule.id };
       }
       return no(reason);
+    },
+
+    evaluateLearned(request, now, options) {
+      const message = sendable(request);
+      if (!message.ok) return no(message.reason);
+      const { mailbox } = message;
+      // The same switch as for a written rule. The one way round it is the owner's own "I accept this risk" at
+      // Full auto, which whoever calls this has checked for every bot the request is held to.
+      if (!options.gateAccepted && gateOff(deps.settings(), request.botId)) return no('risky-combination');
+      load(now);
+      if (distrustDay !== null && distrustDay === localDay(now)) return no('counts-unreadable');
+      const used = usedToday(request.botId, mailbox.id, now);
+      if (used.byBot >= options.dailyCap) return no('daily-cap-reached');
+      if (used.byMailbox >= mailbox.maxSendsPerDay) return no('mailbox-daily-limit-reached');
+      if (options.reserve !== false && !reserve(request, mailbox.id, now)) return no('payload-not-a-message');
+      return { allow: true };
     },
 
     async noteSend(request) {

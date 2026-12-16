@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { LearningSettings } from './learnedTrust';
 import { AttachmentSettings } from './attachments';
 import { BotDefinition, DEFAULT_BOT_ID, defaultBot } from './bots';
 import { BrowserSettings } from './browser';
@@ -231,6 +232,14 @@ export const DiscordSettings = z.object({
   channelPolicies: z.record(DiscordId, GatewayToolPolicy).default({}),
   /** The approved person the owner marked as themselves ("This is me"). Decides who may be told about the owner. */
   ownerUserId: DiscordId.optional(),
+  /**
+   * "Send approval requests from all my bots to my Discord DMs": when any bot of the app needs the owner's
+   * answer, the request is also sent to the owner's own direct messages with buttons, through this connection
+   * (shared/discordApprovals.ts). Off unless the owner switches it on,
+   * and it does nothing while nobody on the approved list is marked as the owner. Added later and without a
+   * version step: a file without it reads as off, and a build that does not know it drops it, which is off too.
+   */
+  approvalsInDm: z.boolean().default(false),
   /** How the bot behaves on Discord: what it knows, when it answers, what it keeps. */
   behaviour: GatewayBehaviour.prefault({}),
 });
@@ -258,6 +267,11 @@ export type FailoverSettings = z.infer<typeof FailoverSettings>;
 export const ApprovalSettings = z.object({
   /** How long a request waits in the inbox before it lapses unanswered. Lapsing is not a denial. */
   expiryMinutes: z.number().int().min(5).max(10_080).default(720),
+  /**
+   * Learned trust (shared/learnedTrust.ts): whether the owner's answers for sending and for Git outside the
+   * container are counted, and how many in a row it takes. Added later; a file without it reads as the defaults.
+   */
+  learning: LearningSettings.prefault({}),
 });
 export type ApprovalSettings = z.infer<typeof ApprovalSettings>;
 
@@ -523,6 +537,24 @@ export type Settings = z.infer<typeof SettingsObject>;
 /** The bot with this id, or undefined. */
 export function findBot(settings: Settings, id: string): BotDefinition | undefined {
   return settings.bots.find((b) => b.id === id);
+}
+
+/**
+ * "Send approval requests from all my bots to my Discord DMs" is given for one account: the approved person marked as the owner at the moment
+ * the switch was turned on. This is what a save may leave of it. The switch stays on only while that mark is
+ * the same account as before the save and that account is on the approved list; a save that moves the mark,
+ * takes it away, removes its person, or turns the switch on together with a new mark leaves it off. So nobody
+ * comes to be sent the owner's requests by a change of the mark alone, whatever wrote the settings.
+ *
+ * Applied by the main process to every save (main/settingsStore.ts). The page clears the switch in the same
+ * cases, so that what it shows is what is saved; this is the rule itself.
+ */
+export function keepApprovalsInDm(previous: Settings, next: Settings): Settings {
+  const discord = next.integrations.discord;
+  if (!discord.approvalsInDm) return next;
+  const owner = discord.ownerUserId;
+  if (owner !== undefined && owner === previous.integrations.discord.ownerUserId && discord.allowedUserIds.includes(owner)) return next;
+  return { ...next, integrations: { ...next.integrations, discord: { ...discord, approvalsInDm: false } } };
 }
 
 /** The Discord bot's model: its own choice, else the main model. */

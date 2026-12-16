@@ -218,6 +218,66 @@ describe('the supervisor and a request that has to wait for a person', () => {
   });
 });
 
+describe('the supervisor and a button pressed on Discord', () => {
+  const press = { userId: '600000000000000001', channelId: '500000000000000001', messageId: '900000000000000001', guild: false, channelType: 1, customId: 'wba:o:ap-00000000-0000-4000-8000-000000000000:abcdefghijklmnopqrstuvwxyzABCDEF' };
+
+  it('hands the host\'s report to the main process\'s own check and answers with its verdict and nothing else', async () => {
+    const seen: unknown[] = [];
+    const w = await start({}, { discordApprovals: { press: (reported: unknown) => (seen.push(reported), Promise.resolve('not-yours' as const)) } });
+    w.child.say({ type: 'discord.approvalPress', requestId: 'p1', press });
+    await settle();
+    expect(seen).toEqual([press]);
+    expect(w.child.of('discord.approvalPressed')).toEqual([{ type: 'discord.approvalPressed', requestId: 'p1', verdict: 'not-yours' }]);
+    // A report that is not one never reaches the check.
+    w.child.say({ type: 'discord.approvalPress', requestId: 'p2', press: { ...press, userId: 'the owner' } });
+    await settle();
+    expect(seen).toHaveLength(1);
+    expect(w.child.of('discord.approvalPressed')).toHaveLength(1);
+    w.stop();
+  });
+
+  it('tells whoever waits for the connection each time the host reports the Discord bot as online, and only then', async () => {
+    let online = 0;
+    const w = await start({}, { onDiscordOnline: () => void (online += 1) });
+    w.child.say({ type: 'event', event: 'discord.status', status: { state: 'connecting', guilds: [], pendingPairings: [] } });
+    w.child.say({ type: 'event', event: 'discord.status', status: { state: 'error', guilds: [], pendingPairings: [] } });
+    await settle();
+    expect(online).toBe(0);
+    w.child.say({ type: 'event', event: 'discord.status', status: { state: 'online', guilds: [], pendingPairings: [] } });
+    w.child.say({ type: 'event', event: 'discord.status', status: { state: 'online', guilds: [], pendingPairings: [] } });
+    await settle();
+    expect(online).toBe(2);
+    w.stop();
+  });
+
+  it('hands on each line the host had written to the activity log, after it was written', async () => {
+    const seen: unknown[] = [];
+    const written: unknown[] = [];
+    const audit = { append: (line: unknown) => (written.push(line), Promise.resolve({ seq: written.length })) };
+    const w = await start({}, { audit: audit as never, onHostRecord: (entry: unknown) => void seen.push(entry) });
+    const entry = { kind: 'mail', botId: 'assistant', action: 'send', status: 'sent', payloadHash: 'a'.repeat(64) };
+    w.child.say({ type: 'audit.append', requestId: 'au1', entry });
+    await settle();
+    expect(w.child.of('audit.appended')).toHaveLength(1);
+    expect(written).toEqual([entry]);
+    expect(seen).toEqual([entry]);
+    w.stop();
+  });
+
+  it('answers "nothing" when there is no check to ask, or the check fails', async () => {
+    const without = await start({});
+    without.child.say({ type: 'discord.approvalPress', requestId: 'p1', press });
+    await settle();
+    expect(without.child.of('discord.approvalPressed')).toEqual([{ type: 'discord.approvalPressed', requestId: 'p1', verdict: 'ignored' }]);
+    without.stop();
+    const failing = await start({}, { discordApprovals: { press: () => Promise.reject(new Error('broken')) } });
+    failing.child.say({ type: 'discord.approvalPress', requestId: 'p1', press });
+    await settle();
+    expect(failing.child.of('discord.approvalPressed')).toEqual([{ type: 'discord.approvalPressed', requestId: 'p1', verdict: 'ignored' }]);
+    failing.stop();
+  });
+});
+
 describe('the supervisor and the credential broker', () => {
   it('answers a request for a handle with a handle, and nothing main posts to the host then holds the secret', async () => {
     const w = await start({ providers: [OPENAI], search: { providers: [{ id: 'brave', kind: 'brave', label: 'Brave' }] } });

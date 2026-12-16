@@ -134,12 +134,48 @@ export interface BotMessage {
   allowedMentions: unknown;
   /** Server-side arrival time (Date.now) of the post and of each edit. */
   times: number[];
+  /** The buttons under the message as they are now, in order. Empty when it has none (or lost them in an edit). */
+  buttons: MockButton[];
+  /** The buttons the message was posted with, whatever an edit did to them since. Absent for a message that never had any. */
+  sentButtons?: MockButton[];
+  /** True for a follow-up only the person who pressed can see. */
+  ephemeral?: boolean;
+}
+
+/** One button of a message (components/reference.mdx, Button). */
+export interface MockButton {
+  label: string;
+  customId: string;
+  /** 1 primary, 2 secondary, 3 success, 4 danger. */
+  style: number;
+}
+
+/**
+ * Reads the `components` of a request body as the real service would accept them: action rows (type 1) of at
+ * most five buttons (type 2) with a label of at most 80 characters and a `custom_id` of at most 100, each id
+ * used once in the message. Null for anything else, which the real service answers with 400.
+ */
+function readButtons(components: unknown): MockButton[] | null {
+  if (components === undefined) return [];
+  if (!Array.isArray(components) || components.length > 5) return null;
+  const buttons: MockButton[] = [];
+  for (const row of components as { type?: unknown; components?: unknown }[]) {
+    if (typeof row !== 'object' || row === null || row.type !== 1 || !Array.isArray(row.components) || row.components.length === 0 || row.components.length > 5) return null;
+    for (const b of row.components as { type?: unknown; style?: unknown; label?: unknown; custom_id?: unknown }[]) {
+      if (typeof b !== 'object' || b === null || b.type !== 2) return null;
+      if (typeof b.label !== 'string' || b.label === '' || b.label.length > 80) return null;
+      if (typeof b.custom_id !== 'string' || b.custom_id === '' || b.custom_id.length > 100) return null;
+      if (typeof b.style !== 'number' || b.style < 1 || b.style > 4) return null;
+      buttons.push({ label: b.label, customId: b.custom_id, style: b.style });
+    }
+  }
+  return new Set(buttons.map((b) => b.customId)).size === buttons.length ? buttons : null;
 }
 
 export interface InteractionCallback {
   interactionId: string;
   token: string;
-  /** 4 is an immediate message, 5 is "thinking" (deferred). */
+  /** 4 is an immediate message, 5 is "thinking" (deferred), 6 is a deferred update of the message a button sits under. */
   type: number;
   content?: string;
   ephemeral: boolean;
@@ -163,6 +199,19 @@ export interface EmitInteractionOptions {
   user: MockUser;
   question: string;
   commandName?: string;
+}
+
+export interface EmitButtonOptions {
+  /** The channel the press is reported from. */
+  channelId: string;
+  /** Leave out for a press in a direct message. */
+  guildId?: string;
+  user: MockUser;
+  /** The message the button sits under. */
+  messageId: string;
+  customId: string;
+  /** The type of the channel as the service reports it; 1 (a direct message) without a guild, 0 with one, unless given. */
+  channelType?: number;
 }
 
 interface GatewayConnection {
@@ -341,6 +390,37 @@ export class MockDiscord {
       },
     });
     return { id, token };
+  }
+
+  /**
+   * Sends INTERACTION_CREATE for a pressed button (interaction type 3, component type 2) and returns its id and
+   * token. The press is reported as given: the mock does not check that the button exists, so a test can play
+   * a press the real service would never deliver.
+   */
+  emitButton(opts: EmitButtonOptions): { id: string; token: string } {
+    const id = this.newId();
+    const token = `itoken-${id}`;
+    const inGuild = opts.guildId !== undefined;
+    this.dispatch('INTERACTION_CREATE', {
+      id,
+      application_id: this.applicationId,
+      type: 3,
+      token,
+      version: 1,
+      channel_id: opts.channelId,
+      channel: { id: opts.channelId, type: opts.channelType ?? (inGuild ? 0 : 1) },
+      ...(inGuild ? { guild_id: opts.guildId, member: { user: opts.user } } : { user: opts.user }),
+      message: { id: opts.messageId, channel_id: opts.channelId, author: this.botUser },
+      data: { custom_id: opts.customId, component_type: 2 },
+    });
+    return { id, token };
+  }
+
+  /** Presses the button with this label under one of the bot's messages, as the person the message was sent to would. */
+  pressButton(message: BotMessage, label: string, user: MockUser): { id: string; token: string } {
+    const button = message.buttons.find((b) => b.label === label);
+    if (button === undefined) throw new Error(`mock discord: the message has no button "${label}"`);
+    return this.emitButton({ channelId: message.channelId, user, messageId: message.id, customId: button.customId });
   }
 
   /** Sends any dispatch to every identified connection. */
@@ -667,12 +747,16 @@ export class MockDiscord {
       p1 !== undefined
     ) {
       if (tooLong()) return reply(400, invalidForm);
-      const b = body as { message_reference?: { message_id?: string }; allowed_mentions?: unknown };
+      const b = body as { message_reference?: { message_id?: string }; allowed_mentions?: unknown; components?: unknown };
+      const buttons = readButtons(b.components);
+      if (buttons === null) return reply(400, invalidForm);
       const message: BotMessage = {
         id: this.newId(),
         channelId: p1,
         content: content(),
         edits: [],
+        buttons,
+        ...(buttons.length > 0 ? { sentButtons: [...buttons] } : {}),
         allowedMentions: b.allowed_mentions,
         times: [Date.now()],
         ...(b.message_reference?.message_id !== undefined
@@ -694,8 +778,16 @@ export class MockDiscord {
     if (method === 'PATCH' && p0 === 'channels' && p2 === 'messages' && parts.length === 4) {
       const message = this.messages.find((m) => m.id === p3 && m.channelId === p1);
       if (message === undefined) return reply(404, { message: 'Unknown Message', code: 10008 });
-      if (tooLong()) return reply(400, invalidForm);
-      message.content = content();
+      // A field left out of an edit stays as it is (resources/message.mdx, Edit Message).
+      const edit = (body ?? {}) as { content?: unknown; components?: unknown };
+      if (edit.content !== undefined && tooLong()) return reply(400, invalidForm);
+      if (edit.content === undefined && edit.components === undefined) return reply(400, invalidForm);
+      if (edit.components !== undefined) {
+        const buttons = readButtons(edit.components);
+        if (buttons === null) return reply(400, invalidForm);
+        message.buttons = buttons;
+      }
+      if (edit.content !== undefined) message.content = content();
       message.edits.push(message.content);
       message.times.push(Date.now());
       return reply(200, { id: message.id, channel_id: p1, content: message.content });
@@ -725,7 +817,7 @@ export class MockDiscord {
       const channelId = `interaction:${p2}`;
       const deferred = this.interactionCallbacks.some((cb) => cb.token === p2);
       if (!deferred) return reply(404, { message: 'Unknown Webhook', code: 10015 });
-      const b = body as { allowed_mentions?: unknown };
+      const b = body as { allowed_mentions?: unknown; flags?: number };
       if (method === 'PATCH' && p3 === 'messages' && p4 !== undefined) {
         if (tooLong()) return reply(400, invalidForm);
         let message = this.messages.find((m) => m.channelId === channelId && m.id === p4);
@@ -736,6 +828,7 @@ export class MockDiscord {
             channelId,
             content: content(),
             edits: [],
+            buttons: [],
             allowedMentions: b.allowed_mentions,
             times: [Date.now()],
           };
@@ -755,8 +848,10 @@ export class MockDiscord {
           channelId,
           content: content(),
           edits: [],
+          buttons: [],
           allowedMentions: b.allowed_mentions,
           times: [Date.now()],
+          ...(((b.flags ?? 0) & 64) !== 0 ? { ephemeral: true } : {}),
         };
         this.messages.push(message);
         return reply(200, { id: message.id, content: message.content });

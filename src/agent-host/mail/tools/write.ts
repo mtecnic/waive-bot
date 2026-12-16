@@ -142,7 +142,8 @@ export function mailOrganiseTool(deps: { mail: MailReadApi }): ToolSpec<Organise
         modelText: `Done for ${changed} of ${messageIds.length} message${messageIds.length === 1 ? '' : 's'} in mailbox ${mailbox.id}: ${changeWords(change)}.${missed > 0 ? ` ${missed} could not be found any more.` : ''}`,
         summary: `Tidied ${changed} message${changed === 1 ? '' : 's'}`,
         ui: { kind: 'mail', mailboxId: mailbox.id, change: 'organised' },
-        meta: { spillExempt: true },
+        // A count of what was tidied: nothing anybody else wrote.
+        meta: { spillExempt: true, outside: 'none' },
       };
     },
   };
@@ -265,7 +266,8 @@ export function mailDraftTool(deps: { outbox: MailOutbox }): ToolSpec<DraftArgs>
         modelText: draftLines(draft),
         summary: `${where.existing === null ? 'Wrote' : 'Changed'} a draft: "${oneLine(draft.subject, 80)}"`,
         ui: { kind: 'mail', mailboxId: draft.mailboxId, draftId: draft.id, change: 'drafted' },
-        meta: { spillExempt: true },
+        // The bot's own draft, read back to it: nothing anybody else wrote.
+        meta: { spillExempt: true, outside: 'none' },
       };
     },
   };
@@ -376,7 +378,7 @@ export function mailAttachTool(deps: { outbox: MailOutbox; attachments: Attachme
         modelText: draftLines(draft),
         summary: 'add' in planned ? `Attached ${oneLine(planned.add.name, 80)}` : `Took ${oneLine(planned.remove.name, 80)} off the draft`,
         ui: { kind: 'mail', mailboxId: draft.mailboxId, draftId: draft.id, change: 'drafted' },
-        ...('add' in planned ? { meta: { read: [planned.add.abs], spillExempt: true } } : { meta: { spillExempt: true } }),
+        ...('add' in planned ? { meta: { read: [planned.add.abs], spillExempt: true, outside: 'none' as const } } : { meta: { spillExempt: true, outside: 'none' as const } }),
       };
     },
   };

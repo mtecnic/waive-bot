@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_BOT_ID, defaultBot } from '../../src/shared/bots';
 import { DEFAULT_LIMITS } from '../../src/shared/budgets';
-import { discordModel, migrateSettings, providerLocation, Settings, SETTINGS_VERSION } from '../../src/shared/settings';
+import { discordModel, keepApprovalsInDm, migrateSettings, providerLocation, Settings, SETTINGS_VERSION } from '../../src/shared/settings';
 import { BUILTIN_TOOL_NAMES } from '../../src/shared/tools';
 
 const PROVIDER = {
@@ -28,9 +28,42 @@ describe('Settings defaults', () => {
       allowTools: false,
       userPolicies: {},
       channelPolicies: {},
+      // No request is sent to anybody's direct messages unless the owner switches that on.
+      approvalsInDm: false,
       // What the bot did before these settings existed: it knows nothing, answers when spoken to and keeps nothing on disk.
       behaviour: { preset: 'custom', knows: 'nothing', answers: 'direct', conversations: { scope: 'channel', keepMessages: 20, remember: false }, replyLength: 'normal' },
     });
+  });
+
+  it('"Send approval requests from all my bots to my Discord DMs" is off in a file written before it existed, and needs no new version', () => {
+    const before = Settings.parse({ integrations: { discord: { enabled: true, allowedUserIds: ['123456789012345678'], ownerUserId: '123456789012345678' } } });
+    expect(before.integrations.discord.approvalsInDm).toBe(false);
+    const on = Settings.parse({ ...before, integrations: { ...before.integrations, discord: { ...before.integrations.discord, approvalsInDm: true } } });
+    expect(on.integrations.discord.approvalsInDm).toBe(true);
+    expect(on.version).toBe(before.version);
+    // Written and read again it is the same file.
+    expect(Settings.parse(JSON.parse(JSON.stringify(on)))).toEqual(on);
+  });
+
+  it('the rule for what a save may leave of "Send approval requests from all my bots to my Discord DMs": the same approved owner as before, or off', () => {
+    const ME = '123456789012345678';
+    const OTHER = '123456789012345679';
+    const make = (discord: Record<string, unknown>): Settings => Settings.parse({ integrations: { discord: { enabled: true, allowedUserIds: [ME, OTHER], ...discord } } });
+    const on = make({ ownerUserId: ME, approvalsInDm: true });
+    const off = make({ ownerUserId: ME });
+    // Unchanged where nothing about the mark changed, or the switch is off anyway.
+    expect(keepApprovalsInDm(on, on)).toBe(on);
+    expect(keepApprovalsInDm(off, on)).toBe(on);
+    expect(keepApprovalsInDm(on, off)).toBe(off);
+    expect(keepApprovalsInDm(make({}), make({ ownerUserId: OTHER }))).toEqual(make({ ownerUserId: OTHER }));
+    // Off where the mark is new, another account, gone, or no longer on the approved list.
+    for (const next of [make({ ownerUserId: OTHER, approvalsInDm: true }), make({ approvalsInDm: true }), make({ ownerUserId: ME, approvalsInDm: true, allowedUserIds: [OTHER] })]) {
+      const kept = keepApprovalsInDm(on, next);
+      expect(kept.integrations.discord.approvalsInDm).toBe(false);
+      // Nothing else of the save is touched.
+      expect({ ...kept.integrations.discord, approvalsInDm: true }).toEqual(next.integrations.discord);
+    }
+    expect(keepApprovalsInDm(make({}), on).integrations.discord.approvalsInDm).toBe(false);
   });
 
   it('fills in partial onboarding and discord objects', () => {
@@ -109,7 +142,7 @@ describe('settings versions 1 to 3', () => {
     expect(s.limits).toEqual(DEFAULT_LIMITS);
     expect(s.prices).toEqual({});
     expect(s.failover).toEqual({ fallbacks: [] });
-    expect(s.approvals).toEqual({ expiryMinutes: 720 });
+    expect(s.approvals).toEqual({ expiryMinutes: 720, learning: { enabled: true, count: 3 } });
     expect(s.scheduler).toEqual({ enabled: true });
     expect(s.agent).toEqual({ thinking: 'auto', localProfile: 'auto', executionBackend: 'local', presummary: false, learnedTimeouts: true });
   });

@@ -251,6 +251,45 @@ describe('mail tools: attachments that arrived by mail (P-318, E15)', () => {
     expect((await again).modelText).toContain('from-mail/invoice-2.pdf');
   });
 
+  it('a file that arrived by mail is never "the bot\'s own", even after the owner handed it over; a file the bot wrote is (learned trust)', async () => {
+    const save = rig.call('mail_attachment', { message_id: 'm1', attachment_id: 'a1', mode: 'save' });
+    await rig.answer('allow');
+    expect((await save).ok).toBe(true);
+    const edit = { mailboxId: 'shop', to: ['dana@supplier.test'], cc: [], bcc: [], subject: 'Forward', text: 'See attached.' };
+    const forwarded = await rig.outbox.save(edit, 'bot', 'assistant');
+    await rig.outbox.attach(forwarded.id, { abs: join(rig.ws(), 'from-mail', 'invoice.pdf'), name: 'invoice.pdf' }, 'assistant');
+    // It may be sent on (the owner handed it over), but it is reported as not the bot's own, so no learned rule answers for it.
+    expect((await rig.outbox.payloadFor(forwarded.id)).facts.mail).toMatchObject({ attachmentsOwn: false });
+
+    await writeFile(join(rig.ws(), 'report.txt'), 'written here');
+    const own = await rig.outbox.save(edit, 'bot', 'assistant');
+    await rig.outbox.attach(own.id, { abs: join(rig.ws(), 'report.txt'), name: 'report.txt' }, 'assistant');
+    expect((await rig.outbox.payloadFor(own.id)).facts.mail).toMatchObject({ attachmentsOwn: true });
+    // One file from outside among the bot's own makes the whole message one with a file from outside.
+    await rig.outbox.attach(own.id, { abs: join(rig.ws(), 'from-mail', 'invoice.pdf'), name: 'invoice.pdf' }, 'assistant');
+    expect((await rig.outbox.payloadFor(own.id)).facts.mail).toMatchObject({ attachmentsOwn: false });
+    // L4: the file that was handed over, changed afterwards (one byte more), is still the file from that mail:
+    // the place it was copied to is on record, whatever it holds now.
+    await writeFile(join(rig.ws(), 'from-mail', 'invoice.pdf'), Buffer.concat([PDF, Buffer.from(' ')]));
+    const changed = await rig.outbox.save(edit, 'bot', 'assistant');
+    await rig.outbox.attach(changed.id, { abs: join(rig.ws(), 'from-mail', 'invoice.pdf'), name: 'invoice.pdf' }, 'assistant');
+    expect((await rig.outbox.payloadFor(changed.id)).facts.mail).toMatchObject({ attachmentsOwn: false });
+    // An exact copy somewhere else in the folder is known by its content.
+    await writeFile(join(rig.ws(), 'copy.pdf'), PDF);
+    const copied = await rig.outbox.save(edit, 'bot', 'assistant');
+    await rig.outbox.attach(copied.id, { abs: join(rig.ws(), 'copy.pdf'), name: 'copy.pdf' }, 'assistant');
+    expect((await rig.outbox.payloadFor(copied.id)).facts.mail).toMatchObject({ attachmentsOwn: false });
+    // What the check cannot see, said here so nobody reads more into it: a copy somewhere else whose content
+    // was changed is a new file as far as the app can tell (SECURITY.md says the same).
+    await writeFile(join(rig.ws(), 'rewritten.pdf'), Buffer.concat([PDF, Buffer.from(' ')]));
+    const rewritten = await rig.outbox.save(edit, 'bot', 'assistant');
+    await rig.outbox.attach(rewritten.id, { abs: join(rig.ws(), 'rewritten.pdf'), name: 'rewritten.pdf' }, 'assistant');
+    expect((await rig.outbox.payloadFor(rewritten.id)).facts.mail).toMatchObject({ attachmentsOwn: true });
+    // Without a file the fact is not there at all.
+    const plain = await rig.outbox.save(edit, 'bot', 'assistant');
+    expect('attachmentsOwn' in ((await rig.outbox.payloadFor(plain.id)).facts.mail ?? {})).toBe(false);
+  });
+
   it('under "ask before bigger changes" a save still waits for the owner: no permission mode hands a bot a stranger\'s file', async () => {
     await rig.close();
     rig = await createRig({ bots: [{ preset: 'auto' }] });

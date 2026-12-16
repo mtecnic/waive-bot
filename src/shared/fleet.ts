@@ -63,6 +63,11 @@ export const FleetTaskRequest = z.object({
 });
 export type FleetTaskRequest = z.infer<typeof FleetTaskRequest>;
 
+/** The request that starts a task once more, exactly as it was given: same bot, same words, the result back to the same conversation. */
+export function againRequest(task: Pick<FleetTask, 'toBotId' | 'title' | 'prompt' | 'origin'>): { toBotId: string; title: string; prompt: string; originSessionId?: string } {
+  return { toBotId: task.toBotId, title: task.title, prompt: task.prompt, ...(task.origin !== undefined && task.origin.sessionId !== '' ? { originSessionId: task.origin.sessionId } : {}) };
+}
+
 export const GROUP_MIN_MEMBERS = 2;
 export const GROUP_MAX_MEMBERS = 6;
 

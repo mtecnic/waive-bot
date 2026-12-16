@@ -38,6 +38,8 @@ import type { Settings } from '../shared/settings';
 import type { SkillContent, SkillIndexEntry, SkillInstallResult } from '../shared/skills';
 import type { TrustAnswer } from '../shared/trust';
 import { mergeLearned } from '../providers/compatLearning';
+import type { AuditInput } from '../shared/audit';
+import type { DiscordApprovalVerdict } from '../shared/discordApprovals';
 import type { ApprovalInbox } from './approvals/inbox';
 import type { AuditLog } from './audit/auditLog';
 import type { BotSecrets } from './botSecrets';
@@ -192,6 +194,15 @@ export interface AgentHostSupervisorOptions {
    */
   signIn: { accessToken(route: SignInRouteId): Promise<string | null> };
   mcpAuth: { accessToken(serverId: string): Promise<string | null> };
+  /**
+   * Where a button pressed under an approval message on Discord is checked and decided. The host's report goes
+   * here and nowhere else. Absent means every such press is answered "nothing".
+   */
+  discordApprovals?: { press(press: unknown): Promise<DiscordApprovalVerdict> };
+  /** The agent host reports the Discord bot as online. Called on every such report, also when it was online before. */
+  onDiscordOnline?(): void;
+  /** A line the agent host had written to the activity log, after it was written. Read only; nothing is decided on it. */
+  onHostRecord?(entry: AuditInput): void;
 }
 
 type HostEventIn = z.infer<typeof HostEvent>;
@@ -541,6 +552,14 @@ export class AgentHostSupervisor {
         return;
       case 'discord.status':
         this.broadcast(IPC.discordStatusChanged, message.status);
+        // Whoever waits for the connection (requests that could not be sent to the owner's direct messages) is told when it is up.
+        if (message.status['state'] === 'online') {
+          try {
+            this.options.onDiscordOnline?.();
+          } catch (err) {
+            console.error('[agent-host] a listener for the Discord connection failed', err instanceof Error ? err.name : typeof err);
+          }
+        }
         return;
       case 'runs.status':
         this.broadcast(IPC.runsStatus, message.runs);
@@ -675,6 +694,12 @@ export class AgentHostSupervisor {
       case 'audit.append': {
         const entry = await this.options.audit.append(message.entry);
         reply({ type: 'audit.appended', requestId: message.requestId, seq: entry.seq });
+        // Whoever follows what the host did (was an allowed message sent?) reads it from the same record.
+        try {
+          this.options.onHostRecord?.(message.entry);
+        } catch (err) {
+          console.error('[agent-host] a listener for the host\'s records failed', err instanceof Error ? err.name : typeof err);
+        }
         return;
       }
       case 'policy.sandbox': {
@@ -765,6 +790,18 @@ export class AgentHostSupervisor {
           checked = { ok: false, detail: 'The check of the browser could not be run.' };
         }
         reply({ type: 'browser.checked', requestId: message.requestId, ok: checked.ok, ...(checked.ok ? {} : { reason: checked.detail.slice(0, 300) }) });
+        return;
+      }
+      case 'discord.approvalPress': {
+        // The host only reports the press. Whether it answers anything is decided by the main process's own
+        // check (approvals/discordApprovals.ts); with nothing there to ask, or a fault, it answers nothing.
+        let verdict: DiscordApprovalVerdict = 'ignored';
+        try {
+          if (this.options.discordApprovals !== undefined) verdict = await this.options.discordApprovals.press(message.press);
+        } catch (err) {
+          console.error('[approvals] a pressed button could not be checked', err instanceof Error ? err.name : typeof err);
+        }
+        reply({ type: 'discord.approvalPressed', requestId: message.requestId, verdict });
         return;
       }
       case 'skills.list': {

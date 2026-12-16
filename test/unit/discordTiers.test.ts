@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { createDiscordIntegration } from '../../src/agent-host/gateway/discord/index';
+import { createDiscordIntegration, createDiscordIntegrationWithTimers } from '../../src/agent-host/gateway/discord/index';
 import type { DiscordIntegration, DiscordTurnArgs } from '../../src/agent-host/gateway/discord/index';
 import type { GatewayTurnArgs } from '../../src/agent-host/gateway/types';
 import { defaultBot } from '../../src/shared/bots';
 import { Settings } from '../../src/shared/settings';
-import { MOCK_DISCORD_TOKEN, startMockDiscord } from '../fixtures/mockDiscord';
+import { ManualClock, MOCK_DISCORD_TOKEN, startMockDiscord } from '../fixtures/mockDiscord';
 import type { MockDiscord, MockUser } from '../fixtures/mockDiscord';
 import { QUIET_MS, quiet } from '../fixtures/waits';
 
@@ -264,3 +264,93 @@ describe('the token and the injected fetch', () => {
     expect(bot.mock.identifies.map((i) => i.token)).toEqual([MOCK_DISCORD_TOKEN]);
   });
 });
+
+describe('the owner\'s own direct messages, with answering requests from there switched on', () => {
+  const ON = { allowTools: true, ownerUserId: OWNER.id, approvalsInDm: true, allowedUserIds: [OWNER.id, GUEST.id], userPolicies: { [OWNER.id]: ACT, [GUEST.id]: ACT }, channelPolicies: { [CHANNEL]: ACT } };
+  const turnFor = async (bot: Bot, emit: () => void): Promise<GatewayTurnArgs> => {
+    const before = bot.toolTurns.length;
+    emit();
+    return bot.mock.waitFor(() => bot.toolTurns[before], 4000, 'the turn with tools');
+  };
+
+  it('says the owner is there for a turn that answers the owner\'s direct message, and for no other turn', async () => {
+    const bot = await createBot(ON);
+    expect((await turnFor(bot, () => bot.mock.emitDm(OWNER, 'write it', OWNER_DM))).ownerPresent).toBe(true);
+    // The /ask command typed in that same conversation is the owner's own as well.
+    expect((await turnFor(bot, () => bot.mock.emitInteraction({ channelId: OWNER_DM, user: OWNER, question: 'write it' }))).ownerPresent).toBe(true);
+    // Another approved person's direct message; the owner in a channel others read; the owner's command in a channel.
+    expect((await turnFor(bot, () => bot.mock.emitDm(GUEST, 'write it'))).ownerPresent).toBeUndefined();
+    expect((await turnFor(bot, () => bot.mock.emitMessage({ channelId: CHANNEL, guildId: GUILD, author: OWNER, content: 'write it', mentionBot: true }))).ownerPresent).toBeUndefined();
+    expect((await turnFor(bot, () => bot.mock.emitInteraction({ channelId: CHANNEL, guildId: GUILD, user: OWNER, question: 'write it' }))).ownerPresent).toBeUndefined();
+  });
+
+  it('does not say so while the switch is off, nobody is marked, or the mark is on another account', async () => {
+    for (const change of [{ approvalsInDm: false }, { ownerUserId: undefined }, { ownerUserId: GUEST.id }]) {
+      const bot = await createBot({ ...ON, ...change });
+      expect((await turnFor(bot, () => bot.mock.emitDm(OWNER, 'write it', OWNER_DM))).ownerPresent, JSON.stringify(change)).toBeUndefined();
+    }
+    // A change made while the bot runs counts for the very next message.
+    const bot = await createBot(ON);
+    expect((await turnFor(bot, () => bot.mock.emitDm(OWNER, 'one', OWNER_DM))).ownerPresent).toBe(true);
+    bot.setDiscord({ ...ON, approvalsInDm: false });
+    expect((await turnFor(bot, () => bot.mock.emitDm(OWNER, 'two', OWNER_DM))).ownerPresent).toBeUndefined();
+  });
+
+  it('the time a turn waits for the owner\'s answer does not count against the turn\'s own limit, which goes on with what was left of it once the answer is in', async () => {
+    const mock = await startMockDiscord();
+    const clock = new ManualClock();
+    const settings = settingsFor(ON);
+    let turn: GatewayTurnArgs | undefined;
+    const discord = createDiscordIntegrationWithTimers(
+      {
+        getSettings: () => settings,
+        resolveToken: () => Promise.resolve(MOCK_DISCORD_TOKEN),
+        runTurn: () => Promise.resolve(),
+        onStatus: () => undefined,
+        apiBase: mock.apiBase,
+        now: clock.now,
+        gateway: {
+          // A turn that stays open until the test ends it, or until it is stopped.
+          runTurn: (args: GatewayTurnArgs) =>
+            new Promise<void>((resolve) => {
+              turn = args;
+              args.signal.addEventListener('abort', () => {
+                args.emit({ type: 'finish', reason: 'aborted' });
+                resolve();
+              });
+            }),
+          toolEffect: (name: string) => EFFECT[name],
+          bot: (id: string) => (id === 'assistant' ? { ...defaultBot(), tools: ['read_file', 'write_file'] } : undefined),
+          defaultBotId: () => 'assistant',
+          audit: () => undefined,
+        },
+      },
+      { setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout, random: clock.random },
+    );
+    bots.push({ mock, discord, chatTurns: [], toolTurns: [], setDiscord: () => undefined });
+    await discord.start();
+    mock.emitDm(OWNER, 'write it', OWNER_DM);
+    const running = await mock.waitFor(() => turn, 4000, 'the turn');
+    // The turn's limit is five minutes. Four pass, then a call starts waiting for the owner.
+    clock.advance(4 * 60_000);
+    running.emit({ type: 'tool-run', callId: 'c1', name: 'write_file', phase: 'waiting-approval', approvalId: 'ap-1' });
+    // Twenty more minutes of waiting: the turn is not stopped by its own limit.
+    clock.advance(20 * 60_000);
+    expect(running.signal.aborted).toBe(false);
+    // The answer is in. One minute of the five was left, and that is what is left now: asking does not buy a turn new time.
+    running.emit({ type: 'tool-run', callId: 'c1', name: 'write_file', phase: 'running' });
+    clock.advance(30_000);
+    expect(running.signal.aborted).toBe(false);
+    // It asks again and waits again: the count stands still again, with half a minute left.
+    running.emit({ type: 'tool-run', callId: 'c2', name: 'write_file', phase: 'waiting-approval', approvalId: 'ap-2' });
+    clock.advance(20 * 60_000);
+    expect(running.signal.aborted).toBe(false);
+    running.emit({ type: 'tool-run', callId: 'c2', name: 'write_file', phase: 'not-run' });
+    clock.advance(20_000);
+    expect(running.signal.aborted).toBe(false);
+    clock.advance(20_000);
+    expect(running.signal.aborted).toBe(true);
+    await mock.waitFor(() => mock.messagesIn(OWNER_DM).some((m) => (m.edits.at(-1) ?? m.content).includes("couldn't answer")), 4000, 'the notice that the turn ran out of time');
+  });
+});
+

@@ -780,6 +780,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
             input: { text: event === undefined ? routine.prompt : `${routine.prompt}\n\n${event.promptBlock}` },
             // An event can only narrow what the bot may use in the run it starts.
             ...(event?.toolNames !== undefined ? { toolNames: event.toolNames } : {}),
+            // What started it was written by somebody else, and the run's requests to send say so (learned trust).
+            ...(event !== undefined ? { outsideInput: true } : {}),
             // Nobody is there to answer: anything that needs a yes is queued for the owner, never run.
             unattended: true,
             tokenBudget: routine.tokenBudget,
@@ -860,8 +862,11 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       log,
     });
 
+    // The outbox is made after the mail service, which asks it which messages the app itself sent.
+    const sentLog: { find?: (mailboxId: string, messageId: string) => { serverId?: string; folder?: string } | null } = {};
     const mail = createMailService({
       dir: join(dir, 'mail'),
+      sentRecord: (mailboxId, messageId) => sentLog.find?.(mailboxId, messageId) ?? null,
       settings: getSettings,
       connectors: { gmail: createGmailConnector, microsoft: createGraphConnector, imap: createImapSmtpConnector },
       mime: mimeCodec,
@@ -1290,6 +1295,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       now,
       log,
     });
+    sentLog.find = (mailboxId, messageId) => outbox.sentRecord?.(mailboxId, messageId) ?? null;
     // A purge of a mailbox clears everything kept for it, wherever it is kept.
     mail.onPurge((mailboxId) => outbox.purgeMailbox(mailboxId));
     mail.onPurge((mailboxId) => attachments.releaseOwner({ kind: 'mail', mailboxId }));
@@ -1603,7 +1609,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         sessionId: args.sessionId,
         model,
         messages: args.messages,
-        gateway: { platform: args.platform, botId: args.botId, tier, toolNames, ...(args.surfaceRules !== undefined ? { surfaceRules: args.surfaceRules } : {}) },
+        gateway: { platform: args.platform, botId: args.botId, tier, toolNames, ...(args.surfaceRules !== undefined ? { surfaceRules: args.surfaceRules } : {}), ...(args.ownerPresent === true ? { ownerPresent: true } : {}) },
       },
       (event) => args.emit(event),
       args.signal,
@@ -1674,6 +1680,9 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
           args.signal,
         ),
       onStatus: (status) => link.notify({ type: 'event', event: 'discord.status', status }),
+      // A pressed approval button goes straight to the main process, which decides. No model, tool or session
+      // in this process sees it, and nothing here can answer a request.
+      onApprovalPress: (press) => link.discordApprovalPress(press),
       // What a Discord turn above 'chat' needs. The owner's switch and the tier are checked again in runGatewayTurn.
       gateway: {
         runTurn: (args) => runGatewayTurn(args),
@@ -2146,6 +2155,11 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       case 'discord.denyPairing':
         requireDiscord().denyPairing(request.code);
         return null;
+      // Both come from the main process only, with text it wrote itself: the host carries them to Discord.
+      case 'discord.approvalPost':
+        return requireDiscord().postApproval(request.message);
+      case 'discord.approvalEdit':
+        return { ok: await requireDiscord().editApproval(request.edit) };
       case 'providers.selfCheck':
         return selfCheck();
       case 'providers.identify':

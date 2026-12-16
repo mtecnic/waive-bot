@@ -217,6 +217,8 @@ describe('E3: the sent copy', () => {
     expect(m.appended[0]?.flags).toEqual(['\\Seen']);
     expect(m.appended[0]?.raw.equals(Buffer.from(raw))).toBe(true);
     expect(result.id).toMatch(/^\d+:1$/);
+    // N6: with the place, the folder it is in: together they are what later tells this copy from any other message.
+    expect(result.folder).toBe('Sent');
     expect(connector.capabilities()).toMatchObject({ savesSentCopy: true, serverDrafts: true, folders: true, threads: false });
   });
 

@@ -20,6 +20,8 @@ export interface AttachmentFact {
   name: string;
   sizeBytes: number;
   sha256: string;
+  /** The file lies in the bot's own folder and did not arrive by mail. Not part of what is approved; absent counts as no. */
+  own?: boolean;
 }
 
 export type SendFacts = NonNullable<ApprovalRequestInput['facts']>;
@@ -84,10 +86,16 @@ export function buildSendPayload(input: BuildSendInput): BuiltSend {
 
   // Asked of the store, with the recipients as they will be sent. A store that cannot answer can only make a
   // standing rule not apply, so the owner is asked.
-  let facts: { replyInThread: boolean; autoSubmittedThread: boolean; references: string[]; providerThreadId?: string | undefined };
+  let facts: { replyInThread: boolean; autoSubmittedThread: boolean; references: string[]; providerThreadId?: string | undefined; latestInboundFrom?: string | null | undefined };
   try {
     const found = input.threadFacts(draft.mailboxId, inReplyTo, recipients);
-    facts = { replyInThread: found.replyInThread === true, autoSubmittedThread: found.autoSubmittedThread === true, references: [...found.references], providerThreadId: found.providerThreadId };
+    facts = {
+      replyInThread: found.replyInThread === true,
+      autoSubmittedThread: found.autoSubmittedThread === true,
+      references: [...found.references],
+      providerThreadId: found.providerThreadId,
+      latestInboundFrom: found.latestInboundFrom === null ? null : typeof found.latestInboundFrom === 'string' ? found.latestInboundFrom.trim().toLowerCase().slice(0, 320) : undefined,
+    };
   } catch {
     // An automatic thread is the dangerous unknown, so that is what an unanswerable store is taken to be.
     facts = { replyInThread: false, autoSubmittedThread: true, references: [] };
@@ -95,7 +103,16 @@ export function buildSendPayload(input: BuildSendInput): BuiltSend {
   return {
     payload: parsed.data,
     // A reply is only a reply when the draft names the message it answers.
-    facts: { mail: { replyInThread: inReplyTo !== undefined && facts.replyInThread, autoSubmittedThread: facts.autoSubmittedThread } },
+    facts: {
+      mail: {
+        replyInThread: inReplyTo !== undefined && facts.replyInThread,
+        autoSubmittedThread: facts.autoSubmittedThread,
+        // Read by learned trust only (shared/learnedTrust.ts): who the thread's last incoming message is from,
+        // and whether every attached file is the bot's own. Left out where it is not known or does not apply.
+        ...(inReplyTo !== undefined && facts.latestInboundFrom !== undefined ? { latestInboundFrom: facts.latestInboundFrom } : {}),
+        ...(input.attachments.length > 0 ? { attachmentsOwn: input.attachments.every((file) => file.own === true) } : {}),
+      },
+    },
     thread: { references: facts.references, ...(facts.providerThreadId !== undefined ? { providerThreadId: facts.providerThreadId } : {}) },
   };
 }

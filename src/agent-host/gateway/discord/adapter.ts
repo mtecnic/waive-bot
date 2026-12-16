@@ -1,5 +1,7 @@
 import { DISCORD_API_BASE } from '../../../shared/discord';
 import type { DiscordGuildSummary, DiscordTokenCheck } from '../../../shared/discord';
+import { DISCORD_APPROVAL_TEXT, isDiscordApprovalCustomId } from '../../../shared/discordApprovals';
+import type { DiscordApprovalEdit, DiscordApprovalPost, DiscordApprovalPosted, DiscordApprovalPress, DiscordApprovalVerdict } from '../../../shared/discordApprovals';
 import type { GatewayTokenCheck } from '../../../shared/gateway';
 import type { GatewayAdapter, GatewayAdapterContext, GatewayInbound, GatewayTarget } from '../types';
 import { createGatewayClient, GATEWAY_INTENTS, MESSAGE_CONTENT_INTENT } from './gatewayClient';
@@ -124,6 +126,8 @@ interface Run {
   applicationId: string;
   /** The owner's "every message in the ticked channels", as it was when this connection was made. */
   allMessages: boolean;
+  /** The gateway connection is up: events arrive, so a pressed button would be heard. */
+  online: boolean;
 }
 
 export interface DiscordAdapterOptions {
@@ -134,6 +138,13 @@ export interface DiscordAdapterOptions {
    * hands out a broker handle for REST. Absent means one token serves both.
    */
   identifyToken?: () => Promise<string | null>;
+  /**
+   * A button under one of the bot's approval messages was pressed (shared/discordApprovals.ts). The adapter
+   * acknowledges the press to Discord and reports it here exactly as Discord described it; whoever is behind
+   * this (the main process) decides what it means, and answers only with what to tell the presser. Absent
+   * means such a press is dropped: nothing in the agent host can answer a request.
+   */
+  onApprovalPress?: (press: DiscordApprovalPress) => Promise<DiscordApprovalVerdict>;
 }
 
 export interface DiscordAdapter extends GatewayAdapter {
@@ -141,6 +152,14 @@ export interface DiscordAdapter extends GatewayAdapter {
   guilds(): DiscordGuildSummary[];
   /** Asks Discord who a token belongs to. Rejects with a DiscordRestError when Discord cannot be asked. */
   identify(token: string, ctx: Pick<GatewayAdapterContext, 'fetch' | 'apiBase' | 'log'>): Promise<DiscordTokenCheck>;
+  /**
+   * Posts one message, written by the main process, into the direct-message conversation with one account and
+   * nowhere else. `{ ok: false }` while the bot is not online or Discord refused. Nothing of the message is
+   * kept or logged here.
+   */
+  postApproval(message: DiscordApprovalPost): Promise<DiscordApprovalPosted>;
+  /** Takes the buttons off one of the bot's own messages and, when a text is given, replaces its text. */
+  editApproval(edit: DiscordApprovalEdit): Promise<boolean>;
 }
 
 export function createDiscordAdapter(options: DiscordAdapterOptions = {}): DiscordAdapter {
@@ -267,9 +286,62 @@ export function createDiscordAdapter(options: DiscordAdapterOptions = {}): Disco
     active.ctx.onInbound(inbound);
   }
 
+  /**
+   * A pressed button (interaction type 3, MESSAGE_COMPONENT; component type 2 is a button). Only the buttons of
+   * the owner's approval messages exist, so anything else is dropped.
+   *
+   * The press is acknowledged to Discord at once (a deferred update: the message stays as it is and nothing is
+   * shown), because the first answer is due within three seconds whatever happens next. Then it is handed on
+   * exactly as Discord described it: who pressed, in which channel, on which message, which button. This code
+   * decides nothing and is told nothing about the request; it hears back only whether to tell the presser one
+   * of two fixed sentences, which only they can see. The button's id is never logged and never kept.
+   */
+  function onButton(active: Run, i: Record<string, unknown>): void {
+    const relay = options.onApprovalPress;
+    const pressed = asRecord(i.data);
+    const interactionId = snowflake(i.id);
+    const token = typeof i.token === 'string' && i.token !== '' ? i.token : null;
+    const customId = typeof pressed?.custom_id === 'string' ? pressed.custom_id : null;
+    if (relay === undefined || pressed?.component_type !== 2 || interactionId === null || token === null || customId === null || !isDiscordApprovalCustomId(customId)) return;
+    const { rest, ctx } = active;
+    const acknowledged = rest.deferComponentUpdate(interactionId, token).then(
+      () => true,
+      (err: unknown) => {
+        if (run === active) ctx.log('discord could not acknowledge a pressed button', err);
+        return false;
+      },
+    );
+    const inGuild = i.guild_id !== undefined && i.guild_id !== null;
+    // In a server the person is under `member.user`; in a DM under `user`.
+    const who = person(inGuild ? asRecord(i.member)?.user : i.user);
+    const channelId = snowflake(i.channel_id);
+    const messageId = snowflake(asRecord(i.message)?.id);
+    if (who === null || who.bot || channelId === null || messageId === null) return;
+    const type = asRecord(i.channel)?.type;
+    const press: DiscordApprovalPress = { userId: who.id, channelId, messageId, guild: inGuild, channelType: typeof type === 'number' && Number.isInteger(type) && type >= 0 && type <= 100 ? type : null, customId };
+    void (async (): Promise<void> => {
+      let verdict: DiscordApprovalVerdict = 'ignored';
+      try {
+        verdict = await relay(press);
+      } catch {
+        // No answer is "say nothing": the press changed nothing.
+        if (run === active) ctx.log('discord could not hand on a pressed button');
+      }
+      const words = verdict === 'not-yours' ? DISCORD_APPROVAL_TEXT.notYours : verdict === 'in-app' ? DISCORD_APPROVAL_TEXT.inApp : null;
+      if (words === null || run !== active || !(await acknowledged)) return;
+      await rest.createEphemeralFollowup(active.applicationId, token, words).catch((err: unknown) => {
+        if (run === active) ctx.log('discord could not answer a pressed button', err);
+      });
+    })();
+  }
+
   /** The /ask command (developers/interactions/receiving-and-responding.mdx). */
   function onInteraction(active: Run, data: unknown): void {
     const i = asRecord(data);
+    if (i !== null && i.type === 3) {
+      onButton(active, i);
+      return;
+    }
     // Type 2 is APPLICATION_COMMAND.
     if (i === null || i.type !== 2) return;
     const command = asRecord(i.data);
@@ -381,17 +453,21 @@ export function createDiscordAdapter(options: DiscordAdapterOptions = {}): Disco
     const { ctx } = active;
     switch (status.state) {
       case 'ready':
+        active.online = true;
         ctx.onState({ state: 'online' });
         settleStart();
         if (run === active) refreshGuilds(active);
         return;
       case 'resumed':
+        active.online = true;
         ctx.onState({ state: 'online' });
         return;
       case 'reconnecting':
+        active.online = false;
         ctx.onState({ state: 'connecting' });
         return;
       case 'fatal':
+        active.online = false;
         ctx.log(`discord gateway closed for good (code ${status.code})`);
         // 4014 on a connection that asked for message content means exactly that the switch is off in the portal.
         ctx.onState({
@@ -436,6 +512,38 @@ export function createDiscordAdapter(options: DiscordAdapterOptions = {}): Disco
 
     identify: (token, ctx) => identify(restFor(token, ctx)),
 
+    async postApproval(message): Promise<DiscordApprovalPosted> {
+      const mine = run;
+      // Only while events arrive: a message whose buttons nobody would hear is worse than none.
+      if (mine === null || !mine.online) return { ok: false };
+      try {
+        // The conversation is asked for by the account's id each time. Only a direct message (type 1) will do:
+        // this path never posts into a server channel or a thread, whatever it is handed.
+        const dm = await mine.rest.createDm(message.ownerUserId);
+        const channelId = snowflake(dm.id);
+        if (channelId === null || dm.type !== 1 || run !== mine) return { ok: false };
+        const sent = await mine.rest.createMessageWithButtons(channelId, message.content, message.buttons);
+        const messageId = snowflake(sent.id);
+        return messageId === null ? { ok: false } : { ok: true, channelId, messageId };
+      } catch (err) {
+        // The error is one of the client's own fixed sentences; the message itself is never logged.
+        if (run === mine) mine.ctx.log('discord could not send an approval message', err);
+        return { ok: false };
+      }
+    },
+
+    async editApproval(edit): Promise<boolean> {
+      const mine = run;
+      if (mine === null) return false;
+      try {
+        await mine.rest.clearMessageButtons(edit.channelId, edit.messageId, edit.content);
+        return true;
+      } catch (err) {
+        if (run === mine) mine.ctx.log('discord could not update an approval message', err);
+        return false;
+      }
+    },
+
     async checkToken(tokens, ctx): Promise<GatewayTokenCheck> {
       try {
         const who = await identify(restFor(tokens.bot.trim(), ctx));
@@ -456,7 +564,7 @@ export function createDiscordAdapter(options: DiscordAdapterOptions = {}): Disco
       }
       const rest = restFor(restToken, ctx, abort.signal);
       // Registered before the first request so a stop() during startup aborts these requests too.
-      const mine: Run = { ctx, rest, gateway: null, abort, botUserId: '', applicationId: '', allMessages: ctx.allMessages?.() === true };
+      const mine: Run = { ctx, rest, gateway: null, abort, botUserId: '', applicationId: '', allMessages: ctx.allMessages?.() === true, online: false };
       run = mine;
 
       let gatewayUrl: string;

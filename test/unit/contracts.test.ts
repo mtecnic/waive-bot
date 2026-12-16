@@ -175,6 +175,8 @@ describe('what main accepts from the agent host', () => {
       { type: 'event', event: 'memory.changed' },
       { type: 'event', event: 'files.changed', botId: 'assistant' },
       { type: 'event', event: 'runs.status', runs: [] },
+      { type: 'discord.approvalPress', requestId: 'h6', press: { userId: '600000000000000001', channelId: '500000000000000001', messageId: '900000000000000001', guild: false, channelType: 1, customId: 'wba:o:ap-00000000-0000-4000-8000-000000000000:abcdefghijklmnopqrstuvwxyzABCDEF' } },
+      { type: 'discord.approvalPress', requestId: 'h6', press: { userId: '600000000000000001', channelId: '500000000000000001', messageId: '900000000000000001', guild: true, channelType: null, customId: 'wba:x' } },
     ];
     for (const message of good) expect(HostToMainSchema.safeParse(message).success, JSON.stringify(message).slice(0, 80)).toBe(true);
   });
@@ -196,6 +198,11 @@ describe('what main accepts from the agent host', () => {
       { type: 'event', event: 'runs.status', runs: [{ id: 1 }] },
       { type: 'event', event: 'unknown.thing' },
       { type: 'rpc.result', requestId: 'r1', ok: 'yes' },
+      // A pressed button is reported with ids as Discord writes them and nothing free-form but the button's own id, bounded.
+      { type: 'discord.approvalPress', requestId: 'h6', press: { userId: 'the owner', channelId: '500000000000000001', messageId: '900000000000000001', guild: false, channelType: 1, customId: 'wba:x' } },
+      { type: 'discord.approvalPress', requestId: 'h6', press: { userId: '600000000000000001', channelId: '500000000000000001', messageId: '900000000000000001', guild: false, channelType: 1, customId: 'x'.repeat(101) } },
+      { type: 'discord.approvalPress', requestId: 'h6', press: { userId: '600000000000000001', channelId: '500000000000000001', messageId: '900000000000000001', guild: 'no', channelType: 1, customId: 'wba:x' } },
+      { type: 'discord.approvalPress', requestId: 'h6' },
     ];
     for (const message of bad) expect(HostToMainSchema.safeParse(message).success, JSON.stringify(message)?.slice(0, 80)).toBe(false);
   });

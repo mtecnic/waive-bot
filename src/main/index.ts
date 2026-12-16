@@ -2,15 +2,25 @@ import { app, powerMonitor, shell, utilityProcess } from 'electron';
 import type { BrowserWindow } from 'electron';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { ApprovalAnsweredElsewhere } from '../shared/approvals';
+import { againRequest, FleetTaskRequest } from '../shared/fleet';
+import type { FleetBoard } from '../shared/fleet';
 import { isAllowedExternalUrl } from '../shared/externalLinks';
 import { IPC } from '../shared/ipc';
 import type { FireResult, Routine } from '../shared/routines';
 import { commandsAreContained, commandsFullyContained, programsHeldOffline, RunnerCapabilities } from '../shared/sandbox';
 import type { TrifectaFacts } from '../shared/trifecta';
+import { grantFor } from '../shared/mail';
 import type { Settings } from '../shared/settings';
+import type { PolicyEnv } from './policy/protectedPaths';
+import { resolveSandboxPolicy } from './policy/sandboxPolicy';
 import { SignInRouteId } from '../shared/signin';
 import { AgentHostSupervisor } from './agentHostSupervisor';
+import { DiscordApprovalPosted } from '../shared/discordApprovals';
+import { DiscordApprovals } from './approvals/discordApprovals';
 import { ApprovalInbox } from './approvals/inbox';
+import { LearnedTrust } from './approvals/learned';
+import { LearnedGate } from './approvals/learnedGate';
 import { createSendRules } from './approvals/sendRules';
 import { AuditLog } from './audit/auditLog';
 import { BotSecrets } from './botSecrets';
@@ -51,6 +61,7 @@ import { selectCipher } from './safeStorageCipher';
 import { SettingsStore } from './settingsStore';
 import { Vault } from './vault';
 import { createMainWindow, setVoiceSwitch } from './window';
+import { windowIsShown } from './windowShown';
 import { applyQuietSwitches } from './quietChromium';
 
 // Before the lock: Electron keys the single-instance lock on the userData path.
@@ -141,7 +152,102 @@ async function main(): Promise<void> {
    */
   let heldOffline = false;
   const trifectaFacts = (): TrifectaFacts => ({ programsHeldOffline: heldOffline && store.get().agent.executionBackend === 'local' });
-  const approvals = new ApprovalInbox({
+  /** What a bot's folders are resolved from. The same values the agent host's policies are made of. */
+  const policyEnv: PolicyEnv = {
+    platform: process.platform,
+    homeDir: homedir(),
+    documentsDir: documentsDir(),
+    userDataDir: dir,
+    tempDir: tmpdir(),
+    env: process.env,
+    trifectaFacts,
+  };
+  const sendRules = createSendRules({ settings: () => store.get(), dir: join(dir, 'approvals'), now: () => new Date(), trifectaFacts });
+  // Learned trust: counts of the owner's own answers and the rules made of them, kept beside the standing
+  // permissions. Only the approvals inbox adds to it, and only from an answer given in the app's window.
+  const learnedRules = new LearnedTrust({
+    dir: join(dir, 'approvals'),
+    now: () => new Date(),
+    audit,
+    onChange: () => {
+      if (mainWindow !== null && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.approvalsLearnedChanged, null);
+    },
+    ...(overrides.learnGapMs !== undefined ? { minGapMsOverride: overrides.learnGapMs } : {}),
+  });
+  await learnedRules.load().catch((err: unknown) => {
+    console.error('[approvals] could not read the learned rules', err instanceof Error ? err.name : typeof err);
+  });
+  /** What the learned rules stand on, read from settings: a removed bot, another folder or another mailbox ends them. */
+  const reconcileLearned = (settings: Settings): void => {
+    const workspaces = new Map<string, string>();
+    for (const bot of settings.bots) {
+      let root: string | undefined;
+      try {
+        root = resolveSandboxPolicy(settings, bot.id, policyEnv)?.workspaceRoot;
+      } catch {
+        root = undefined;
+      }
+      if (root !== undefined) workspaces.set(bot.id, root);
+    }
+    void learnedRules
+      .reconcile({
+        botIds: new Set(settings.bots.map((bot) => bot.id)),
+        workspaces,
+        mailboxes: new Map(settings.mail.mailboxes.map((mailbox) => [mailbox.id, mailbox.address.toLowerCase()])),
+        maySend: new Set(settings.mail.mailboxes.flatMap((mailbox) => settings.bots.filter((bot) => grantFor(settings, bot.id, mailbox.id).send).map((bot) => `${bot.id}|${mailbox.id}`))),
+      })
+      .catch((err: unknown) => console.error('[approvals] could not tidy the learned rules', err instanceof Error ? err.name : typeof err));
+  };
+  reconcileLearned(store.get());
+  store.onChange((settings) => reconcileLearned(settings));
+  // The owner's own direct messages on Discord, as one more place to answer a waiting request. It only ever
+  // hears that a request started waiting or ended, and answers through `approvals.decide` like the window does.
+  const discordApprovals = new DiscordApprovals({
+    settings: () => store.get(),
+    audit,
+    inbox: () => approvals,
+    post: async (message) => {
+      if (supervisor === null) return { ok: false };
+      const posted = DiscordApprovalPosted.safeParse(await supervisor.rpc({ method: 'discord.approvalPost', message }));
+      return posted.success ? posted.data : { ok: false };
+    },
+    edit: async (edit) => {
+      if (supervisor === null) return false;
+      const done = await supervisor.rpc({ method: 'discord.approvalEdit', edit });
+      return typeof done === 'object' && done !== null && (done as { ok?: unknown }).ok === true;
+    },
+    // What the Approvals page does after a yes to a background task's request: the task ran once and ended when
+    // it had to ask, so it is started again, exactly as it was given, once the last of its requests is answered.
+    restartTask: async (item) => {
+      if (supervisor === null || item.sessionId === undefined) return 'failed';
+      if (approvals.list().some((other) => other.sessionId === item.sessionId && other.state === 'queued')) return 'more-waiting';
+      const board = (await supervisor.rpc({ method: 'fleet.board' })) as Partial<FleetBoard> | null;
+      const task = (Array.isArray(board?.tasks) ? board.tasks : []).find((candidate) => candidate.sessionId === item.sessionId);
+      if (task === undefined) return 'failed';
+      const request = FleetTaskRequest.safeParse(againRequest(task));
+      if (!request.success) return 'failed';
+      const started = (await supervisor.rpc({ method: 'fleet.startTask', req: request.data })) as { ok?: unknown } | null;
+      return started?.ok === true ? 'started' : 'failed';
+    },
+  });
+  // A change of what the switch was given for withdraws what is open on Discord at once.
+  store.onChange(() => discordApprovals.onSettingsChanged());
+  const approvals: ApprovalInbox = new ApprovalInbox({
+    onWaiting: (item) => discordApprovals.onWaiting(item),
+    onQueued: (item) => discordApprovals.onQueued(item),
+    // A turn on a messaging platform is waited on only where answering from Discord is switched on for its bot.
+    ownerAtMessaging: (request) => discordApprovals.mayWait(request),
+    onSettled: (item, how) => {
+      discordApprovals.onSettled(item, how);
+      // An answer given on Discord: the page only saw the request leave its list, so it is told what the answer
+      // was and can say so under the call, as it does for an answer given in the window. Only the request that
+      // was answered itself, as in the window; one that another answer covered says nothing there either.
+      const queued = item.state === 'queued';
+      if (how.origin === 'discord' && (how.outcome === 'denied' || how.scope !== undefined || queued) && mainWindow !== null && !mainWindow.isDestroyed()) {
+        const answer: ApprovalAnsweredElsewhere = { id: item.id, kind: item.kind, state: queued ? 'queued' : 'pending', choice: how.outcome === 'denied' ? { decision: 'deny' } : { decision: 'allow', ...(how.scope !== undefined ? { scope: how.scope } : {}) }, from: 'discord' };
+        mainWindow.webContents.send(IPC.approvalsAnsweredElsewhere, answer);
+      }
+    },
     dir: join(dir, 'approvals'),
     settings: () => store.get(),
     audit,
@@ -152,7 +258,26 @@ async function main(): Promise<void> {
     trifectaFacts,
     now: () => new Date(),
     // The standing send rules are judged here, in the main process, on the exact message about to leave.
-    sendRules: createSendRules({ settings: () => store.get(), dir: join(dir, 'approvals'), now: () => new Date(), trifectaFacts }),
+    sendRules,
+    learned: new LearnedGate({
+      store: learnedRules,
+      settings: () => store.get(),
+      sendRules,
+      policy: (botId) => {
+        try {
+          return resolveSandboxPolicy(store.get(), botId, policyEnv);
+        } catch {
+          return null;
+        }
+      },
+      // The same folder the agent host keeps everything binary from outside in, each file named by the hash of its content.
+      quarantineDir: join(dir, 'attachments', 'quarantine'),
+      // A learned Git rule answers only while the app's window is shown: this process's own look at its window.
+      ownerAtWindow: () => windowIsShown(mainWindow),
+    }),
+    onLearned: (notice) => {
+      if (mainWindow !== null && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.approvalsLearnedNotice, notice);
+    },
     // A message or an event the owner allowed from the inbox is carried out by the host once it is told.
     onQueuedApproved: (item) => supervisor?.notifyApprovalResolved(item, 'approved'),
     onQueuedDenied: (item) => supervisor?.notifyApprovalResolved(item, 'denied'),
@@ -441,6 +566,11 @@ async function main(): Promise<void> {
     userDataDir: dir,
     testOverrides: overrides.host,
     approvals,
+    discordApprovals,
+    // What waits in the inbox without a message (left for later before a restart, or asked while the bot was offline) is sent now.
+    onDiscordOnline: () => discordApprovals.onDiscordOnline(),
+    // Whether a message that was allowed from Discord really went out is read from the host's own record of it.
+    onHostRecord: (entry) => discordApprovals.onHostRecord(entry),
     audit,
     botSecrets,
     mailboxSecrets,
@@ -458,15 +588,7 @@ async function main(): Promise<void> {
     desktop,
     signIn,
     mcpAuth,
-    policyEnv: {
-      platform: process.platform,
-      homeDir: homedir(),
-      documentsDir: documentsDir(),
-      userDataDir: dir,
-      tempDir: tmpdir(),
-      env: process.env,
-      trifectaFacts,
-    },
+    policyEnv,
     // The command container's helper on Windows: beside the archive in an installed copy; in a checkout, in the
     // build folder two levels above this bundle (out/main), wherever the app was started from. The host uses it
     // only if the file is there (and only after its self-test passed).
@@ -542,6 +664,7 @@ async function main(): Promise<void> {
     vault,
     supervisor: host,
     approvals,
+    learned: learnedRules,
     audit,
     botSecrets,
     oauth,
