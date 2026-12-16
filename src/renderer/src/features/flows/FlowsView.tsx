@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { FLOW_TEMPLATES } from '../../../../shared/flowTemplates';
 import type { FlowCheck, FlowDefinition, FlowEachSource, FlowEstimate, FlowRun, FlowRunSummary, FlowStep } from '../../../../shared/flows';
 import type { Settings } from '../../../../shared/settings';
+import { EmptyHint } from '../../shell/EmptyHint';
 import { useAppStore } from '../../state/appStore';
 import {
   blankFlow,
@@ -206,7 +207,13 @@ export function FlowsView({ settings }: { settings: Settings }) {
 
       <div className="flows-layout">
         <ul className="flows-list" aria-label="Your workflows">
-          {settings.flows.length === 0 && draft === null && <li className="muted">No workflow yet. Press “New workflow” to make one from a ready-made example.</li>}
+          {settings.flows.length === 0 && draft === null && (
+            <li>
+              <EmptyHint icon="flows">
+                <p className="muted">No workflow yet. Press “New workflow” to make one from a ready-made example.</p>
+              </EmptyHint>
+            </li>
+          )}
           {settings.flows.map((flow) => (
             <li key={flow.id}>
               <button type="button" className="flows-item" data-testid="flow-item" aria-current={flow.id === replaces} onClick={() => pick(flow)}>

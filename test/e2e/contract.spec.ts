@@ -921,7 +921,9 @@ test('Settings lists where the app connects, and the new places open from the le
   await page.getByTestId('nav-fleet').click();
   await expect(page.getByTestId('fleet-view').getByRole('heading', { name: 'Team' })).toBeVisible();
   await page.getByTestId('nav-gateway').click();
-  await expect(page.getByTestId('gateway-summary')).toContainText('Telegram: on');
+  // Each platform's card carries its own line of the summary; the list that repeated the cards above them is gone.
+  await expect(page.getByTestId('gateway-summary').locator('li')).toHaveCount(0);
+  await expect(page.getByTestId('gateway-summary').getByTestId('gateway-summary-telegram')).toHaveText('Answered by Assistant; 0 people allowed; tools for people there off');
   // Each new tool has a box of its own on the bot's page, and none is ticked for a bot the owner did not tick it for.
   await page.getByTestId('nav-bots').click();
   await expect(page.getByTestId('bots-view')).toBeVisible();

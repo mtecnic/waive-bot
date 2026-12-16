@@ -306,7 +306,8 @@ test('a profile saved by the previous version (settings version 3, with Discord,
   expect((await page.evaluate('window.waivebot.webhooks.status()')) as { listening: boolean }).toMatchObject({ enabled: false, listening: false });
   // The pages for the new parts open on the old profile and show them empty.
   await page.getByTestId('nav-gateway').click();
-  await expect(page.getByTestId('gateway-summary')).toContainText('Telegram: off');
+  await expect(page.getByTestId('gateway-card-state-telegram')).toHaveText('Off');
+  await expect(page.getByTestId('gateway-summary-telegram')).toContainText('0 people allowed; tools for people there off');
   await page.getByTestId('nav-tools').click();
   await expect(page.getByTestId('search-none')).toBeVisible();
   await expect(page.getByTestId('skills-empty')).toBeVisible();
