@@ -133,7 +133,8 @@ describe('mail service: fetching (E5)', () => {
     r.box.deliver(msg('fresh', { subject: 'Brand new' }));
     await r.sync();
     expect(r.fired.map((f) => f.event.key)).toEqual(['shop:fresh']);
-    // 330 messages written one by one: 6 to 10 seconds on the hosted Windows machine, which the usual 10 leave no room for.
+    // 330 messages. Written one by one they took 6 to 10 seconds on the hosted Windows machine; they are written in
+    // batches now, and the limit is left roomy until that machine has shown what it takes.
   }, 40_000);
 
   it('reports an outage in plain words, backs off, and recovers', async () => {

@@ -174,7 +174,11 @@ export interface MailboxConnector {
   sync(cursor: string | null, opts: { sinceIso: string; max: number; folder?: string }, signal: AbortSignal): Promise<MailSyncResult>;
   fetchRaw(ref: RawMailRef, signal: AbortSignal): Promise<{ raw: Uint8Array; labels: string[]; receivedAt: string; unread: boolean }>;
   modify(ref: RawMailRef, change: MailModification, signal: AbortSignal): Promise<void>;
-  saveDraft(raw: Uint8Array, existing: string | undefined, signal: AbortSignal): Promise<{ draftId: string }>;
+  /**
+   * `source` is what `raw` was composed from, as for `send`: a connector whose service takes a large message
+   * only in pieces makes the draft from it. Every other connector stores `raw` and ignores it.
+   */
+  saveDraft(raw: Uint8Array, existing: string | undefined, signal: AbortSignal, source?: OutgoingMime): Promise<{ draftId: string }>;
   deleteDraft(draftId: string, signal: AbortSignal): Promise<void>;
   /**
    * `source` is what `raw` was composed from. A connector whose service takes a large message only in pieces

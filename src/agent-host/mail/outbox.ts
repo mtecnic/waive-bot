@@ -19,7 +19,7 @@ import { MAX_DRAFT_ATTACHMENTS, MAX_MESSAGE_ATTACHMENT_BYTES, readOutgoingFile }
 import { canonicalAddresses, hashPayload, sha256Hex } from './payload';
 import { createSender } from './send';
 import type { ApprovedSender, Sender } from './send';
-import type { MailAttachmentRef, MailOutbox, MailService, MimeCodec } from './types';
+import type { MailAttachmentRef, MailOutbox, MailService, MimeCodec, OutgoingMime } from './types';
 
 export interface MailOutboxDeps {
   /** mail/ under the profile folder: outbox.sqlite lives here. */
@@ -376,6 +376,8 @@ export function openOutboxStore(db: SqliteDb): OutboxStore {
 
 const UNAVAILABLE = 'Drafts cannot be kept on this computer right now, so nothing was saved or sent.';
 const MIRROR_TIMEOUT_MS = 20_000;
+/** A copy with large files is given longer, by its size: a second for every 64 KiB, and never more than ten minutes more. */
+export const mirrorTimeoutMs = (bytes: number): number => MIRROR_TIMEOUT_MS + Math.min(10 * 60_000, Math.ceil(bytes / (64 * 1024)) * 1000);
 const RELEASE_FOLDER = 'from-mail';
 
 /** A file name that is safe inside a workspace on any system: no folders, no control characters, not hidden, not too long. */
@@ -492,7 +494,7 @@ export function createMailOutbox(deps: MailOutboxDeps): HostMailOutbox {
       const connector = deps.mail.connector(draft.mailboxId);
       if (!connector.capabilities().serverDrafts) return;
       const files = await sender.readFiles(draft);
-      const raw = deps.mime.compose({
+      const source: OutgoingMime = {
         from: { address: mailbox.address },
         to: draft.to.map((address) => ({ address })),
         cc: draft.cc.map((address) => ({ address })),
@@ -503,8 +505,10 @@ export function createMailOutbox(deps: MailOutboxDeps): HostMailOutbox {
         attachments: files.ok ? files.files.map((file) => ({ filename: file.name, mime: file.mime, content: file.bytes })) : [],
         messageId: sender.newMessageId(mailbox),
         date: deps.now().toISOString(),
-      });
-      const saved = await connector.saveDraft(raw, draft.serverDraftId, AbortSignal.timeout(MIRROR_TIMEOUT_MS));
+      };
+      // The parts go along with the whole: a service that takes a large message only in pieces makes the copy from them.
+      const raw = deps.mime.compose(source);
+      const saved = await connector.saveDraft(raw, draft.serverDraftId, AbortSignal.timeout(mirrorTimeoutMs(raw.byteLength)), source);
       if (closed) return;
       // Only the server's id is written back, onto the row as it is now: an edit made meanwhile is not undone.
       const latest = openStore()?.get(id) ?? null;
