@@ -7,8 +7,8 @@ import { approvalsInDmOf, ownerOf, withApprovalsInDm } from './model';
 import '../discord/discord.css';
 
 /**
- * "Allow approvals in my DMs", for Discord only: the bot sends the owner a direct message with buttons when it
- * waits for their answer. Off until the owner switches it on here, and it needs somebody on the approved list
+ * "Send approval requests from all my bots to my Discord DMs", for Discord only: when any bot of the app
+ * needs the owner's answer, the bot on Discord sends them a direct message with buttons. Off until the owner switches it on here, and it needs somebody on the approved list
  * marked "This is me": the message goes to that one account and to nobody else.
  *
  * This is a setting like any other on this page. The messages are written and the answers are checked by the

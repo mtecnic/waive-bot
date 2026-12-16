@@ -208,17 +208,18 @@ test('the owner asks in their own direct messages: the bot needs a yes, sends th
   expect(approvalRows(dir).filter((line) => String(line['status']).startsWith('allowed'))).toHaveLength(1);
 });
 
-test('a scheduled task wants to send a mail with nobody at the app: the owner gets it on Discord with Approve and Decline only, and Approve sends it', async () => {
+test('a scheduled task of a helper bot, not the bot on Discord, wants to send a mail with nobody at the app: the owner gets it on Discord under the helper\'s name with Approve and Decline only, and Approve sends it', async () => {
   const mock = await startMockDiscord();
   onClose(() => mock.stop());
   const world = await startMailWorld();
   const MAIL_TOOLS = ['mail_search', 'mail_read', 'mail_attachment', 'mail_draft', 'mail_attach', 'mail_send'];
-  const { page, server, dir } = await launchWithMail(world, { server: { script: [] }, env: { WAIVEBOT_TEST_DISCORD_API: mock.apiBase }, hostOverrides: { schedulerTickMs: 200 } });
+  // Two bots: the default one, which is the one on Discord, and a helper that does the unattended work.
+  const { page, server, dir } = await launchWithMail(world, { server: { script: [] }, env: { WAIVEBOT_TEST_DISCORD_API: mock.apiBase }, hostOverrides: { schedulerTickMs: 200 }, moreBots: [{ id: 'helper', name: 'Inbox helper' }] });
   await expect(page.getByTestId('chat-input')).toBeVisible();
   const mailboxId = await signIn(page, 'gmail');
   await widen(page, mailboxId, 'send');
   await waitForMail(page, mailboxId, 0);
-  await grantMail(page, mailboxId, 'assistant', { read: true, draft: true, send: true }, MAIL_TOOLS);
+  await grantMail(page, mailboxId, 'helper', { read: true, draft: true, send: true }, MAIL_TOOLS);
   await page.getByTestId('nav-chat').click();
   await connect(page, mock);
   // The owner is approved and marked, and then, in a save of its own, switches answering from Discord on.
@@ -235,12 +236,14 @@ test('a scheduled task wants to send a mail with nobody at the app: the owner ge
     { when: hasTools, text: 'The report is ready to go.' },
   ]);
   await page.evaluate(
-    `window.waivebot.routines.save(${JSON.stringify({ id: 'report', name: 'Weekly report', enabled: true, botId: 'assistant', rateCap: { maxRuns: 20, perMs: 3_600_000 }, tokenBudget: 200_000, heartbeat: false, trigger: { kind: 'once', at: new Date(Date.now() + 1500).toISOString() }, prompt: 'Send the weekly report to the customer.' })})`,
+    `window.waivebot.routines.save(${JSON.stringify({ id: 'report', name: 'Weekly report', enabled: true, botId: 'helper', rateCap: { maxRuns: 20, perMs: 3_600_000 }, tokenBudget: 200_000, heartbeat: false, trigger: { kind: 'once', at: new Date(Date.now() + 1500).toISOString() }, prompt: 'Send the weekly report to the customer.' })})`,
   );
   const message = await mock.waitFor(() => mock.messagesIn(OWNER_DM).find((m) => m.sentButtons !== undefined), 60_000, "the request in the owner's direct messages");
   expect(world.google.sent).toHaveLength(0);
   const lines = message.content.split('\n');
-  expect(lines.slice(0, 2)).toEqual(['**Assistant** wants to send a mail.', 'Asked by a scheduled or mail-started task.']);
+  // The message arrives through the bot on Discord and says whose request it is.
+  expect(lines.slice(0, 3)).toEqual(['Another of your bots, **Inbox helper**, wants to send a mail.', 'It is not the bot you are reading this from that asks: that one only passes the request on.', 'Asked by a scheduled or mail-started task.']);
+  expect((readSettings(dir).integrations as { discord: { botId?: string } }).discord.botId).toBeUndefined();
   expect(message.content).toContain('ada@customer.example');
   expect(message.content).toContain('Your weekly report');
   expect(message.content).not.toContain('REPORT-BODY-55');

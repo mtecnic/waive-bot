@@ -11,7 +11,8 @@ import { mustAlwaysAsk } from './rules';
  * A waiting request as the owner reads it in a direct message on Discord. Written here, in the main process,
  * from the request the inbox stored; the agent host only carries the finished text.
  *
- * It is a short form, not the request. It names the bot, says where the request arose when that is not the
+ * It is a short form, not the request. It names the bot that asks (any bot of the app; the bot on Discord only
+ * carries the message, and the text says so when the two differ), says where the request arose when that is not the
  * owner's own chat, what kind of action this is and what it is aimed at (the command line, the file, the
  * recipients and subject, the address), and repeats the warnings of the app's own card. It never holds the text
  * of a mail, what would be written into a file, or anything a tool returned: a direct message leaves this
@@ -339,9 +340,14 @@ export interface DiscordApprovalMessage {
  * The message for one waiting request. `answers` is what the main process will honour for this request from
  * Discord, and nothing else is accepted later.
  */
-export function discordApprovalMessage(item: ApprovalItem): DiscordApprovalMessage {
+export function discordApprovalMessage(item: ApprovalItem, options: { carried?: boolean } = {}): DiscordApprovalMessage {
   const target = targetOf(item);
-  const lines: string[] = [`**${plainName(item.botName)}** wants to ${target.wants}.`];
+  // `carried`: the bot that asks is not the bot this message arrives through. The message then says so in its
+  // first words, so that it cannot be read as the bot on Discord wanting the action.
+  const lines: string[] =
+    options.carried === true
+      ? [`Another of your bots, **${plainName(item.botName)}**, wants to ${target.wants}.`, 'It is not the bot you are reading this from that asks: that one only passes the request on.']
+      : [`**${plainName(item.botName)}** wants to ${target.wants}.`];
   const where = askedWhere(item);
   if (where !== null) lines.push(where);
   lines.push(...target.lines);

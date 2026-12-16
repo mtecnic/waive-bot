@@ -202,12 +202,12 @@ export function withOwner(settings: Settings, platform: GatewayPlatform, userId:
   return withIntegration(settings, 'slack', set);
 }
 
-/** Whether "Allow approvals in my DMs" is on for Discord. */
+/** Whether "Send approval requests from all my bots to my Discord DMs" is on for Discord. */
 export function approvalsInDmOf(settings: Settings): boolean {
   return settings.integrations.discord.approvalsInDm;
 }
 
-/** Switches "Allow approvals in my DMs". It can only be switched on while somebody on the approved list is marked as the owner. */
+/** Switches "Send approval requests from all my bots to my Discord DMs". It can only be switched on while somebody on the approved list is marked as the owner. */
 export function withApprovalsInDm(settings: Settings, on: boolean): Settings {
   if (on && ownerOf(settings, 'discord') === undefined) return settings;
   return withIntegration(settings, 'discord', (d) => (d.approvalsInDm === on ? d : { ...d, approvalsInDm: on }));

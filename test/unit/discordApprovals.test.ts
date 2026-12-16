@@ -67,6 +67,10 @@ interface Rig {
   restarts: string[];
   restartAnswer: 'started' | 'more-waiting' | 'failed';
   setDiscord(patch: Record<string, unknown>): void;
+  /** Replaces the app's bots. `tell: false` leaves the check untold, as in the moment before a saved change reaches it. */
+  setBots(bots: unknown[], tell?: boolean): void;
+  /** Timers the check asked for (the look again when the hour's limit frees up): how long, and the call to make. */
+  timers: { ms: number; run(): void }[];
   /** Starts the main process's part afresh over the same folder, as closing and opening the app does. */
   restartMain(): Promise<void>;
 }
@@ -101,7 +105,9 @@ async function rig(opts: RigOptions = {}): Promise<Rig> {
   const dir = join(base, `approvals-${rigs.length}`);
   await mkdir(dir, { recursive: true });
   let discordPatch = opts.discord ?? {};
-  let settings = settingsWith(discordPatch, opts.bots);
+  let botList = opts.bots;
+  let settings = settingsWith(discordPatch, botList);
+  const timers: Rig['timers'] = [];
   const audit: AuditInput[] = [];
   const shown: string[] = [];
   const logs: string[] = [];
@@ -183,6 +189,7 @@ async function rig(opts: RigOptions = {}): Promise<Rig> {
       edit: (edit) => discord.editApproval(cross(edit)).then(cross),
       restartTask: (item) => (restarts.push(item.sessionId ?? ''), Promise.resolve(answers.restart)),
       now: () => deskNow,
+      later: (run, ms) => void timers.push({ ms, run }),
     });
     const inbox = new ApprovalInbox({
       dir,
@@ -245,11 +252,18 @@ async function rig(opts: RigOptions = {}): Promise<Rig> {
     },
     setDiscord(patch) {
       discordPatch = { ...discordPatch, ...patch };
-      settings = settingsWith(discordPatch, opts.bots);
+      settings = settingsWith(discordPatch, botList);
       discord.onSettingsChanged(settings);
       // As the main process does on every saved change of the settings.
       made.desk.onSettingsChanged();
     },
+    setBots(bots, tell = true) {
+      botList = bots;
+      settings = settingsWith(discordPatch, botList);
+      discord.onSettingsChanged(settings);
+      if (tell) made.desk.onSettingsChanged();
+    },
+    timers,
     async restartMain() {
       await made.inbox.settled();
       await made.desk.settled();
@@ -381,7 +395,7 @@ describe('when a message is sent', () => {
     expect(withButtons(made)).toHaveLength(1);
   });
 
-  it('sends nothing while the switch is off, nobody is marked as the owner, the marked account is no longer approved, or the request is another bot\'s', async () => {
+  it('sends nothing while the switch is off, nobody is marked as the owner, the marked account is no longer approved, or Discord is off', async () => {
     for (const discord of [{ approvalsInDm: false }, { ownerUserId: undefined }, { allowedUserIds: [OTHER.id] }, { enabled: false }]) {
       const made = await rig({ discord, offline: discord.enabled === false });
       const { item } = await ask(made, request());
@@ -389,11 +403,82 @@ describe('when a message is sent', () => {
       expect(made.mock.messages, JSON.stringify(discord)).toEqual([]);
       expect(await made.inbox.decide(item.id, { decision: 'deny' })).toBe(true);
     }
-    // The bot on Discord is the default one. A helper's request, even on work for that bot, is not sent through its connection.
-    const made = await rig({ bots: [defaultBot(), { ...defaultBot(), id: 'helper', name: 'Helper' }] });
-    await ask(made, request({ botId: 'helper', sessionId: 'goal-1-task-1', delegated: { goalId: 'goal-1', goalTitle: 'Order', taskId: 'task-1', taskTitle: 'Write', chain: ['assistant'] } }));
+  });
+
+  it('sends the request of any bot of the app through the one connection, names the bot that asks, and says that the bot on Discord only passes it on', async () => {
+    const made = await rig({ bots: [defaultBot(), { ...defaultBot(), id: 'helper', name: 'Inbox helper' }] });
+    // A chat in the app with a bot that is not the one on Discord.
+    const chat = await ask(made, request({ botId: 'helper', sessionId: 'chat-with-helper' }));
+    const message = await messageFor(made, chat.item);
+    expect(message.channelId).toBe(OWNER_DM);
+    expect(message.content.split('\n').slice(0, 2)).toEqual(['Another of your bots, **Inbox helper**, wants to write a file.', 'It is not the bot you are reading this from that asks: that one only passes the request on.']);
+    expect(message.content).toContain('"Always" gives Inbox helper this standing permission');
+    expect(message.content).not.toContain('Assistant');
+    expect(labels(message)).toEqual(['Approve', 'Always', 'Auto for this task', 'Decline']);
+    made.mock.pressButton(message, 'Always', OWNER);
+    expect(await chat.decision).toMatchObject({ outcome: 'approved', token: { botId: 'helper', scope: 'always-allow' } });
+    // The permission is the helper's, not the carrier's.
+    expect(made.inbox.grants()).toMatchObject([{ botId: 'helper', scope: 'always-allow' }]);
+    expect(made.audit.find((entry) => entry.status === 'allowed-always')).toMatchObject({ botId: 'helper' });
+    expect((await ask(made, request())).item.state).toBe('pending');
+
+    // The bot on Discord itself reads as before, and a helper on work for a goal names the goal.
+    const own = await messageFor(made, made.inbox.list()[0] as ApprovalItem);
+    expect(own.content.split('\n')[0]).toBe('**Assistant** wants to write a file.');
+    const task = await ask(made, request({ botId: 'helper', sessionId: 'goal-1-task-1', payload: { tool: 'write_file', path: 'notes/goal.txt', content: 'x' }, delegated: { goalId: 'goal-1', goalTitle: 'Order', taskId: 'task-1', taskTitle: 'Write', chain: ['assistant'] } }));
+    expect((await messageFor(made, task.item)).content).toContain('This is work on the goal `Order`.');
+  });
+
+  it('a scheduled mail of a bot that is not the one on Discord arrives with that bot\'s name, and "Approve" sends it', async () => {
+    const made = await rig({ bots: [defaultBot(), { ...defaultBot(), id: 'helper', name: 'Inbox helper' }] });
+    await made.inbox.request(ApprovalRequestInput.parse({ ...mail({ subject: 'Your invoice' }), botId: 'helper', unattended: true, sessionId: 'routine-night-1' }), 'night');
+    const item = await theRequest(made, 'queued');
+    const message = await messageFor(made, item);
+    expect(message.content.split('\n').slice(0, 3)).toEqual([
+      'Another of your bots, **Inbox helper**, wants to send a mail.',
+      'It is not the bot you are reading this from that asks: that one only passes the request on.',
+      'Asked by a scheduled or mail-started task.',
+    ]);
+    expect(message.content).toContain('Your invoice');
+    expect(labels(message)).toEqual(['Approve', 'Decline']);
+    made.mock.pressButton(message, 'Approve', OWNER);
+    await ended(made, message, '**Approved: it is sent now.**');
+    expect(made.deferred).toEqual(['approved mail-send']);
+    expect(made.inbox.grants()).toMatchObject([{ botId: 'helper', scope: 'next-run', payloadHash: item.payloadHash }]);
+    expect(made.audit.find((entry) => entry.status === 'allowed-next-run')).toMatchObject({ botId: 'helper' });
+  });
+
+  it('a request of a bot that no longer exists is not sent, its open message is withdrawn, and a press for it is refused', async () => {
+    const helper = { ...defaultBot(), id: 'helper', name: 'Inbox helper' };
+    const made = await rig({ bots: [defaultBot(), helper] });
+    const first = await ask(made, request({ botId: 'helper', sessionId: 'chat-with-helper' }));
+    const message = await messageFor(made, first.item);
+    const customId = message.buttons[0]?.customId ?? '';
+    // The bot is removed, and a press arrives before the main process's check was told of the change: refused on the settings as they are.
+    made.setBots([defaultBot()], false);
+    made.mock.emitButton({ channelId: OWNER_DM, user: OWNER, messageId: message.id, customId });
+    await refused(made);
+    expect(refusals(made)[0]?.detail).toContain('the bot that asked was removed');
+    expect(made.inbox.list().map((entry) => entry.id)).toEqual([first.item.id]);
+    // Told of the change, it withdraws the message, and leaves the Discord bot's own untouched.
+    made.setBots([defaultBot(), helper]);
+    const own = await ask(made, request());
+    const ownMessage = await messageFor(made, own.item);
+    made.setBots([defaultBot()]);
+    await ended(made, message, '**This request has to be answered in waivebot.**');
     await made.desk.settled();
-    expect(made.mock.messages).toEqual([]);
+    expect(ownMessage.buttons).toHaveLength(4);
+    made.mock.pressButton(ownMessage, 'Approve', OWNER);
+    expect((await own.decision).outcome).toBe('approved');
+  });
+
+  it('the limits count across all bots together', async () => {
+    const made = await rig({ bots: [defaultBot(), { ...defaultBot(), id: 'helper', name: 'Inbox helper' }, { ...defaultBot(), id: 'paper', name: 'Paperwork helper' }] });
+    const bots = ['assistant', 'helper', 'paper'];
+    for (let i = 0; i < DISCORD_APPROVAL_MAX_OPEN + 2; i += 1) await ask(made, request({ botId: bots[i % 3] as string, sessionId: `chat-${i}`, payload: { tool: 'write_file', path: `notes/${i}.txt`, content: 'x' } }));
+    await made.mock.waitFor(() => dms(made).find((m) => m.sentButtons === undefined && latest(m) === '2 more are waiting in waivebot.'), undefined, 'the line that counts the rest');
+    await made.desk.settled();
+    expect(withButtons(made)).toHaveLength(DISCORD_APPROVAL_MAX_OPEN);
   });
 
   it('sends nothing for a request the owner started themselves in the app: a draft sent from the Mail page waits there and nowhere else', async () => {
@@ -825,8 +910,8 @@ describe('who can press, and where', () => {
     expect(latest(message)).toContain('**This request has to be answered in waivebot.**');
   });
 
-  it('every change of what the switch was given for withdraws what is open: the owner\'s account no longer approved, another bot put on Discord, another Discord bot connected', async () => {
-    for (const change of [{ allowedUserIds: [OTHER.id] }, { botId: 'helper' }, { applicationId: '100000000000000099', botUserId: '100000000000000098' }, { enabled: false }]) {
+  it('every change of what the switch was given for withdraws what is open: the owner\'s account no longer approved, another Discord bot connected, Discord switched off', async () => {
+    for (const change of [{ allowedUserIds: [OTHER.id] }, { applicationId: '100000000000000099', botUserId: '100000000000000098' }, { enabled: false }]) {
       const made = await rig({ bots: [defaultBot(), { ...defaultBot(), id: 'helper', name: 'Helper' }] });
       const { item } = await ask(made, request());
       const message = await messageFor(made, item);
@@ -846,7 +931,8 @@ describe('who can press, and where', () => {
     const made = await rig();
     const { item, decision } = await ask(made, request());
     const message = await messageFor(made, item);
-    made.setDiscord({ respondToMentions: false, allowedChannelIds: [GUILD_CHANNEL] });
+    // Which of the app's bots answers on Discord is not what the switch was given for: any bot's request is carried.
+    made.setDiscord({ respondToMentions: false, allowedChannelIds: [GUILD_CHANNEL], botId: 'assistant' });
     await made.desk.settled();
     expect(message.buttons).toHaveLength(4);
     made.mock.pressButton(message, 'Approve', OWNER);
@@ -1076,8 +1162,10 @@ describe('the owner talks to the bot in their own direct messages, and the bot n
     const claimed = await made.inbox.request(request({ sessionId: `discord-${OWNER_DM}`, unattended: false, payload: { tool: 'write_file', path: 'a.txt', content: 'x' } }), 'claimed-1');
     expect(claimed.outcome).toBe('queued');
     made.setDiscord({ approvalsInDm: true });
-    // Switched on: not for a conversation on another platform, and not for another bot's.
+    // Switched on: not for a conversation on another platform, and not for a bot other than the one that answers the owner there.
     expect((await made.inbox.request(request({ sessionId: 'telegram-12345', unattended: false, payload: { tool: 'write_file', path: 'b.txt', content: 'x' } }), 'claimed-2')).outcome).toBe('queued');
+    made.setBots([defaultBot(), { ...defaultBot(), id: 'helper', name: 'Helper' }]);
+    expect((await made.inbox.request(request({ botId: 'helper', sessionId: `discord-${OWNER_DM}`, unattended: false, payload: { tool: 'write_file', path: 'h.txt', content: 'x' } }), 'claimed-h')).outcome).toBe('queued');
     // Once Discord has named the owner's conversation, no other conversation passes for it.
     const own = await ask(made, request({ sessionId: `discord-${OWNER_DM}` }));
     expect(own.item.state).toBe('pending');
@@ -1252,6 +1340,50 @@ describe('a request that was left for later is sent too, with what the Approvals
   });
 });
 
+describe('when the connection to Discord comes up', () => {
+  it('what was asked while the bot was offline is sent then, and so is a request left for later that outlived a restart; a withdrawn one is not', async () => {
+    const made = await rig({ offline: true });
+    await made.inbox.request(request({ unattended: true, sessionId: 'routine-night-1' }), 'n1');
+    const waitingOne = await ask(made, request({ payload: { tool: 'write_file', path: 'notes/waiting.txt', content: 'x' } }));
+    await made.desk.settled();
+    expect(made.mock.messages).toEqual([]);
+    // The bot connects; the main process hears that it is online, as it does from the agent host.
+    await made.discord.start();
+    made.desk.onDiscordOnline();
+    const queued = made.inbox.list().find((entry) => entry.state === 'queued') as ApprovalItem;
+    const first = await messageFor(made, queued);
+    expect(labels(first)).toEqual(['Approve', 'Decline']);
+    expect(labels(await messageFor(made, waitingOne.item))).toEqual(['Approve', 'Always', 'Auto for this task', 'Decline']);
+    // Hearing it again sends nothing twice.
+    made.desk.onDiscordOnline();
+    made.desk.onDiscordOnline();
+    await made.desk.settled();
+    expect(withButtons(made)).toHaveLength(2);
+
+    // The app is closed and opened: what a run was waiting on is gone, what was left for later is still in the inbox.
+    await made.restartMain();
+    expect(made.inbox.list().map((entry) => entry.state)).toEqual(['queued']);
+    made.desk.onDiscordOnline();
+    const again = await made.mock.waitFor(() => withButtons(made).find((m) => m !== first && m.sentButtons?.some((b) => b.customId.includes(queued.id))), undefined, 'the request sent again after the restart');
+    // A new message with a new code; the one from before the restart answers nothing and loses its buttons when pressed.
+    expect(codeOf(again)).not.toBe(codeOf(first));
+    made.mock.pressButton(first, 'Approve', OWNER);
+    await vi.waitFor(() => expect(first.buttons).toEqual([]), WAIT);
+    expect(made.inbox.list()).toHaveLength(1);
+    expect(again.buttons).toHaveLength(2);
+    expect(made.inbox.grants()).toEqual([]);
+
+    // Withdrawn by a change of the settings, and the settings put back: coming online again does not send it a third time.
+    made.setDiscord({ approvalsInDm: false });
+    await ended(made, again, '**This request has to be answered in waivebot.**');
+    made.setDiscord({ approvalsInDm: true });
+    made.desk.onDiscordOnline();
+    await made.desk.settled();
+    expect(withButtons(made)).toHaveLength(3);
+    expect(made.inbox.list()).toHaveLength(1);
+  });
+});
+
 describe('limits and a change of the settings', () => {
   it('what was only counted is not sent after the switch was off in between, and the counting line says where to answer', async () => {
     const made = await rig();
@@ -1269,16 +1401,58 @@ describe('limits and a change of the settings', () => {
     expect(made.inbox.list()).toHaveLength(DISCORD_APPROVAL_MAX_OPEN + 1);
   });
 
-  it('a counted request is looked at again before it gets its own message: another bot on Discord by then means it is not sent', async () => {
+  it('a counted request is looked at again before it gets its own message: its bot removed by then means it is not sent', async () => {
     const made = await rig({ bots: [defaultBot(), { ...defaultBot(), id: 'helper', name: 'Helper' }] });
     const asked: Awaited<ReturnType<typeof ask>>[] = [];
-    for (let i = 0; i < DISCORD_APPROVAL_MAX_OPEN + 1; i += 1) asked.push(await ask(made, request({ payload: { tool: 'write_file', path: `notes/${i}.txt`, content: 'x' } })));
-    await made.mock.waitFor(() => dms(made).find((m) => m.sentButtons === undefined && latest(m) === '1 more is waiting in waivebot.'), undefined, 'the line that counts the rest');
-    made.setDiscord({ botId: 'helper' });
+    for (let i = 0; i < DISCORD_APPROVAL_MAX_OPEN; i += 1) asked.push(await ask(made, request({ payload: { tool: 'write_file', path: `notes/${i}.txt`, content: 'x' } })));
+    // The one beyond the limit is the helper's.
+    await ask(made, request({ botId: 'helper', sessionId: 'chat-with-helper', payload: { tool: 'write_file', path: 'notes/helper.txt', content: 'x' } }));
+    const note = await made.mock.waitFor(() => dms(made).find((m) => m.sentButtons === undefined && latest(m) === '1 more is waiting in waivebot.'), undefined, 'the line that counts the rest');
+    made.setBots([defaultBot()]);
     expect(await made.inbox.decide((asked[0] as (typeof asked)[number]).item.id, { decision: 'deny' })).toBe(true);
+    await vi.waitFor(() => expect(latest(note)).toBe('Nothing more is waiting in waivebot.'), WAIT);
     await made.desk.settled();
+    // The other four of the Discord bot's own are untouched, and nothing was sent for the removed bot.
     expect(withButtons(made)).toHaveLength(DISCORD_APPROVAL_MAX_OPEN);
-    expect(withButtons(made).every((m) => m.buttons.length === 0)).toBe(true);
+    expect(withButtons(made).filter((m) => m.buttons.length > 0)).toHaveLength(DISCORD_APPROVAL_MAX_OPEN - 1);
+  });
+
+  it('when the hour\'s limit is what stands in the way, the check asks to be called again when the oldest message is an hour old, and then sends what was counted', async () => {
+    const made = await rig();
+    const queue = async (n: number): Promise<ApprovalItem> => {
+      const before = new Set(made.inbox.list().map((entry) => entry.id));
+      await made.inbox.request(request({ unattended: true, sessionId: `routine-hour-${n}`, payload: { tool: 'write_file', path: `notes/${n}.txt`, content: 'x' } }), `h${n}`);
+      return made.inbox.list().find((entry) => !before.has(entry.id)) as ApprovalItem;
+    };
+    // Twenty in the first ten minutes, each answered at once, so only the hour's number is ever in the way.
+    for (let n = 0; n < DISCORD_APPROVAL_MAX_PER_HOUR; n += 1) {
+      deskNow += 30_000;
+      const item = await queue(n);
+      await messageFor(made, item);
+      expect(await made.inbox.decide(item.id, { decision: 'deny' })).toBe(true);
+    }
+    await made.desk.settled();
+    expect(made.timers).toEqual([]);
+    const late = await queue(99);
+    await made.mock.waitFor(() => dms(made).find((m) => m.sentButtons === undefined && latest(m) === '1 more is waiting in waivebot.'), undefined, 'the line that counts the one that did not fit');
+    // One timer, for the moment the first of the twenty is an hour old (it was made 30 seconds in; ten minutes have passed).
+    expect(made.timers).toHaveLength(1);
+    expect(made.timers[0]?.ms).toBe(60 * 60_000 - (DISCORD_APPROVAL_MAX_PER_HOUR - 1) * 30_000);
+    expect(withButtons(made)).toHaveLength(DISCORD_APPROVAL_MAX_PER_HOUR);
+    // More requests meanwhile set no second timer.
+    await queue(100);
+    await made.desk.settled();
+    expect(made.timers).toHaveLength(1);
+    // The timer goes off: there is room for one, the oldest of the counted ones.
+    deskNow += made.timers[0]?.ms ?? 0;
+    made.timers[0]?.run();
+    const sentLate = await messageFor(made, late);
+    expect(labels(sentLate)).toEqual(['Approve', 'Decline']);
+    await made.desk.settled();
+    expect(withButtons(made)).toHaveLength(DISCORD_APPROVAL_MAX_PER_HOUR + 1);
+    // The next one waits for the second of the twenty to be an hour old: a new timer, half a minute on.
+    expect(made.timers).toHaveLength(2);
+    expect(made.timers[1]?.ms).toBe(30_000);
   });
 });
 

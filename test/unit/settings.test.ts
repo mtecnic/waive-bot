@@ -35,7 +35,7 @@ describe('Settings defaults', () => {
     });
   });
 
-  it('"Allow approvals in my DMs" is off in a file written before it existed, and needs no new version', () => {
+  it('"Send approval requests from all my bots to my Discord DMs" is off in a file written before it existed, and needs no new version', () => {
     const before = Settings.parse({ integrations: { discord: { enabled: true, allowedUserIds: ['123456789012345678'], ownerUserId: '123456789012345678' } } });
     expect(before.integrations.discord.approvalsInDm).toBe(false);
     const on = Settings.parse({ ...before, integrations: { ...before.integrations, discord: { ...before.integrations.discord, approvalsInDm: true } } });
@@ -45,7 +45,7 @@ describe('Settings defaults', () => {
     expect(Settings.parse(JSON.parse(JSON.stringify(on)))).toEqual(on);
   });
 
-  it('the rule for what a save may leave of "Allow approvals in my DMs": the same approved owner as before, or off', () => {
+  it('the rule for what a save may leave of "Send approval requests from all my bots to my Discord DMs": the same approved owner as before, or off', () => {
     const ME = '123456789012345678';
     const OTHER = '123456789012345679';
     const make = (discord: Record<string, unknown>): Settings => Settings.parse({ integrations: { discord: { enabled: true, allowedUserIds: [ME, OTHER], ...discord } } });

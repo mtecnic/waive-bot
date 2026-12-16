@@ -198,6 +198,8 @@ export interface AgentHostSupervisorOptions {
    * here and nowhere else. Absent means every such press is answered "nothing".
    */
   discordApprovals?: { press(press: unknown): Promise<DiscordApprovalVerdict> };
+  /** The agent host reports the Discord bot as online. Called on every such report, also when it was online before. */
+  onDiscordOnline?(): void;
 }
 
 type HostEventIn = z.infer<typeof HostEvent>;
@@ -547,6 +549,14 @@ export class AgentHostSupervisor {
         return;
       case 'discord.status':
         this.broadcast(IPC.discordStatusChanged, message.status);
+        // Whoever waits for the connection (requests that could not be sent to the owner's direct messages) is told when it is up.
+        if (message.status['state'] === 'online') {
+          try {
+            this.options.onDiscordOnline?.();
+          } catch (err) {
+            console.error('[agent-host] a listener for the Discord connection failed', err instanceof Error ? err.name : typeof err);
+          }
+        }
         return;
       case 'runs.status':
         this.broadcast(IPC.runsStatus, message.runs);

@@ -564,6 +564,8 @@ async function main(): Promise<void> {
     testOverrides: overrides.host,
     approvals,
     discordApprovals,
+    // What waits in the inbox without a message (left for later before a restart, or asked while the bot was offline) is sent now.
+    onDiscordOnline: () => discordApprovals.onDiscordOnline(),
     audit,
     botSecrets,
     mailboxSecrets,

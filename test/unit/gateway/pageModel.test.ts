@@ -254,7 +254,7 @@ describe.each(PLATFORMS)('how the bot behaves on %s, as the page writes it', (pl
   });
 });
 
-describe('"Allow approvals in my DMs" on Discord, as the page writes it', () => {
+describe('"Send approval requests from all my bots to my Discord DMs" on Discord, as the page writes it', () => {
   const OTHER = '600000000000000002';
   const two = (): Settings => Settings.parse({ integrations: { discord: { enabled: true, allowedUserIds: [PERSON, OTHER], allowedUserNames: { [PERSON]: 'Olivia', [OTHER]: 'Sam' } } } });
 
@@ -283,7 +283,7 @@ describe('"Allow approvals in my DMs" on Discord, as the page writes it', () => 
   });
 
   it('says what is and is not shown, and that typed words answer nothing', () => {
-    expect(APPROVALS_IN_DM_COPY.label).toBe('Allow approvals in my DMs');
+    expect(APPROVALS_IN_DM_COPY.label).toBe('Send approval requests from all my bots to my Discord DMs');
     expect(APPROVALS_IN_DM_COPY.limits).toContain('never shows the text of a mail or of a file');
     expect(APPROVALS_IN_DM_COPY.limits).toContain('only the buttons do');
     expect(APPROVALS_IN_DM_COPY.onFor('Olivia')).toContain('only that account');

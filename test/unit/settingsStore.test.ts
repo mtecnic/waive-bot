@@ -184,7 +184,7 @@ describe('SettingsStore', () => {
     expect(onDisk.bots).toHaveLength(1);
   });
 
-  it('"Allow approvals in my DMs" survives a save only while the owner mark is the same approved account as before it', async () => {
+  it('"Send approval requests from all my bots to my Discord DMs" survives a save only while the owner mark is the same approved account as before it', async () => {
     const ME = '600000000000000001';
     const OTHER = '600000000000000002';
     const discordOf = (s: Settings) => s.integrations.discord;

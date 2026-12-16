@@ -236,6 +236,20 @@ describe('the supervisor and a button pressed on Discord', () => {
     w.stop();
   });
 
+  it('tells whoever waits for the connection each time the host reports the Discord bot as online, and only then', async () => {
+    let online = 0;
+    const w = await start({}, { onDiscordOnline: () => void (online += 1) });
+    w.child.say({ type: 'event', event: 'discord.status', status: { state: 'connecting', guilds: [], pendingPairings: [] } });
+    w.child.say({ type: 'event', event: 'discord.status', status: { state: 'error', guilds: [], pendingPairings: [] } });
+    await settle();
+    expect(online).toBe(0);
+    w.child.say({ type: 'event', event: 'discord.status', status: { state: 'online', guilds: [], pendingPairings: [] } });
+    w.child.say({ type: 'event', event: 'discord.status', status: { state: 'online', guilds: [], pendingPairings: [] } });
+    await settle();
+    expect(online).toBe(2);
+    w.stop();
+  });
+
   it('answers "nothing" when there is no check to ask, or the check fails', async () => {
     const without = await start({});
     without.child.say({ type: 'discord.approvalPress', requestId: 'p1', press });

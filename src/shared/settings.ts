@@ -233,8 +233,9 @@ export const DiscordSettings = z.object({
   /** The approved person the owner marked as themselves ("This is me"). Decides who may be told about the owner. */
   ownerUserId: DiscordId.optional(),
   /**
-   * "Allow approvals in my DMs": when this bot waits for the owner's answer, it also sends the request to the
-   * owner's own direct messages with buttons (shared/discordApprovals.ts). Off unless the owner switches it on,
+   * "Send approval requests from all my bots to my Discord DMs": when any bot of the app needs the owner's
+   * answer, the request is also sent to the owner's own direct messages with buttons, through this connection
+   * (shared/discordApprovals.ts). Off unless the owner switches it on,
    * and it does nothing while nobody on the approved list is marked as the owner. Added later and without a
    * version step: a file without it reads as off, and a build that does not know it drops it, which is off too.
    */
@@ -539,7 +540,7 @@ export function findBot(settings: Settings, id: string): BotDefinition | undefin
 }
 
 /**
- * "Allow approvals in my DMs" is given for one account: the approved person marked as the owner at the moment
+ * "Send approval requests from all my bots to my Discord DMs" is given for one account: the approved person marked as the owner at the moment
  * the switch was turned on. This is what a save may leave of it. The switch stays on only while that mark is
  * the same account as before the save and that account is on the approved list; a save that moves the mark,
  * takes it away, removes its person, or turns the switch on together with a new mark leaves it off. So nobody
