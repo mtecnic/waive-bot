@@ -291,3 +291,33 @@
 .approval-bar-said {
   margin: 0;
 }
+
+/* What the app says about learned trust under the answers: how often in a row this was allowed, and what "stop asking" would cover. */
+.approval-learn {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.approvals-learned h3 {
+  margin-bottom: 4px;
+}
+
+/* Told once when the app made a rule by itself at Full auto, with the way to take it back. */
+.learned-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 14px;
+  border-top: 2px solid var(--accent);
+  background: var(--surface);
+}
+
+.learned-notice p {
+  flex: 1;
+  min-width: 240px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}

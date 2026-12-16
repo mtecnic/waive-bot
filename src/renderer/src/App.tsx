@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { ActivityView } from './features/activity/ActivityView';
 import { ApprovalBar } from './features/approvals/ApprovalBar';
+import { LearnedNoticeBar } from './features/approvals/LearnedRules';
 import { ApprovalsView } from './features/approvals/ApprovalsView';
 import { BotsView } from './features/bots/BotsView';
 import { ChatView } from './features/chat/ChatView';
@@ -239,6 +240,7 @@ export function App() {
         {settingsOpen && <SettingsPanel settings={settings} />}
       </div>
       {/* Below every page, Settings included: a bot waiting for an answer is answered from wherever the owner is. */}
+      <LearnedNoticeBar />
       <ApprovalBar />
     </div>
   );

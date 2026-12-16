@@ -1,4 +1,5 @@
 import type { ApprovalItem, Grant } from '../../../../shared/approvals';
+import { describeAtoms, describeProgress, LEARN_HELD_WORDS } from '../../../../shared/learnedTrust';
 import type { RunnerCapabilities } from '../../../../shared/sandbox';
 import type { ShellFinding } from '../../../../shared/tools';
 import { kindOfSessionId } from '../chat/sessionKinds';
@@ -40,10 +41,31 @@ export const SAFETY_GATE_LABEL =
   'It asks because this bot reads things written by strangers, can see your private information and has a way to send things out. While it can do all three, nothing that reaches outside this PC runs without your OK, whatever level the bot is set to';
 
 /** Why the app is asking, as a list of fixed labels: one per finding, what makes a delete special, and the rule on risky combinations. */
-export function warningLabels(item: Pick<ApprovalItem, 'findings' | 'facts'>): string[] {
+export function warningLabels(item: Pick<ApprovalItem, 'findings' | 'facts'> & { learn?: ApprovalItem['learn'] }): string[] {
   const labels = cautionLabels(item);
   if (item.facts?.safetyGate === true) labels.push(SAFETY_GATE_LABEL);
+  // A learned rule covers this and it asks all the same: the card says which limit it is.
+  const held = item.learn?.held;
+  if (held !== undefined) labels.push(LEARN_HELD_WORDS[held]);
   return labels;
+}
+
+/**
+ * What the card says about learned trust for a request whose pattern the app counts (shared/learnedTrust.ts), or
+ * null when there is nothing to say yet: `progress` is how far along the owner's answers are, `offer` what
+ * "Allow and stop asking for this" would stop asking for, and `domains` the wider choice where there is one.
+ * The words are the app's own; the addresses, the folder and the bot's name are data and are shown as text.
+ */
+export function learnWords(item: Pick<ApprovalItem, 'learn' | 'botName' | 'state'>, context: DescribeContext = {}): { progress: string; offer: string | null; domains: string | null } | null {
+  const learn = item.learn;
+  if (learn === undefined || (item.state !== 'pending' && item.state !== 'queued')) return null;
+  if (!learn.offered && learn.count < 1) return null;
+  const names = { botName: item.botName, ...(context.mailboxAddress !== undefined ? { mailboxAddress: context.mailboxAddress } : {}) };
+  return {
+    progress: describeProgress(learn),
+    offer: learn.offered ? describeAtoms(learn.atoms, names) : null,
+    domains: learn.offered && learn.domains !== undefined && learn.domains.length > 0 ? learn.domains.join(', ') : null,
+  };
 }
 
 /** The labels that are about this one action: what the command classifier noticed, and what makes a delete special. */

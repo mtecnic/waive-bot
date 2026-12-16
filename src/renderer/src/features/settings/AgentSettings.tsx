@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { LEARN_MAX_COUNT, LEARN_MIN_COUNT } from '../../../../shared/learnedTrust';
 import type { RoleReadiness } from '../../../../shared/insights';
 import type { SelfCheckRow } from '../../../../shared/providersExtra';
 import type { RunnerCapabilities } from '../../../../shared/sandbox';
@@ -19,6 +20,7 @@ import {
   moveFallback,
   removeFallback,
   roleLine,
+  learningCountChoices,
   settingsCopy,
   tooSmallForRole,
   withRole,
@@ -336,6 +338,37 @@ export function SafetySettings({ settings, focus }: { settings: Settings; focus:
         </select>
       </label>
       <p className="muted">{settingsCopy.expiryHint}</p>
+      <h4>{settingsCopy.learningTitle}</h4>
+      <label className="settings-line">
+        <input
+          type="checkbox"
+          data-testid="learning-enabled"
+          checked={settings.approvals.learning.enabled}
+          onChange={(e) => void saveSettings({ ...settings, approvals: { ...settings.approvals, learning: { ...settings.approvals.learning, enabled: e.target.checked } } })}
+        />
+        {settingsCopy.learningLabel}
+      </label>
+      <label className="settings-line">
+        {settingsCopy.learningCountLabel}
+        <select
+          data-testid="learning-count"
+          value={settings.approvals.learning.count}
+          disabled={!settings.approvals.learning.enabled}
+          onChange={(e) => {
+            const count = Number(e.target.value);
+            if (Number.isInteger(count) && count >= LEARN_MIN_COUNT && count <= LEARN_MAX_COUNT) void saveSettings({ ...settings, approvals: { ...settings.approvals, learning: { ...settings.approvals.learning, count } } });
+          }}
+        >
+          {learningCountChoices(settings.approvals.learning.count).map((count) => (
+            <option key={count} value={count}>
+              {count} times in a row
+            </option>
+          ))}
+        </select>
+      </label>
+      <p className="muted" data-testid="learning-hint">
+        {settingsCopy.learningHint}
+      </p>
       <h4>{settingsCopy.commandsTitle}</h4>
       {/* Said in the app's own fixed words, and never better than what this PC can really do. */}
       <p data-testid="exec-status" data-runner={capabilities?.kind} data-verified={capabilities?.verifiedHere} data-checking={capabilities?.checking === true ? 'yes' : undefined}>

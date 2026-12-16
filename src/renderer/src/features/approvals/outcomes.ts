@@ -20,10 +20,12 @@ export function outcomeWords(item: Pick<ApprovalItem, 'state' | 'kind'>, choice:
   const plan = item.kind === 'plan';
   if (item.state === 'queued') {
     if (choice.decision === 'deny') return 'You dismissed this. Nothing was done.';
+    if (choice.learn !== undefined) return 'You allowed this for the next time it runs, and you will not be asked for this again. You can take that back on the Approvals page.';
     if (choice.scope === 'always-allow') return 'You allowed this from now on. Nothing was done this time.';
     return plan ? 'You allowed this plan for the next time it runs.' : 'You allowed this for the next time it runs.';
   }
   if (choice.decision === 'deny') return plan ? 'You did not allow this plan.' : 'You did not allow this.';
+  if (choice.learn !== undefined) return 'You allowed this, and you will not be asked for this again. You can take that back on the Approvals page.';
   if (choice.scope === 'always-allow') return 'You allowed this, and this kind of action from now on.';
   if (choice.scope === 'allow-for-task') return 'You allowed this for the rest of this task.';
   return plan ? 'You allowed this plan.' : 'You allowed this once.';

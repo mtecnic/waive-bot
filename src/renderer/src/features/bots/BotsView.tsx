@@ -591,6 +591,22 @@ export function BotsView() {
               <span className="muted" data-testid="bot-preset-hint">
                 {PRESET_COPY[draft.preset].hint}
               </span>
+              {/* Learned trust, for this bot only. Absent in the file means on; the box is only stored when it is unticked. */}
+              <label className="bot-check">
+                <input
+                  type="checkbox"
+                  data-testid="bot-learns-trust"
+                  checked={draft.learnsTrust !== false}
+                  onChange={(e) => {
+                    const { learnsTrust: _was, ...rest } = draft;
+                    setDraft(e.target.checked ? rest : { ...rest, learnsTrust: false });
+                  }}
+                />
+                <span>
+                  Learn from my answers for what always asks
+                  <span className="muted"> Sending mail, and on Windows a Git command, ask at every level. Ticked, a request you have allowed several times in a row offers to stop asking for exactly that. Unticked, this bot asks every time.</span>
+                </span>
+              </label>
               {levelAsked !== null && (
                 // Asked once per bot and level. Nothing in the form has changed yet; "No" leaves it exactly as it was.
                 <div className="bot-level-confirm" role="alertdialog" aria-label={`Confirm ${PRESET_COPY[levelAsked].label}`} data-testid="bot-level-confirm" data-level={levelAsked}>
