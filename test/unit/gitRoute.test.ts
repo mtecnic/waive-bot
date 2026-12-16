@@ -653,19 +653,29 @@ describe('the settings that travel in the environment', { timeout: 90_000 }, () 
   it('are these, numbered the way Git reads them, with no empty value', () => {
     const env = gitHardeningConfigEnv('C:\\Users\\Test User\\AppData\\waivebot\\git-no-hooks');
     expect(env).toEqual({
-      GIT_CONFIG_COUNT: '3',
+      GIT_CONFIG_COUNT: '6',
       GIT_CONFIG_KEY_0: 'core.hooksPath',
       GIT_CONFIG_VALUE_0: 'C:\\Users\\Test User\\AppData\\waivebot\\git-no-hooks',
       GIT_CONFIG_KEY_1: 'core.fsmonitor',
       GIT_CONFIG_VALUE_1: 'false',
       GIT_CONFIG_KEY_2: 'core.pager',
       GIT_CONFIG_VALUE_2: 'cat',
+      // A folder that is only laid out like a repository is not taken for one, and looking at a repository
+      // does not start Git inside another one that lies within it (test/unit/learnedTrust/gitReal.test.ts
+      // shows both with real Git).
+      GIT_CONFIG_KEY_3: 'safe.bareRepository',
+      GIT_CONFIG_VALUE_3: 'explicit',
+      GIT_CONFIG_KEY_4: 'diff.ignoreSubmodules',
+      GIT_CONFIG_VALUE_4: 'all',
+      GIT_CONFIG_KEY_5: 'submodule.recurse',
+      GIT_CONFIG_VALUE_5: 'false',
       GIT_TERMINAL_PROMPT: '0',
       GIT_PAGER: 'cat',
       PAGER: 'cat',
       GIT_EDITOR: ':',
       GIT_SEQUENCE_EDITOR: ':',
       GIT_ASKPASS: 'echo',
+      GIT_LFS_SKIP_SMUDGE: '1',
     });
     // Windows drops a variable with an empty value, and Git ends when a numbered value is missing.
     expect(Object.values(env).every((value) => value !== '')).toBe(true);

@@ -86,13 +86,13 @@ export const FLOW_TEMPLATES: readonly FlowTemplate[] = [
   {
     id: 'check-code-changes',
     title: 'Check my code changes',
-    blurb: 'A bot reads the changes in its folder that have not been committed yet and tells you what it would look at again before you commit. It is told to change nothing. Needs Git, and a computer where the app can keep a bot\'s commands inside its folder (today that is Linux only; on Windows and macOS this workflow cannot run its commands).',
+    blurb: 'A bot reads the changes in its folder that have not been committed yet and tells you what it would look at again before you commit. It is told to change nothing. Needs Git, and a computer where the app can keep a bot\'s commands inside its folder: Linux, or a Windows PC where the protective container is in force (on macOS this workflow cannot run its commands). On Windows, Git itself runs outside the container, so this workflow can look only once you have stopped being asked about Git commands that only look in that folder.',
     needs: ['read_file', 'list_files', 'search_files', 'run_command'],
     flow: FlowDefinition.parse({
       id: 'check-code-changes',
       name: 'Check my code changes',
       description:
-        'Needs Git on this computer, and a bot whose folder is a Git project and that may run commands. The bot is given only the tools for reading files and running commands, and is told to look and not to change anything. Where commands are kept inside the bot\'s folder (Linux today), a command that needs your OK waits in Approvals; answer there, then press Resume. Where they are not (macOS today, and a Windows PC where the protective container is not in force), a workflow\'s bot is not given the command tool at all, so this workflow cannot do its job there. On Windows it cannot do its job either way: Git cannot start inside the container there, and outside it a Git command runs only after you approve it while you are there, never from a workflow.',
+        'Needs Git on this computer, and a bot whose folder is a Git project and that may run commands. The bot is given only the tools for reading files and running commands, and is told to look and not to change anything. Where commands are kept inside the bot\'s folder (Linux, and a Windows PC where the protective container is in force), a command that needs your OK waits in Approvals; answer there, then press Resume. Elsewhere a workflow\'s bot is not given the command tool, so this workflow cannot do its job. On Windows, Git cannot start inside the container and runs outside it. A workflow has nobody to ask, so a Git command then runs only if you chose to stop being asked about that kind of command in that folder: ask this bot in a chat for `git status` and `git diff` there, allow it three times in a row, then choose "Allow and stop asking for this". Without that the Git commands are refused and nothing is left waiting.',
       steps: [
         {
           kind: 'ask',

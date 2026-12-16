@@ -18,6 +18,7 @@ import type { AuditLog } from '../audit/auditLog';
 import { quarantineFile, readFileIfExists, writeFileAtomic } from '../settingsStore';
 import { payloadHash } from './hash';
 import type { LearnedNotice, LearnedRule, LearnProgress } from '../../shared/learnedTrust';
+import { patternKey } from './learnedGate';
 import type { Judged, LearnedGate, LearnPlace } from './learnedGate';
 import { GATE_HELD_CLASSES, grantCovers, LEARNED_TRUST_REASONS, levelUnderGate, mustAlwaysAsk, resolveRequest, ruleFor, runsOutsideContainer } from './rules';
 
@@ -130,6 +131,8 @@ const StoredItem = ApprovalRequestInput.extend({
   createdAt: z.string(),
   expiresAt: z.string().optional(),
   state: z.enum(['pending', 'queued']),
+  // What this process found in the repository of a Git command when the request came in (a short code).
+  repositoryConcern: z.string().max(120).optional(),
 });
 const InboxFile = z.object({ version: z.literal(STORE_VERSION), items: z.array(StoredItem) });
 
@@ -216,7 +219,7 @@ export class ApprovalInbox {
       }
       this.grantList = (storedGrants?.grants ?? []).filter((grant) => !isPast(grant.expiresAt, now)).map((grant) => ({ ...grant }));
       // What a card says about learned trust is never read from the file: it is worked out again from this process's own records.
-      await this.refreshLearn();
+      await this.refreshLearn(undefined, true);
       if (dropped) await this.saveItems();
       for (const item of this.items.values()) this.armExpiry(item);
       this.changed();
@@ -377,11 +380,24 @@ export class ApprovalInbox {
       // decides on is this process's own: the request as stored here, settings, the repository's files as they
       // are on disk now, and the record of the owner's own answers.
       let learn: LearnProgress | undefined;
+      /** Something about the repository of a Git command that the card should warn about, whoever answers. */
+      let repositoryConcern: string | undefined;
+      // The repository is looked at once, for the rule and for the card alike, and for the card also where no
+      // rule could apply: what it finds can run a program for an owner who clicks Allow just the same.
+      let inspected: Awaited<ReturnType<LearnedGate['inspectGit']>>;
+      if (this.deps.learned !== undefined && resolution.mustAsk !== null) {
+        try {
+          inspected = await this.deps.learned.inspectGit(request);
+          if (inspected !== undefined && !inspected.ok) repositoryConcern = inspected.repository === true ? inspected.why : inspected.concern;
+        } catch (err) {
+          logFault(err);
+        }
+      }
       if (this.deps.learned !== undefined && resolution.mustAsk !== null && LEARNED_TRUST_REASONS.includes(resolution.mustAsk) && !gateHolds) {
         const place = this.placeOf(bot, holders, own, level, messaging, settings);
         let judged: Judged | null = null;
         try {
-          judged = await this.deps.learned.judge(request, place, now);
+          judged = await this.deps.learned.judge(request, place, now, inspected);
         } catch (err) {
           // A fault while judging is "no pattern": the owner is asked.
           logFault(err);
@@ -431,6 +447,7 @@ export class ApprovalInbox {
         expiresAt: new Date(now.getTime() + lifetime).toISOString(),
         state: request.unattended ? 'queued' : 'pending',
         ...(learn !== undefined ? { learn } : {}),
+        ...(repositoryConcern !== undefined ? { repositoryConcern: repositoryConcern.slice(0, 120) } : {}),
       };
       this.items.set(item.id, item);
       await this.saveItems();
@@ -672,13 +689,27 @@ export class ApprovalInbox {
     if (gate === undefined) return;
     try {
       const found = await this.judgeItem(item, now);
-      if (found === null) return;
-      const { judged, place } = found;
-      const botId = place.bot.id;
+      // What the card showed when the owner answered. An answer is for that, and for nothing else.
+      const shown = item.learn?.pattern;
 
       if (choice.decision === 'deny') {
-        await gate.store.noteDenied(botId, judged.atoms);
-      } else {
+        // One no always unlearns, whatever state things are in at this moment: the pattern as it is now, the
+        // pattern the card showed, and, where there is no pattern to go by (the repository's settings are not
+        // ones a rule may run under just now, learning is switched off, a file is not the bot's own),
+        // everything of this bot the request could have matched.
+        if (found !== null) await gate.store.noteDenied(item.botId, found.judged.atoms);
+        if (shown !== undefined && (found === null || patternKey(shown) !== patternKey(found.judged.atoms))) await gate.store.noteDenied(item.botId, shown);
+        if (found === null && this.ofALearnedKind(item)) {
+          const { learn: _shown, id: _id, botName: _name, payloadText: _text, payloadHash: _hash, createdAt: _at, expiresAt: _until, state: _state, repositoryConcern: _concern, ...asked } = item;
+          const matches = gate.couldHaveMatched(asked);
+          if (matches !== null) await gate.store.forget(item.botId, matches);
+        }
+      } else if (found !== null && shown !== undefined && patternKey(shown) === patternKey(found.judged.atoms)) {
+        // A yes counts only when the request still has the very pattern the card showed. Something changed in
+        // between (a remote pointed elsewhere after the card was drawn): the yes stands for this one request,
+        // and nothing is counted and no rule is made from it.
+        const { judged, place } = found;
+        const botId = place.bot.id;
         const needed = gate.needed();
         let made: LearnedRule[] = [];
         // Offered means: enough answers in a row before this one. A request that did not offer it gets a plain yes.
@@ -707,13 +738,23 @@ export class ApprovalInbox {
     }
   }
 
+  /** Whether a request is one of the two kinds learned trust is about at all (the same check as when it came in). */
+  private learnable(item: ApprovalItem): boolean {
+    return this.ofALearnedKind(item) && item.facts?.safetyGate !== true;
+  }
+
+  /** A send, or a Git command outside the container: what a rule can be about, whether or not one may answer this request. */
+  private ofALearnedKind(item: ApprovalItem): boolean {
+    const reason = mustAlwaysAsk(item);
+    return reason !== null && LEARNED_TRUST_REASONS.includes(reason);
+  }
+
   /** The pattern of a stored request and where it stands, worked out from the request itself; null when it has none. */
   private async judgeItem(item: ApprovalItem, now: Date): Promise<{ judged: Judged; place: LearnPlace } | null> {
     const gate = this.deps.learned;
     if (gate === undefined) return null;
-    // Only what must always be asked is learned; the same check as when the request came in.
-    const reason = mustAlwaysAsk(item);
-    if (reason === null || !LEARNED_TRUST_REASONS.includes(reason) || item.facts?.safetyGate === true) return null;
+    // Only what must always be asked is learned.
+    if (!this.learnable(item)) return null;
     const settings = this.deps.settings();
     const bot = findBot(settings, item.botId);
     if (bot === undefined) return null;
@@ -723,22 +764,29 @@ export class ApprovalInbox {
     const own: PermissionPreset = bot.preset === 'locked' ? 'locked' : (item.chatPreset ?? bot.preset);
     const level = holders.reduce((strictest, holder) => stricterPreset(strictest, holder.preset), own);
     const place = this.placeOf(bot, holders, own, level, isMessagingSession(item.sessionId), settings);
-    const { learn: _shown, id: _id, botName: _name, payloadText: _text, payloadHash: _hash, createdAt: _at, expiresAt: _until, state: _state, ...asked } = item;
+    const { learn: _shown, id: _id, botName: _name, payloadText: _text, payloadHash: _hash, createdAt: _at, expiresAt: _until, state: _state, repositoryConcern: _concern, ...asked } = item;
     const judged = await gate.judge(asked, place, now);
     return judged === null ? null : { judged, place };
   }
 
-  /** Brings what each waiting card says about learned trust up to date. `except`: a request that is being closed. */
-  private async refreshLearn(except?: string): Promise<void> {
+  /**
+   * Brings what each waiting card says about learned trust up to date: the count moves with the owner's
+   * answers. The pattern a card shows does not move. If a request no longer has the pattern its card was
+   * drawn with, the card stops saying anything about learning, and an answer to it counts for nothing.
+   * `except`: a request that is being closed. `fromScratch`: after a start of the app, when no card has been
+   * drawn yet and each is worked out anew.
+   */
+  private async refreshLearn(except?: string, fromScratch = false): Promise<void> {
     const gate = this.deps.learned;
     if (gate === undefined) return;
     const now = this.deps.now();
     for (const item of [...this.items.values()]) {
       if (item.id === except) continue;
+      if (item.learn === undefined && !fromScratch) continue;
       let next: LearnProgress | undefined;
       try {
         const found = await this.judgeItem(item, now);
-        if (found !== null) next = gate.progress(found.place.bot.id, found.judged, found.place);
+        if (found !== null && (item.learn === undefined || patternKey(item.learn.pattern) === patternKey(found.judged.atoms))) next = gate.progress(found.place.bot.id, found.judged, found.place);
       } catch (err) {
         logFault(err);
       }

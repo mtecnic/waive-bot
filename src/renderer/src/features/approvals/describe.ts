@@ -41,13 +41,45 @@ export const SAFETY_GATE_LABEL =
   'It asks because this bot reads things written by strangers, can see your private information and has a way to send things out. While it can do all three, nothing that reaches outside this PC runs without your OK, whatever level the bot is set to';
 
 /** Why the app is asking, as a list of fixed labels: one per finding, what makes a delete special, and the rule on risky combinations. */
-export function warningLabels(item: Pick<ApprovalItem, 'findings' | 'facts'> & { learn?: ApprovalItem['learn'] }): string[] {
+export function warningLabels(item: Pick<ApprovalItem, 'findings' | 'facts'> & { learn?: ApprovalItem['learn']; repositoryConcern?: string }): string[] {
   const labels = cautionLabels(item);
   if (item.facts?.safetyGate === true) labels.push(SAFETY_GATE_LABEL);
+  // What the app's own look at the repository found, for a Git command that runs outside the container.
+  if (item.repositoryConcern !== undefined) labels.push(repositoryConcernLabel(item.repositoryConcern));
   // A learned rule covers this and it asks all the same: the card says which limit it is.
   const held = item.learn?.held;
   if (held !== undefined) labels.push(LEARN_HELD_WORDS[held]);
   return labels;
+}
+
+/** What each thing the app can find in a repository means, in its own fixed words. */
+const REPOSITORY_CONCERNS: readonly (readonly [RegExp, string])[] = [
+  [/^state-(rebase|sequencer|merge|cherry|revert|bisect)/, 'Git is in the middle of a step in this folder (a rebase, a merge or the like), and the rest of that step is written in a file a bot could have changed'],
+  [/^state-(commondir|objects|info)/, 'this repository is set up to read its settings or its contents from another folder'],
+  [/^state-(modules|worktrees)|^submodules$|^repository-inside$/, 'there is another repository inside this one, which Git would run under its own settings'],
+  [/^hooks-present$/, 'this repository holds a program that Git would normally start by itself (a hook); the app switches hooks off, but it is there'],
+  [/^lfs-settings$|^attributes-filter$/, 'files in this repository are handed to another program on their way in or out (a filter, such as Git LFS)'],
+  [/^attributes-/, 'this repository marks files to be handled in a way the app does not know to be harmless'],
+  [/^folder-laid-out-as-a-repository$|^git-folder-is-not-a-folder$/, 'the folder this command starts in is not an ordinary repository: Git would take its settings from another place than it seems'],
+  [/^home-ssh-settings$/, 'the private home folder commands are given holds settings for connections (ssh), which a bot could have written'],
+  [/^home-/, 'the private home folder commands are given holds Git settings a bot could have written'],
+  [/^working-folder-too-large$/, 'this folder is too large for the app to look through for repositories inside it'],
+];
+
+/**
+ * Said on the card of a Git command that runs outside the container when the app's own look at the repository
+ * found something through which Git could start a program, read another folder or go to another address. The
+ * words are the app's own. The name of a setting is shown where that is what was found: it is made of letters,
+ * digits, dots and dashes only (the app's reader takes no other name).
+ */
+export function repositoryConcernLabel(code: string): string {
+  const setting = /^(?:home-)?config-([a-z0-9.-]{1,80})( \(its value\))?$/.exec(code);
+  if (setting !== null && setting[1] !== 'unreadable') {
+    const where = code.startsWith('home-') ? 'The private home folder commands are given' : 'This repository';
+    return `Look before you allow this: ${where} has a Git setting the app does not know to be harmless (${setting[1] as string}${setting[2] !== undefined ? ', with an unusual value' : ''}). Through a setting Git can start a program or go to another address than the one you expect`;
+  }
+  const known = REPOSITORY_CONCERNS.find(([pattern]) => pattern.test(code));
+  return `Look before you allow this: ${known !== undefined ? known[1] : 'the app could not read this repository\u2019s settings, so it cannot say what Git would do in it'}`;
 }
 
 /**

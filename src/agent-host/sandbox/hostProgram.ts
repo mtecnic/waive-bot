@@ -231,6 +231,18 @@ export function gitHardeningArgs(emptyDir: string): string[] {
  * - GIT_TERMINAL_PROMPT=0: no waiting for a password nobody can type.
  * - GIT_EDITOR and GIT_SEQUENCE_EDITOR are ":" (Git's own word for "no editor"), and GIT_ASKPASS is `echo`:
  *   the editor and the password program a repository's settings may name are not started.
+ * - `safe.bareRepository=explicit`: a folder that is merely laid out like a repository (a `HEAD`, `objects`
+ *   and `refs` of its own, without being called `.git`) is not taken for one. Without this, a command started
+ *   in such a folder runs under that folder's settings, not under those of the repository around it.
+ * - `diff.ignoreSubmodules=all` and `submodule.recurse=false`: `status` and `diff` do not start Git inside a
+ *   repository that lies within this one, where it would run under that repository's own settings. (Measured
+ *   with Git 2.43: this holds for `status` and `diff` as they are, not for `add`, `describe --dirty` or an
+ *   explicit `--ignore-submodules=none`, which is why learned trust also asks whenever such a repository is
+ *   there at all; approvals/gitCheck.ts.)
+ * - GIT_LFS_SKIP_SMUDGE=1: where Git LFS is installed, a checkout does not make it download anything. What a
+ *   fetch brought in can mark files for LFS and name the address LFS fetches them from, so a `pull` or a
+ *   `merge` would otherwise talk to an address nobody was shown. The files stay as their short pointers;
+ *   `git lfs pull` fetches them, and is asked about like any other command.
  *
  * What this does NOT cover, and cannot from outside the command: a command line that sets these itself
  * (`git -c core.hooksPath=…`, which the owner sees on the card), and the other settings through which a
@@ -243,13 +255,16 @@ export function gitHardeningConfigEnv(emptyDir: string): Record<string, string> 
     ['core.hooksPath', emptyDir],
     ['core.fsmonitor', 'false'],
     ['core.pager', 'cat'],
+    ['safe.bareRepository', 'explicit'],
+    ['diff.ignoreSubmodules', 'all'],
+    ['submodule.recurse', 'false'],
   ];
   const env: Record<string, string> = { GIT_CONFIG_COUNT: String(settings.length) };
   settings.forEach(([key, value], index) => {
     env[`GIT_CONFIG_KEY_${index}`] = key;
     env[`GIT_CONFIG_VALUE_${index}`] = value;
   });
-  return { ...env, GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', PAGER: 'cat', GIT_EDITOR: ':', GIT_SEQUENCE_EDITOR: ':', GIT_ASKPASS: 'echo' };
+  return { ...env, GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', PAGER: 'cat', GIT_EDITOR: ':', GIT_SEQUENCE_EDITOR: ':', GIT_ASKPASS: 'echo', GIT_LFS_SKIP_SMUDGE: '1' };
 }
 
 export interface GitRunnerOptions {

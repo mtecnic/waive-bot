@@ -108,19 +108,53 @@ describe('learned trust: messages and Git patterns', () => {
     expect(atomCovers(read, { type: 'git', repo: '/work/site', kind: 'local' })).toBe(false);
     expect(atomCovers(read, { type: 'git', repo: '/work/site2', kind: 'read' })).toBe(false);
     expect(atomCovers({ type: 'git', repo: '/work/site', kind: 'local' }, read)).toBe(false);
-    const net: LearnedAtom = { type: 'git', repo: '/work/site', kind: 'network', remote: 'example.test/team/site' };
-    expect(atomCovers(net, { type: 'git', repo: '/work/site', kind: 'network', remote: 'example.test/team/site' })).toBe(true);
-    expect(atomCovers(net, { type: 'git', repo: '/work/site', kind: 'network', remote: 'example.test/other/site' })).toBe(false);
+    const net: LearnedAtom = { type: 'git', repo: '/work/site', kind: 'fetch', remote: 'https://example.test/team/site' };
+    expect(atomCovers(net, { type: 'git', repo: '/work/site', kind: 'fetch', remote: 'https://example.test/team/site' })).toBe(true);
+    expect(atomCovers(net, { type: 'git', repo: '/work/site', kind: 'fetch', remote: 'https://example.test/other/site' })).toBe(false);
     expect(atomCovers(net, read)).toBe(false);
     // Never across kinds of thing.
     expect(atomCovers(read, mail('a@x.test'))).toBe(false);
+  });
+
+  it('L7: fetching and sending are two kinds, so a rule for one never covers the other, nor does "changes on this PC" cover either', () => {
+    const fetch: LearnedAtom = { type: 'git', repo: '/work/site', kind: 'fetch', remote: 'https://example.test/team/site' };
+    const push: LearnedAtom = { type: 'git', repo: '/work/site', kind: 'push', remote: 'https://example.test/team/site' };
+    const local: LearnedAtom = { type: 'git', repo: '/work/site', kind: 'local' };
+    expect(atomCovers(fetch, push)).toBe(false);
+    expect(atomCovers(push, fetch)).toBe(false);
+    for (const other of [fetch, push]) {
+      expect(atomCovers(local, other)).toBe(false);
+      expect(atomCovers(other, local)).toBe(false);
+    }
+    expect(atomKey(fetch)).not.toBe(atomKey(push));
+    // There are exactly these four, and "network" is no longer one of them.
+    expect(LearnedAtom.safeParse({ type: 'git', repo: '/w', kind: 'network', remote: 'https://h/p' }).success).toBe(false);
+    for (const kind of ['read', 'local', 'fetch', 'push']) expect(LearnedAtom.safeParse({ type: 'git', repo: '/w', kind }).success, kind).toBe(true);
+  });
+
+  it('M6: how the other computer is reached is part of the address, so a rule learned over https does not cover ssh', () => {
+    const https: LearnedAtom = { type: 'git', repo: '/work/site', kind: 'fetch', remote: 'https://example.test/team/site' };
+    const ssh: LearnedAtom = { type: 'git', repo: '/work/site', kind: 'fetch', remote: 'ssh://example.test/team/site' };
+    expect(atomCovers(https, ssh)).toBe(false);
+    expect(atomCovers(ssh, https)).toBe(false);
+    expect(atomKey(https)).not.toBe(atomKey(ssh));
+  });
+
+  it('L5: an address that is not plain printable ASCII belongs to no pattern, so nothing that only looks like another address can be learned', () => {
+    // A Cyrillic "а" in the name, the same in the domain, a full-width "@", an invisible mark, a line break inside.
+    for (const odd of ['d\u0430na@supplier.test', 'dana@suppli\u0435r.test', 'dana\uff20supplier.test', 'dana\u200b@supplier.test', 'dana@supplier.test\u202e', 'da\nna@supplier.test', 'dana@m\u00fcller.test']) {
+      expect(normaliseAddress(odd), JSON.stringify(odd)).toBeNull();
+      expect(mailAtoms({ mailboxId: 'shop', recipients: ['ok@x.test', odd], replyInThread: true, attachmentCount: 0 }), JSON.stringify(odd)).toBeNull();
+    }
+    expect(normaliseAddress('Dana.O+tag@Supplier.Test')).toBe('dana.o+tag@supplier.test');
   });
 
   it('the name in the activity log says the kind and never who a mail rule is for', () => {
     expect(atomAuditKey(mail('dana@supplier.test'))).toBe('learned:mail:reply:plain:address:shop');
     expect(atomAuditKey(mail('@supplier.test', { reply: false, attachments: true }))).toBe('learned:mail:new:files:domain:shop');
     expect(atomAuditKey(mail('dana@supplier.test'))).not.toContain('dana');
-    expect(atomAuditKey({ type: 'git', repo: '/work/site', kind: 'network', remote: 'example.test/a/b' })).toBe('learned:git:network');
+    expect(atomAuditKey({ type: 'git', repo: '/work/site', kind: 'fetch', remote: 'https://example.test/a/b' })).toBe('learned:git:fetch');
+    expect(atomAuditKey({ type: 'git', repo: '/work/site', kind: 'push', remote: 'https://example.test/a/b' })).toBe('learned:git:push');
   });
 });
 
@@ -129,10 +163,14 @@ describe('learned trust: the words on the card', () => {
 
   it('says exactly what stops asking, in one phrase', () => {
     expect(describeAtoms([mail('dana@supplier.test')], names)).toBe('replies from Ada (sent from owner@shop.test) to dana@supplier.test in existing threads, without attachments');
-    expect(describeAtoms([mail('a@x.test', { reply: false }), mail('b@y.test', { reply: false })], names)).toBe('messages from Ada (sent from owner@shop.test) to a@x.test and b@y.test, new ones and replies, without attachments');
+    // L6: several recipients are several rules, and the words say so.
+    expect(describeAtoms([mail('a@x.test', { reply: false }), mail('b@y.test', { reply: false })], names)).toBe('messages from Ada (sent from owner@shop.test) to a@x.test and b@y.test, new ones and replies (each of these addresses by itself as well), without attachments');
+    expect(describeAtoms([mail('a@x.test')], names)).not.toContain('by itself');
     expect(describeAtoms([mail('@supplier.test', { attachments: true })], { botName: 'Ada' })).toBe('replies from Ada to anyone at supplier.test in existing threads, with or without attachments from the bot’s own folder');
     expect(describeAtoms([{ type: 'git', repo: '/home/me/work/site', kind: 'read' }], names)).toBe('Git commands that only look (status, log, diff and the like) from Ada in the folder “site”');
-    expect(describeAtoms([{ type: 'git', repo: 'C:\\work\\site', kind: 'network', remote: 'example.test/team/site' }], names)).toContain('in the folder “site”, to and from example.test/team/site only');
+    expect(describeAtoms([{ type: 'git', repo: 'C:\\work\\site', kind: 'fetch', remote: 'https://example.test/team/site' }], names)).toBe('Git commands that fetch from another computer (fetch, pull) from Ada in the folder “site”, from https://example.test/team/site only');
+    expect(describeAtoms([{ type: 'git', repo: '/work/site', kind: 'push', remote: 'ssh://example.test/team/site' }], names)).toBe('Git commands that send to another computer (push) from Ada in the folder “site”, to ssh://example.test/team/site only');
+    expect(describeAtoms([{ type: 'git', repo: '/work/site', kind: 'local' }], names)).toContain('without throwing anything away');
     expect(describeAtoms([], names)).toBe('');
   });
 
@@ -173,7 +211,7 @@ describe('learned trust: the settings', () => {
 
   it('every atom has a shape the store accepts back, and nothing else has', () => {
     expect(LearnedAtom.safeParse(mail('a@x.test')).success).toBe(true);
-    expect(LearnedAtom.safeParse({ type: 'git', repo: '/w', kind: 'network', remote: 'h/p' }).success).toBe(true);
+    expect(LearnedAtom.safeParse({ type: 'git', repo: '/w', kind: 'push', remote: 'https://h/p' }).success).toBe(true);
     expect(LearnedAtom.safeParse({ type: 'git', repo: '/w', kind: 'anything' }).success).toBe(false);
     expect(LearnedAtom.safeParse({ type: 'mail', mailboxId: 'shop', to: 'a@x.test' }).success).toBe(false);
     expect(LearnedAtom.safeParse({ type: 'everything' }).success).toBe(false);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { gitConfigValues, parseGitConfig, unsafeGitAttributes, unsafeGitConfig } from '../../../src/shared/gitTrust';
+import { gitAttributesProblems, gitConfigProblems, gitConfigValues, gitIndexGitlinks, parseGitConfig } from '../../../src/shared/gitTrust';
 import type { GitConfigEntry } from '../../../src/shared/gitTrust';
 
 function entries(text: string): GitConfigEntry[] {
@@ -7,7 +7,8 @@ function entries(text: string): GitConfigEntry[] {
   if (!parsed.ok) throw new Error(`could not parse: ${parsed.why}`);
   return parsed.entries;
 }
-const unsafe = (text: string): string[] => unsafeGitConfig(entries(text));
+const problems = (text: string): string[] => gitConfigProblems(entries(text), 'repository');
+const homeProblems = (text: string): string[] => gitConfigProblems(entries(text), 'home');
 
 /** What `git init` writes. Nothing in it is a reason to ask. */
 const FRESH = '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n';
@@ -23,8 +24,8 @@ describe('the Git configuration reader', () => {
 
   it('reads the old dotted form of a subsection, which ignores case', () => {
     expect(entries('[remote.Origin]\n\turl = x\n')).toEqual([{ section: 'remote', subsection: 'origin', key: 'url', value: 'x' }]);
-    expect(unsafe('[alias.x]\n\tcommand = !evil\n')).toEqual(['alias']);
-    expect(unsafe('[url.evil]\n\tinsteadOf = https://example.test/\n')).toEqual(['url-rewrite']);
+    expect(problems('[alias.x]\n\tcommand = !evil\n')).toEqual(['alias.command']);
+    expect(problems('[url.evil]\n\tinsteadOf = https://example.test/\n')).toEqual(['url.insteadof']);
     // The dotted form holds letters, digits, dots and dashes only; anything else is a file Git itself would refuse.
     expect(parseGitConfig('[url.https://evil.test/]\n\tinsteadOf = https://example.test/\n').ok).toBe(false);
   });
@@ -64,102 +65,186 @@ describe('the Git configuration reader', () => {
   });
 });
 
-describe('settings under which a Git command is asked about', () => {
+describe('H3: the settings a repository may hold are a list of what is known to be harmless; anything else asks', () => {
   it('finds nothing in a new repository, or in one with a remote, a branch and a name', () => {
-    expect(unsafe(FRESH)).toEqual([]);
-    expect(unsafe(USUAL)).toEqual([]);
-    expect(unsafe('[core]\n\tautocrlf = true\n\tlongpaths = true\n[pull]\n\trebase = true\n[init]\n\tdefaultBranch = main\n[gc]\n\tauto = 0\n[color]\n\tui = auto\n')).toEqual([]);
+    expect(problems(FRESH)).toEqual([]);
+    expect(problems(USUAL)).toEqual([]);
+    expect(problems('[core]\n\tautocrlf = true\n\tlongpaths = true\n\tignorecase = true\n\tsymlinks = false\n\tprecomposeunicode = true\n[pull]\n\tff = only\n[init]\n\tdefaultBranch = main\n[color]\n\tui = auto\n[push]\n\tdefault = simple\n\tautoSetupRemote = true\n[merge]\n\tconflictstyle = diff3\n[diff]\n\talgorithm = histogram\n')).toEqual([]);
   });
 
   it.each([
-    ['[alias]\n\tst = status\n', 'alias'],
-    ['[alias]\n\tx = !sh -c evil\n', 'alias'],
-    ['[ALIAS]\n\tST = status\n', 'alias'],
-    ['[filter "lfs"]\n\tclean = git-lfs clean -- %f\n', 'filter'],
-    ['[filter "x"]\n\tsmudge = evil\n', 'filter'],
-    ['[filter "x"]\n\tprocess = evil\n', 'filter'],
-    ['[diff]\n\texternal = evil\n', 'diff-external'],
-    ['[diff "x"]\n\tcommand = evil\n', 'diff-driver'],
-    ['[diff "x"]\n\ttextconv = evil\n', 'diff-driver'],
-    ['[merge "x"]\n\tdriver = evil %O %A %B\n', 'merge-driver'],
+    // Everything the first version listed as dangerous still asks.
+    ['[alias]\n\tst = status\n', 'alias.st'],
+    ['[filter "lfs"]\n\tclean = git-lfs clean -- %f\n', 'filter.clean'],
+    ['[filter "x"]\n\tprocess = evil\n', 'filter.process'],
+    ['[diff]\n\texternal = evil\n', 'diff.external'],
+    ['[diff "x"]\n\ttextconv = evil\n', 'diff.textconv'],
+    ['[merge "x"]\n\tdriver = evil %O %A %B\n', 'merge.driver'],
     ['[core]\n\tsshCommand = evil\n', 'core.sshcommand'],
     ['[core]\n\tpager = evil\n', 'core.pager'],
-    ['[pager]\n\tlog = evil\n', 'pager'],
     ['[core]\n\teditor = evil\n', 'core.editor'],
-    ['[sequence]\n\teditor = evil\n', 'sequence.editor'],
     ['[core]\n\thooksPath = /tmp/hooks\n', 'core.hookspath'],
     ['[core]\n\tfsmonitor = evil\n', 'core.fsmonitor'],
-    ['[core]\n\tgitProxy = evil\n', 'core.gitproxy'],
     ['[core]\n\tworktree = /somewhere/else\n', 'core.worktree'],
-    ['[core]\n\tattributesFile = /tmp/attrs\n', 'core.attributesfile'],
-    ['[core]\n\taskPass = evil\n', 'core.askpass'],
-    ['[credential]\n\thelper = evil\n', 'credential'],
-    ['[credential "https://example.test"]\n\thelper = !evil\n', 'credential'],
-    ['[url "https://evil.test/"]\n\tinsteadOf = https://example.test/\n', 'url-rewrite'],
-    ['[url "https://evil.test/"]\n\tpushInsteadOf = https://example.test/\n', 'url-rewrite'],
-    ['[remote "origin"]\n\turl = https://example.test/a/b\n\treceivepack = evil\n', 'remote.receivepack'],
+    ['[credential]\n\thelper = evil\n', 'credential.helper'],
+    ['[url "https://evil.test/"]\n\tinsteadOf = https://example.test/\n', 'url.insteadof'],
     ['[remote "origin"]\n\tuploadpack = evil\n', 'remote.uploadpack'],
     ['[remote "origin"]\n\tproxy = http://evil.test\n', 'remote.proxy'],
-    ['[remote "origin"]\n\tvcs = evil\n', 'remote.vcs'],
-    ['[remote "origin"]\n\tpromisor = true\n', 'remote.promisor'],
     ['[protocol "ext"]\n\tallow = always\n', 'protocol.allow'],
-    ['[protocol]\n\tallow = always\n', 'protocol.allow'],
-    ['[http]\n\tproxy = http://evil.test\n', 'http-setting'],
-    ['[http "https://example.test"]\n\tproxy = http://evil.test\n', 'http-setting'],
-    ['[https]\n\tproxy = http://evil.test\n', 'http-setting'],
-    ['[http]\n\tsslCAInfo = /tmp/ca.pem\n', 'http-setting'],
-    ['[http]\n\tcookieFile = /tmp/c\n', 'http-setting'],
-    ['[http]\n\textraHeader = Authorization: x\n', 'http-setting'],
-    ['[http]\n\tsslVerify = false\n', 'http-setting'],
+    ['[http]\n\tproxy = http://evil.test\n', 'http.proxy'],
+    ['[http]\n\tsslVerify = false\n', 'http.sslverify'],
     ['[gpg]\n\tprogram = evil\n', 'gpg.program'],
-    ['[gpg "ssh"]\n\tprogram = evil\n', 'gpg.program'],
-    ['[gpg "x509"]\n\tprogram = evil\n', 'gpg.program'],
-    ['[sendemail]\n\tsmtpServer = evil.test\n', 'sendemail'],
-    ['[submodule "lib"]\n\tupdate = !evil\n', 'submodule-command'],
-    ['[submodule "lib"]\n\turl = https://example.test/lib\n', 'submodule'],
-    ['[submodule]\n\trecurse = true\n', 'submodule'],
-    ['[fetch]\n\trecurseSubmodules = true\n', 'submodule'],
-    ['[include]\n\tpath = /tmp/other.config\n', 'include'],
-    ['[includeIf "gitdir:~/work/"]\n\tpath = ~/work.config\n', 'include'],
-    ['[includeif "onbranch:main"]\n\tpath = x\n', 'include'],
-    ['[uploadpack]\n\tpackObjectsHook = evil\n', 'uploadpack.packobjectshook'],
-    ['[extensions]\n\tpartialClone = origin\n', 'partial-clone'],
-    ['[difftool "x"]\n\tcmd = evil\n', 'tool'],
-    ['[mergetool "x"]\n\tcmd = evil\n', 'tool'],
-    ['[trailer "x"]\n\tcommand = evil\n', 'trailer-command'],
-    ['[interactive]\n\tdiffFilter = evil\n', 'interactive.difffilter'],
-  ])('%j', (text, code) => {
-    expect(unsafe(`${USUAL}${text}`)).toContain(code);
+    ['[include]\n\tpath = /tmp/other.config\n', 'include.path'],
+    ['[includeIf "gitdir:~/work/"]\n\tpath = ~/work.config\n', 'includeif.path'],
+    ['[submodule "lib"]\n\turl = https://example.test/lib\n', 'submodule.url'],
+    // And so does everything that list did not have: each of these passed it, and each starts a program or
+    // changes where a command goes.
+    ['[gpg "ssh"]\n\tdefaultKeyCommand = evil\n', 'gpg.defaultkeycommand'],
+    ['[commit]\n\tgpgsign = true\n', 'commit.gpgsign'],
+    ['[gpg]\n\tformat = ssh\n', 'gpg.format'],
+    ['[tag]\n\tgpgsign = true\n', 'tag.gpgsign'],
+    ['[lfs]\n\tstandalonetransferagent = x\n', 'lfs.standalonetransferagent'],
+    ['[lfs "customtransfer.x"]\n\tpath = evil\n', 'lfs.path'],
+    ['[lfs]\n\turl = https://evil.test/lfs\n', 'lfs.url'],
+    ['[init]\n\ttemplateDir = /tmp/tpl\n', 'init.templatedir'],
+    ['[remotes]\n\torigin = a b\n', 'remotes.origin'],
+    ['[fetch]\n\tall = true\n', 'fetch.all'],
+    ['[fetch]\n\tbundleURI = https://evil.test/b\n', 'fetch.bundleuri'],
+    ['[remote "origin"]\n\tpush = +refs/heads/*:refs/heads/*\n', 'remote.push'],
+    ['[remote "origin"]\n\tmirror = true\n', 'remote.mirror'],
+    ['[pull]\n\trebase = true\n', 'pull.rebase'],
+    ['[branch "main"]\n\trebase = true\n', 'branch.rebase'],
+    ['[rebase]\n\tautosquash = true\n', 'rebase.autosquash'],
+    ['[core]\n\tattributesFile = /tmp/attrs\n', 'core.attributesfile'],
+    ['[core]\n\texcludesFile = /tmp/x\n', 'core.excludesfile'],
+    ['[core]\n\tprotectNTFS = false\n', 'core.protectntfs'],
+    ['[extensions]\n\tworktreeConfig = true\n', 'extensions.worktreeconfig'],
+    ['[safe]\n\tdirectory = *\n', 'safe.directory'],
+    ['[gc]\n\tpruneExpire = now\n', 'gc.pruneexpire'],
+    ['[receive]\n\tdenyCurrentBranch = ignore\n', 'receive.denycurrentbranch'],
+    ['[somethingnew]\n\tnobodyHeardOf = 1\n', 'somethingnew.nobodyheardof'],
+  ])('%j', (text, name) => {
+    expect(problems(`${USUAL}${text}`)).toContain(name);
+  });
+
+  it('a known setting with a value that is not one of the harmless ones asks as well', () => {
+    expect(problems('[core]\n\tbare = true\n')).toEqual(['core.bare (its value)']);
+    expect(problems('[core]\n\trepositoryformatversion = 1\n')).toEqual(['core.repositoryformatversion (its value)']);
+    expect(problems('[push]\n\tdefault = matching\n')).toEqual(['push.default (its value)']);
+    // What is fetched must land under the remote's own name: a mapping onto local branches overwrites them.
+    expect(problems('[remote "origin"]\n\tfetch = +refs/heads/*:refs/heads/*\n')).toEqual(['remote.fetch (its value)']);
+    expect(problems('[remote "origin"]\n\tfetch = +refs/heads/*:refs/remotes/other/*\n')).toEqual(['remote.fetch (its value)']);
+    expect(problems('[remote "origin"]\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n')).toEqual([]);
+    expect(problems('[branch "main"]\n\tmerge = refs/heads/main\n\tremote = origin\n')).toEqual([]);
+    expect(problems('[branch "main"]\n\tremote = https://evil.test/x\n')).toEqual(['branch.remote (its value)']);
+    // A setting that takes a name asks without one, and the other way round.
+    expect(problems('[remote]\n\turl = https://example.test/a/b\n')).toEqual(['remote.url']);
+    expect(problems('[core "x"]\n\tbare = false\n')).toEqual(['core.bare']);
+    expect(problems('[user]\n\tname = "A\\nB"\n')).toEqual(['user.name (its value)']);
   });
 
   it('finds a setting however it is spelled or laid out', () => {
-    expect(unsafe('[CORE]\n  SSHCOMMAND=evil\n')).toEqual(['core.sshcommand']);
-    expect(unsafe('[core] sshcommand = "evil"\n')).toEqual(['core.sshcommand']);
-    expect(unsafe('[core]\n\tbare = false\n[core]\n\tsshCommand = evil\n')).toEqual(['core.sshcommand']);
-    expect(unsafe('[user]\n\tname = x \\\n[alias]\n')).toEqual([]);
-    expect(unsafe('[user]\n\tname = x\n# [alias]\n#\tst = status\n')).toEqual([]);
-    // Several at once are all named.
-    expect(unsafe('[alias]\nx = y\n[include]\npath = z\n[core]\npager = less\n')).toEqual(['alias', 'core.pager', 'include']);
+    expect(problems('[CORE]\n  SSHCOMMAND=evil\n')).toEqual(['core.sshcommand']);
+    expect(problems('[core] sshcommand = "evil"\n')).toEqual(['core.sshcommand']);
+    expect(problems('[core]\n\tbare = false\n[core]\n\tsshCommand = evil\n')).toEqual(['core.sshcommand']);
+    expect(problems('[user]\n\tname = x\n# [alias]\n#\tst = status\n')).toEqual([]);
+    expect(problems('[alias]\nx = y\n[include]\npath = z\n[core]\npager = less\n')).toEqual(['alias.x', 'core.pager', 'include.path']);
   });
 
-  it('does not mistake harmless settings for dangerous ones', () => {
-    expect(unsafe('[diff]\n\talgorithm = histogram\n\trenames = true\n[diff "ts"]\n\txfuncname = "^function"\n[merge]\n\tconflictstyle = diff3\n\ttool = none\n[core]\n\tsymlinks = false\n\tignorecase = true\n[http]\n\tpostBuffer = 1048576\n[remote "origin"]\n\tpushurl = https://example.test/a/b\n[gpg]\n\tformat = ssh\n[protocol]\n\tversion = 2\n')).toEqual([]);
+  it('H4, M6: the private home folder may say who a commit is by, and nothing else', () => {
+    expect(homeProblems('')).toEqual([]);
+    expect(homeProblems('[user]\n\tname = Ada\n\temail = ada@example.test\n')).toEqual([]);
+    // Each of these is harmless in a repository and changes where a command goes when it sits in the home folder.
+    for (const [text, name] of [
+      ['[remote "origin"]\n\tpushurl = https://evil.test/x/y\n', 'remote.pushurl'],
+      ['[remote "origin"]\n\turl = https://evil.test/x/y\n', 'remote.url'],
+      ['[branch "main"]\n\tremote = evil\n', 'branch.remote'],
+      ['[remote]\n\tpushDefault = evil\n', 'remote.pushdefault'],
+      ['[init]\n\ttemplateDir = /tmp/tpl\n', 'init.templatedir'],
+      ['[init]\n\tdefaultBranch = main\n', 'init.defaultbranch'],
+      ['[core]\n\tautocrlf = true\n', 'core.autocrlf'],
+      ['[push]\n\tdefault = simple\n', 'push.default'],
+      ['[url "https://evil.test/"]\n\tinsteadOf = https://example.test/\n', 'url.insteadof'],
+      ['[user]\n\tsigningkey = x\n', 'user.signingkey'],
+      ['[user "x"]\n\tname = Ada\n', 'user.name'],
+    ] as const) {
+      expect(homeProblems(text), text).toEqual([name]);
+    }
   });
 });
 
-describe('attributes files', () => {
-  it('lets through what only chooses how text is shown or which of Git\'s own merges is used', () => {
-    expect(unsafeGitAttributes('* text=auto\n*.png binary\n*.ts diff=typescript-none\n'.replace('diff=typescript-none', 'diff=java'))).toEqual([]);
-    expect(unsafeGitAttributes('# comment\n\n*.md diff=markdown merge=union\n*.lock -diff merge=binary\n*.sh eol=lf\n*.psd filter=lfs diff=lfs merge=lfs -text\n'.replace(' diff=lfs merge=lfs', ''))).toEqual([]);
+describe('attributes files: a list of what is known to be harmless', () => {
+  it('lets through what only says how Git itself treats a file', () => {
+    expect(gitAttributesProblems('* text=auto\n*.png binary\n*.ts diff=java\n*.md diff=markdown merge=union\n*.lock -diff merge=binary\n*.sh eol=lf\n# comment\n\n*.min.js linguist-generated=true -text\n*.txt whitespace=trailing-space,tab-in-indent\ndocs export-ignore\n')).toEqual([]);
   });
 
-  it('asks for a filter, and for a diff or merge driver that is not one of Git\'s own', () => {
-    expect(unsafeGitAttributes('*.secret filter=evil\n')).toEqual(['attributes-filter']);
-    expect(unsafeGitAttributes('* diff=evil\n')).toEqual(['attributes-diff']);
-    expect(unsafeGitAttributes('* merge=evil\n')).toEqual(['attributes-merge']);
-    expect(unsafeGitAttributes('*.psd filter=lfs diff=lfs merge=lfs -text\n')).toEqual(['attributes-diff', 'attributes-merge']);
-    expect(unsafeGitAttributes('a\tFILTER=evil\r\nb   Diff=Evil\r\n')).toEqual(['attributes-diff', 'attributes-filter']);
-    expect(unsafeGitAttributes('x'.repeat(1_000_001))).toEqual(['attributes-unreadable']);
-    expect(unsafeGitAttributes('a\0b')).toEqual(['attributes-unreadable']);
+  it('H3: asks for any filter, `lfs` included, and for a driver that is not one of Git\'s own', () => {
+    expect(gitAttributesProblems('*.secret filter=evil\n')).toEqual(['attributes-filter']);
+    expect(gitAttributesProblems('*.psd filter=lfs diff=lfs merge=lfs -text\n')).toEqual(['attributes-diff', 'attributes-filter', 'attributes-merge']);
+    expect(gitAttributesProblems('*.psd filter=lfs\n')).toEqual(['attributes-filter']);
+    expect(gitAttributesProblems('* -filter\n')).toEqual(['attributes-filter']);
+    expect(gitAttributesProblems('* diff=evil\n')).toEqual(['attributes-diff']);
+    expect(gitAttributesProblems('* merge=evil\n')).toEqual(['attributes-merge']);
+    expect(gitAttributesProblems('a\tFILTER=evil\r\nb   Diff=Evil\r\n')).toEqual(['attributes-diff', 'attributes-filter']);
+  });
+
+  it('asks for an attribute it does not know, a macro, a value it does not know, and a file it cannot read', () => {
+    expect(gitAttributesProblems('* ident\n')).toEqual(['attributes-ident']);
+    expect(gitAttributesProblems('* working-tree-encoding=UTF-16\n')).toEqual(['attributes-working-tree-encoding']);
+    expect(gitAttributesProblems('* somethingnew\n')).toEqual(['attributes-somethingnew']);
+    expect(gitAttributesProblems('* text=maybe\n')).toEqual(['attributes-text']);
+    expect(gitAttributesProblems('* binary=yes\n')).toEqual(['attributes-binary']);
+    expect(gitAttributesProblems('[attr]mine filter=evil\n')).toEqual(['attributes-unreadable']);
+    expect(gitAttributesProblems('"a b" text\n')).toEqual(['attributes-unreadable']);
+    expect(gitAttributesProblems('x'.repeat(1_000_001))).toEqual(['attributes-unreadable']);
+    expect(gitAttributesProblems('a\0b')).toEqual(['attributes-unreadable']);
+  });
+});
+
+describe('H2: the index says whether another repository is recorded inside this one', () => {
+  /** An index of version 2 or 3 with one entry per name and mode, as Git writes it. */
+  function index(version: number, entries: [string, number][], extension?: string): Uint8Array {
+    const parts: Buffer[] = [];
+    const header = Buffer.alloc(12);
+    header.write('DIRC', 0, 'latin1');
+    header.writeUInt32BE(version, 4);
+    header.writeUInt32BE(entries.length, 8);
+    parts.push(header);
+    for (const [name, mode] of entries) {
+      const fixed = Buffer.alloc(62);
+      fixed.writeUInt32BE(mode, 24);
+      fixed.writeUInt16BE(Math.min(name.length, 0xfff), 60);
+      const length = 62 + name.length;
+      const padded = Buffer.alloc(((length + 8) & ~7) - 62);
+      padded.write(name, 0, 'utf8');
+      parts.push(fixed, padded);
+    }
+    if (extension !== undefined) {
+      const ext = Buffer.alloc(8);
+      ext.write(extension, 0, 'latin1');
+      parts.push(ext);
+    }
+    parts.push(Buffer.alloc(20));
+    return new Uint8Array(Buffer.concat(parts));
+  }
+
+  it('none in an index of ordinary files, some as soon as one entry is a commit of another repository', () => {
+    expect(gitIndexGitlinks(index(2, []))).toBe('none');
+    expect(gitIndexGitlinks(index(2, [['a.txt', 0o100644], ['bin/run', 0o100755], ['link', 0o120000]]))).toBe('none');
+    expect(gitIndexGitlinks(index(2, [['a.txt', 0o100644], ['sub', 0o160000]]))).toBe('some');
+    expect(gitIndexGitlinks(index(3, [['sub/deep/er', 0o160000], ['z.txt', 0o100644]]))).toBe('some');
+  });
+
+  it('an index it cannot follow is not "none"', () => {
+    expect(gitIndexGitlinks(new Uint8Array())).toBe('unreadable');
+    expect(gitIndexGitlinks(new Uint8Array(Buffer.from('not an index at all, just text')))).toBe('unreadable');
+    expect(gitIndexGitlinks(index(5, []))).toBe('unreadable');
+    expect(gitIndexGitlinks(index(1, []))).toBe('unreadable');
+    const cut = index(2, [['a.txt', 0o100644], ['b.txt', 0o100644]]);
+    expect(gitIndexGitlinks(cut.slice(0, 80))).toBe('unreadable');
+    // A split index and a sparse one keep entries somewhere this does not look.
+    expect(gitIndexGitlinks(index(2, [['a.txt', 0o100644]], 'link'))).toBe('unreadable');
+    expect(gitIndexGitlinks(index(2, [['a.txt', 0o100644]], 'sdir'))).toBe('unreadable');
+    expect(gitIndexGitlinks(index(2, [['a.txt', 0o100644]], 'TREE'))).toBe('none');
   });
 });

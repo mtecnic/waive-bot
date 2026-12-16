@@ -457,6 +457,37 @@ describe('paths', () => {
     expect(keys(ps('dir'))).toEqual(keys(ps('Get-ChildItem')));
   });
 
+  it('H6: PowerShell: a path rooted on the current drive, one on another computer, and a path glued to a short flag are places outside the bot\'s folder like any other', () => {
+    // No drive letter, no ~, no "..": rooted on whatever drive the command starts on.
+    for (const line of [
+      'git diff \\Users\\owner\\.ssh\\id_rsa \\Users\\owner\\.ssh\\id_rsa.pub',
+      'git diff /Users/owner/.ssh/id_rsa /Users/owner/.ssh/id_rsa.pub',
+      'Get-Content \\Users\\owner\\.ssh\\id_rsa',
+      'type /Users/owner/.ssh/id_rsa',
+    ]) {
+      expect(ps(line).findings, line).toEqual(['protected-path', 'outside-workspace']);
+    }
+    for (const line of ['type \\boot.ini', 'git diff \\Users\\owner\\Documents\\tax.txt notes.txt', 'git log --format=/x', 'Copy-Item notes.txt \\Temp\\notes.txt']) {
+      expect(ps(line).findings, line).toContain('outside-workspace');
+    }
+    // Two slashes: a folder on another computer.
+    for (const line of ['git diff //host/share/a //host/share/b', 'git diff \\\\host\\share\\a notes.txt', 'Get-Content \\\\host\\share\\a']) {
+      expect(ps(line).findings, line).toContain('outside-workspace');
+    }
+    // A value written straight after a one-letter flag.
+    for (const line of ['git blame -FC:\\Users\\owner\\notes.txt a', 'git diff -OC:\\Users\\owner\\order.txt', 'git log -SC:\\x', 'git grep -fC:\\Users\\owner\\Documents\\patterns.txt']) {
+      expect(ps(line).findings, line).toContain('outside-workspace');
+    }
+    for (const line of ['git blame -f/etc/passwd a', 'git diff -O/etc/order', 'git log -S/etc', 'git grep -f../../patterns.txt']) {
+      expect(sh(line).findings, line).toContain('outside-workspace');
+    }
+    // The same forms inside the bot's own folder, and flags that carry no place, are not labelled.
+    for (const line of ['git diff \\Users\\owner\\Documents\\waivebot\\assistant\\a.txt b.txt', 'git log -n5', 'git commit -mfix', 'git diff -U3', 'Get-Content -Path notes.txt', 'ipconfig /all', 'findstr /i x notes.txt']) {
+      expect(ps(line).findings, line).toEqual([]);
+    }
+    for (const line of ['git log -n5', 'git commit -mfix', 'git blame -fnotes.txt a']) expect(sh(line).findings, line).toEqual([]);
+  });
+
   it('a parent of a denied folder counts for programs that walk into folders or delete them, not for ones that only look', () => {
     for (const line of ['rm -rf /home/owner', 'grep -r x /home', 'find /home/owner -name x', 'tar cf a.tar /home/owner', 'cp -r /home/owner backup', 'du -sh /home/owner', 'chmod -R 777 /home']) {
       expect(sh(line).findings, line).toContain('protected-path');

@@ -71,8 +71,9 @@ export function LearnedRules() {
       ) : (
         <>
           <p className="muted">
-            Each of these came from your own answers and covers exactly what it says. One “Don’t allow” for it ends it, it ends by itself when it was not used for {LEARNED_RULE_IDLE_DAYS} days, and you can take it back here. A message still asks when
-            the bot has read things other people wrote in the same task (unless the bot is at Full auto), when it carries a file that came from outside, and after the daily limit.
+            Each of these came from your own answers and covers exactly what it says. Each address stands by itself: where a message you allowed went to several people, every one of them is listed here on its own, and a later message to just one of
+            them goes without asking too. One “Don’t allow” for it ends it, it ends by itself when it was not used for {LEARNED_RULE_IDLE_DAYS} days, and you can take it back here. A message still asks when
+            the bot has read things other people wrote earlier in the same conversation or task (unless the bot is at Full auto), when it carries a file that came from outside, and after the daily limit.
           </p>
           <ul className="approvals-grant-list">
             {rules.map((rule) => (

@@ -319,8 +319,6 @@ describe('learned trust: the file', () => {
     ['not JSON', '{ this is not json'],
     ['another shape', JSON.stringify({ version: 1, rules: 'all of them', streaks: [] })],
     ['a newer version', JSON.stringify({ version: 2, rules: [], streaks: [] })],
-    ['a rule with a kind this build does not know', JSON.stringify({ version: 1, streaks: [], rules: [{ id: 'lr-1', botId: 'assistant', atom: { type: 'everything' }, createdAt: '2026-06-01T00:00:00.000Z', how: 'offered', answers: [], uses: 0 }] })],
-    ['a rule that claims to be made some other way', JSON.stringify({ version: 1, streaks: [], rules: [{ id: 'lr-1', botId: 'assistant', atom: GIT, createdAt: '2026-06-01T00:00:00.000Z', how: 'by-the-bot', answers: [], uses: 0 }] })],
     ['empty', ''],
   ])('a file that cannot be read (%s) is kept aside and no rule is taken from it', async (_name, content) => {
     await writeFile(join(dir, 'learned.json'), content);
@@ -336,6 +334,66 @@ describe('learned trust: the file', () => {
     await store.create('assistant', [GIT], 'offered');
     await store.settled();
     expect((await readdir(dir)).sort()).toEqual(['learned.json', 'learned.json.bad-1']);
+  });
+
+  // One entry this version would not make is dropped by itself; the rest of the file stands. (A file from a
+  // version whose Git rules had the kind "network" is read this way: those rules ask again, the others hold.)
+  it.each([
+    ['a kind of thing this version does not know', { type: 'everything' }],
+    ['the Git kind "network", which covered fetching and sending alike', { type: 'git', repo: '/work/site', kind: 'network', remote: 'example.test/team/site' }],
+    ['an address without how it is reached', { type: 'git', repo: '/work/site', kind: 'fetch', remote: 'example.test/team/site' }],
+    ['a fetch rule for no address', { type: 'git', repo: '/work/site', kind: 'fetch' }],
+    ['a rule for looking that names an address', { type: 'git', repo: '/work/site', kind: 'read', remote: 'https://example.test/team/site' }],
+    ['a mail address that is not plain printable characters', { type: 'mail', mailboxId: 'shop', to: 'd\u0430na@supplier.test', reply: true, attachments: false }],
+  ])('a stored rule or count that is %s is dropped by itself, said in the activity log, and the others stay', async (_name, atom) => {
+    const at = new Date(now - DAY).toISOString();
+    const entry = (id: string, of: unknown, how = 'offered'): unknown => ({ id, botId: 'assistant', atom: of, createdAt: at, how, answers: [at], uses: 0 });
+    await writeFile(join(dir, 'learned.json'), JSON.stringify({
+      version: 1,
+      rules: [entry('lr-1', atom), entry('lr-2', GIT), entry('lr-3', GIT, 'by-the-bot')],
+      streaks: [{ botId: 'assistant', atom, answers: [at, at] }, { botId: 'assistant', atom: mail('dana@supplier.test'), answers: [at] }],
+    }));
+    const store = open();
+    await store.load();
+    await store.settled();
+    expect(store.rules().map((rule) => rule.id)).toEqual(['lr-2']);
+    expect(store.covering('assistant', [GIT])?.map((rule) => rule.id)).toEqual(['lr-2']);
+    expect(store.count('assistant', [mail('dana@supplier.test')])).toBe(1);
+    // Nothing was put aside: the file is the same file, without what was dropped.
+    expect((await readdir(dir)).sort()).toEqual(['learned.json']);
+    const stored = JSON.parse(await readFile(join(dir, 'learned.json'), 'utf8')) as { rules: { id: string }[]; streaks: unknown[] };
+    expect(stored.rules.map((rule) => rule.id)).toEqual(['lr-2']);
+    expect(stored.streaks).toHaveLength(1);
+    expect(audit.map((line) => line.status)).toEqual(['learned-rule-removed']);
+    expect(audit[0]?.detail).toContain('3 learned rules or counts of a kind this version does not have');
+  });
+
+  it('L3: forgetting takes away every rule and count of one bot that matches, and nobody else\'s', async () => {
+    const store = open();
+    await store.load();
+    await store.create('assistant', [mail('dana@supplier.test')], 'offered');
+    await store.create('assistant', [mail('@supplier.test', { reply: false, attachments: true })], 'offered');
+    await store.create('assistant', [mail('bo@other.test')], 'offered');
+    await store.create('helper', [mail('dana@supplier.test')], 'offered');
+    await allowTimes(store, 'assistant', [mail('dana@supplier.test', { reply: false })], 2);
+    audit.length = 0;
+    const gone = await store.forget('assistant', (atom) => atom.type === 'mail' && (atom.to === 'dana@supplier.test' || atom.to === '@supplier.test'));
+    expect(gone.map((rule) => rule.atom)).toEqual([mail('dana@supplier.test'), mail('@supplier.test', { reply: false, attachments: true })]);
+    expect(store.covering('assistant', [mail('dana@supplier.test')])).toBeNull();
+    expect(store.count('assistant', [mail('dana@supplier.test', { reply: false })])).toBe(0);
+    expect(store.covering('assistant', [mail('bo@other.test')])).not.toBeNull();
+    expect(store.covering('helper', [mail('dana@supplier.test')])).not.toBeNull();
+    expect(audit.map((line) => line.status)).toEqual(['learned-rule-removed', 'learned-rule-removed']);
+    // Nothing matching: nothing written, nothing said.
+    audit.length = 0;
+    expect(await store.forget('assistant', () => false)).toEqual([]);
+    expect(audit).toEqual([]);
+    // And it holds after a restart.
+    await store.settled();
+    const again = open();
+    await again.load();
+    expect(again.covering('assistant', [mail('dana@supplier.test')])).toBeNull();
+    expect(again.covering('assistant', [mail('bo@other.test')])).not.toBeNull();
   });
 
   it('a rule whose time cannot be read counts as long unused', async () => {
