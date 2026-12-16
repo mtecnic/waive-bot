@@ -201,7 +201,7 @@ export function ApprovalButtons({ item, busy, onDecide }: ButtonsProps) {
           {learn.offer !== null && (
             <>
               {' '}
-              “Allow and stop asking for this” allows it now and stops the asking for exactly this: <span data-testid="approval-learn-what">{learn.offer}</span>. One “Don’t allow” for it, or “Take back” on the Approvals page, makes the bot ask again.
+              “Allow and stop asking for this” allows this one and stops the asking for exactly this: <span data-testid="approval-learn-what">{learn.offer}</span>. One “Don’t allow” for it, or “Take back” on the Approvals page, makes the bot ask again.
             </>
           )}
         </p>

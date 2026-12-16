@@ -304,6 +304,11 @@
   margin-bottom: 4px;
 }
 
+.approvals-learned .approvals-grant button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 /* Told once when the app made a rule by itself at Full auto, with the way to take it back. */
 .learned-notice {
   display: flex;

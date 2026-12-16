@@ -97,6 +97,18 @@ describe('learned trust: counting the owner\'s answers', () => {
     expect(await store.noteAllowed('assistant', [GIT])).toBe(2);
   });
 
+  it('a test build may shorten that gap, and nothing else about counting', async () => {
+    const store = new LearnedTrust({ dir, now: () => new Date(now), audit: { append: (entry) => Promise.resolve({ ...entry, seq: 1, at: '', prevHash: '', hash: '' }) }, minGapMsOverride: 10 });
+    await store.load();
+    expect(await store.noteAllowed('assistant', [GIT])).toBe(1);
+    now += 5;
+    expect(await store.noteAllowed('assistant', [GIT])).toBe(1);
+    now += 10;
+    expect(await store.noteAllowed('assistant', [GIT])).toBe(2);
+    expect(store.covering('assistant', [GIT])).toBeNull();
+    await store.settled();
+  });
+
   it('one "don\'t allow" starts the count again, for that pattern only', async () => {
     const store = open();
     await store.load();

@@ -165,6 +165,7 @@ async function main(): Promise<void> {
     onChange: () => {
       if (mainWindow !== null && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.approvalsLearnedChanged, null);
     },
+    ...(overrides.learnGapMs !== undefined ? { minGapMsOverride: overrides.learnGapMs } : {}),
   });
   await learnedRules.load().catch((err: unknown) => {
     console.error('[approvals] could not read the learned rules', err instanceof Error ? err.name : typeof err);

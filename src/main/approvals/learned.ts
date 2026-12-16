@@ -51,6 +51,8 @@ export interface LearnedTrustDeps {
   audit: Pick<AuditLog, 'append'>;
   /** Called after the list of rules changed, so a page that shows it can read it again. */
   onChange?(): void;
+  /** Test builds only: how far apart two answers must be to count as two, instead of LEARN_MIN_GAP_MS. */
+  minGapMsOverride?: number;
 }
 
 /** What the store needs to know of the settings to notice that a rule's ground has gone. */
@@ -168,7 +170,7 @@ export class LearnedTrust {
       const lastMs = last === undefined ? Number.NEGATIVE_INFINITY : Date.parse(last);
       // A time that cannot be read, or one in the future (the clock was set back), is not "long ago".
       if (Number.isFinite(lastMs) || last === undefined) {
-        if (now.getTime() - lastMs < LEARN_MIN_GAP_MS) continue;
+        if (now.getTime() - lastMs < (this.deps.minGapMsOverride ?? LEARN_MIN_GAP_MS)) continue;
       } else {
         streak.answers = [];
       }
