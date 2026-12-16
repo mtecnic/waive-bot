@@ -2,7 +2,9 @@ import { ApprovalsBadge } from '../features/approvals/ApprovalsBadge';
 import { MailBadge } from '../features/mail/FailedSends';
 import { SessionsList } from '../features/sessions/SessionsList';
 import { useAppStore } from '../state/appStore';
-import { navItemsFor } from './navItems';
+import { BrandMark } from './BrandMark';
+import { Icon } from './icons';
+import { NAV_GROUP, navItemsFor } from './navItems';
 
 /** Reviews waiting for the owner. Shows nothing when there are none. */
 function ReviewBadge() {
@@ -26,7 +28,7 @@ function RoutinesBadge() {
   );
 }
 
-/** The left rail: the app's main places, with the count of things waiting for a yes or no. */
+/** The left rail: the mark and the name, then the app's main places, with the count of things waiting for a yes or no. */
 export function NavRail() {
   const view = useAppStore((s) => s.view);
   const setView = useAppStore((s) => s.setView);
@@ -34,11 +36,17 @@ export function NavRail() {
   const reviewsWaiting = useAppStore((s) => s.reviews.length);
   const reviewedBots = useAppStore((s) => (s.settings?.bots ?? []).filter((bot) => bot.review === 'worktree').length);
 
+  const items = navItemsFor({ simple, reviewsWaiting, reviewedBots });
   return (
     <nav className="nav-rail" aria-label="Main">
+      <div className="nav-brand">
+        <BrandMark size={26} />
+        <span className="brand-name">waivebot</span>
+      </div>
       <ul className="nav-rail-items">
-        {navItemsFor({ simple, reviewsWaiting, reviewedBots }).map((item) => (
-          <li key={item.view}>
+        {items.map((item, index) => (
+          // A little air above the first place of each group; the list itself stays one list.
+          <li key={item.view} className={index > 0 && NAV_GROUP[item.view] !== NAV_GROUP[items[index - 1]!.view] ? 'nav-group-start' : undefined}>
             <button
               type="button"
               className={item.view === view ? 'nav-rail-item nav-rail-current' : 'nav-rail-item'}
@@ -48,7 +56,8 @@ export function NavRail() {
                 setView(item.view);
               }}
             >
-              <span>{item.label}</span>
+              <Icon name={item.view} />
+              <span className="nav-rail-label">{item.label}</span>
               {item.view === 'approvals' && <ApprovalsBadge />}
               {item.view === 'review' && <ReviewBadge />}
               {item.view === 'routines' && <RoutinesBadge />}
