@@ -362,6 +362,10 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
      * One row per option: the words (the option, then a flag from the same list that would be plain to see if
      * Git obeyed it), what the flag alone does (so the row means something), and how it shows that Git took the
      * flag for the option's value instead.
+     *
+     * Where Git refuses the value, the row holds on to what every version says: that it stopped, and the name of
+     * the option or the word it took for the value. The rest of such a message is Git's own wording and has
+     * changed between versions (these rows were written against 2.43 and first failed against 2.56).
      */
     const rows: { option: string; args: string[]; control?: { args: string[]; shows: RegExp }; took: (run: { code: number; out: string }, dir: string) => void }[] = [
       // A search string or a pattern: "--name-only" matches no change, so nothing is listed.
@@ -370,23 +374,26 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
       // A number of commits: "--oneline" is no number, and Git shows none.
       { option: 'log -n', args: ['log', '-n', '--oneline'], control: { args: ['log', '--oneline'], shows: /^[0-9a-f]{7,} two$/m }, took: (run) => expect(run.out).not.toMatch(/^[0-9a-f]{7,} two$/m) },
       // `show` likewise: the commit is not shown in one line (it is not shown at all).
-      ...['show -S', 'show -G', 'show -n'].map((option) => ({ option, args: ['show', option.slice(-2), '--oneline'], control: { args: ['show', '--oneline', '-s'], shows: /^[0-9a-f]{7,} two$/m }, took: (run: { code: number; out: string }) => (expect(run.code).toBe(0), expect(run.out).not.toMatch(/^[0-9a-f]{7,} two$/m)) })),
+      ...['show -S', 'show -G'].map((option) => ({ option, args: ['show', option.slice(-2), '--oneline'], control: { args: ['show', '--oneline', '-s'], shows: /^[0-9a-f]{7,} two$/m }, took: (run: { code: number; out: string }) => (expect(run.code).toBe(0), expect(run.out).not.toMatch(/^[0-9a-f]{7,} two$/m)) })),
+      // A number of commits again. What Git does with a word that is no number depends on its version (2.43 reads
+      // it as none and shows nothing; 2.56 stops with "'--oneline': not an integer"). Either way it took the word.
+      { option: 'show -n', args: ['show', '-n', '--oneline'], control: { args: ['show', '--oneline', '-s'], shows: /^[0-9a-f]{7,} two$/m }, took: (run) => (expect(run.out).not.toMatch(/^[0-9a-f]{7,} two$/m), run.code === 0 || expect(run.out).toContain('--oneline')) },
       ...['stash list -S', 'stash list -G', 'stash list -n'].map((option) => ({ option, args: ['stash', 'list', option.slice(-2), '--oneline'], control: { args: ['stash', 'list', '--oneline'], shows: /^[0-9a-f]{7,} refs\/stash@\{0\}: / }, took: (run: { code: number; out: string }) => expect(run.out).not.toMatch(/^[0-9a-f]{7,} refs\/stash/m) })),
       // An exclude pattern: the listing is the plain one, without modes and object names.
       { option: 'ls-files -x', args: ['ls-files', '-x', '--stage'], control: { args: ['ls-files', '--stage'], shows: /^100644 [0-9a-f]{40} 0\tf\.txt$/m }, took: (run) => expect(run.out).toBe('f.txt\n') },
       // A range of lines: "--porcelain" is none, and nothing is printed in that form.
       { option: 'blame -L', args: ['blame', '-L', '--porcelain', 'f.txt'], control: { args: ['blame', '--porcelain', 'f.txt'], shows: /^author /m }, took: (run) => (expect(run.code).not.toBe(0), expect(run.out).not.toMatch(/^author /m)) },
       // A number of jobs: "--dry-run" is none. Git stops before it would talk to anybody.
-      { option: 'fetch -j', args: ['fetch', '-j', '--dry-run'], took: (run) => (expect(run.code).not.toBe(0), expect(run.out).toMatch(/expects a numerical value/)) },
-      { option: 'pull -j', args: ['pull', '-j', '--dry-run'], took: (run) => (expect(run.code).not.toBe(0), expect(run.out).toMatch(/expects a numerical value/)) },
-      { option: 'branch -u', args: ['branch', '-u', '--quiet'], took: (run) => expect(run.out).toContain("the requested upstream branch '--quiet' does not exist") },
-      { option: 'switch -c', args: ['switch', '-c', '--detach'], took: (run) => expect(run.out).toContain("'--detach' is not a valid branch name") },
-      { option: 'cherry-pick -m', args: ['cherry-pick', '-m', '--no-commit', 'other'], took: (run) => (expect(run.code).not.toBe(0), expect(run.out).toMatch(/mainline' expects a number/)) },
-      { option: 'revert -m', args: ['revert', '-m', '--no-commit', 'HEAD'], took: (run) => (expect(run.code).not.toBe(0), expect(run.out).toMatch(/mainline' expects a number/)) },
+      { option: 'fetch -j', args: ['fetch', '-j', '--dry-run'], took: (run) => (expect(run.code).not.toBe(0), expect(run.out).toMatch(/`j'|`jobs'/)) },
+      { option: 'pull -j', args: ['pull', '-j', '--dry-run'], took: (run) => (expect(run.code).not.toBe(0), expect(run.out).toMatch(/`j'|`jobs'/)) },
+      { option: 'branch -u', args: ['branch', '-u', '--quiet'], took: (run) => (expect(run.code).not.toBe(0), expect(run.out).toContain("'--quiet'")) },
+      { option: 'switch -c', args: ['switch', '-c', '--detach'], took: (run) => (expect(run.code).not.toBe(0), expect(run.out).toContain("'--detach'")) },
+      { option: 'cherry-pick -m', args: ['cherry-pick', '-m', '--no-commit', 'other'], took: (run) => (expect(run.code).not.toBe(0), expect(run.out).toMatch(/`m'|`mainline'|mainline/)) },
+      { option: 'revert -m', args: ['revert', '-m', '--no-commit', 'HEAD'], took: (run) => (expect(run.code).not.toBe(0), expect(run.out).toMatch(/`m'|`mainline'|mainline/)) },
       // A message: the flag becomes the message, and what the flag would have held back is done.
       { option: 'tag -m', args: ['tag', '-m', '--annotate', 'v1'], took: (run, dir) => (expect(run.code).toBe(0), expect(git(dir, ['tag', '-l', '--format=%(contents:subject)', 'v1'], setup).out.trim()).toBe('--annotate')) },
       { option: 'commit -m', args: ['commit', '-a', '-m', '--dry-run'], took: (run, dir) => (expect(run.code).toBe(0), expect(subject(dir)).toBe('--dry-run')) },
-      { option: 'commit -C', args: ['commit', '-a', '-C', '--dry-run'], took: (run, dir) => (expect(run.out).toContain("could not lookup commit '--dry-run'"), expect(subject(dir)).toBe('two')) },
+      { option: 'commit -C', args: ['commit', '-a', '-C', '--dry-run'], took: (run, dir) => (expect(run.code).not.toBe(0), expect(run.out).toContain('--dry-run'), expect(subject(dir)).toBe('two')) },
       { option: 'stash -m', args: ['stash', '-m', '--keep-index'], took: (run, dir) => (expect(run.code).toBe(0), expect(git(dir, ['stash', 'list'], setup).out).toMatch(/^stash@\{0\}: On main: --keep-index$/m)) },
       { option: 'stash push -m', args: ['stash', 'push', '-m', '--keep-index'], took: (run, dir) => (expect(run.code).toBe(0), expect(git(dir, ['stash', 'list'], setup).out).toMatch(/^stash@\{0\}: On main: --keep-index$/m)) },
       { option: 'merge -m', args: ['merge', '--no-ff', '-m', '--no-commit', 'other'], took: (run, dir) => (expect(run.code, run.out).toBe(0), expect(subject(dir)).toBe('--no-commit'), expect(parents(dir)).toBe(2)) },
