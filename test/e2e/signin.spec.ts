@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { startMockSignIn } from '../fixtures/mockSignIn';
 import type { MockSignIn } from '../fixtures/mockSignIn';
 import { closeApp, closeCurrent, launch, onClose } from './harness';
-import { assistantText, auditLines, brokerStats, HOST_TAP_ENV, profileText, readSettings, send, sentToHost, transcriptText, turnOver, waitForPicker } from './helpers';
+import { assistantText, auditLines, brokerStats, HOST_TAP_ENV, pickModel, profileText, readSettings, send, sentToHost, transcriptText, turnOver, waitForPicker } from './helpers';
 
 // AGAINST A STAND-IN ONLY (test/fixtures/mockSignIn.ts). Nothing here was run against OpenAI's sign-in programme,
 // and no client id or address of the real one appears anywhere.
@@ -81,7 +81,7 @@ test('S8: Sign in with ChatGPT against the stand-in: PKCE, a single-use state, a
   await page.getByTestId('nav-chat').click();
   const option = page.getByTestId('model-picker').locator('option[value^="chatgpt/"]').first();
   await expect(option).toHaveCount(1, { timeout: 15_000 });
-  await page.getByTestId('model-picker').selectOption((await option.getAttribute('value')) ?? '');
+  await pickModel(page, (await option.getAttribute('value')) ?? '');
   await send(page, 'Hello through the sign-in');
   await expect(assistantText(page, 0)).toContainText('Hello from the signed-in model.');
   await turnOver(page);
@@ -118,7 +118,7 @@ test('S8: Sign in with ChatGPT against the stand-in: PKCE, a single-use state, a
   // The next turn goes through with a renewed token, and the service was asked for exactly one renewal.
   const optionAgain = page.getByTestId('model-picker').locator('option[value^="chatgpt/"]').first();
   await expect(optionAgain).toHaveCount(1, { timeout: 15_000 });
-  await page.getByTestId('model-picker').selectOption((await optionAgain.getAttribute('value')) ?? '');
+  await pickModel(page, (await optionAgain.getAttribute('value')) ?? '');
   await send(page, 'And again');
   await expect(assistantText(page, 0)).toContainText('Still here after the renewal.', { timeout: 30_000 });
   await turnOver(page);

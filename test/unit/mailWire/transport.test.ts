@@ -7,7 +7,7 @@
 import { X509Certificate } from 'node:crypto';
 import net from 'node:net';
 import type { AddressInfo } from 'node:net';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createImapSmtpConnector, createTunedImapSmtpConnector } from '../../../src/agent-host/mail/connectors/imapSmtp';
 import { ImapClient } from '../../../src/agent-host/mail/imap/client';
 import { MailTransport } from '../../../src/agent-host/mail/net/transport';
@@ -17,6 +17,7 @@ import { startMockMail } from '../../fixtures/mockImapSmtp';
 import type { MockMail, MockMailOptions, MockTlsMode } from '../../fixtures/mockImapSmtp';
 import type { TestCertificate } from '../../fixtures/mockWeb';
 import { depsFor, failure, IMAP_HOST, kindOf, mailboxFor, never, PASSWORD, plainMessage, SMTP_HOST, testCertificate, USER } from './helpers';
+import { WAIT } from '../../fixtures/waits';
 
 let cert: TestCertificate;
 /** Signed by a different made-up authority than the one the client is told to trust. */
@@ -140,7 +141,11 @@ describe('E3: an encrypted connection, checked, before anything secret', () => {
     const port = (server.address() as AddressInfo).port;
     try {
       const seen: Buffer[] = [];
-      server.on('connection', (socket) => socket.on('data', (chunk: Buffer) => seen.push(chunk)));
+      let ended = 0;
+      server.on('connection', (socket) => {
+        socket.on('data', (chunk: Buffer) => seen.push(chunk));
+        socket.on('close', () => (ended += 1));
+      });
       const a = await MailTransport.connect({ host: '127.0.0.1', port, security: 'starttls' }, {}, never);
       expect((await a.readLine()).toString()).toBe('* OK ready');
       expect(kindOf(await failure(a.startTls()))).toBe('protocol');
@@ -150,7 +155,8 @@ describe('E3: an encrypted connection, checked, before anything secret', () => {
       expect(b.secure).toBe(false);
       expect(kindOf(await failure(b.writeSecret('LOGIN shop app-password\r\n')))).toBe('plaintext-refused');
       expect(b.closed).toBe(true);
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      // Not a length of time: the server has seen both connections end, and on a connection nothing arrives after its end.
+      await vi.waitFor(() => expect(ended).toBe(2), WAIT);
       expect(Buffer.concat(seen).length).toBe(0);
     } finally {
       server.close();

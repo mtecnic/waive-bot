@@ -5,6 +5,7 @@ import type { AdapterContext, Timers } from '../../src/providers/types';
 import type { ModelStreamEvent } from '../../src/shared/events';
 import { startMockLlmServer } from '../fixtures/mockLlmServer';
 import type { MockLlmServer } from '../fixtures/mockLlmServer';
+import { WAIT } from '../fixtures/waits';
 
 /** Timers that only move when the test says so. */
 function fakeTimers(): Timers & { advance(ms: number): void; pending(): number[] } {
@@ -228,7 +229,7 @@ describe('watchedStream against the mock server', () => {
     expect(events[0]).toMatchObject({ error: { kind: 'timeout' } });
     expect(events[0]?.type === 'error' && events[0].error.message).toContain('did not start answering');
     expect(Date.now() - started).toBeLessThan(2_000);
-    await expect.poll(() => server.requests[0]?.clientDisconnected, { timeout: 1_000 }).toBe(true);
+    await expect.poll(() => server.requests[0]?.clientDisconnected, WAIT).toBe(true);
   });
 
   it('times out a server that pauses in the middle of a reply (P-002)', async () => {
@@ -243,7 +244,7 @@ describe('watchedStream against the mock server', () => {
     expect(types).toContain('text-delta');
     expect(events[events.length - 2]).toMatchObject({ error: { kind: 'timeout' } });
     expect(events.filter((e) => e.type === 'finish')).toEqual([{ type: 'finish', reason: 'error' }]);
-    await expect.poll(() => server.requests[0]?.clientDisconnected, { timeout: 1_000 }).toBe(true);
+    await expect.poll(() => server.requests[0]?.clientDisconnected, WAIT).toBe(true);
   });
   it('does not cut a slow thinker whose start of reply is held back by the adapter (P-008)', async () => {
     const thought = Array.from({ length: 40 }, (_, n) => `thought ${String(n)}`).join(' ');

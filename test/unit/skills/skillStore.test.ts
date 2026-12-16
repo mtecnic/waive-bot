@@ -5,6 +5,7 @@ import { contentHash, createSkillStore, lineDiff, overlapsWith, type SkillStore 
 import type { Settings } from '../../../src/shared/settings';
 import { auditSpy, materialise, settingsWith, tempDir, writeSkill } from './helpers';
 import { NO_SYMLINKS } from '../../fixtures/platform';
+import { until } from '../../fixtures/waits';
 
 interface Rig {
   store: SkillStore;
@@ -315,7 +316,7 @@ describe('skill store: the pin (X-09, SEC10)', () => {
       vi.useRealTimers();
       // The store is not asked anything here: only the timer's own check can have written the new state.
       const state = (): string => JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')).skills['weekly-report'].state as string;
-      for (let i = 0; i < 100 && state() !== 'changed'; i += 1) await new Promise((done) => setTimeout(done, 20));
+      await until(() => state() === 'changed', 'the daily check to write the new state');
       expect(state()).toBe('changed');
       store.dispose();
     } finally {

@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { parseSse } from '../../src/providers/sse';
 import type { SseMessage } from '../../src/providers/sse';
+import { WAIT } from '../fixtures/waits';
 
 function streamOf(chunks: Uint8Array[]): ReadableStream<Uint8Array> {
   return new ReadableStream<Uint8Array>({
@@ -130,26 +131,31 @@ describe('parseSse', () => {
 
 describe('Stop reaches a read that would never return (P-004)', () => {
   /** A body whose reads never settle and whose cancel never settles either: a server that went silent with the socket open. */
-  function deadBody(): { body: ReadableStream<Uint8Array>; cancelled: () => number } {
+  function deadBody(): { body: ReadableStream<Uint8Array>; cancelled: () => number; reads: () => number } {
     let cancelled = 0;
+    let reads = 0;
     const reader = {
-      read: () => new Promise<never>(() => undefined),
+      read: () => {
+        reads += 1;
+        return new Promise<never>(() => undefined);
+      },
       cancel: () => {
         cancelled += 1;
         return new Promise<void>(() => undefined);
       },
     };
-    return { body: { getReader: () => reader } as unknown as ReadableStream<Uint8Array>, cancelled: () => cancelled };
+    return { body: { getReader: () => reader } as unknown as ReadableStream<Uint8Array>, cancelled: () => cancelled, reads: () => reads };
   }
 
   it('ends the iteration as soon as the signal fires, and cancels the reader', async () => {
-    const { body, cancelled } = deadBody();
+    const { body, cancelled, reads } = deadBody();
     const abort = new AbortController();
     const seen: unknown[] = [];
     const done = (async () => {
       for await (const message of parseSse(body, abort.signal)) seen.push(message);
     })();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Stopped once it is inside the read that never returns, not after a length of time.
+    await vi.waitFor(() => expect(reads()).toBeGreaterThanOrEqual(1), WAIT);
     const stopped = Date.now();
     abort.abort();
     // Without the race this would wait for a read that never comes.

@@ -9,6 +9,7 @@ import { alive, makeRig, MOCK_BINARY, until } from './harness';
 import type { Rig } from './harness';
 import { BASE_ENV_NAMES, WINDOWS_FORCED_ENV_NAMES } from '../../../src/shared/sandbox';
 import { WINDOWS } from '../../fixtures/platform';
+import { QUIET_MS, quiet } from '../../fixtures/waits';
 
 /**
  * Everything here runs a real process: the stand-in runner
@@ -52,6 +53,40 @@ describe('managed model runner: start to ready (S1)', () => {
     // It answers on loopback as a model server.
     const reply = await fetch(`http://127.0.0.1:${String(status.port)}/v1/chat/completions`, { method: 'POST', body: '{}' });
     expect(await reply.text()).toContain('[DONE]');
+  });
+
+  it('"ready" is said only once the entry main keeps for the runner is in force, and "stopped" only once it is out of force', async () => {
+    // The host never writes settings: the entry is written by main and comes back. Until it has, a message for the
+    // runner's model finds no provider; while it is still there after a stop, a message goes to a runner that is gone.
+    const gates: { info: unknown; open: () => void }[] = [];
+    rig = await makeRig({
+      deps: {
+        reportProvider: (info) =>
+          new Promise<void>((resolve) => {
+            gates.push({ info, open: resolve });
+          }),
+      },
+    });
+    const states = (): string[] => rig!.statuses.map((status) => status.state).filter((state) => state !== 'installed');
+
+    const starting = rig.runtime.start();
+    await until(() => gates.length === 1);
+    // The runner itself answers by now. Nobody has been told it is ready.
+    await quiet();
+    expect(states()).toEqual(['starting']);
+    gates[0]!.open();
+    expect((await starting).state).toBe('ready');
+    expect(states()).toEqual(['starting', 'ready']);
+
+    const stopping = rig.runtime.stop();
+    await until(() => gates.length === 2);
+    expect(gates[1]!.info).toEqual({ remove: true });
+    // The process is ended; "stopped" waits for the entry to be gone. What would be wrong: 'stopped' in the list.
+    await quiet();
+    expect(states()).toEqual(['starting', 'ready']);
+    gates[1]!.open();
+    expect((await stopping).state).toBe('stopped');
+    expect(states()).toEqual(['starting', 'ready', 'stopped']);
   });
 
   it('no secret and nothing but the base names reaches the runner (the host had a key and a token set)', async () => {
@@ -241,8 +276,9 @@ describe('managed model runner: crashes', () => {
     expect(log).toContain('stand-in crash');
     expect(log.length).toBeLessThan(1024 * 1024);
 
-    // Nothing more happens by itself.
-    await new Promise((r) => setTimeout(r, 150));
+    // Nothing more happens by itself. A real wait: one more restart would start a program, and a runner that has
+    // failed offers nothing later to wait for that would show none was started.
+    await quiet(Math.max(150, QUIET_MS));
     expect(rig.specs).toHaveLength(4);
 
     // Starting again by hand begins a new count.
@@ -271,8 +307,8 @@ describe('managed model runner: stop, shutdown and settings', () => {
     expect(status).toEqual({ state: 'stopped', restarts: 0 });
     expect(alive(pid)).toBe(false);
     expect(lastReport(rig)).toEqual({ remove: true });
-    // Stopped means stopped: it is not brought back.
-    await new Promise((r) => setTimeout(r, 120));
+    // Stopped means stopped: it is not brought back. A real wait, for the same reason as above.
+    await quiet(Math.max(120, QUIET_MS));
     expect(rig.specs).toHaveLength(1);
   });
 
@@ -312,7 +348,8 @@ describe('managed model runner: stop, shutdown and settings', () => {
 
     // The provider entry main writes comes back as a settings change: the runner must not restart for it.
     rig.set({ autoStart: true });
-    await new Promise((r) => setTimeout(r, 100));
+    // A real wait: a restart would start a program, and nothing later shows that none was started.
+    await quiet(Math.max(100, QUIET_MS));
     expect(rig.specs).toHaveLength(1);
     expect(alive(firstPid)).toBe(true);
 
@@ -343,13 +380,16 @@ describe('managed model runner: stop, shutdown and settings', () => {
     await rig.cleanup();
 
     rig = await makeRig({ settings: { autoStart: false } });
-    await new Promise((r) => setTimeout(r, 100));
+    // What it says is waited for by name; that it started nothing needs a real wait (a start would be a program).
+    await until(() => rig?.runtime.status().state === 'installed');
+    await quiet(Math.max(100, QUIET_MS));
     expect(rig.runtime.status().state).toBe('installed');
     expect(rig.specs).toHaveLength(0);
     await rig.cleanup();
 
     rig = await makeRig({ settings: { autoStart: true, binaryPath: undefined } });
-    await new Promise((r) => setTimeout(r, 100));
+    await until(() => rig?.runtime.status().state === 'not-set-up');
+    await quiet(Math.max(100, QUIET_MS));
     expect(rig.runtime.status().state).toBe('not-set-up');
     expect(rig.specs).toHaveLength(0);
   });
@@ -375,14 +415,15 @@ describe('managed model runner: stop, shutdown and settings', () => {
     // Switched off by the owner stays off, whatever points at it; and another model in use starts nothing.
     rig = await makeRig({ settings: { autoStart: false, enabled: false }, announce: false });
     rig.runtime.onSettingsChanged(Settings.parse({ runtime: rig.settings(), roles: { main: 'managed-llama/stand-in-model.gguf' } }));
-    await new Promise((r) => setTimeout(r, 100));
+    // A real wait: a start would be a program, and a runner that is off offers nothing later to wait for.
+    await quiet(Math.max(100, QUIET_MS));
     expect(rig.specs).toHaveLength(0);
     await rig.cleanup();
     rig = await makeRig({ settings: { autoStart: false }, announce: false });
     const other = Settings.parse({ runtime: rig.settings(), roles: { main: 'ollama/llama3.2' } });
     expect(usesManagedRunner(other)).toBe(false);
     rig.runtime.onSettingsChanged(other);
-    await new Promise((r) => setTimeout(r, 100));
+    await quiet(Math.max(100, QUIET_MS));
     expect(rig.specs).toHaveLength(0);
   });
 
@@ -410,7 +451,7 @@ describe('managed model runner: stop, shutdown and settings', () => {
         return p;
       },
       fetch: (input, init) => fetch(input, init),
-      reportProvider: (info) => reported.push(info),
+      reportProvider: (info) => void reported.push(info),
       onStatus: () => undefined,
       audit: () => undefined,
       overrides: { nodeBinary: true },
@@ -496,5 +537,6 @@ describe('managed model runner: stop, shutdown and settings', () => {
         /* already gone */
       }
     }
-  });
+    // Real programs started and ended: 2.5 to 4.3 seconds on the hosted Windows machine, close to half of the usual 10.
+  }, 30_000);
 });

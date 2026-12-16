@@ -3,18 +3,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { startMockLlmServer } from '../fixtures/mockLlmServer';
 import { closeApp, closeCurrent, launch, onClose, scanTargets, TEST_KEY } from './harness';
-import {
-  assistantText,
-  chatRequests,
-  choice,
-  countInput,
-  dropFiles,
-  guideStep,
-  readSettings,
-  recordExternalLinks,
-  recordGuideSteps,
-  send,
-} from './helpers';
+import { assistantText, chatRequests, choice, countInput, dropFiles, guideStep, pickModel, readSettings, recordExternalLinks, recordGuideSteps, send } from './helpers';
 
 test.afterEach(closeCurrent);
 
@@ -88,7 +77,7 @@ test('skipping the guide with a model on this PC leaves a chat that simply works
   await page.getByTestId('add-provider-button').click();
   await expect(page.locator('[data-testid="provider-row"]').first()).toContainText('models available');
   await page.getByTestId('close-settings').click();
-  await page.getByTestId('model-picker').selectOption({ index: 1 });
+  await pickModel(page, { index: 1 });
   await send(page, 'hello after skipping');
   await expect(assistantText(page, 0)).toHaveText('You said: hello after skipping');
   await expect(page.getByTestId('send-button')).toBeVisible();

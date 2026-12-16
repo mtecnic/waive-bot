@@ -18,6 +18,7 @@ import type { McpAuthVariant, MockMcpAuth } from '../../fixtures/mockMcpAuth';
 import { ask, makeBroker } from '../broker/helpers';
 import { rig } from './helpers';
 import type { Rig } from './helpers';
+import { until } from '../../fixtures/waits';
 
 interface World {
   mock: MockMcpAuth;
@@ -315,8 +316,11 @@ describe('signing in to an add-on server (SEC13)', () => {
     const w = await world();
     // The service refuses the authorize request (a wrong client id), so no redirect ever comes back.
     w.r.settings = serverSettings(w.mock, { oauthClientId: 'unknown-client' });
+    const asked = w.mock.requestsTo('issuer', '/authorize').length;
     const waiting = w.auth.signIn('remote');
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    // Cancel means something once the page is open, which is when the service has been asked for it: wait for
+    // that request, not for a fifth of a second.
+    await until(() => w.mock.requestsTo('issuer', '/authorize').length > asked, 'the sign-in page to be asked for');
     w.auth.cancel();
     expect(await waiting).toEqual({ ok: false, message: MCP_AUTH_COPY.cancelled });
     expect(await w.vaultFile()).toBe('');

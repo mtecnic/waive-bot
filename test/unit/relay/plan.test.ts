@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { b64u, generateDeviceKeys, signDetached } from '../../../src/main/relay/crypto';
 import { NO_RELAY_FEATURES, RELAY_FEATURE_KEYS, featureOffReason, licenceAllowsRelay, relayFeatures } from '../../../src/main/relay/featureFlags';
 import { BUILT_IN_LICENCE_KEYS, LICENCE_COPY, createOfflineLicenceChecker } from '../../../src/main/relay/licence';
@@ -10,6 +10,7 @@ import { NullTransport, createWsTransport, relayAddress } from '../../../src/mai
 import type { SocketLike } from '../../../src/main/relay/transport';
 import { PlanId, RELAY_BUILD_FLAGS, RELAY_URL, RelaySettings } from '../../../src/shared/relay';
 import type { LicenceStatus } from '../../../src/shared/relay';
+import { WAIT } from '../../fixtures/waits';
 
 const NOW = new Date('2026-12-05T10:00:00.000Z');
 
@@ -325,12 +326,13 @@ describe('transport: nothing real can be reached', () => {
     sockets[0]?.fire('message', { data: 'y'.repeat(100_001) });
     expect(got).toEqual(['one']);
     sockets[0]?.fire('close');
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(sockets).toHaveLength(2);
+    await vi.waitFor(() => expect(sockets).toHaveLength(2), WAIT);
     sockets[1]?.fire('open');
     expect(states).toEqual(['connecting', 'open', 'connecting', 'open']);
     await transport.close();
     sockets[1]?.fire('close');
+    // Exact on any machine: a new try would be on a 5 ms timer set when the socket closed, before this one of
+    // 20 ms, a timer that is due earlier always runs first, and the new socket is made inside it.
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(sockets).toHaveLength(2);
     expect(transport.state()).toBe('closed');

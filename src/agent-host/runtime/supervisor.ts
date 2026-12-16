@@ -56,8 +56,12 @@ export interface ManagedRuntimeDeps {
   hardware(): Promise<HardwareInfo | null>;
   startProcess(spec: LongProcessSpec): LongProcess;
   fetch: typeof fetch;
-  /** Tells main to add, update or remove the one provider entry it keeps for the runner. */
-  reportProvider(info: { port: number; model: string; perSlotContext: number } | { remove: true }): void;
+  /**
+   * Tells main to add, update or remove the one provider entry it keeps for the runner. The answer may be a
+   * promise: it settles when the change is in force in this process (or the wait for it was given up). "Ready"
+   * is not said before an added entry is in force, nor "stopped", after Stop, before it is out of force.
+   */
+  reportProvider(info: { port: number; model: string; perSlotContext: number } | { remove: true }): void | Promise<void>;
   onStatus(status: ManagedRuntimeStatus): void;
   audit(entry: { action: string; status: string; detail?: string }): void;
   /** Test builds only. */
@@ -416,10 +420,12 @@ export function createManagedRuntime(deps: ManagedRuntimeDeps): ManagedRuntime {
     await rm(join(deps.dir, RUN_FILE), { force: true }).catch(() => undefined);
   };
 
+  /** Settles when the entry last withdrawn is out of force in this process (or the wait was given up). */
+  let withdrawn: Promise<void> = Promise.resolve();
   const withdrawProvider = (): void => {
     if (!providerReported) return;
     providerReported = false;
-    deps.reportProvider({ remove: true });
+    withdrawn = Promise.resolve(deps.reportProvider({ remove: true })).catch(() => undefined);
   };
 
   /** Checks the files, then starts one process and watches it. `mine` is the session it belongs to. */
@@ -525,7 +531,15 @@ export function createManagedRuntime(deps: ManagedRuntimeDeps): ManagedRuntime {
 
     readySince = deps.timers.now();
     providerReported = true;
-    deps.reportProvider({ port, model, perSlotContext: window.perSlot });
+    // "Ready" has to mean that a message can be answered. This process never writes settings: the runner's
+    // provider entry is written by main and comes back from there, and until it has, a message for the runner's
+    // model finds no provider. So the entry is waited for before anyone is told the runner is ready.
+    try {
+      await deps.reportProvider({ port, model, perSlotContext: window.perSlot });
+    } catch {
+      // Reporting never throws by contract; if it did, the runner is up all the same.
+    }
+    if (!current()) return;
     emit({ state: 'ready', port, model, loadedContext: window.loaded, perSlotContext: window.perSlot, restarts: state.restarts });
     audit('ready', 'ok', `${String(window.perSlot)} tokens per conversation`);
   };
@@ -616,6 +630,10 @@ export function createManagedRuntime(deps: ManagedRuntimeDeps): ManagedRuntime {
     serial(async () => {
       const was = state.state;
       await halt();
+      if (disposed) return state;
+      // "Stopped" is said once a message for the runner's model would be told so: while the entry is still in
+      // force such a message is sent to a runner that is no longer there.
+      await withdrawn;
       if (disposed) return state;
       if (was === 'downloading') return state;
       if (was === 'starting' || was === 'ready' || was === 'failed' || was === 'stopped') {
@@ -816,7 +834,7 @@ export function createManagedRuntime(deps: ManagedRuntimeDeps): ManagedRuntime {
 
     // An entry left in settings by a host that ended without stopping its runner points at nothing.
     if (!providerReported && !running() && settings.providers.some((provider) => provider.id === MANAGED_PROVIDER_ID)) {
-      deps.reportProvider({ remove: true });
+      void deps.reportProvider({ remove: true });
     }
 
     if (previous === undefined) {

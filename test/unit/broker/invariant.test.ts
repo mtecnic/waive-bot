@@ -11,6 +11,7 @@ import { makeTestCertificate } from '../../fixtures/mockWeb';
 import type { TestCertificate } from '../../fixtures/mockWeb';
 import type { Upstream } from './helpers';
 import { makeBroker, startUpstream } from './helpers';
+import { WAIT } from '../../fixtures/waits';
 
 /**
  * The invariant the broker exists for (D3, SEC4; do-not-copy entry X-04):
@@ -169,7 +170,7 @@ async function start(enforce: 'all' | undefined) {
   const secret = async (rest: Record<string, unknown>): Promise<string | null> => {
     const requestId = `s${(next += 1)}`;
     child.say({ type: 'secret.resolve', requestId, ...rest });
-    await vi.waitFor(() => expect(child.posted.some((m) => m.type === 'secret.resolved' && m.requestId === requestId)).toBe(true));
+    await vi.waitFor(() => expect(child.posted.some((m) => m.type === 'secret.resolved' && m.requestId === requestId)).toBe(true), WAIT);
     const answer = child.posted.find((m) => m.type === 'secret.resolved' && m.requestId === requestId);
     return answer !== undefined && answer.type === 'secret.resolved' ? answer.value : null;
   };
@@ -177,7 +178,7 @@ async function start(enforce: 'all' | undefined) {
   const request = async (url: string, headers: Record<string, string>, method = 'GET', body?: string): Promise<void> => {
     const requestId = `f${(next += 1)}`;
     child.say({ type: 'broker.fetch', requestId, url, method, headers, ...(body !== undefined ? { body: new TextEncoder().encode(body) } : {}) });
-    await vi.waitFor(() => expect(child.posted.some((m) => m.type === 'broker.end' && m.requestId === requestId)).toBe(true));
+    await vi.waitFor(() => expect(child.posted.some((m) => m.type === 'broker.end' && m.requestId === requestId)).toBe(true), WAIT);
   };
   return { child, tapped, world, secret, request, stop: () => supervisor.stop() };
 }

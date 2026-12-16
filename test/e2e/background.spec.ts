@@ -3,7 +3,7 @@ import type { ElectronApplication, Page } from '@playwright/test';
 import { spawn } from 'node:child_process';
 import { closeCurrent, launch } from './harness';
 import type { Harness } from './harness';
-import { auditLines, openPlace, readSettings, send, turnOver, waitForPicker } from './helpers';
+import { auditLines, openPlace, readSettings, send, stillFor, turnOver, waitForPicker } from './helpers';
 
 // The electron package's main export is the path of the binary.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -186,7 +186,7 @@ test('--hidden starts in the notification area with no window showing; the menu 
   const { app, page } = h;
   await waitForPicker(page, 'mock/mock-model');
   // Long enough for a window that was going to show itself to have done so.
-  await page.waitForTimeout(800);
+  await stillFor(page, 800);
   expect(await windowVisible(h)).toBe(false);
   expect(await trayLabels(app)).not.toBeNull();
 
@@ -244,7 +244,7 @@ test('a notification kind that is switched off is not shown', async () => {
   await save(page, { id: 'quiet', name: 'Quiet one', trigger: { kind: 'once', at: new Date(Date.now() + 500).toISOString() }, prompt: 'Look at the workspace folder and say in one line whether anything is new.' });
   await expect.poll(async () => (await history(page, 'quiet')).some((r) => r.status === 'success'), { timeout: 20_000 }).toBe(true);
   // Longer than the short wait a test build groups notifications over.
-  await page.waitForTimeout(1200);
+  await stillFor(page, 1200);
   expect(await notices(app)).toEqual([]);
 });
 
@@ -328,7 +328,8 @@ test('with the installed app\'s window: no developer tools, no reload, by menu, 
     }
   });
   await win.evaluate((w) => (w as unknown as { webContents: { openDevTools(): void } }).webContents.openDevTools());
-  await page.waitForTimeout(700);
+  // Long enough for developer tools or a reload that were going to happen to have happened.
+  await stillFor(page, 700);
   expect(await devToolsOpen()).toBe(false);
   expect(await page.evaluate('window.__mark')).toBe(1);
 });
@@ -371,7 +372,15 @@ test('the computer is kept awake only while a task is really running, and only w
   await expect(page.getByTestId('bg-prevent-sleep')).not.toBeChecked();
   await page.getByTestId('close-settings').click();
   await send(page, 'Count again.');
-  await page.waitForTimeout(400);
-  expect(await blocked()).toBe(false);
+  // Looked at for as long as the turn runs, not once after a length of time: with the setting on, the first
+  // half of this test saw the computer kept awake somewhere in this same span.
+  await expect(page.getByTestId('stop-button')).toBeVisible();
+  const looks: boolean[] = [];
+  do {
+    looks.push(await blocked());
+    await page.waitForTimeout(50);
+  } while ((await page.getByTestId('stop-button').count()) > 0);
+  looks.push(await blocked());
+  expect(looks).not.toContain(true);
   await turnOver(page, 30_000);
 });

@@ -23,6 +23,7 @@ import type { Goal } from '../../../src/shared/goals';
 import type { SandboxPolicy } from '../../../src/shared/sandbox';
 import { createLoopHarness, fakeTool } from '../../fixtures/loopHarness';
 import type { LoopHarness, ScriptStep } from '../../fixtures/loopHarness';
+import { WAIT_MS } from '../../fixtures/waits';
 
 /** What the scripted model is told about the request it is answering. */
 export interface Asked {
@@ -234,7 +235,7 @@ export function goalRig(options: GoalRigOptions): GoalRig {
   const service = createGoalService(deps);
   h.deps.services.goals = service;
 
-  const until = async (check: () => boolean, timeoutMs = 5000): Promise<void> => {
+  const until = async (check: () => boolean, timeoutMs = WAIT_MS): Promise<void> => {
     const start = Date.now();
     while (!check()) {
       if (Date.now() - start > timeoutMs) throw new Error('timed out waiting');

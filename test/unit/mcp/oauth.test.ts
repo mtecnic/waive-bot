@@ -21,6 +21,7 @@ import { servicePolicyIn } from '../../fixtures/mcp/helpers';
 import { startMockMcpHttp } from '../../fixtures/mcp/httpServer';
 import { startMockMcpAuth } from '../../fixtures/mockMcpAuth';
 import type { MockMcpAuth } from '../../fixtures/mockMcpAuth';
+import { WAIT_MS, until } from '../../fixtures/waits';
 
 const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'wb-mcp-oauth-')));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
@@ -88,7 +89,7 @@ function serviceFor(servers: unknown[], over: Partial<McpServiceDeps>): { servic
 }
 
 async function settled(status: () => McpHostStatus[]): Promise<void> {
-  for (let i = 0; i < 400 && status().some((s) => s.state === 'connecting'); i += 1) await new Promise((resolve) => setTimeout(resolve, 25));
+  await until(() => !status().some((s) => s.state === 'connecting'), 'every connection to be made or given up', Math.max(WAIT_MS, 10_000));
 }
 
 describe('an add-on server the owner signs in to, on the host (SEC13)', () => {

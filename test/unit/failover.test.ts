@@ -18,6 +18,7 @@ import type { ProviderErrorKind, StreamEvent } from '../../src/shared/events';
 import type { LearnedCompat, ProviderConfig } from '../../src/shared/settings';
 import { startMockLlmServer } from '../fixtures/mockLlmServer';
 import type { MockLlmServer, MockStep } from '../fixtures/mockLlmServer';
+import { WAIT } from '../fixtures/waits';
 
 let a: MockLlmServer;
 let b: MockLlmServer;
@@ -331,7 +332,7 @@ describe('retry with back-off, on a single endpoint too (P-110, P-112)', () => {
     const events = await run(h, single(h));
     expect(statuses(events).map((s) => s.text)).toEqual(['The model server took too long to answer. Trying again, 1 of 3, in 2 seconds.']);
     expect(text(events)).toBe('You said: hello');
-    await expect.poll(() => a.requests[0]?.clientDisconnected, { timeout: 1_000 }).toBe(true);
+    await expect.poll(() => a.requests[0]?.clientDisconnected, WAIT).toBe(true);
   });
 });
 
@@ -670,7 +671,7 @@ describe('no state shared between callers except the health table (P-055)', () =
     // The first model is slow to refuse; meanwhile a background run marks the second one as down.
     a.setScript([{ ...fail(503), delayMs: 80 }]);
     const running = run(h, plan);
-    await expect.poll(() => a.requests.length, { timeout: 1_000 }).toBe(1);
+    await expect.poll(() => a.requests.length, WAIT).toBe(1);
     h.health.recordFailure(candidateKey(plan.candidates[1] as Candidate), { kind: 'overloaded', message: 'background run' }, h.timers.clock);
     const events = await running;
     // This turn decided its round before that: it still goes to the second model, without pausing.
@@ -773,7 +774,7 @@ describe('other guarantees of the one path', () => {
     expect(a.requests).toHaveLength(1);
     expect(b.requests).toHaveLength(0);
     expect(h.health.snapshot()).toEqual({});
-    await expect.poll(() => a.requests[0]?.clientDisconnected, { timeout: 1_000 }).toBe(true);
+    await expect.poll(() => a.requests[0]?.clientDisconnected, WAIT).toBe(true);
   });
 
   it('answers an already-aborted signal with a single aborted finish', async () => {

@@ -10,6 +10,7 @@ import type { ProviderErrorKind } from '../../src/shared/events';
 import { Settings } from '../../src/shared/settings';
 import { ManualClock, MOCK_DISCORD_TOKEN, startMockDiscord } from '../fixtures/mockDiscord';
 import type { MockDiscord, MockUser } from '../fixtures/mockDiscord';
+import { QUIET_MS, WAIT, quiet } from '../fixtures/waits';
 
 const GUILD = '300000000000000001';
 const ALLOWED_CHANNEL = '200000000000000001';
@@ -177,9 +178,14 @@ async function onlineBot(opts: BotOptions = {}): Promise<Bot> {
   return bot;
 }
 
-/** Long enough for a wrongly sent request to have arrived at the loopback mock. */
-function settle(ms = 60): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ * Long enough for a wrongly sent request to have arrived at the loopback mock: QUIET_MS at least, which is
+ * longer on a slow machine. Only before a check that something did NOT happen (no message, no turn, no new
+ * connection): the bot offers nothing later to wait for that would show it. What is expected to happen is
+ * waited for by name, with `mock.waitFor`.
+ */
+function settle(ms = 0): Promise<void> {
+  return quiet(Math.max(ms, QUIET_MS));
 }
 
 function pairingCode(text: string | undefined): string {
@@ -1009,6 +1015,7 @@ describe('servers', () => {
         { id: BOT_ROLE, name: 'waivebot-test', managed: true, tags: { bot_id: bot.mock.botUser.id } },
       ],
     });
+    // Gives the roles time to be read before the messages below: nothing shows from outside that they were.
     await settle();
     const roleMention = { channelId: ALLOWED_CHANNEL, guildId: GUILD, author: STRANGER, content: 'what are your hours?' };
     // Another role is not the bot's business.
@@ -1180,9 +1187,8 @@ describe('replies', () => {
     expect(first.content.length).toBeLessThanOrEqual(2000);
     expect(first.content.length).toBeGreaterThan(1500);
     turn.end();
-    await settle();
-    const all = bot.mock.messagesIn(OWNER_DM).map((m) => m.content);
-    expect(all.join(' ')).toBe(sentence.repeat(80).trim());
+    // The end of the reply is written into the last message when the turn ends: wait for the whole text, not for a length of time.
+    await vi.waitFor(() => expect(bot.mock.messagesIn(OWNER_DM).map((m) => m.content).join(' ')).toBe(sentence.repeat(80).trim()), WAIT);
   });
 
   it('still delivers the reply when Discord rate-limits the bot', async () => {

@@ -16,6 +16,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import net from 'node:net';
 import { Server, utils } from 'ssh2';
 import type { Connection } from 'ssh2';
+import { WAIT_MS } from './waits';
 
 export interface MockSshConnection {
   /** Sign-in attempts, in order, as `method:outcome`. Empty when the client left before signing in. */
@@ -201,8 +202,9 @@ export async function startMockSsh(options: { username?: string; password?: stri
       server = make(current.privateKey);
       server.listen(port, '127.0.0.1');
     },
+    // The limit is for a failure, not a delay: at least WAIT_MS, however short a time the caller named.
     async allClosed(timeoutMs = 3000): Promise<boolean> {
-      const until = Date.now() + timeoutMs;
+      const until = Date.now() + Math.max(timeoutMs, WAIT_MS);
       while (Date.now() < until) {
         if (connections.every((entry) => entry.closed)) return true;
         await new Promise((resolve) => setTimeout(resolve, 10));

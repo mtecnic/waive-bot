@@ -186,6 +186,9 @@ describe('linux namespace runner (D1, P-219, X-01, X-14)', () => {
     expect(result.timedOut).toBe(true);
     expect(result.exitCode).toBeNull();
     expect(Date.now() - started).toBeLessThan(8000);
+    // A real wait, because the thing checked is that nothing is written: the background part writes three seconds
+    // after its start, and this ends at least four seconds after it. Its process id is inside the container, so
+    // there is nothing here to watch end instead.
     await new Promise((resolve) => setTimeout(resolve, 3500));
     expect(existsSync(marker)).toBe(false);
   }, 20_000);

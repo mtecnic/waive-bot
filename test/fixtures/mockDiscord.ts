@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
+import { WAIT_MS } from './waits';
 
 /**
  * In-process stand-in for Discord: the REST routes the bot uses and a gateway
@@ -264,13 +265,17 @@ export class MockDiscord {
     return this.nextId.toString();
   }
 
-  /** Polls until `check` returns something truthy; rejects after `timeoutMs`. */
+  /**
+   * Polls until `check` returns something truthy; rejects when it has not by the limit. The limit is for a
+   * failure and never a delay, so it is at least the one every test waits by (WAIT_MS, longer on a slow machine)
+   * however short a time the caller named.
+   */
   async waitFor<T>(
     check: () => T | undefined | null | false,
     timeoutMs = 4000,
     what = 'condition',
   ): Promise<T> {
-    const deadline = Date.now() + timeoutMs;
+    const deadline = Date.now() + Math.max(timeoutMs, WAIT_MS);
     for (;;) {
       const value = check();
       if (value !== undefined && value !== null && value !== false) return value;

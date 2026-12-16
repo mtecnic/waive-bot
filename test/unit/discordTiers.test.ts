@@ -6,6 +6,7 @@ import { defaultBot } from '../../src/shared/bots';
 import { Settings } from '../../src/shared/settings';
 import { MOCK_DISCORD_TOKEN, startMockDiscord } from '../fixtures/mockDiscord';
 import type { MockDiscord, MockUser } from '../fixtures/mockDiscord';
+import { QUIET_MS, quiet } from '../fixtures/waits';
 
 /**
  * Discord on the gateway core: what an approved person or an allowed channel
@@ -231,8 +232,9 @@ describe('"every message in the ticked channels" (the Message Content intent)', 
     expect(status.error).toMatch(/Developer Portal/);
     expect(status.error).toMatch(/Message Content Intent/);
     expect(status.error).toMatch(/When it answers/);
-    // One connection, one Identify: it stopped there.
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    // One connection, one Identify: it stopped there. A real wait: a second try would be a new connection to the
+    // stand-in server, and nothing later shows that none was made.
+    await quiet(Math.max(200, QUIET_MS));
     expect(mock.connectionCount).toBe(1);
     expect(mock.identifies).toHaveLength(1);
     expect(discord.status().state).toBe('error');

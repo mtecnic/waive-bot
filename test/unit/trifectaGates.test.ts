@@ -4,7 +4,7 @@
  * the four places that must honour its answer does, and that a rule which
  * throws is treated as the strict answer.
  */
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -17,6 +17,7 @@ import { defaultBot } from '../../src/shared/bots';
 import { mcpGrantKey } from '../../src/shared/mcp';
 import { askedNetwork } from '../../src/shared/sandbox';
 import { Settings } from '../../src/shared/settings';
+import { removeTempDirAsync } from '../fixtures/platform';
 
 const gate = vi.hoisted(() => ({
   value: { networkAsks: false, sendRulesOff: false, mcpReadAsks: false, gatewayWordsOnly: false },
@@ -42,9 +43,13 @@ beforeEach(async () => {
   gate.throws = false;
   gate.askedFor.length = 0;
 });
+/** Every inbox a test made. A test that ends with a save still under way must not have its folder removed under that save. */
+const inboxes: ApprovalInbox[] = [];
 afterEach(async () => {
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  await rm(dir, { recursive: true, force: true });
+  // Waited for by name (each inbox says when nothing is being saved), not for a length of time; the removal is
+  // tried again for a write the send rules may have started by themselves.
+  for (const box of inboxes.splice(0)) await box.settled();
+  await removeTempDirAsync(dir);
 });
 
 describe('SEC5 call site: a bot\'s rules', () => {
@@ -122,6 +127,7 @@ describe('SEC5 call site: an add-on tool marked as only looking', () => {
       onChange: () => undefined,
     });
     await made.load();
+    inboxes.push(made);
     return { inbox: made, audit };
   }
 
@@ -198,6 +204,7 @@ describe('SEC5 call site: the two loosest levels', () => {
       onChange: () => undefined,
     });
     await box.load();
+    inboxes.push(box);
     return { inbox: box, audit };
   }
   const bot = (preset: string, more: Record<string, unknown> = {}): Record<string, unknown> => ({ ...defaultBot(), preset, ...more });
