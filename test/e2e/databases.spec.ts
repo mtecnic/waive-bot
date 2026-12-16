@@ -4,7 +4,7 @@ import { startMockMysql } from '../fixtures/mockMysql';
 import { col, startMockTds, val } from '../fixtures/mockTds';
 import { makeTestCertificate } from '../fixtures/mockWeb';
 import { closeCurrent, launch, onClose } from './harness';
-import { assistantText, auditLines, readSettings, send, turnOver, waitForPicker } from './helpers';
+import { assistantText, auditLines, auditOnce, readSettings, send, turnOver, waitForPicker } from './helpers';
 
 test.afterEach(closeCurrent);
 
@@ -94,7 +94,13 @@ test('C3: MySQL/MariaDB and SQL Server connections work in the app as PostgreSQL
   expect(my.received).toContain('SELECT id, name FROM items');
   expect(ms.received).toContain('SELECT id, till FROM sales');
   expect(ms.received.some((sql) => sql.includes('DELETE'))).toBe(false);
-  const rows = auditLines(dir).filter((row) => row.kind === 'connector');
+  const rows = (
+    await auditOnce(
+      dir,
+      (lines) => ['stock__query:ok', 'tills__query:ok', 'tills__query:refused-write'].every((want) => lines.some((row) => row.kind === 'connector' && `${String(row.tool)}:${String(row.status)}` === want)),
+      'the two questions that were answered and the one that was refused',
+    )
+  ).filter((row) => row.kind === 'connector');
   expect(rows.some((row) => row.tool === 'stock__query' && row.status === 'ok')).toBe(true);
   expect(rows.some((row) => row.tool === 'tills__query' && row.status === 'ok')).toBe(true);
   expect(rows.some((row) => row.tool === 'tills__query' && row.status === 'refused-write')).toBe(true);

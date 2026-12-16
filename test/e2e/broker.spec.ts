@@ -10,7 +10,7 @@ import { startMockSignIn } from '../fixtures/mockSignIn';
 import { MOCK_TELEGRAM_TOKEN, startMockTelegram } from '../fixtures/mockTelegram';
 import { makeTestCertificate, startMockWeb } from '../fixtures/mockWeb';
 import { closeCurrent, launch, onClose, TEST_KEY } from './harness';
-import { auditLines, brokerStats, chatBodies, HOST_TAP_ENV, openPlace, send, sentToHost, transcriptRecords, transcriptText, turnOver, waitForPicker } from './helpers';
+import { auditLines, brokerStats, chatBodies, HOST_TAP_ENV, openPlace, pickModel, send, sentToHost, transcriptRecords, transcriptText, turnOver, waitForPicker } from './helpers';
 import { everyFile } from './mailWorld';
 
 /**
@@ -150,7 +150,7 @@ test('X-04: one run uses a keyed model, a bot\'s saved login, a web service, a s
   const openai = page.getByTestId('model-picker').locator('option[value^="openai/"]').first();
   await expect(openai).toHaveCount(1, { timeout: 15_000 });
   await page.getByTestId('new-chat').click();
-  await page.getByTestId('model-picker').selectOption((await openai.getAttribute('value')) ?? '');
+  await pickModel(page, (await openai.getAttribute('value')) ?? '');
   await send(page, 'Hello with the other key');
   await expect(page.getByTestId('message-assistant').last()).toContainText('Answered with the imported key.', { timeout: 30_000 });
   await turnOver(page, 30_000);
@@ -273,7 +273,7 @@ test('phase 3 sign-ins: one run uses a model signed in to with ChatGPT, an add-o
   // One task, through the signed-in model, that uses the add-on server and the web service.
   const option = page.getByTestId('model-picker').locator('option[value^="chatgpt/"]').first();
   await expect(option).toHaveCount(1, { timeout: 15_000 });
-  await page.getByTestId('model-picker').selectOption((await option.getAttribute('value')) ?? '');
+  await pickModel(page, (await option.getAttribute('value')) ?? '');
   await send(page, 'Ask the add-on who I am and list the orders.');
   await expect(page.getByTestId('message-assistant').last()).toContainText('Both were asked.', { timeout: 30_000 });
   await turnOver(page, 30_000);

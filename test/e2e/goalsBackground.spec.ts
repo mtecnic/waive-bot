@@ -8,7 +8,7 @@ import type { MockStep } from '../fixtures/mockLlmServer';
 import { removeTempDir } from '../fixtures/platform';
 import { closeCurrent, launch, onClose } from './harness';
 import type { Harness } from './harness';
-import { auditLines, chatBodies, openPlace, readSettings, waitForPicker, wireText } from './helpers';
+import { auditLines, auditOnce, chatBodies, openPlace, readSettings, waitForPicker, wireText } from './helpers';
 import type { WireBody } from './helpers';
 
 /**
@@ -274,5 +274,5 @@ test('Quit in the icon\'s menu while a goal is going, with the window put away: 
     ['Second part', 'interrupted'],
   ]);
   // The host had the time to write down how each run ended.
-  expect(auditLines(dir).some((line) => line.kind === 'fleet' && line.action === 'goal.end' && line.status === 'interrupted')).toBe(true);
+  await auditOnce(dir, (lines) => lines.some((line) => line.kind === 'fleet' && line.action === 'goal.end' && line.status === 'interrupted'), 'the goal ended as interrupted');
 });

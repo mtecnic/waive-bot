@@ -4,7 +4,7 @@ import { existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startMockWeb } from '../fixtures/mockWeb';
 import { closeApp, closeCurrent, launch, onClose } from './harness';
-import { answerApproval, assistantText, auditLines, chatBodies, openPlace, send, turnOver, wireText } from './helpers';
+import { answerApproval, assistantText, auditLines, auditOnce, chatBodies, openPlace, send, turnOver, wireText } from './helpers';
 import { OWNER, READER_REPLY, everyFile, grantMail, hasTools, isReader, launchWithMail, mailLaunchOptions, openMailTab, rawMail, sendLatestDraft, signIn, startMailWorld, waitForMail, widen } from './mailWorld';
 import type { Page } from '@playwright/test';
 import { NO_SYMLINKS } from '../fixtures/platform';
@@ -109,7 +109,7 @@ test('E10, E11, E12: the tool-holding model gets summaries only, a one-time code
   await expect(page.getByTestId('mail-held-released-note')).toBeVisible();
   await expect(page.getByTestId('mail-withheld-note')).toHaveCount(0);
   await expect(kept.getByTestId('mail-withheld-mark')).toHaveCount(0);
-  const released = auditLines(dir).filter((line) => line.action === 'release-held');
+  const released = (await auditOnce(dir, (lines) => lines.some((line) => line.action === 'release-held'), 'the release of the held message')).filter((line) => line.action === 'release-held');
   expect(released).toHaveLength(1);
   expect(released[0]).toMatchObject({ kind: 'mail', status: 'released-by-owner', detail: expect.stringMatching(/^held by rule code-/) as unknown });
   expect(JSON.stringify(released)).not.toContain('482913');
@@ -160,7 +160,8 @@ test('E7, E9, X-30: a reply is a draft first; the approval shows the whole messa
   expect(raw).toContain('A new one leaves our shop tomorrow.');
   expect(raw).toMatch(/In-Reply-To: <order-4411@customer\.example>/i);
   // The audit log names the send by hash, not by content.
-  const sent = auditLines(dir).filter((line) => line.kind === 'mail' && JSON.stringify(line).includes('sent'));
+  const isSent = (line: Record<string, unknown>): boolean => line.kind === 'mail' && JSON.stringify(line).includes('sent');
+  const sent = (await auditOnce(dir, (lines) => lines.some(isSent), 'the send')).filter(isSent);
   expect(sent.length).toBeGreaterThan(0);
   expect(JSON.stringify(auditLines(dir))).not.toContain('A new one leaves our shop tomorrow.');
 
@@ -433,7 +434,8 @@ test('E8, P-322: with a rule for replies in a thread to known contacts, two a da
     await expect(page.getByTestId('approvals-badge')).toHaveCount(0);
     expect(world.google.sent).toHaveLength(n);
   }
-  const allowed = auditLines(dir).filter((line) => JSON.stringify(line).includes(rule.id));
+  const byRule = (lines: Record<string, unknown>[]): Record<string, unknown>[] => lines.filter((line) => JSON.stringify(line).includes(rule.id));
+  const allowed = byRule(await auditOnce(dir, (lines) => byRule(lines).length >= 2, 'two sends let through by the rule'));
   expect(allowed.length).toBeGreaterThanOrEqual(2);
 
   // The third the same day is over the rule's cap: the owner is asked. Denied here.

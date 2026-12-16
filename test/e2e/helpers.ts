@@ -67,6 +67,20 @@ export async function waitForPicker(page: Page, ref: string): Promise<void> {
 }
 
 /**
+ * Picks a model in the chat's picker and waits until the choice counts. The picker shows what is saved (or pinned
+ * to the conversation), not what was clicked, so it only has the new value once the app has taken it. A message
+ * sent before that goes to the model that was chosen before: a person cannot be that quick, a test can.
+ */
+export async function pickModel(page: Page, model: string | { index: number }): Promise<string> {
+  const picker = page.getByTestId('model-picker');
+  const value = typeof model === 'string' ? model : ((await picker.locator('option').nth(model.index).getAttribute('value')) ?? '');
+  expect(value, 'the model to pick').not.toBe('');
+  await picker.selectOption(value);
+  await expect(picker).toHaveValue(value);
+  return value;
+}
+
+/**
  * Replaces the system-browser call with a recorder: the test machine has no
  * browser, and a test must not open pages on a developer's machine either.
  */
@@ -180,6 +194,17 @@ export function auditLines(dir: string): Record<string, unknown>[] {
     .split('\n')
     .filter((line) => line.trim() !== '')
     .map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+/**
+ * The activity log, once it holds what is expected. The main process writes the log; many rows (a guard's, an
+ * add-on's, the browser's, a goal's, mail's) it hears of from the agent host, which does not wait for the write
+ * before it carries on. So such a row can land a moment after the page shows the work as done. Rows that are
+ * expected are waited for with this; a check that something is NOT in the log reads `auditLines` afterwards.
+ */
+export async function auditOnce(dir: string, ready: (lines: Record<string, unknown>[]) => boolean, what: string): Promise<Record<string, unknown>[]> {
+  await expect.poll(() => ready(auditLines(dir)), { message: `the activity log: ${what}` }).toBe(true);
+  return auditLines(dir);
 }
 
 /** Every member the page can reach. A method added to the bridge must be added here on purpose. */

@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { ElectronApplication, Page } from '@playwright/test';
 import { resolve } from 'node:path';
 import { closeCurrent, launch } from './harness';
-import { assistantText, auditLines, chatBodies, openPlace, profileText, send, settingsReachedHost, turnOver, waitForPicker, wireText } from './helpers';
+import { assistantText, auditOnce, chatBodies, openPlace, profileText, send, settingsReachedHost, turnOver, waitForPicker, wireText } from './helpers';
 import type { WireBody } from './helpers';
 
 // A SCRIPTED DESKTOP ONLY (test/fixtures/desktop/scenario.json, through WAIVEBOT_TEST_DESKTOP). No real window was
@@ -78,7 +78,7 @@ test('S6: with an app on "Look only" a bot gets numbered controls and a picture 
   // The picture travels as a picture part made from quarantine by its hash; no path and no bytes are in the tool's words.
   expect(look).toContain('A picture of the window is attached');
   expect(look).not.toMatch(/quarantine|\.png|base64/i);
-  const lookAudit = auditLines(dir).filter((line) => line['kind'] === 'desktop');
+  const lookAudit = (await auditOnce(dir, (lines) => lines.some((line) => line['kind'] === 'desktop'), 'a row for the look at the screen')).filter((line) => line['kind'] === 'desktop');
   expect(lookAudit.length).toBeGreaterThan(0);
   expect(JSON.stringify(lookAudit)).not.toContain('New invoice');
 
