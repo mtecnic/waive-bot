@@ -107,7 +107,7 @@ Not tested anywhere:
 - **any real Google or Microsoft endpoint**: no real account, token or API call was involved at any point;
 - the console steps in sections 2 and 3, including Microsoft's handling of the `http://127.0.0.1/oauth/callback` redirect address;
 - Google's Testing-mode seven-day expiry and its verification process; Microsoft admin consent and conditional-access policies;
-- the providers' real error bodies, throttling behaviour and size limits (the app's limits are readings of the documentation: 25 MB of attachments on one message for every kind of mailbox; a draft kept in the mailbox of at most 25 MB for Gmail and 20 MB for Microsoft; a Gmail message of at most 35 MB as it is uploaded);
+- the providers' real error bodies, throttling behaviour and size limits (the app's limits are readings of the documentation: 25 MB of attachments on one message for every kind of mailbox; a draft kept in the mailbox of at most 25 MB for Gmail, and for Microsoft one whose files together are at most 25 MB (a draft over 3 MB goes up in pieces, as a large message does); a Gmail message of at most 35 MB as it is uploaded);
 - Graph's change feed and immutable ids on a real mailbox, and Gmail's history expiry on a real mailbox;
 - opening the system browser on Windows (the tests make the app fetch the sign-in address itself).
 
