@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import type { IncomingHttpHeaders, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   SCAN_PORTS,
   allowedHost,
@@ -43,6 +43,7 @@ import {
   startSilentServer,
   type MockRuntime,
 } from '../fixtures/mockRuntimes';
+import { WAIT } from '../fixtures/waits';
 
 const closers: Array<() => Promise<void>> = [];
 async function up<T extends { close(): Promise<void> }>(p: Promise<T>): Promise<T> {
@@ -526,7 +527,8 @@ describe('abort', () => {
       signal: controller.signal,
       onProgress: (p) => progress.push(p),
     });
-    await new Promise((r) => setTimeout(r, 20));
+    // Stopped once all fifty are under way, not after a length of time.
+    await vi.waitFor(() => expect(started).toBe(50), WAIT);
     const at = Date.now();
     controller.abort();
     expect(await pending).toEqual([]);

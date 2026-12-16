@@ -4,9 +4,21 @@ import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { MockLlmServer, RecordedRequest } from '../fixtures/mockLlmServer';
 import { readUnlocked } from '../fixtures/platform';
+import { SLOW_MACHINE } from '../fixtures/waits';
 
 export function chatRequests(server: MockLlmServer): RecordedRequest[] {
   return server.requests.filter((r) => r.method === 'POST' && r.path.endsWith('/chat/completions'));
+}
+
+/**
+ * Stands still before a check that something did NOT happen in the running app (no window shown, no notice, no
+ * further request to the model): the app offers nothing later to wait for that would show it. A real wait,
+ * twice as long on a slow machine (a hosted runner, or Windows anywhere). Say at the call what would have
+ * happened. What is expected to happen is never waited for this way: that is an `expect(...)` or an
+ * `expect.poll(...)`, which end the moment it has.
+ */
+export function stillFor(page: Page, ms: number): Promise<void> {
+  return page.waitForTimeout(SLOW_MACHINE ? ms * 2 : ms);
 }
 
 export async function send(page: Page, text: string): Promise<void> {

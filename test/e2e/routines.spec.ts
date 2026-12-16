@@ -3,7 +3,7 @@ import type { Page } from '@playwright/test';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { closeApp, closeCurrent, launch } from './harness';
-import { answerApproval, chatBodies, openPlace, readWorkspaceFile, send, transcriptRecords, turnOver, waitForPicker, wireText } from './helpers';
+import { answerApproval, chatBodies, openPlace, readWorkspaceFile, send, stillFor, transcriptRecords, turnOver, waitForPicker, wireText } from './helpers';
 import { WINDOWS } from '../fixtures/platform';
 
 test.afterEach(closeCurrent);
@@ -90,7 +90,8 @@ test('a one-off routine runs as a fresh conversation from its own prompt; what i
   // A check-in that found nothing: it ran, and nobody was told.
   await save(page, { id: 'checkin', name: 'Quiet check-in', heartbeat: true, trigger: { kind: 'once', at: new Date(Date.now() + 500).toISOString() }, prompt: QUIET });
   await expect.poll(async () => (await history(page, 'checkin')).some((r) => r.status === 'success'), { timeout: 20_000 }).toBe(true);
-  await page.waitForTimeout(500);
+  // Long enough for a notice about it to have been sent, if one was going to be.
+  await stillFor(page, 500);
   expect((await notices()).map((n) => n.routineName)).toEqual(['Orders summary']);
   await openPlace(page, 'routines');
   await expect(page.getByTestId('routine-row')).toHaveCount(2);
@@ -156,7 +157,7 @@ test('times that passed while the app was closed are recorded as missed and show
   await waitForPicker(third.page, 'mock/mock-model');
   await expect.poll(async () => (await history(third.page, 'hourly')).some((r) => r.status === 'rate-limited'), { timeout: 20_000 }).toBe(true);
   // Not run: no further request reached the model.
-  await third.page.waitForTimeout(600);
+  await stillFor(third.page, 600);
   expect(chatBodies(third.server)).toHaveLength(requestsSoFar);
   await openPlace(third.page, 'routines');
   await third.page.getByTestId('routine-select').first().click();

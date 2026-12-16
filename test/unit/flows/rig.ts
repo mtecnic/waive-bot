@@ -21,6 +21,7 @@ import type { StreamEvent } from '../../../src/shared/events';
 import type { FlowRun } from '../../../src/shared/flows';
 import type { SandboxPolicy } from '../../../src/shared/sandbox';
 import { Settings } from '../../../src/shared/settings';
+import { WAIT_MS } from '../../fixtures/waits';
 
 export const done = (text: string, files: string[] = []): TurnResult => ({ exit: 'completed', outcome: 'done', finalText: text, totals: emptyTotals(), filesWritten: files });
 export const cutShort = (text: string, files: string[] = []): TurnResult => ({ exit: 'max_iterations_forced_summary', outcome: 'paused', finalText: text, totals: emptyTotals(), filesWritten: files });
@@ -146,25 +147,26 @@ export function makeRig(options: RigOptions): Rig {
     commands,
     registry,
     deps,
+    // Both wait by the clock, not by a count of tries: the limit is for a failure, and they return the moment the run rests.
     async settled(runId) {
-      for (let i = 0; i < 2000; i += 1) {
+      for (const deadline = Date.now() + WAIT_MS; ; ) {
         const run = await flows.read(runId);
         if (run !== null && run.state !== 'running') return run;
+        if (Date.now() > deadline) throw new Error('the run did not come to rest');
         await new Promise((resolve) => setTimeout(resolve, 2));
       }
-      throw new Error('the run did not come to rest');
     },
     async onDisk(runId) {
-      for (let i = 0; i < 1000; i += 1) {
+      for (const deadline = Date.now() + WAIT_MS; ; ) {
         try {
           const found = parseStoredRun(readFileSync(join(dir, 'flows', 'runs', `${runId}.json`), 'utf8'));
           if (found !== null && found.run.state !== 'running') return found;
         } catch {
           // Not written yet.
         }
+        if (Date.now() > deadline) throw new Error('the run file did not come to rest');
         await new Promise((resolve) => setTimeout(resolve, 2));
       }
-      throw new Error('the run file did not come to rest');
     },
     reopened: (script) => makeRig({ ...options, dir, workspace, ...(script !== undefined ? { script } : {}) }),
   };

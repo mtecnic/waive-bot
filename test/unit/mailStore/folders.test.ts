@@ -18,6 +18,7 @@ import type { TestCertificate } from '../../fixtures/mockWeb';
 import { IMAP_HOST, SMTP_HOST, testCertificate, USER } from '../mailWire/helpers';
 import { eml, loadFixtures, mailboxConfig, mailRoutine, rig, settingsWith } from './helpers';
 import type { Rig } from './helpers';
+import { QUIET_MS, WAIT_MS, quiet } from '../../fixtures/waits';
 
 let cert: TestCertificate;
 let dir: string;
@@ -82,7 +83,7 @@ const setFolders = (r: Rig, folders: string[], more: Record<string, unknown> = {
 const subjects = async (r: Rig, query: Record<string, unknown> = {}): Promise<string[]> => (await r.service.search(r.access(), { mailboxId: 'shop', limit: 50, ...query })).rows.map((row) => row.subject).sort();
 const ownerSubjects = async (r: Rig, query: Record<string, unknown> = {}): Promise<string[]> => (await r.service.ownerList({ mailboxId: 'shop', limit: 50, ...query })).map((row) => row.subject).sort();
 
-async function until(condition: () => boolean | Promise<boolean>, what: string, ms = 5000): Promise<void> {
+async function until(condition: () => boolean | Promise<boolean>, what: string, ms = WAIT_MS): Promise<void> {
   const deadline = Date.now() + ms;
   while (!(await condition())) {
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
@@ -346,7 +347,8 @@ describe('E3 new mail at once (IDLE), with polling as the fallback', () => {
     expect(r.statuses.flat().some((status) => status.state === 'error')).toBe(false);
     // One extra connection found out there is no IDLE; it was not tried again.
     const idleProbes = mock.connections.imap;
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    // A real wait: another try would be a new connection to the stand-in server, and nothing later shows that none was made.
+    await quiet(Math.max(200, QUIET_MS));
     expect(mock.connections.imap - idleProbes).toBeLessThanOrEqual(1);
   });
 
@@ -366,7 +368,8 @@ describe('E3 new mail at once (IDLE), with polling as the fallback', () => {
     const r = await make({ mailbox: { idle: false }, over: NEVER_POLL });
     r.service.start();
     await until(() => r.service.status()[0]?.state === 'ok', 'the first fetch');
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    // A real wait: a wait opened against the setting would be a connection to the stand-in server, and nothing later shows that none was made.
+    await quiet(Math.max(100, QUIET_MS));
     expect(mock.idle.started).toBe(0);
 
     setFolders(r, ['Customers'], { idle: true });
@@ -384,7 +387,8 @@ describe('E3 new mail at once (IDLE), with polling as the fallback', () => {
     const r = await make({ server: { imapMode: 'starttls-stripped' }, mailbox: { imap: { host: IMAP_HOST, port: 143, security: 'starttls', smtpHost: SMTP_HOST, smtpPort: 465, smtpSecurity: 'tls', username: USER } }, over: NEVER_POLL });
     r.service.start();
     await until(() => r.service.status()[0]?.state === 'error', 'the refusal');
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    // A real wait: the wait's own connection is made beside the fetch, and nothing later shows what it did not send.
+    await quiet(Math.max(150, QUIET_MS));
     expect(mock.credentials).toEqual([]);
     expect(mock.plaintext.imap.toString('latin1')).not.toMatch(/app-password|LOGIN |AUTHENTICATE|IDLE/);
     expect(mock.idle.started).toBe(0);

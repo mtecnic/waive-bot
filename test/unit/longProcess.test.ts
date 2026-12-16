@@ -1,8 +1,9 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startLongProcess } from '../../src/agent-host/sandbox/longProcess';
+import { WAIT } from '../fixtures/waits';
 
 let dir: string;
 beforeEach(async () => {
@@ -90,8 +91,7 @@ describe('a long-running process', () => {
     const ended = await child.exited;
     expect(ended.code).toBeNull();
     // The grandchild was in the same process group and went with it.
-    for (let i = 0; i < 40 && alive(grandchild); i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(alive(grandchild)).toBe(false);
+    await vi.waitFor(() => expect(alive(grandchild)).toBe(false), WAIT);
   }, 15_000);
 
   it('hands on output up to the cap and keeps reading past it', async () => {

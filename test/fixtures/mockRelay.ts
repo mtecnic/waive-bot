@@ -10,6 +10,7 @@ import { createEnvelopeOpener, sealEnvelope } from '../../src/main/relay/protoco
 import type { EnvelopeOpener, RelayMessage, RelayPayloads } from '../../src/main/relay/protocol';
 import type { RelayEnvelope, RelayMessageKind } from '../../src/shared/relay';
 import { decodeWsFrames, encodeWsFrame, wsAcceptKey } from './mockDiscord';
+import { WAIT_MS } from './waits';
 
 /**
  * A relay on this computer, for tests. NO REAL RELAY EXISTS; this is the
@@ -213,8 +214,9 @@ export async function startMockRelay(options: { now?: () => Date } = {}): Promis
       }
       connections.clear();
     },
+    // The limit is for a failure, not a delay: at least WAIT_MS, however short a time the caller named.
     waitFor: async (predicate, timeoutMs = 3000) => {
-      const until = Date.now() + timeoutMs;
+      const until = Date.now() + Math.max(timeoutMs, WAIT_MS);
       while (!predicate()) {
         if (Date.now() > until) throw new Error('the mock relay waited too long');
         await new Promise((resolve) => setTimeout(resolve, 5));

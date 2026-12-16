@@ -9,6 +9,7 @@ import { alive, makeRig, MOCK_BINARY, until } from './harness';
 import type { Rig } from './harness';
 import { BASE_ENV_NAMES, WINDOWS_FORCED_ENV_NAMES } from '../../../src/shared/sandbox';
 import { WINDOWS } from '../../fixtures/platform';
+import { QUIET_MS, quiet } from '../../fixtures/waits';
 
 /**
  * Everything here runs a real process: the stand-in runner
@@ -241,8 +242,9 @@ describe('managed model runner: crashes', () => {
     expect(log).toContain('stand-in crash');
     expect(log.length).toBeLessThan(1024 * 1024);
 
-    // Nothing more happens by itself.
-    await new Promise((r) => setTimeout(r, 150));
+    // Nothing more happens by itself. A real wait: one more restart would start a program, and a runner that has
+    // failed offers nothing later to wait for that would show none was started.
+    await quiet(Math.max(150, QUIET_MS));
     expect(rig.specs).toHaveLength(4);
 
     // Starting again by hand begins a new count.
@@ -271,8 +273,8 @@ describe('managed model runner: stop, shutdown and settings', () => {
     expect(status).toEqual({ state: 'stopped', restarts: 0 });
     expect(alive(pid)).toBe(false);
     expect(lastReport(rig)).toEqual({ remove: true });
-    // Stopped means stopped: it is not brought back.
-    await new Promise((r) => setTimeout(r, 120));
+    // Stopped means stopped: it is not brought back. A real wait, for the same reason as above.
+    await quiet(Math.max(120, QUIET_MS));
     expect(rig.specs).toHaveLength(1);
   });
 
@@ -312,7 +314,8 @@ describe('managed model runner: stop, shutdown and settings', () => {
 
     // The provider entry main writes comes back as a settings change: the runner must not restart for it.
     rig.set({ autoStart: true });
-    await new Promise((r) => setTimeout(r, 100));
+    // A real wait: a restart would start a program, and nothing later shows that none was started.
+    await quiet(Math.max(100, QUIET_MS));
     expect(rig.specs).toHaveLength(1);
     expect(alive(firstPid)).toBe(true);
 
@@ -343,13 +346,16 @@ describe('managed model runner: stop, shutdown and settings', () => {
     await rig.cleanup();
 
     rig = await makeRig({ settings: { autoStart: false } });
-    await new Promise((r) => setTimeout(r, 100));
+    // What it says is waited for by name; that it started nothing needs a real wait (a start would be a program).
+    await until(() => rig?.runtime.status().state === 'installed');
+    await quiet(Math.max(100, QUIET_MS));
     expect(rig.runtime.status().state).toBe('installed');
     expect(rig.specs).toHaveLength(0);
     await rig.cleanup();
 
     rig = await makeRig({ settings: { autoStart: true, binaryPath: undefined } });
-    await new Promise((r) => setTimeout(r, 100));
+    await until(() => rig?.runtime.status().state === 'not-set-up');
+    await quiet(Math.max(100, QUIET_MS));
     expect(rig.runtime.status().state).toBe('not-set-up');
     expect(rig.specs).toHaveLength(0);
   });
@@ -375,14 +381,15 @@ describe('managed model runner: stop, shutdown and settings', () => {
     // Switched off by the owner stays off, whatever points at it; and another model in use starts nothing.
     rig = await makeRig({ settings: { autoStart: false, enabled: false }, announce: false });
     rig.runtime.onSettingsChanged(Settings.parse({ runtime: rig.settings(), roles: { main: 'managed-llama/stand-in-model.gguf' } }));
-    await new Promise((r) => setTimeout(r, 100));
+    // A real wait: a start would be a program, and a runner that is off offers nothing later to wait for.
+    await quiet(Math.max(100, QUIET_MS));
     expect(rig.specs).toHaveLength(0);
     await rig.cleanup();
     rig = await makeRig({ settings: { autoStart: false }, announce: false });
     const other = Settings.parse({ runtime: rig.settings(), roles: { main: 'ollama/llama3.2' } });
     expect(usesManagedRunner(other)).toBe(false);
     rig.runtime.onSettingsChanged(other);
-    await new Promise((r) => setTimeout(r, 100));
+    await quiet(Math.max(100, QUIET_MS));
     expect(rig.specs).toHaveLength(0);
   });
 
@@ -496,5 +503,6 @@ describe('managed model runner: stop, shutdown and settings', () => {
         /* already gone */
       }
     }
-  });
+    // Real programs started and ended: 2.5 to 4.3 seconds on the hosted Windows machine, close to half of the usual 10.
+  }, 30_000);
 });

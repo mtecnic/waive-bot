@@ -54,6 +54,7 @@ import { BUILTIN_TOOL_NAMES } from '../../src/shared/tools';
 import { createLoopHarness, fakeTool } from '../fixtures/loopHarness';
 import type { AgentHost } from '../../src/agent-host/index';
 import { removeTempDirAsync } from '../fixtures/platform';
+import { until } from '../fixtures/waits';
 
 const log = (): void => undefined;
 const SHA = 'a'.repeat(64);
@@ -403,7 +404,7 @@ describe('real: a routine started by mail has no clock time (scheduler and page 
     expect(await scheduler.history('inv', 10)).toEqual([]);
 
     expect(await scheduler.runNow('inv')).toMatchObject({ started: true });
-    for (let i = 0; i < 50 && (await scheduler.history('inv', 1))[0]?.status !== 'success'; i += 1) await new Promise((r) => setTimeout(r, 5));
+    await until(async () => (await scheduler.history('inv', 1))[0]?.status === 'success', 'the run to be recorded as done');
     expect(started).toEqual(['inv']);
     // Unlike a one-off task, it is not switched off by having run.
     expect((await scheduler.list())[0]).toMatchObject({ id: 'inv', enabled: true, trigger: { kind: 'mail' } });
@@ -617,12 +618,7 @@ describe('real: the host answers the new calls by passing them on (composition r
   const rpc = async (call: Record<string, unknown>): Promise<Record<string, unknown>> => {
     const requestId = `rpc-${port.sent.length}-${String(call.method)}`;
     port.deliver({ type: 'rpc', requestId, ...call });
-    for (let i = 0; i < 400; i += 1) {
-      const answer = port.sent.find((m) => m.type === 'rpc.result' && m.requestId === requestId);
-      if (answer !== undefined) return answer;
-      await new Promise((r) => setTimeout(r, 5));
-    }
-    throw new Error(`no answer to ${String(call.method)}`);
+    return until(() => port.sent.find((m) => m.type === 'rpc.result' && m.requestId === requestId), `an answer to ${String(call.method)}`);
   };
 
   it('answers every mail, attachment, connector and context-fix call from its service, which refuses what nothing is set up for', async () => {
@@ -641,7 +637,7 @@ describe('real: the host answers the new calls by passing them on (composition r
     const audited = port.sent.filter((m) => m.type === 'audit.append').length;
     const saving = rpc({ method: 'mail.saveDraft', edit: { mailboxId: 'shop', to: ['a@x.test'], subject: 's', text: 't' } });
     // The draft is recorded in the activity log, which main keeps: identifiers and a hash, never the text.
-    for (let i = 0; i < 200 && port.sent.filter((m) => m.type === 'audit.append').length === audited; i += 1) await new Promise((r) => setTimeout(r, 5));
+    await until(() => port.sent.filter((m) => m.type === 'audit.append').length > audited, 'the draft to be recorded in the activity log');
     const record = port.last('audit.append');
     expect(record.entry).toMatchObject({ kind: 'mail', status: 'draft-created' });
     expect(JSON.stringify(record.entry)).not.toContain('a@x.test');
@@ -662,7 +658,7 @@ describe('real: the host answers the new calls by passing them on (composition r
   it('refuses a workspace preview for a bot that has no folder, and takes an "owner answered" notice without falling over', async () => {
     const pending = rpc({ method: 'attachments.previewWorkspaceFile', botId: 'assistant', path: '../../etc/passwd' });
     // The host asks main for the bot's containment rules; there are none.
-    for (let i = 0; i < 200 && !port.sent.some((m) => m.type === 'policy.sandbox'); i += 1) await new Promise((r) => setTimeout(r, 5));
+    await until(() => port.sent.some((m) => m.type === 'policy.sandbox'), 'the host to ask for the containment rules');
     port.deliver({ type: 'policy.sandbox', requestId: port.last('policy.sandbox').requestId, policy: null });
     expect(await pending).toMatchObject({ ok: true, value: { ok: false, reason: 'unavailable' } });
 

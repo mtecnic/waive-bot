@@ -9,6 +9,7 @@ import { RUNAWAY_PREFIX } from '../../src/providers/assembly';
 import type { ChatMessage, ContentPart, StreamEvent } from '../../src/shared/events';
 import { MOCK_SIGNATURE, MOCK_TOOL_CALLS, MOCK_USAGE, sendSse, startMockLlmServer } from '../fixtures/mockLlmServer';
 import type { MockLlmServer, SseFrame } from '../fixtures/mockLlmServer';
+import { WAIT } from '../fixtures/waits';
 
 let server: MockLlmServer;
 
@@ -272,7 +273,7 @@ describe('anthropicMessagesAdapter.stream', () => {
     expect(events[events.length - 1]).toEqual({ type: 'finish', reason: 'aborted' });
     expect(finishes(events)).toHaveLength(1);
     expect(events.some((event) => event.type === 'error')).toBe(false);
-    await expect.poll(() => server.requests[0]?.clientDisconnected, { timeout: 1000 }).toBe(true);
+    await expect.poll(() => server.requests[0]?.clientDisconnected, WAIT).toBe(true);
   });
 
   it('aborts a stalled stream', async () => {
@@ -284,7 +285,7 @@ describe('anthropicMessagesAdapter.stream', () => {
     expect(performance.now() - started).toBeLessThan(260);
     expect(events[events.length - 1]).toEqual({ type: 'finish', reason: 'aborted' });
     expect(events.some((event) => event.type === 'error')).toBe(false);
-    await expect.poll(() => server.requests[0]?.clientDisconnected, { timeout: 1000 }).toBe(true);
+    await expect.poll(() => server.requests[0]?.clientDisconnected, WAIT).toBe(true);
   });
 
   it('classifies HTTP failures', async () => {
@@ -940,7 +941,7 @@ describe('more stream hardening', () => {
     expect(error?.type === 'error' && error.error.message.startsWith(RUNAWAY_PREFIX)).toBe(true);
     expect(events[events.length - 1]).toEqual({ type: 'finish', reason: 'error' });
     expect(textOf(events)).toBe('');
-    await expect.poll(() => server.requests[0]?.clientDisconnected, { timeout: 1_000 }).toBe(true);
+    await expect.poll(() => server.requests[0]?.clientDisconnected, WAIT).toBe(true);
     // With an answer under way the same amount of thinking is fine.
     server.setScript([{ reasoning: 'brief', text: 'answer' }]);
     expect(finishes(await collect(ctx(), { ...hello, runawayChars: 300 }))).toEqual([{ type: 'finish', reason: 'stop' }]);

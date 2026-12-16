@@ -8,6 +8,7 @@ import { repairCounts } from '../../src/agent-host/loop/toolCallRepair';
 import type { StreamEvent } from '../../src/shared/events';
 import { createLoopHarness, fakeTool, manualTimers, requestText, TEST_MODEL } from '../fixtures/loopHarness';
 import type { HarnessOptions, LoopHarness, ScriptStep } from '../fixtures/loopHarness';
+import { WAIT, WAIT_MS, quiet } from '../fixtures/waits';
 
 // The loop reads the model's view of a transcript through this function, which is not injected.
 vi.mock('../../src/agent-host/context/requestRenderer', async () => {
@@ -1236,7 +1237,8 @@ describe('P-105 Stop reaches every wait point', () => {
     return controller.signal;
   };
   const within = async <T>(work: Promise<T>): Promise<T> => {
-    const result = await Promise.race([work, sleep(3000).then(() => 'hung' as const)]);
+    // The other side of the race is only there so a failure says what went wrong: a limit, not a delay.
+    const result = await Promise.race([work, sleep(WAIT_MS).then(() => 'hung' as const)]);
     if (result === 'hung') throw new Error('the turn did not stop');
     return result;
   };
@@ -1305,7 +1307,8 @@ describe('P-105 Stop reaches every wait point', () => {
   it('stopping through the registry works like the turn’s own signal, and the run is gone afterwards', async () => {
     const h = agent({ script: [{ text: 'Thinking', hang: true }] });
     const running = h.run();
-    await sleep(20);
+    // Waited for by name: the run is listed, at work, in its first step.
+    await vi.waitFor(() => expect(h.deps.services.runs.list()[0]).toMatchObject({ kind: 'chat', sessionId: 'session-1', state: 'running', step: 1 }), WAIT);
     const [live] = h.deps.services.runs.list();
     expect(live).toMatchObject({ kind: 'chat', sessionId: 'session-1', state: 'running', step: 1 });
     expect(h.deps.services.runs.stop(live!.id, 'Stopped by the user.')).toBe(true);
@@ -1319,7 +1322,8 @@ describe('P-289 scheduled runs take a slot and yield to chat between steps', () 
     const h = agent({ script: [read('a.md'), { text: 'Report written?' }] });
     const chat = h.deps.services.runs.start({ kind: 'chat', botId: 'assistant', botName: 'Assistant', sessionId: 'chat-1', title: 'busy' });
     const running = h.run({ runKind: 'scheduled', sessionId: 'routine-1', unattended: true });
-    await sleep(30);
+    // A real wait: the model would be asked as soon as the run was let in, and while the chat turn works nothing later shows that it was held.
+    await quiet();
     expect(h.requests).toHaveLength(0);
     chat.end();
     expect((await running).exit).toBe('completed');
@@ -1334,11 +1338,16 @@ describe('P-003 wall-clock cap on one model call', () => {
     const timers = manualTimers();
     const h = agent({ script: [{ text: 'Slow', hang: true }], timers, profile: (p) => ({ ...p, wallClockMs: 900_000 }) });
     const running = h.run();
-    await sleep(20);
+    // The call is under way and its limit is on the (stand-in) timer: waited for by name, since a jump made before that would move time past a timer that is not there yet.
+    await vi.waitFor(() => {
+      expect(h.requests).toHaveLength(1);
+      expect(timers.pending()).toBeGreaterThan(0);
+    }, WAIT);
     // Asleep for three hours: the call survives waking up.
     timers.jump(10_800_000);
     timers.runDue();
-    await sleep(10);
+    // A real wait: a call ended by the jump would unwind and say so a moment later, and a call that goes on offers nothing to wait for.
+    await quiet();
     expect(h.eventsOf('turn-end')).toHaveLength(0);
     timers.advance(900_000);
     const result = await running;
@@ -1683,10 +1692,11 @@ describe('several calls of one step waiting for the owner at once', () => {
     });
     const state = (): string | undefined => h.deps.services.runs.list()[0]?.state;
     const running = h.run();
-    await vi.waitFor(() => expect(gates.size).toBe(2));
+    await vi.waitFor(() => expect(gates.size).toBe(2), WAIT);
     expect(state()).toBe('waiting-approval');
     gates.get('a.md')?.();
-    await sleep(15);
+    // A real wait: the state would change a moment after the first answer was dealt with, and while the second waits nothing later shows that it did not.
+    await quiet();
     // One answered, one still with the owner: the task is still waiting for an answer.
     expect(state()).toBe('waiting-approval');
     gates.get('b.md')?.();

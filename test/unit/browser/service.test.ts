@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { browserHostKey } from '../../../src/agent-host/tools/builtin/browser';
 import { hostKey } from '../../../src/main/browser/addressRules';
 import { BrowserService, partitionFor, windowOptions } from '../../../src/main/browser/browserService';
@@ -12,6 +12,7 @@ import { browserPayload } from '../../../src/shared/browser';
 import type { BrowserStatus, BrowserTyped } from '../../../src/shared/browser';
 import { Settings } from '../../../src/shared/settings';
 import { FakeElectron, ORDINARY_READ } from './fakeElectron';
+import { WAIT, drained } from '../../fixtures/waits';
 
 const SRC = join(__dirname, '../../../src');
 
@@ -609,20 +610,20 @@ describe('the owner can watch and take over', () => {
 
     browser.show('assistant');
     await contents?.pageNavigates('https://sso.example/login');
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    expect(electron.dialogs).toHaveLength(1);
+    await vi.waitFor(() => expect(electron.dialogs).toHaveLength(1), WAIT);
     expect(electron.dialogs[0]).toMatchObject({ message: 'This page wants to go to sso.example.', defaultId: 0 });
     expect(electron.dialogs[0]?.buttons[0]).toBe("Don't open");
     expect(contents?.url).toBe('https://shop.example/');
     // "No" is remembered for this window: the page cannot keep asking.
     await contents?.pageNavigates('https://sso.example/login');
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    // Nothing outside this process is involved (the window and its box are stand-ins), so a box that was going
+    // to be put up has been by the time everything that is ready to run has run.
+    await drained();
     expect(electron.dialogs).toHaveLength(1);
 
     electron.dialogAnswer = 1;
     await contents?.pageNavigates('https://id.example/login');
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    expect(contents?.url).toBe('https://id.example/login');
+    await vi.waitFor(() => expect(contents?.url).toBe('https://id.example/login'), WAIT);
     expect(audits.some((entry) => entry.status === 'allowed by the owner at the window' && entry.resource === 'id.example')).toBe(true);
   });
 
@@ -631,6 +632,8 @@ describe('the owner can watch and take over', () => {
     await browser.command('assistant', { op: 'open', url: 'https://shop.example/' });
     await browser.command('second', { op: 'open', url: 'https://shop.example/' });
     browser.show('second');
+    // Exact on any machine, slow or not: both windows' timers (30 ms) were set before this one (80 ms), a timer
+    // that is due earlier always runs first, and closing a window is done inside its timer.
     await new Promise((resolve) => setTimeout(resolve, 80));
     expect(browser.status().map((entry) => entry.botId)).toEqual(['second']);
     browser.dispose();

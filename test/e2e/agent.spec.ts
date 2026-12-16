@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { closeCurrent, launch } from './harness';
-import { assistantText, auditLines, chatBodies, send, toolCard, transcriptRecords, turnOver, waitForPicker, wireText } from './helpers';
+import { assistantText, auditLines, chatBodies, send, stillFor, toolCard, transcriptRecords, turnOver, waitForPicker, wireText } from './helpers';
 
 test.afterEach(closeCurrent);
 
@@ -201,7 +201,8 @@ test('a message typed during a run joins the current task; Stop followed at once
   await send(page, 'new question');
   await expect(page.getByTestId('message-assistant').last()).toContainText('Fresh answer.');
   await turnOver(page);
-  await page.waitForTimeout(600);
+  // Long enough for a late piece of the stopped reply to have turned up, if one was going to.
+  await stillFor(page, 600);
   expect(await page.getByTestId('message-assistant').last().textContent()).not.toContain('ten');
   const stopped = page.getByTestId('message-assistant').nth(-2);
   expect(await stopped.textContent()).not.toContain('ten');

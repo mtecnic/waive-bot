@@ -4,6 +4,7 @@ import { MOCK_SLACK_APP_TOKEN, MOCK_SLACK_BOT_TOKEN, startMockSlack } from '../.
 import type { MockSlack } from '../../fixtures/mockSlack';
 import { makeRig, pairingCode } from './harness';
 import type { Rig, RigOptions } from './harness';
+import { quiet } from '../../fixtures/waits';
 
 /**
  * The Slack adapter (Socket Mode) under the real gateway core, against the
@@ -115,7 +116,8 @@ describe('the socket address', () => {
     // Not tried again: the answer would be the same.
     const opens = mock.calls('apps.connections.open').length;
     rig.clock.advance(10 * 60_000);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // A real wait: a new try would be a request to the stand-in server, and nothing later shows that none was made.
+    await quiet();
     expect(mock.calls('apps.connections.open')).toHaveLength(opens);
   });
 });
@@ -188,7 +190,8 @@ describe('events', () => {
     channelMessage(CHANNEL, 'edited', { subtype: 'message_changed' });
     const last = channelMessage(CHANNEL, 'beep', { bot_id: 'B0OTHERBOT' });
     await rig.pump(() => mock.acks.includes(last), 'the acknowledgements');
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    // A real wait: a turn for any of the three would start after its acknowledgement, and nothing later shows that none did.
+    await quiet();
     expect(rig.turns.map((t) => t.args.messages.at(-1)?.content)).toEqual(['Sam Stranger: anyone seen my keys?', 'Sam Stranger: and this?']);
     expect(mock.messagesIn('C0OTHER001')).toEqual([]);
 
@@ -196,7 +199,8 @@ describe('events', () => {
     rig.setPlatform(section({ ...allowed, behaviour: {} }));
     const ignored = channelMessage(CHANNEL, 'more talk');
     await rig.pump(() => mock.acks.includes(ignored), 'the acknowledgement');
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    // As above: a turn would follow the acknowledgement.
+    await quiet();
     expect(rig.turns).toHaveLength(2);
   });
 
@@ -217,7 +221,8 @@ describe('events', () => {
     rig.setPlatform(section({ channels: [{ channelId: CHANNEL }], respondToMentions: false }));
     const ignored = mock.emitMention(STRANGER, CHANNEL, 'still?');
     await rig.pump(() => mock.acks.includes(ignored), 'the acknowledgement');
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    // As above: a turn would follow the acknowledgement.
+    await quiet();
     expect(rig.turns).toHaveLength(1);
   });
 
@@ -306,7 +311,8 @@ describe('reconnecting', () => {
     expect(rig.status().error).toMatch(/Socket Mode is switched off/);
     const opens = mock.calls('apps.connections.open').length;
     rig.clock.advance(10 * 60_000);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // A real wait: a new try would be a request to the stand-in server, and nothing later shows that none was made.
+    await quiet();
     expect(mock.calls('apps.connections.open')).toHaveLength(opens);
   });
 
@@ -315,7 +321,8 @@ describe('reconnecting', () => {
     await rig.core.stop('slack');
     await mock.waitFor(() => !mock.connected, 4000, 'the socket to close');
     rig.clock.advance(10 * 60_000);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // A real wait: a new socket would be opened by a timer that has now fired, and nothing later shows that none was.
+    await quiet();
     expect(mock.connectionCount).toBe(1);
     expect(rig.status()).toEqual({ platform: 'slack', state: 'off', channels: [], pendingPairings: [] });
   });

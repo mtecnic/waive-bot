@@ -13,6 +13,7 @@ import { setSqliteDisabled } from '../../../src/agent-host/storage/sqlite';
 import { dataNote } from '../../../src/agent-host/tools/guardrails';
 import { at, daysAgo, eml, failure, fakeMailbox, filesUnder, GOOD_SUMMARY, loadFixtures, mailboxConfig, mailRoutine, NOW, requestText, rig, settingsWith } from './helpers';
 import type { FakeMessage, Rig } from './helpers';
+import { QUIET_MS, WAIT, quiet } from '../../fixtures/waits';
 
 let dir: string;
 let made: Rig[] = [];
@@ -167,10 +168,12 @@ describe('mail service: fetching (E5)', () => {
   it('polls on its own at the interval, and stops when told', async () => {
     const r = make({ messages: [msg('a')], over: { pollMsOverride: 30 } });
     r.service.start();
-    await vi.waitFor(() => expect(r.box.syncCalls).toBeGreaterThanOrEqual(3), { timeout: 3000 });
+    await vi.waitFor(() => expect(r.box.syncCalls).toBeGreaterThanOrEqual(3), WAIT);
     await r.service.stop();
     const calls = r.box.syncCalls;
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    // A real wait, several times the 30 ms between fetches: one more fetch would come from a timer that stop
+    // left behind, and a stopped service offers nothing later to wait for that would show there is none.
+    await quiet(Math.max(120, QUIET_MS));
     expect(r.box.syncCalls).toBe(calls);
     expect(r.box.closed).toBe(true);
   });
@@ -180,7 +183,7 @@ describe('mail service: fetching (E5)', () => {
     await r.sync();
     r.state.settings = settingsWith([mailboxConfig({ enabled: false }), mailboxConfig({ id: 'second', address: 'second@shop.example.test' })]);
     r.service.onSettingsChanged(r.state.settings);
-    await vi.waitFor(() => expect(r.box.closed).toBe(true));
+    await vi.waitFor(() => expect(r.box.closed).toBe(true), WAIT);
     expect(r.service.status().map((s) => [s.mailboxId, s.state])).toEqual([['shop', 'off'], ['second', 'syncing']]);
     await expect(r.service.syncNow('shop')).rejects.toThrow(MAIL_TEXTS.off);
     await expect(r.service.syncNow('nope')).rejects.toThrow(MAIL_TEXTS.unknownMailbox);
@@ -610,7 +613,9 @@ describe('E12: no request is made because of a message', () => {
       expect(view?.text).toContain('Hello from the tracker test.');
       expect(view?.text).not.toContain('<');
       expect(r.fired).toHaveLength(1);
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      // A real wait: following the link would be a request to the stand-in server on this computer, and nothing
+      // later shows that none was made.
+      await quiet(Math.max(150, QUIET_MS));
       expect(hits).toBe(0);
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
