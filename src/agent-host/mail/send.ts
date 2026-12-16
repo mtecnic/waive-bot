@@ -148,6 +148,7 @@ export function createSender(parts: SenderParts): Sender {
         maxFileBytes,
         isQuarantinedMail: (sha256) => deps.attachments.isQuarantinedMail(sha256),
         isReleased: (sha256, botId) => Promise.resolve(db.isReleased(sha256, botId)),
+        wasHandedOver: (abs, botId) => db.isReleasedPath(abs, botId),
       });
       if (!file.ok) return { ok: false, message: `The attached file "${entry.name}" cannot be sent. ${file.message}` };
       total += file.sizeBytes;
@@ -246,6 +247,7 @@ export function createSender(parts: SenderParts): Sender {
       const messageId = newMessageId(mailbox);
       const recipients = [...new Set([...payload.to, ...payload.cc, ...payload.bcc])];
       let serverId: string | undefined;
+      let serverFolder: string | undefined;
       try {
         // Composed from the payload that was hashed and the bytes that were hashed: nothing is read again after this point.
         const source: OutgoingMime = {
@@ -274,6 +276,7 @@ export function createSender(parts: SenderParts): Sender {
           signal,
         );
         serverId = sent.id;
+        serverFolder = sent.folder;
       } catch (err) {
         const kind = err instanceof MailConnectorError ? err.kind : 'error';
         if (NOT_SENT_KINDS.has(kind)) db.refundSendSlot(mailbox.id, deps.now());
@@ -291,7 +294,17 @@ export function createSender(parts: SenderParts): Sender {
 
       const sentAt = deps.now().toISOString();
       const done = update(draft, { state: 'sent', note: undefined, sentMessageId: messageId });
-      db.logSend({ draftId: draft.id, mailboxId: mailbox.id, ...(draft.botId !== undefined ? { botId: draft.botId } : {}), payloadHash: hash, messageId, sentAt });
+      db.logSend({
+        draftId: draft.id,
+        mailboxId: mailbox.id,
+        ...(draft.botId !== undefined ? { botId: draft.botId } : {}),
+        payloadHash: hash,
+        messageId,
+        sentAt,
+        // What later tells this very message from one that only carries its Message-ID (mail/service.ts).
+        ...(serverId !== undefined && serverId !== '' ? { serverId: serverId.slice(0, 512) } : {}),
+        ...(serverFolder !== undefined && serverFolder !== '' ? { serverFolder: serverFolder.slice(0, 255) } : {}),
+      });
       await audit({
         ...base,
         status: 'sent',

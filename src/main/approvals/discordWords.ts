@@ -1,4 +1,4 @@
-import { askedEveryTime, GRANT_ALWAYS_WORDS, grantWords, offersAlways, warningLabels } from '../../shared/approvalCard';
+import { askedEveryTime, GRANT_ALWAYS_WORDS, grantWords, offersAlways, REPOSITORY_CONCERN_LEAD, repositoryConcernLabel, warningLabels } from '../../shared/approvalCard';
 import { isDeferredKind } from '../../shared/approvals';
 import type { ApprovalItem } from '../../shared/approvals';
 import { DISCORD_CONTENT_MAX } from '../../shared/discordApprovals';
@@ -34,6 +34,8 @@ const ADDRESS_MAX = 300;
 const LINE_MAX = 200;
 const RECIPIENTS_MAX = 400;
 const WARNINGS_MAX = 4;
+/** What a finding about a repository is made of, as the main process writes it (gitCheck.ts): a short code, with a setting's name where one was found. */
+const PLAIN_CONCERN = /^[A-Za-z0-9.()_ -]{1,120}$/;
 const CUT_MARK = ' … (cut)';
 const CHANGED_MARK = ' (not shown exactly)';
 
@@ -60,6 +62,8 @@ export const DISCORD_WORDS = {
   approvedWithinHour: 'Approved: it may do exactly this once, if it is asked for again within the hour',
   /** A request other people set in motion that cannot be approved from here. */
   readAndAnswer: 'Open waivebot to read all of it and answer there.',
+  /** In place of what the app's look at a repository found, where that cannot be shown here as it is. */
+  concernInApp: 'Open waivebot to read what was found',
   approvedTaskAgain: 'Approved: the task is started again and may now do this',
   approvedTaskWaits: 'Approved. The task has more requests waiting; it starts again when the last one is answered',
   approvedTaskManual: 'Approved, but the task could not be started again from here: use "Run again" on the Team page of waivebot',
@@ -390,22 +394,32 @@ export function discordApprovalMessage(item: ApprovalItem, options: { carrierNam
   if (where !== null) lines.push(where);
   lines.push(...target.lines);
   if (item.delegated !== undefined) lines.push(`This is work on the goal ${inline(item.delegated.goalTitle, 100).text}.`);
-  const warnings = warningLabels(item);
-  for (const label of warnings.slice(0, WARNINGS_MAX)) lines.push(`Warning: ${label}.`);
-  if (warnings.length > WARNINGS_MAX) lines.push('There are more warnings; they are in waivebot.');
+  // What the main process's own look at the repository found, for a Git command outside the container: the
+  // card's warning, in the card's words (shared/approvalCard.ts), and always among the warnings shown here. The
+  // stored finding is a short code of the main process's own making. One that is not made of the plain
+  // characters those codes are made of cannot be shown as what it is: then the message says where to read it,
+  // and the request is declined here or answered in the app.
+  const { repositoryConcern: concern, ...rest } = item;
+  const concernPlain = concern === undefined || PLAIN_CONCERN.test(concern);
+  if (concern !== undefined) lines.push(`Warning: ${concernPlain ? repositoryConcernLabel(concern) : `${REPOSITORY_CONCERN_LEAD}. ${DISCORD_WORDS.concernInApp}`}.`);
+  const warnings = warningLabels(rest);
+  const room = WARNINGS_MAX - (concern !== undefined ? 1 : 0);
+  for (const label of warnings.slice(0, room)) lines.push(`Warning: ${label}.`);
+  if (warnings.length > room) lines.push('There are more warnings; they are in waivebot.');
 
   const answers: DiscordApprovalAnswer[] = [];
+  const readable = target.readable && concernPlain;
   // What is said last: where the whole request is, and whether it can only be answered there.
-  let last: string = target.readable ? DISCORD_WORDS.whole : DISCORD_WORDS.readAll;
+  let last: string = readable ? DISCORD_WORDS.whole : target.readable ? DISCORD_WORDS.readAndAnswer : DISCORD_WORDS.readAll;
   if (item.state === 'queued') {
     // Left for later by a run with nobody there. Here it is allowed as exactly what is shown, or dismissed:
     // never "always", never "for this task" (the task it was asked in is over). What other people set in
     // motion is approved here only where the message shows all of it and approving does nothing at once.
-    const approvable = fromOthers(item) ? fromOthersApprovable(item, target) : target.readable;
+    const approvable = fromOthers(item) ? fromOthersApprovable(item, { ...target, readable }) : readable;
     lines.push(queuedLine(item, approvable));
     if (approvable) answers.push('once');
     else if (target.readable) last = DISCORD_WORDS.readAndAnswer;
-  } else if (target.readable) {
+  } else if (readable) {
     // Only what the app's card would offer, and of that only what `decide` gives the meaning its name promises.
     // A request that must always be asked about (a mail, a command with a warning sign or outside the container,
     // and the rest of `mustAlwaysAsk`) has no "always" and no "for this task": `decide` would turn either into

@@ -862,8 +862,11 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       log,
     });
 
+    // The outbox is made after the mail service, which asks it which messages the app itself sent.
+    const sentLog: { find?: (mailboxId: string, messageId: string) => { serverId?: string; folder?: string } | null } = {};
     const mail = createMailService({
       dir: join(dir, 'mail'),
+      sentRecord: (mailboxId, messageId) => sentLog.find?.(mailboxId, messageId) ?? null,
       settings: getSettings,
       connectors: { gmail: createGmailConnector, microsoft: createGraphConnector, imap: createImapSmtpConnector },
       mime: mimeCodec,
@@ -1292,6 +1295,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       now,
       log,
     });
+    sentLog.find = (mailboxId, messageId) => outbox.sentRecord?.(mailboxId, messageId) ?? null;
     // A purge of a mailbox clears everything kept for it, wherever it is kept.
     mail.onPurge((mailboxId) => outbox.purgeMailbox(mailboxId));
     mail.onPurge((mailboxId) => attachments.releaseOwner({ kind: 'mail', mailboxId }));

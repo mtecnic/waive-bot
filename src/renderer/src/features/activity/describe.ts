@@ -160,8 +160,8 @@ export function actionWords(resource: string | undefined, tool: string | undefin
     return `send ${kind === 'reply' ? 'replies in existing threads' : 'messages'} to ${whom === 'domain' ? 'anyone at one domain' : 'one address'}${files === 'files' ? ', with or without attachments' : ', without attachments'}`;
   }
   if (key === 'learned:git:read') return 'run Git commands that only look, in one folder, outside the protective container';
-  if (key === 'learned:git:local') return 'run Git commands that change the repository on this PC, in one folder, outside the protective container';
-  if (key === 'learned:git:network') return 'run Git commands that talk to one other computer, in one folder, outside the protective container';
+  if (key === 'learned:git:local') return 'run Git commands that change the repository on this PC without throwing anything away, in one folder, outside the protective container';
+  if (key === 'learned:git:fetch') return 'run Git commands that fetch from one other computer, in one folder, outside the protective container';
   if (key.startsWith('learned:message:')) return 'send messages to one place on a chat platform';
   if (key.startsWith('net:')) return `open a page on ${key.slice(4)}`;
   if (key === 'tool:delegate_tasks') return 'hand out the tasks of a goal to helpers';

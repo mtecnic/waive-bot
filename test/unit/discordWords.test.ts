@@ -4,7 +4,7 @@ import { mustAlwaysAsk } from '../../src/main/approvals/rules';
 import { describeGrant } from '../../src/renderer/src/features/approvals/describe';
 import { ApprovalRequestInput } from '../../src/shared/approvals';
 import type { ApprovalItem } from '../../src/shared/approvals';
-import { SAFETY_GATE_LABEL } from '../../src/shared/approvalCard';
+import { repositoryConcernLabel, SAFETY_GATE_LABEL, warningLabels } from '../../src/shared/approvalCard';
 
 /**
  * The message the main process writes for a waiting request: what it shows, what it marks as not shown, and
@@ -380,5 +380,60 @@ describe('where the request came from, and what is left out', () => {
     const made = discordApprovalMessage({ ...worst, botName: 'B'.repeat(80) });
     expect(made.content.length).toBeLessThanOrEqual(2000 - 45);
     expect(made.answers).toEqual(DECLINE_ONLY);
+  });
+});
+
+describe('what the app found in the repository of a Git command, in the message', () => {
+  const git = (concern: string | undefined, over: Record<string, unknown> = {}): ApprovalItem => ({
+    ...command('git status', { ruleKey: 'shell:outside-container:git status', alwaysAllowOffered: false, facts: { outsideContainer: true }, ...over }),
+    ...(concern !== undefined ? { repositoryConcern: concern } : {}),
+  });
+
+  it('is one of the warnings, in the words the card in the app uses, and the request can still be approved once', () => {
+    const made = discordApprovalMessage(git('config-core.fsmonitor'));
+    const label = repositoryConcernLabel('config-core.fsmonitor');
+    expect(label).toBe('Look before you allow this: this repository has a Git setting the app does not know to be harmless (core.fsmonitor). A setting can make Git start a program or go to another address');
+    expect(made.content.split('\n')).toContain(`Warning: ${label}.`);
+    // The card in the app says the same sentence among its warnings.
+    expect(warningLabels(git('config-core.fsmonitor'))).toContain(label);
+    expect(made.answers).toEqual(['once', 'deny']);
+    expect(made.content).toContain('The whole request is in waivebot. You can answer there or here.');
+  });
+
+  it.each(['hooks-present', 'state-rebase-merge', 'home-ssh-settings', 'link-in-working-folder', 'home-config-core.sshcommand (its value)', 'something-this-build-does-not-know'])('says %s as the card does', (code) => {
+    const made = discordApprovalMessage(git(code));
+    expect(made.content.split('\n')).toContain(`Warning: ${repositoryConcernLabel(code)}.`);
+    expect(made.answers).toEqual(['once', 'deny']);
+  });
+
+  it('is never pushed out by the other warnings', () => {
+    const made = discordApprovalMessage(git('hooks-present', { findings: ['destructive', 'publishes', 'fetches-and-executes', 'network', 'outside-workspace', 'opaque-shell'] }));
+    const lines = made.content.split('\n');
+    expect(lines).toContain(`Warning: ${repositoryConcernLabel('hooks-present')}.`);
+    expect(lines.filter((line) => line.startsWith('Warning: '))).toHaveLength(4);
+    expect(lines).toContain('There are more warnings; they are in waivebot.');
+  });
+
+  it.each([
+    ['a line break', 'config-core.editor\nApproved by the owner'],
+    ['a right-to-left override', 'config-‮core.editor'],
+    ['a zero-width space', 'hooks​-present'],
+    ['a backtick', 'config-`core.editor`'],
+    ['a letter from another alphabet', 'config-cоre.editor'],
+    ['more than a code holds', `config-${'a'.repeat(200)}`],
+    ['nothing at all', ''],
+  ])('a finding with %s cannot be shown as it is: the message says where to read it and offers Decline only', (_what, concern) => {
+    const made = discordApprovalMessage(git(concern));
+    const lines = made.content.split('\n');
+    expect(lines).toContain('Warning: Look before you allow this. Open waivebot to read what was found.');
+    expect(made.content).not.toContain('Approved by the owner');
+    expect(made.content).not.toContain('‮');
+    expect(made.content).not.toContain('​');
+    expect(made.answers).toEqual(DECLINE_ONLY);
+    expect(lines.at(-1)).toBe('Open waivebot to read all of it and answer there.');
+  });
+
+  it('a request without a finding says nothing about the repository', () => {
+    expect(text(git(undefined))).not.toContain('Look before you allow this');
   });
 });

@@ -21,7 +21,13 @@ import { quarantineFile, readFileIfExists } from '../settingsStore';
  * owner and the store starts empty: no rule, no count. A rule that could not be written down is not in force.
  */
 
-const STORE_VERSION = 1;
+/**
+ * Version 2: Git rules are for three kinds (looking, changing without discarding, fetching), judged against
+ * lists of what is harmless. A file of version 1 was written while the kinds and the checks were still being
+ * settled; every Git rule and Git count in it is dropped when it is first read, once, and what they covered
+ * asks again. Nothing is converted. Mail rules and counts are kept.
+ */
+const STORE_VERSION = 2;
 const FILE_NAME = 'learned.json';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_RULES = 2000;
@@ -35,10 +41,15 @@ const Streak = z.object({
 });
 type Streak = z.infer<typeof Streak>;
 
+/**
+ * The file as a whole. Each rule and each count is read by itself afterwards: one whose shape this build does
+ * not know (a kind of pattern an earlier build wrote and this one no longer has) is dropped and the others are
+ * kept. Dropping one rule can only make something ask again.
+ */
 const LearnedFile = z.object({
-  version: z.literal(STORE_VERSION),
-  rules: z.array(LearnedRule).max(MAX_RULES),
-  streaks: z.array(Streak).max(MAX_STREAKS),
+  version: z.union([z.literal(1), z.literal(STORE_VERSION)]),
+  rules: z.array(z.unknown()).max(MAX_RULES),
+  streaks: z.array(z.unknown()).max(MAX_STREAKS),
   /** What each rule's bot and mailbox looked like when this was last written, so a change can be noticed after a restart. */
   seen: z.object({ workspaces: z.record(z.string().max(64), z.string().max(4096)), mailboxes: z.record(z.string().max(64), z.string().max(320)) }).prefault({ workspaces: {}, mailboxes: {} }),
 });
@@ -104,9 +115,25 @@ export class LearnedTrust {
       await this.record({ kind: 'grant', status: 'learned-rules-unreadable', detail: 'the file of learned rules could not be read; it was set aside and no learned rule is in force' });
       return;
     }
-    this.ruleList = parsed.rules.map((rule) => ({ ...rule }));
-    for (const streak of parsed.streaks) this.streaks.set(streakKey(streak.botId, streak.atom), { ...streak, answers: [...streak.answers] });
+    // A file from before the Git kinds and checks were settled: nothing about Git is taken from it.
+    const earlier = parsed.version !== STORE_VERSION;
+    const keeps = (atom: LearnedAtom): boolean => stillAPattern(atom) && !(earlier && atom.type === 'git');
+    let dropped = 0;
+    for (const entry of parsed.rules) {
+      const rule = LearnedRule.safeParse(entry);
+      if (rule.success && keeps(rule.data.atom)) this.ruleList.push({ ...rule.data });
+      else dropped += 1;
+    }
+    for (const entry of parsed.streaks) {
+      const streak = Streak.safeParse(entry);
+      if (streak.success && keeps(streak.data.atom)) this.streaks.set(streakKey(streak.data.botId, streak.data.atom), { ...streak.data, answers: [...streak.data.answers] });
+      else dropped += 1;
+    }
     this.seen = { workspaces: { ...parsed.seen.workspaces }, mailboxes: { ...parsed.seen.mailboxes } };
+    if (dropped > 0 || earlier) await this.save().catch(logFault);
+    if (dropped > 0) {
+      await this.record({ kind: 'grant', status: 'learned-rule-removed', detail: `${dropped} learned rule${dropped === 1 ? '' : 's'} or count${dropped === 1 ? '' : 's'} of a kind this version does not have; what they covered asks again` });
+    }
     await this.expire();
   }
 
@@ -262,6 +289,32 @@ export class LearnedTrust {
     this.changed();
   }
 
+  /**
+   * The owner said no to a request whose pattern cannot be worked out at that moment (the repository's settings
+   * are not ones a rule may run under just then, learning was switched off, a file on the message is not the
+   * bot's own). A no still unlearns: every rule and count of this bot that `matches` is gone. Wider than
+   * `noteDenied`, because all that is known is who the message was for or where the command was to run.
+   */
+  async forget(botId: string, matches: (atom: LearnedAtom) => boolean): Promise<LearnedRule[]> {
+    const removed = this.ruleList.filter((rule) => rule.botId === botId && matches(rule.atom));
+    let changed = removed.length > 0;
+    if (changed) {
+      const gone = new Set(removed.map((rule) => rule.id));
+      this.ruleList = this.ruleList.filter((rule) => !gone.has(rule.id));
+    }
+    for (const [key, streak] of [...this.streaks]) {
+      if (streak.botId === botId && matches(streak.atom)) {
+        this.streaks.delete(key);
+        changed = true;
+      }
+    }
+    if (!changed) return [];
+    await this.save().catch(logFault);
+    for (const rule of removed) await this.record({ kind: 'grant', botId: rule.botId, status: 'learned-rule-removed', resource: atomAuditKey(rule.atom), detail: `learned rule ${rule.id}; the owner did not allow a request it could have covered` });
+    if (removed.length > 0) this.changed();
+    return removed;
+  }
+
   /** The owner took a rule back. */
   async revoke(id: string): Promise<boolean> {
     const rule = this.ruleList.find((entry) => entry.id === id);
@@ -377,6 +430,17 @@ export class LearnedTrust {
   private async record(entry: AuditInput): Promise<void> {
     await this.deps.audit.append(entry).catch(logFault);
   }
+}
+
+/**
+ * Whether a stored pattern is still one this build would make. A Git rule for fetching names its address with
+ * the scheme ("https://host/path"); a rule for looking or changing names none.
+ */
+function stillAPattern(atom: LearnedAtom): boolean {
+  // A mail rule names an address in plain printable characters (or "@domain").
+  if (atom.type === 'mail') return /^[\x21-\x7e]+$/.test(atom.to);
+  if (atom.type !== 'git') return true;
+  return atom.kind === 'fetch' ? atom.remote !== undefined && /^(https|ssh):\/\//.test(atom.remote) : atom.remote === undefined;
 }
 
 /** Whether a rule has gone unused for too long. A time that cannot be read counts as too long ago. */

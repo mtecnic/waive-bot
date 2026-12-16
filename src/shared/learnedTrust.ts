@@ -39,8 +39,9 @@ export type LearningSettings = z.infer<typeof LearningSettings>;
  * - `mail`: one mailbox, one recipient (an exact address, or `@domain` for anyone at one domain), whether the
  *   message is a reply within a thread to people already on it, and whether it carries attachments.
  * - `message`: one platform and one channel or person there.
- * - `git`: one repository folder inside the bot's folder, one kind of command, and for the network kind the one
- *   address it goes to.
+ * - `git`: one repository folder inside the bot's folder, one kind of command (looking; changing without
+ *   discarding; fetching), and for fetching the one address it comes from, scheme included. Sending (`push`)
+ *   is never learned.
  */
 export const LearnedAtom = z.discriminatedUnion('type', [
   z.object({
@@ -56,8 +57,8 @@ export const LearnedAtom = z.discriminatedUnion('type', [
     type: z.literal('git'),
     /** The repository folder as it really is on disk. */
     repo: z.string().min(1).max(4096),
-    kind: z.enum(['read', 'local', 'network']),
-    /** For the network kind: "host/path" of the address it goes to. */
+    kind: z.enum(['read', 'local', 'fetch']),
+    /** For `fetch`: the one address it comes from, as "https://host/path" or "ssh://host/path". */
     remote: z.string().min(1).max(2048).optional(),
   }),
 ]);
@@ -113,8 +114,14 @@ export type LearnedRule = z.infer<typeof LearnedRule>;
  * when an answer arrives, the main process works everything out again from its own records.
  */
 export interface LearnProgress {
-  /** What a rule made from this request would cover, exact recipients only. */
+  /** What a rule made from this request would cover, exact recipients only: the parts no rule covers yet. */
   atoms: LearnedAtom[];
+  /**
+   * The whole pattern of the request as it was when this was worked out, every part of it. An answer counts
+   * only if the request still has this very pattern when the answer arrives: what the owner was shown is what
+   * is learned, whatever was changed on disk in between.
+   */
+  pattern: LearnedAtom[];
   /** "Allow" answers in a row so far, for the least-allowed part of this request. */
   count: number;
   needed: number;
@@ -166,10 +173,14 @@ export function isPublicMailDomain(domain: string): boolean {
   return PUBLIC_MAIL_DOMAINS.has(domain.trim().toLowerCase());
 }
 
-/** An address as a rule holds it: trimmed, lower case. Null when it is not one address. */
+/**
+ * An address as a rule holds it: trimmed, lower case. Null when it is not one address, or holds anything but
+ * printable ASCII: a rule is shown to the owner by its address, and a letter that looks like another, or a
+ * character that is not seen at all, would make the rule read as one for somebody else.
+ */
 export function normaliseAddress(address: string): string | null {
   const value = address.trim().toLowerCase();
-  if (value.length < 3 || value.length > 320 || /[\s,;<>"]/.test(value)) return null;
+  if (value.length < 3 || value.length > 320 || !/^[\x21-\x7e]+$/.test(value) || /[,;<>"()\\]/.test(value)) return null;
   const at = value.lastIndexOf('@');
   if (at <= 0 || at === value.length - 1 || value.indexOf('@') !== at) return null;
   return value;
@@ -250,8 +261,8 @@ export function messageAtom(platform: string, destination: string): LearnedAtom 
 
 const GIT_KIND_WORDS: Readonly<Record<GitKind, string>> = {
   read: 'Git commands that only look (status, log, diff and the like)',
-  local: 'Git commands that change the repository on this PC (add, commit, checkout, merge and the like)',
-  network: 'Git commands that talk to another computer (fetch, pull, push and the like)',
+  local: 'Git commands that change the repository on this PC without throwing anything away (add, commit, switch, merge and the like)',
+  fetch: 'Git commands that fetch from another computer (fetch, pull)',
 };
 
 function folderName(path: string): string {
@@ -284,10 +295,12 @@ export function describeAtoms(atoms: readonly LearnedAtom[], names: DescribeName
     const from = names.mailboxAddress?.(first.mailboxId);
     const sender = `from ${names.botName}${from !== undefined ? ` (sent from ${from})` : ''}`;
     const what = first.reply ? `replies ${sender} to ${whom} in existing threads` : `messages ${sender} to ${whom}, new ones and replies`;
-    return `${what}, ${first.attachments ? 'with or without attachments from the bot’s own folder' : 'without attachments'}`;
+    // Each address is a rule of its own: said wherever more than one is named, so "to A and B" is not read as "only to both".
+    const each = mail.length > 1 ? ' (each of these addresses by itself as well)' : '';
+    return `${what}${each}, ${first.attachments ? 'with or without attachments from the bot’s own folder' : 'without attachments'}`;
   }
   if (first.type === 'message') return `messages from ${names.botName} to ${first.destination} on ${first.platform}`;
-  const where = first.remote !== undefined ? `, to and from ${first.remote} only` : '';
+  const where = first.remote !== undefined ? `, from ${first.remote} only` : '';
   return `${GIT_KIND_WORDS[first.kind]} from ${names.botName} in the folder “${folderName(first.repo)}”${where}`;
 }
 
@@ -304,7 +317,7 @@ export function describeProgress(progress: Pick<LearnProgress, 'count' | 'needed
 
 /** Why a request asks although a rule covers it, in the app's own fixed words. */
 export const LEARN_HELD_WORDS: Readonly<Record<NonNullable<LearnProgress['held']>, string>> = {
-  'untrusted-content': 'You stopped being asked for this, but this time the bot has read things written by other people (a web page, a file from outside, or mail from someone it has no such permission for), so it asks',
+  'untrusted-content': 'You stopped being asked for this, but in this conversation the bot has read things written by other people (a web page, a file from outside, another bot’s words, or mail from someone it has no such permission for), or the app cannot tell whether it has, so it asks',
   'daily-cap': 'You stopped being asked for this, but today’s limit for sending without asking is reached, so it asks',
   'counts-unreadable': 'You stopped being asked for this, but the app cannot read how much was sent today, so every message asks until tomorrow',
   'risky-combination': 'You stopped being asked for this, but this bot reads things written by strangers, can see your private information and has a way to send things out, so it asks',

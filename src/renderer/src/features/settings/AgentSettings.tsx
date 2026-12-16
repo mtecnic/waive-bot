@@ -339,14 +339,14 @@ export function SafetySettings({ settings, focus }: { settings: Settings; focus:
       </label>
       <p className="muted">{settingsCopy.expiryHint}</p>
       <h4>{settingsCopy.learningTitle}</h4>
-      <label className="settings-line">
+      <label className="settings-check">
         <input
           type="checkbox"
           data-testid="learning-enabled"
           checked={settings.approvals.learning.enabled}
           onChange={(e) => void saveSettings({ ...settings, approvals: { ...settings.approvals, learning: { ...settings.approvals.learning, enabled: e.target.checked } } })}
         />
-        {settingsCopy.learningLabel}
+        <span>{settingsCopy.learningLabel}</span>
       </label>
       <label className="settings-line">
         {settingsCopy.learningCountLabel}

@@ -116,7 +116,7 @@ export const ApprovalRequestInput = z.object({
         .object({ replyInThread: z.boolean(), autoSubmittedThread: z.boolean(), latestInboundFrom: z.string().max(320).nullable().optional(), attachmentsOwn: z.boolean().optional() })
         .optional(),
       /**
-       * What the asking run has taken in so far that other people wrote, as the agent host's tool executor kept
+       * What the asking conversation has taken in so far that other people wrote (in this turn and in earlier ones), as the agent host's tool executor kept
        * count of it: `other` for a web page, a document, an add-on's answer and the like; `mailFrom` for the
        * senders of the mail it read. Read only by learned trust, and only to make a request ask; left out, the
        * request is treated as if the run had read such things.
@@ -151,6 +151,12 @@ export interface ApprovalItem extends ApprovalRequestInput {
    * about it; no decision reads it.
    */
   learn?: LearnProgress;
+  /**
+   * Set by the main process for a Git command that would run outside the container, when its own look at the
+   * repository found something there through which Git could start a program, read another folder or go to
+   * another address (a short code; the card has the words). A warning for whoever answers; no decision reads it.
+   */
+  repositoryConcern?: string;
 }
 
 export const ApprovalToken = z.object({

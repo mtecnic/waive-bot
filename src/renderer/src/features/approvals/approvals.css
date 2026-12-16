@@ -354,6 +354,20 @@
   font-size: var(--text-xs);
 }
 
+/* Under the answers in a conversation: what the keys do, and, where the app offers to stop asking, the way to that offer. */
+.inline-approval-hints {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 var(--space-3);
+}
+
+.inline-approval-hints button.ob-link {
+  padding: 0;
+  font-size: var(--text-xs);
+}
+
 /* Not shown, but still in its place: the buttons beside it must not move when the focus does. */
 .approval-keys-hint-off {
   visibility: hidden;
@@ -448,32 +462,67 @@
   font-weight: 600;
 }
 
-/* What the app says about learned trust under the answers: how often in a row this was allowed, and what "stop asking" would cover. */
+/* ---- Learned trust: the line under the answers, the list of what stopped asking, and the notice at Full auto ---- */
+
+/* Before the offer there is only a count: one quiet line at the end of the card, like the line on how long the
+   request waits. */
 .approval-learn {
-  flex-basis: 100%;
   margin: 0;
-  font-size: 12px;
+  color: var(--muted);
+  font-size: var(--text-sm);
   overflow-wrap: anywhere;
 }
 
-.approvals-learned h3 {
-  margin-bottom: 4px;
+/* The offer: a part of the card of its own, between the complete action and the usual answers. Set apart the
+   way a note is, never the way a warning or the request itself is. */
+.approval-learn-offer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
 }
 
+.approval-learn-offer p {
+  margin: 0;
+}
+
+/* What would stop asking is the part to read letter by letter: in the page's own ink. */
+.approval-learn-what {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.approval-learn-answers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.approval-learn-answers button {
+  padding: 7px 14px;
+}
+
+/* A rule's words can be long (a mailbox, an address, a folder); the button beside them keeps its shape. */
 .approvals-learned .approvals-grant button {
-  flex-shrink: 0;
+  flex: none;
   white-space: nowrap;
 }
 
-/* Told once when the app made a rule by itself at Full auto, with the way to take it back. */
+/* Told once when the app made a rule by itself at Full auto, with the way to take it back. It lies where the bar
+   for a waiting request lies, and is plainly not one: no blue rule on top, the soft blue of something to know. */
 .learned-notice {
+  flex-shrink: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 12px;
-  padding: 8px 14px;
-  border-top: 2px solid var(--accent);
-  background: var(--surface);
+  gap: var(--space-2) var(--space-4);
+  padding: var(--space-3) var(--space-5);
+  border-top: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--text);
 }
 
 .learned-notice p {
@@ -481,4 +530,10 @@
   min-width: 240px;
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+.learned-notice-actions {
+  display: flex;
+  flex: none;
+  gap: var(--space-2);
 }

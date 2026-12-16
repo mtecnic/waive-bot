@@ -1,14 +1,15 @@
 import { access } from 'node:fs/promises';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { ApprovalRequestInput } from '../../shared/approvals';
 import type { BotDefinition } from '../../shared/bots';
-import { domainAtom, mailAtoms, mailDomainOf, LEARNED_SEND_DAILY_CAP } from '../../shared/learnedTrust';
+import { atomKey, domainAtom, mailAtoms, mailDomainOf, LEARNED_SEND_DAILY_CAP } from '../../shared/learnedTrust';
 import type { LearnedAtom, LearnedRule, LearnProgress } from '../../shared/learnedTrust';
 import { grantFor, MailSendPayload } from '../../shared/mail';
 import type { PermissionPreset, SandboxPolicy } from '../../shared/sandbox';
+import { isMessagingSession } from '../../shared/sessions';
 import type { Settings } from '../../shared/settings';
 import { judgeGitRequest } from './gitCheck';
-import type { GitCheckFs } from './gitCheck';
+import type { GitCheckFs, GitJudgement } from './gitCheck';
 import type { SendRuleGate } from './inbox';
 import type { LearnedTrust } from './learned';
 import { runsOutsideContainer } from './rules';
@@ -24,7 +25,7 @@ import { runsOutsideContainer } from './rules';
  * - `progress`: what the card of a request that does ask should say about it.
  *
  * Nothing here takes a model's word for anything. What the agent host reports about a request (the thread a
- * reply belongs to, what the run has read) can only make a request ask; left out, the strict answer applies.
+ * reply belongs to, what the conversation has read) can only make a request ask; left out, the strict answer applies.
  */
 
 export interface LearnedGateDeps {
@@ -62,14 +63,72 @@ export interface Judged {
   atoms: LearnedAtom[];
   /**
    * Why this request asks even where a rule covers it, or null. The owner's answer still counts for the
-   * pattern: these are reasons about this moment (what the run has read, how much was sent today), not about
+   * pattern: these are reasons about this moment (what the conversation has read, how much was sent today), not about
    * the pattern.
    */
   held: NonNullable<LearnProgress['held']> | null;
 }
 
+/** One name for a whole pattern: two requests are the same pattern exactly when these are equal. */
+export function patternKey(atoms: readonly LearnedAtom[]): string {
+  return atoms.map(atomKey).sort().join('\n');
+}
+
 export class LearnedGate {
   constructor(private readonly deps: LearnedGateDeps) {}
+
+  /**
+   * Looks at the repository of a Git command that would run outside the container: the same look a learned
+   * rule needs, whether or not learning is switched on. Undefined for any other request. What it finds wrong
+   * with the repository is also what the card of an ordinary request warns about.
+   */
+  async inspectGit(request: ApprovalRequestInput): Promise<GitJudgement | undefined> {
+    if (!(request.kind === 'command' && request.action === 'shell' && runsOutsideContainer(request))) return undefined;
+    const policy = this.deps.policy(request.botId);
+    if (policy === null) return { ok: false, why: 'no-folder' };
+    try {
+      return await judgeGitRequest({ request, policy, ...(this.deps.gitFs !== undefined ? { fs: this.deps.gitFs } : {}) });
+    } catch {
+      return { ok: false, why: 'check-failed' };
+    }
+  }
+
+  /**
+   * For a request the owner said no to and that has no pattern at that moment: which learned patterns it could
+   * have matched, as far as the stored request alone says. For a message: the same mailbox and any of its
+   * recipients, of whatever kind. For a Git command: any repository at, above or below the folder it was to
+   * start in.
+   *
+   * Null, so nothing is forgotten, wherever a no says nothing about what was learned: a request that is not a
+   * bot's own run in the app, or a turn that answers people on a messaging platform (somebody writing to the
+   * bot there could otherwise make it ask for something to be declined, and so take the owner's rules away);
+   * and a Git command of a kind that is never learned (a no to `reset --hard` is a no to that, not to `status`).
+   * `inspected`: what the look at a Git command's repository found, where the caller has it.
+   */
+  couldHaveMatched(request: ApprovalRequestInput, inspected?: GitJudgement): ((atom: LearnedAtom) => boolean) | null {
+    if (request.sessionId === undefined || isMessagingSession(request.sessionId)) return null;
+    if (request.kind === 'mail-send') {
+      const parsed = MailSendPayload.safeParse(request.payload);
+      if (!parsed.success) return null;
+      const recipients = new Set([...parsed.data.to, ...parsed.data.cc, ...parsed.data.bcc].map((address) => address.trim().toLowerCase()));
+      const domains = new Set([...recipients].map(mailDomainOf));
+      const mailboxId = parsed.data.mailboxId;
+      return (atom) => atom.type === 'mail' && atom.mailboxId === mailboxId && (atom.to.startsWith('@') ? domains.has(atom.to.slice(1)) : recipients.has(atom.to));
+    }
+    if (request.kind === 'command' && runsOutsideContainer(request)) {
+      // Only a command a rule could have answered, had the repository been in order.
+      if (inspected === undefined || !(inspected.ok || inspected.kind !== undefined)) return null;
+      const cwd = (request.payload as { cwd?: unknown } | null)?.cwd;
+      if (typeof cwd !== 'string' || cwd === '') return null;
+      const start = resolve(cwd);
+      const within = (parent: string, child: string): boolean => {
+        const rel = relative(parent, child);
+        return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+      };
+      return (atom) => atom.type === 'git' && (within(atom.repo, start) || within(start, atom.repo));
+    }
+    return null;
+  }
 
   get store(): LearnedTrust {
     return this.deps.store;
@@ -85,14 +144,14 @@ export class LearnedGate {
    * does not come from a bot's own run in the app, the bot is read only, the turn answers people on a
    * messaging platform, or the request is one a rule must never answer (see `mailPattern` and gitCheck.ts).
    */
-  async judge(request: ApprovalRequestInput, place: LearnPlace, now: Date): Promise<Judged | null> {
+  async judge(request: ApprovalRequestInput, place: LearnPlace, now: Date, inspected?: GitJudgement): Promise<Judged | null> {
     const settings = this.deps.settings();
     if (!settings.approvals.learning.enabled || place.bot.learnsTrust === false) return null;
     if (place.level === 'locked' || place.messaging) return null;
     // A request raised from the Mail page or by the app itself is not a bot's run. Only a run has a conversation.
     if (request.sessionId === undefined) return null;
     if (request.kind === 'mail-send' && request.action === 'send') return this.mailPattern(request, place, settings, now);
-    if (request.kind === 'command' && request.action === 'shell' && runsOutsideContainer(request)) return this.gitPattern(request, place);
+    if (request.kind === 'command' && request.action === 'shell' && runsOutsideContainer(request)) return this.gitPattern(request, place, inspected);
     return null;
   }
 
@@ -120,11 +179,13 @@ export class LearnedGate {
     const atoms = mailAtoms({ mailboxId: mailbox.id, recipients: [...payload.to, ...payload.cc, ...payload.bcc], replyInThread: facts.replyInThread, attachmentCount: payload.attachments.length });
     if (atoms === null) return null;
 
-    const own = mailbox.address.toLowerCase();
-    const known = (address: string): boolean => address.trim().toLowerCase() === own || this.deps.store.knowsAddress(request.botId, mailbox.id, address);
+    // Known means: the bot has a rule for writing to that address. The mailbox's own address is not known by
+    // being its own: anybody can put it in the From line of a message they send. What the mailbox really sent
+    // is left out of what the host reports, so it never has to be recognised here.
+    const known = (address: string): boolean => this.deps.store.knowsAddress(request.botId, mailbox.id, address);
     let held: Judged['held'] = null;
     if (place.level !== 'full') {
-      // What the run has read, as the agent host kept count of it. Nothing reported means nothing is known, which is not "nothing was read".
+      // What the conversation has read, as the agent host kept count of it across its turns. Nothing reported means nothing is known, which is not "nothing was read".
       const read = request.facts?.untrusted;
       if (read === undefined || read.other || read.mailFrom.some((address) => !known(address))) held = 'untrusted-content';
       // A reply answers somebody. If the last thing that came in on that thread is from an address this bot has
@@ -149,16 +210,12 @@ export class LearnedGate {
   }
 
   /** Git outside the container. Everything about the command and its repository is decided in gitCheck.ts. */
-  private async gitPattern(request: ApprovalRequestInput, place: LearnPlace): Promise<Judged | null> {
-    const policy = this.deps.policy(request.botId);
-    if (policy === null) return null;
-    let judged: Awaited<ReturnType<typeof judgeGitRequest>>;
-    try {
-      judged = await judgeGitRequest({ request, policy, ...(this.deps.gitFs !== undefined ? { fs: this.deps.gitFs } : {}) });
-    } catch {
-      return null;
-    }
-    if (!judged.ok) return null;
+  private async gitPattern(request: ApprovalRequestInput, place: LearnPlace, inspected?: GitJudgement): Promise<Judged | null> {
+    // A rule answers for a Git command only while the owner is at the app. With nobody present such a command
+    // is refused as it always was (inbox.ts, and the command tool before that); it is not counted either.
+    if (request.unattended) return null;
+    const judged = inspected ?? (await this.inspectGit(request));
+    if (judged === undefined || !judged.ok) return null;
     // Outside the container a command has the network whatever its kind says. A bot the rule on risky
     // combinations holds back gets nothing that reaches outside without the owner.
     return { atoms: [judged.atom], held: place.networkGated ? 'risky-combination' : null };
@@ -177,6 +234,19 @@ export class LearnedGate {
     }
   }
 
+  /**
+   * What a waiting card of a Git command says now, from the pattern it was drawn with: the count moves with the
+   * owner's answers, the pattern does not, and the repository is not looked through again for it (that look is
+   * for the moment a rule would answer and the moment the owner answers). Undefined when nothing is to be said
+   * any more: learning was switched off, or the bot was set to read only.
+   */
+  gitProgressFromShown(botId: string, shown: readonly LearnedAtom[], place: LearnPlace): LearnProgress | undefined {
+    const settings = this.deps.settings();
+    if (!settings.approvals.learning.enabled || place.bot.learnsTrust === false || place.level === 'locked' || place.messaging) return undefined;
+    if (shown.length === 0 || shown.some((atom) => atom.type !== 'git')) return undefined;
+    return this.progress(botId, { atoms: [...shown], held: place.networkGated ? 'risky-combination' : null }, place);
+  }
+
   /** What the card of a request that asks should say about its pattern. */
   progress(botId: string, judged: Judged, place: LearnPlace): LearnProgress {
     const needed = this.needed();
@@ -186,6 +256,7 @@ export class LearnedGate {
     const domains = offered ? this.domainsOf(open) : [];
     return {
       atoms: open.length > 0 ? open : judged.atoms,
+      pattern: judged.atoms,
       count,
       needed,
       offered,

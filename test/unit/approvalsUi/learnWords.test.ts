@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { describeEntry } from '../../../src/renderer/src/features/activity/describe';
 import { cardKeyAction } from '../../../src/renderer/src/features/approvals/cardKeys';
 import type { CardKeyAction } from '../../../src/renderer/src/features/approvals/cardKeys';
-import { learnWords, offersAlways, warningLabels } from '../../../src/renderer/src/features/approvals/describe';
+import { learnWords, offersAlways, repositoryConcernLabel, warningLabels } from '../../../src/renderer/src/features/approvals/describe';
 import { outcomeWords } from '../../../src/renderer/src/features/approvals/outcomes';
 import { learningCountChoices, settingsCopy } from '../../../src/renderer/src/features/settings/settingsUi';
 import { ApprovalChoice } from '../../../src/shared/approvals';
@@ -17,34 +17,53 @@ const context = { mailboxAddress: (id: string) => (id === 'shop' ? 'owner@shop.t
 describe('what an approval card says about learned trust', () => {
   it('says nothing for a request that is not counted, and nothing before the first allow', () => {
     expect(learnWords(item(undefined))).toBeNull();
-    expect(learnWords(item({ atoms: [ATOM], count: 0, needed: 3, offered: false }))).toBeNull();
+    expect(learnWords(item({ atoms: [ATOM], pattern: [ATOM], count: 0, needed: 3, offered: false }))).toBeNull();
   });
 
   it('says how far along the count is, without offering anything, until enough answers were given', () => {
-    expect(learnWords(item({ atoms: [ATOM], count: 2, needed: 3, offered: false }), context)).toEqual({ progress: 'Allowed twice in a row; after one more you can stop being asked.', offer: null, domains: null });
+    expect(learnWords(item({ atoms: [ATOM], pattern: [ATOM], count: 2, needed: 3, offered: false }), context)).toEqual({ progress: 'Allowed twice in a row; after one more you can stop being asked.', offer: null, domains: null });
   });
 
   it('with the offer, says exactly what would stop asking, and names the wider choice only where there is one', () => {
-    expect(learnWords(item({ atoms: [ATOM], count: 3, needed: 3, offered: true }), context)).toEqual({
+    expect(learnWords(item({ atoms: [ATOM], pattern: [ATOM], count: 3, needed: 3, offered: true }), context)).toEqual({
       progress: 'You have allowed this 3 times in a row.',
       offer: 'replies from Ada (sent from owner@shop.test) to dana@supplier.test in existing threads, without attachments',
       domains: null,
     });
-    expect(learnWords(item({ atoms: [ATOM], count: 3, needed: 3, offered: true, domains: ['supplier.test'] }), context)?.domains).toBe('supplier.test');
+    expect(learnWords(item({ atoms: [ATOM], pattern: [ATOM], count: 3, needed: 3, offered: true, domains: ['supplier.test'] }), context)?.domains).toBe('supplier.test');
     // A request a scheduled run left waiting offers it the same way.
-    expect(learnWords(item({ atoms: [ATOM], count: 3, needed: 3, offered: true }, 'queued'))?.offer).toContain('dana@supplier.test');
+    expect(learnWords(item({ atoms: [ATOM], pattern: [ATOM], count: 3, needed: 3, offered: true }, 'queued'))?.offer).toContain('dana@supplier.test');
     // One that is no longer waiting offers nothing.
-    expect(learnWords(item({ atoms: [ATOM], count: 3, needed: 3, offered: true }, 'approved'))).toBeNull();
+    expect(learnWords(item({ atoms: [ATOM], pattern: [ATOM], count: 3, needed: 3, offered: true }, 'approved'))).toBeNull();
   });
 
   it('a covered request that still asks says why, as a reason and not as a warning about the action', () => {
     for (const held of ['untrusted-content', 'daily-cap', 'counts-unreadable', 'risky-combination'] as const) {
-      expect(warningLabels({ learn: { atoms: [ATOM], count: 0, needed: 3, offered: false, held } })).toEqual([LEARN_HELD_WORDS[held]]);
+      expect(warningLabels({ learn: { atoms: [ATOM], pattern: [ATOM], count: 0, needed: 3, offered: false, held } })).toEqual([LEARN_HELD_WORDS[held]]);
     }
     expect(warningLabels({})).toEqual([]);
     // It takes no "always" away from a request that has one, and gives none to a request that has not.
-    expect(offersAlways({ state: 'pending', alwaysAllowOffered: true, learn: { atoms: [ATOM], count: 0, needed: 3, offered: false, held: 'daily-cap' } } as Parameters<typeof offersAlways>[0])).toBe(true);
+    expect(offersAlways({ state: 'pending', alwaysAllowOffered: true, learn: { atoms: [ATOM], pattern: [ATOM], count: 0, needed: 3, offered: false, held: 'daily-cap' } } as Parameters<typeof offersAlways>[0])).toBe(true);
     expect(offersAlways({ state: 'pending', alwaysAllowOffered: false })).toBe(false);
+  });
+
+  it('what the app found in the repository of a Git command is said on the card in the app\'s own words, whoever answers', () => {
+    expect(warningLabels({ repositoryConcern: 'config-gpg.ssh.defaultkeycommand' })).toEqual([
+      'Look before you allow this: this repository has a Git setting the app does not know to be harmless (gpg.ssh.defaultkeycommand). A setting can make Git start a program or go to another address',
+    ]);
+    expect(repositoryConcernLabel('home-config-remote.pushurl')).toContain('the private home folder commands are given has a Git setting the app does not know to be harmless (remote.pushurl)');
+    expect(repositoryConcernLabel('config-core.bare (its value)')).toContain('(core.bare, with an unusual value)');
+    // Every other thing the check can find has words of its own, and none of them is the fallback.
+    const fallback = repositoryConcernLabel('something-new');
+    expect(fallback).toBe('Look before you allow this: the app could not read this repository’s settings, so it cannot say what Git would do in it');
+    for (const code of ['link-in-working-folder', 'link-in-git-folder', 'state-rebase-merge', 'state-rebase-apply', 'state-sequencer', 'state-merge-head', 'state-cherry-pick-head', 'state-revert-head', 'state-bisect-log', 'state-commondir', 'state-objects-info-alternates', 'state-info-grafts', 'state-modules', 'state-worktrees', 'submodules', 'repository-inside', 'hooks-present', 'lfs-settings', 'attributes-filter', 'attributes-diff', 'folder-laid-out-as-a-repository', 'git-folder-is-not-a-folder', 'home-ssh-settings', 'home-attributes', 'working-folder-too-large']) {
+      const words = repositoryConcernLabel(code);
+      expect(words, code).toMatch(/^Look before you allow this: /);
+      expect(words, code).not.toBe(fallback);
+    }
+    // What cannot be read says so, and whatever else arrives is never shown as it came.
+    expect(repositoryConcernLabel('config-unreadable')).toBe(fallback);
+    expect(repositoryConcernLabel('config-<b>x</b>')).toBe(fallback);
   });
 
   it('the extra answer is a word beside the choice and can never be given by a key', () => {
@@ -77,7 +96,7 @@ describe('learned trust in the activity log and the settings', () => {
     expect(describeEntry(entry('grant', 'learned-rule-made-automatically', 'learned:mail:new:files:domain:shop'), 'Ada')).toContain('send messages to anyone at one domain, with or without attachments: you had allowed it several times in a row and the bot is at Full auto');
     expect(describeEntry(entry('grant', 'learned-rule-taken-back', 'learned:git:read'), 'Ada')).toBe('You took back what you had stopped being asked about for Ada: to run Git commands that only look, in one folder, outside the protective container. It asks again.');
     expect(describeEntry(entry('grant', 'learned-rule-removed', 'learned:git:local'), 'Ada')).toContain('Ada asks again before it may run Git commands that change the repository on this PC');
-    expect(describeEntry(entry('grant', 'learned-rule-expired', 'learned:git:network'), 'Ada')).toContain('talk to one other computer');
+    expect(describeEntry(entry('grant', 'learned-rule-expired', 'learned:git:fetch'), 'Ada')).toContain('fetch from one other computer');
     expect(describeEntry(entry('grant', 'learned-rules-unreadable', ''), undefined)).toContain('could not be read');
   });
 

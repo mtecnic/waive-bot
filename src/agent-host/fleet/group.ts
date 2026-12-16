@@ -277,6 +277,9 @@ export function createGroupChatRunner(deps: GroupChatDeps): GroupChatRunner {
             input: { text: input, ...(ownTurn && req.images !== undefined && req.images.length > 0 ? { images: req.images } : {}) },
             surfaceRules: groupRules(req.group, self, members.filter((member) => member.id !== self.id)),
             speaker,
+            // What this member is told holds other members' words, which are not the owner's (learned trust).
+            // A member that is given the owner's message and nothing else has read nobody else's words yet.
+            ...(block !== '' || !ownTurn ? { outsideInput: true as const } : {}),
           },
           forward,
           signal,

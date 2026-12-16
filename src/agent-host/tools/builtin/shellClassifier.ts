@@ -1361,16 +1361,19 @@ function pathLabels(segment: Segment, args: Word[], rule: Rule | undefined, scop
    * question, where missing a real path would cost a private file.
    */
   const allowed = [root, ...(scope.context.allowedRoots ?? []).map((path) => (dialect === 'powershell' ? path.replace(/\//g, '\\') : path))];
+  // In PowerShell a path that starts with one slash or backslash is rooted on the current drive (`\Users\x`,
+  // `/Users/x`), and one that starts with two is on another computer: each is as far from the bot's folder as a
+  // path with a drive letter.
   const pathLike = (text: string): boolean =>
-    dialect === 'powershell' ? /^[a-z]:[\\/]|^\\\\|^~|(^|[\\/])\.\.([\\/]|$)/i.test(text) : /^[/~]|(^|\/)\.\.(\/|$)/.test(text);
+    dialect === 'powershell' ? /^[a-z]:[\\/]|^[\\/]|^~|(^|[\\/])\.\.([\\/]|$)/i.test(text) : /^[/~]|(^|\/)\.\.(\/|$)/.test(text);
   const checkRead = (word: Word): void => {
     if (word.dynamic || word.variable) return;
     const flag = isFlag(word, dialect);
     const pieces = new Set<string>(flag ? [] : [word.text]);
     const eq = word.text.indexOf('=');
     if (eq > 0) pieces.add(word.text.slice(eq + 1));
-    // A value glued to a short flag: `-f/etc/passwd`.
-    if (flag && dialect === 'sh' && /^-[A-Za-z]./.test(word.text)) pieces.add(word.text.slice(2));
+    // A value glued to a short flag: `-f/etc/passwd`, `-FC:\Users\x`.
+    if (flag && /^-[A-Za-z]./.test(word.text)) pieces.add(word.text.slice(2));
     // Each alternative of a brace list is a word of its own once the shell has expanded it.
     if (dialect === 'sh' && word.text.includes('{')) for (const piece of word.text.split(/[{},]/)) pieces.add(piece);
     for (const piece of pieces) {

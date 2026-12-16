@@ -3,7 +3,7 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import type { CommandRunner, ToolRunContext, WorkspaceAccess } from '../../src/agent-host/contracts';
+import type { CommandRunner, ToolOutput, ToolRunContext, WorkspaceAccess } from '../../src/agent-host/contracts';
 import { buildSystemPrompt, NUL_CLOSED_LINE } from '../../src/agent-host/context/systemPrompt';
 import type { SystemPromptInput } from '../../src/agent-host/context/systemPrompt';
 import { findProgram, gitHardeningConfigEnv } from '../../src/agent-host/sandbox/hostProgram';
@@ -14,6 +14,7 @@ import { botWritableRoots, commandLineUsesGit, commandUsesGit, gitNeedsOutside, 
 import { createRunCommandTool, GIT_OUTSIDE_REASON, OUTSIDE_CONTAINER_RULE_PREFIX, runCommandTool, SHELL_REFUSALS } from '../../src/agent-host/tools/builtin/shell';
 import type { RunCommandPayload } from '../../src/agent-host/tools/builtin/shell';
 import { classifyCommand } from '../../src/agent-host/tools/builtin/shellClassifier';
+import { RefusedBeforeAsking } from '../../src/agent-host/tools/refusals';
 import { ApprovalInbox } from '../../src/main/approvals/inbox';
 import { payloadHash } from '../../src/main/approvals/hash';
 import { mustAlwaysAsk, OUTSIDE_CONTAINER_RULE_PREFIX as MAIN_PREFIX, resolveRequest, resolveRule, runsOutsideContainer } from '../../src/main/approvals/rules';
@@ -230,6 +231,15 @@ function parse(raw: unknown): Parameters<typeof runCommandTool.run>[0] {
   return parsed.args;
 }
 
+const refusedEarly = async (step: Promise<unknown> | undefined): Promise<ToolOutput> => {
+  try {
+    await step;
+  } catch (err) {
+    if (err instanceof RefusedBeforeAsking) return err.output;
+    throw err;
+  }
+  throw new Error('expected the approval step to refuse');
+};
 
 describe('run_command: a Git command where the Windows container may not open NUL', () => {
   it('asks, says on the card that it runs outside the container and what that means, offers no "always", and binds the yes to that route', async () => {
@@ -270,6 +280,21 @@ describe('run_command: a Git command where the Windows container may not open NU
     expect(result).toMatchObject({ ok: true, status: 'ok', meta: { exitCode: 0 } });
     expect(inside).toEqual([]);
     expect(outside).toEqual([{ shell: 'powershell', command: 'git init; git add -A; git commit -m "first"', cwd: policy.workspaceRoot, timeoutMs: 30_000 }]);
+  });
+
+  it('M2: what a command printed outside the container is marked as content from outside, whatever the bot\'s network setting; inside it is not', async () => {
+    // The bot's own network setting is "off" here (the fixture's policy). Outside the container that setting
+    // holds nothing back: a fetch, a pull or a log of fetched commits prints what somebody else wrote.
+    const { ctx, policy } = fixture('marks', WINDOWS_NUL_CLOSED);
+    expect(policy.network).toEqual({ mode: 'off' });
+    const fetched = await psTool.run(parse({ command: 'git fetch origin' }), ctx);
+    expect(fetched.meta).toMatchObject({ exitCode: 0, outside: 'content' });
+    // The same command line kept inside the container says nothing of the kind.
+    const inside = fixture('marks-inside', WINDOWS);
+    const kept = await psTool.run(parse({ command: 'git fetch origin' }), inside.ctx);
+    expect(kept.meta).toEqual({ exitCode: 0 });
+    const other = await psTool.run(parse({ command: 'Get-ChildItem' }), ctx);
+    expect(other.meta).toEqual({ exitCode: 0 });
   });
 
   it('one Git part sends the whole command line outside, and the card says so for every part', async () => {
@@ -313,27 +338,16 @@ describe('run_command: a Git command where the Windows container may not open NU
     }
   });
 
-  it('puts a Git command in unattended work to the main process, with the plain reason the bot reads when the answer is no, and runs nothing by itself', async () => {
-    // Whether a learned rule covers the command is the main process's to say (learnedTrust/inbox.test.ts: without
-    // one it refuses, and nothing is left waiting). The tool describes the command as it does with somebody there.
+  it('refuses a Git command in unattended work with a plain reason, before anybody is asked, and runs nothing', async () => {
     const { ctx, inside, outside } = fixture('unattended', WINDOWS_NUL_CLOSED, { unattended: true });
     const args = parse({ command: 'git pull' });
-    const descriptor = await psTool.approval?.(args, ctx);
-    expect(descriptor).toMatchObject({ kind: 'command', action: 'shell', ruleKey: 'shell:outside-container:git pull', alwaysAllowOffered: false, facts: { outsideContainer: true }, payload: { command: 'git pull', outsideContainer: true } });
-    // What the executor hands the bot after the main process's no: the same words as before, with the one exception named.
-    expect(descriptor?.refusalDetail).toContain(SHELL_REFUSALS.gitUnattended.slice('NOT DONE: '.length));
+    const output = await refusedEarly(psTool.approval?.(args, ctx));
+    expect(output).toMatchObject({ ok: false, status: 'policy_refused', modelText: SHELL_REFUSALS.gitUnattended });
     expect(SHELL_REFUSALS.gitUnattended).toMatch(/Git commands are not run in scheduled or unattended work/);
     expect(SHELL_REFUSALS.gitUnattended).toMatch(/cannot start inside the protective container/);
-    expect(SHELL_REFUSALS.gitUnattended).toMatch(/except for a kind of Git command the user has chosen to stop being asked about, which this one is not/);
-    // With somebody there the bot is told nothing of the kind.
-    const attended = fixture('attended-detail', WINDOWS_NUL_CLOSED);
-    expect((await psTool.approval?.(args, attended.ctx))?.refusalDetail).toBeUndefined();
+    expect(await psTool.run(args, ctx)).toMatchObject({ ok: false, status: 'policy_refused', modelText: SHELL_REFUSALS.gitUnattended });
     expect(inside).toEqual([]);
     expect(outside).toEqual([]);
-    // Once the main process has said yes, which with nobody there it says for a learned rule only, the command runs outside like any other allowed one.
-    expect(await psTool.run(args, ctx)).toMatchObject({ ok: true });
-    expect(inside).toEqual([]);
-    expect(outside).toHaveLength(1);
     // Other commands of the same unattended run are untouched: they are contained.
     const other = fixture('unattended-other', WINDOWS_NUL_CLOSED, { unattended: true });
     expect((await psTool.approval?.(parse({ command: 'Get-ChildItem' }), other.ctx))?.facts).toBeUndefined();
@@ -551,9 +565,9 @@ describe('what is said about it', () => {
     expect(closed).toMatch(/runs outside the container/);
     expect(closed).toMatch(/only after you allow that one command/);
     expect(closed).toMatch(/scheduled tasks cannot use Git/);
-    // The one other way is named as what it is: the owner's own choice, after their own answers.
-    expect(closed).toMatch(/or for a kind of Git command in one folder that you chose to stop being asked about after allowing it several times in a row/);
-    expect(closed).toMatch(/without that choice scheduled tasks cannot use Git/);
+    // The one other way is named as what it is: the owner's own choice, after their own answers, and only while they are there.
+    expect(closed).toMatch(/or, while you are at the app, for a kind of Git command in one folder that you chose to stop being asked about after allowing it several times in a row/);
+    expect(closed).toMatch(/and scheduled tasks cannot use Git\./);
     expect(describeContainment(WINDOWS)).not.toMatch(/Git/);
   });
 
@@ -650,25 +664,54 @@ describe('the runner: outside the container only for the one case', { timeout: 9
 const gitHere = (await findProgram('git')) !== null;
 
 describe('the settings that travel in the environment', { timeout: 90_000 }, () => {
-  it('are these, numbered the way Git reads them, with no empty value', () => {
-    const env = gitHardeningConfigEnv('C:\\Users\\Test User\\AppData\\waivebot\\git-no-hooks');
+  it('are these, numbered the way Git reads them, with no empty numbered value', () => {
+    const dir = 'C:\\Users\\Test User\\AppData\\waivebot\\git-no-hooks';
+    const env = gitHardeningConfigEnv(dir);
+    const settings: [string, string][] = [
+      ['core.hooksPath', dir],
+      ['core.fsmonitor', 'false'],
+      ['core.pager', 'cat'],
+      // A folder that is only laid out like a repository is not taken for one, and looking at a repository
+      // does not start Git inside another one that lies within it.
+      ['safe.bareRepository', 'explicit'],
+      ['diff.ignoreSubmodules', 'all'],
+      ['submodule.recurse', 'false'],
+      // Each of the rest pins a setting through which a repository could name a program of its own to the
+      // value Git uses when nothing is set (test/unit/learnedTrust/gitReal.test.ts tries every one of these
+      // with real Git: the pinned value wins, and the repository's program is not started).
+      ['core.sshCommand', 'ssh'],
+      ['gpg.program', 'gpg'],
+      ['gpg.ssh.program', 'ssh-keygen'],
+      ['gpg.x509.program', 'gpgsm'],
+      ['commit.gpgSign', 'false'],
+      ['tag.gpgSign', 'false'],
+      ['push.gpgSign', 'false'],
+      ['log.showSignature', 'false'],
+      ['merge.verifySignatures', 'false'],
+      ['protocol.ext.allow', 'never'],
+      ['init.templateDir', dir],
+      ['core.attributesFile', `${dir}/attributes`],
+    ];
+    const expected: Record<string, string> = { GIT_CONFIG_COUNT: String(settings.length) };
+    settings.forEach(([key, value], index) => {
+      expected[`GIT_CONFIG_KEY_${index}`] = key;
+      expected[`GIT_CONFIG_VALUE_${index}`] = value;
+    });
     expect(env).toEqual({
-      GIT_CONFIG_COUNT: '3',
-      GIT_CONFIG_KEY_0: 'core.hooksPath',
-      GIT_CONFIG_VALUE_0: 'C:\\Users\\Test User\\AppData\\waivebot\\git-no-hooks',
-      GIT_CONFIG_KEY_1: 'core.fsmonitor',
-      GIT_CONFIG_VALUE_1: 'false',
-      GIT_CONFIG_KEY_2: 'core.pager',
-      GIT_CONFIG_VALUE_2: 'cat',
+      ...expected,
       GIT_TERMINAL_PROMPT: '0',
       GIT_PAGER: 'cat',
       PAGER: 'cat',
       GIT_EDITOR: ':',
       GIT_SEQUENCE_EDITOR: ':',
       GIT_ASKPASS: 'echo',
+      GIT_LFS_SKIP_SMUDGE: '1',
+      // Empty on purpose: "no program for git:// addresses". Nothing depends on Windows handing it on.
+      GIT_PROXY_COMMAND: '',
     });
-    // Windows drops a variable with an empty value, and Git ends when a numbered value is missing.
-    expect(Object.values(env).every((value) => value !== '')).toBe(true);
+    // Git ends when a numbered value is missing, and Windows may drop a variable with an empty value: none of
+    // the numbered ones is empty, and no other variable but the one above.
+    expect(Object.entries(env).filter(([, value]) => value === '').map(([name]) => name)).toEqual(['GIT_PROXY_COMMAND']);
   });
 
   // Real Git through the plain runner with these settings, which is exactly what `runOutside` uses. It runs
@@ -712,6 +755,9 @@ describe('the settings that travel in the environment', { timeout: 90_000 }, () 
       expect(version.stdout, said(version)).toMatch(/^git version /);
       const init = await run('git init -q .', 'git config user.name Test', "git config user.email 'test@example.com'");
       expect(init.exitCode, said(init)).toBe(0);
+      // `git init` copies nothing from a template folder here (the settings name an empty one), so there is no
+      // hooks folder until somebody makes it.
+      mkdirSync(join(policy.workspaceRoot, '.git', 'hooks'), { recursive: true });
       for (const name of ['pre-commit', 'post-commit', 'commit-msg', 'post-index-change']) {
         writeFileSync(join(policy.workspaceRoot, '.git', 'hooks', name), `#!/bin/sh\necho ran > '${slashed(pwned)}'\n`);
         chmodSync(join(policy.workspaceRoot, '.git', 'hooks', name), 0o755);

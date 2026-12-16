@@ -56,16 +56,7 @@ export const OUTSIDE_CONTAINER_RULE_PREFIX = 'shell:outside-container:';
 
 /** The sentences the approval card shows for such a command. Fixed text: nothing of the command is in them. */
 export const GIT_OUTSIDE_REASON =
-  'This is a Git command, and it will run OUTSIDE the protective container. On Windows, Git cannot start inside the container, because a program in there is not allowed to open the “NUL” device that Git needs. So this command runs as an ordinary program under your account: it can read and change whatever your account can, and it can use the internet. That goes for every part of the command line, not only for Git. The app still starts it in the bot’s folder, stops it at its time limit, and switches off Git’s hooks. You are asked about such a command every time, unless you chose to stop being asked for this kind of Git command in this folder after allowing it several times in a row; there is no “Always allow” for it, and without that choice it never runs in scheduled or unattended work.';
-
-/**
- * Why a Git command was not run with nobody present. The one exception is not the bot's to bring about: a kind
- * of Git command the owner allowed several times in a row and then chose to stop being asked about. Whether
- * that covers a command is decided in the main process, so the command is put to it and this is what the bot
- * reads when the answer is no.
- */
-const GIT_UNATTENDED_WHY =
-  'This is a Git command, and Git commands are not run in scheduled or unattended work on this computer, except for a kind of Git command the user has chosen to stop being asked about, which this one is not. On Windows, Git cannot start inside the protective container, so a Git command runs outside it, and otherwise only after the user has approved that one command while present.';
+  'This is a Git command, and it will run OUTSIDE the protective container. On Windows, Git cannot start inside the container, because a program in there is not allowed to open the “NUL” device that Git needs. So this command runs as an ordinary program under your account: it can read and change whatever your account can, and it can use the internet. That goes for every part of the command line, not only for Git. The app still starts it in the bot’s folder, stops it at its time limit, and switches off Git’s hooks. You are asked about such a command every time, unless you chose to stop being asked for this kind of Git command in this folder after allowing it several times in a row (a push, and a command that can throw work away, are asked about every time). There is no “Always allow” for it, and it never runs in scheduled or unattended work.';
 
 /**
  * Refusals that only this tool gives. Fixed texts in the same form as every
@@ -77,7 +68,7 @@ export const SHELL_REFUSALS = {
   unclassifiable: `${REFUSAL_PREFIX}The app could not check this command, so it was not run. ${RETRY_NOTE} Send it again as one plain command without nesting, or use the file tools instead.`,
   protectedPath: `${REFUSAL_PREFIX}This command names a location that is protected and cannot be read or changed by a bot, so it was not run and nobody was asked. ${PERMANENT_NOTE} Work with files in the workspace folder instead, and leave that location out of the command. ${LIST_IT_NOTE}`,
   empty: `${REFUSAL_PREFIX}There was no command to run. ${RETRY_NOTE} Send the command line in the "command" field.`,
-  gitUnattended: `${REFUSAL_PREFIX}${GIT_UNATTENDED_WHY} ${PERMANENT_NOTE} ${NO_OTHER_WAY_NOTE} Leave Git out of this task, or say in your reply which Git command the user would need to run or to ask for in a chat. ${LIST_IT_NOTE}`,
+  gitUnattended: `${REFUSAL_PREFIX}This is a Git command, and Git commands are not run in scheduled or unattended work on this computer. On Windows, Git cannot start inside the protective container, so a Git command runs outside it, and only while the user is present. ${PERMANENT_NOTE} ${NO_OTHER_WAY_NOTE} Leave Git out of this task, or say in your reply which Git command the user would need to run or to ask for in a chat. ${LIST_IT_NOTE}`,
   outsideChanged: `${REFUSAL_PREFIX}This Git command was approved to run outside the protective container, and that is no longer how commands run on this computer, so it was not run. ${RETRY_NOTE} Send the command again; the user may be asked again before it runs.`,
   containerChanged: `${REFUSAL_PREFIX}The protective container this command was going to run in is no longer in force on this computer, so it was not run. ${RETRY_NOTE} Send the command again; the user may be asked before it runs.`,
 } as const;
@@ -231,9 +222,9 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
     if (classification.findings.includes('protected-path')) return refused(SHELL_REFUSALS.protectedPath, 'policy_refused', 'Not run: the command touches a protected location');
 
     // Git on Windows, where the container may not open the NUL device: the whole command line runs outside
-    // the container, and only on the owner's yes for this one command (gitRoute.ts), or by a rule the main
-    // process learned from the owner's own answers. With nobody present there is nobody to give that yes, and
-    // the request is not left waiting either: the main process refuses it unless such a rule covers it.
+    // the container, and only on the owner's yes for this one command (gitRoute.ts), or, while the owner is at
+    // the app, by a rule the main process learned from the owner's own answers. With nobody present there is
+    // nobody to give that yes and no rule answers either; the request is not left waiting: it is refused here.
     let outside = false;
     if (gitNeedsOutside(capabilities) && typeof ctx.services.runner.runOutside === 'function') {
       try {
@@ -242,6 +233,7 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
         return refused(SHELL_REFUSALS.unclassifiable, 'policy_refused', 'Not run: the command could not be checked');
       }
     }
+    if (outside && ctx.unattended) return refused(SHELL_REFUSALS.gitUnattended, 'policy_refused', 'Not run: Git commands are not run in unattended work on this computer');
 
     const limits = ctx.policy.limits;
     const wanted = args.timeout_seconds !== undefined ? args.timeout_seconds * 1000 : limits.shellTimeoutMs;
@@ -280,10 +272,7 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
       ...(outside ? { outsideContainer: true as const } : {}),
     };
     const single = classification.parts.length === 1;
-    // With nobody present the main process says no to a Git command outside the container unless a learned rule
-    // covers it; the bot is then told why in these words, after the general ones.
-    const parts = refusalParts(classification);
-    const detail = outside && ctx.unattended ? [...(parts !== undefined ? [parts] : []), `- ${SHELL_REFUSALS.gitUnattended.slice(REFUSAL_PREFIX.length)}`].join('\n') : parts;
+    const detail = refusalParts(classification);
     const descriptor: ApprovalDescriptor = {
       kind: 'command',
       action: 'shell',
@@ -351,8 +340,9 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
       // it changed between the decision and now, the command is not run on the weaker runner: it is refused and
       // can be sent again, when it will be judged, and asked about, as an uncontained command.
       if (prepared.outside) {
-        // The yes was for a run outside a container that Git cannot start in. Unattended work gets here only
-        // when the main process let it through, which it does for nothing but a learned rule (approvals/inbox.ts).
+        // The yes was for a run outside a container that Git cannot start in. Unattended work never gets here
+        // (refused above), and is refused again should anything have changed in between.
+        if (ctx.unattended) return { ok: false, status: 'policy_refused', modelText: SHELL_REFUSALS.gitUnattended, summary: 'Not run: Git commands are not run in unattended work on this computer' };
         const now = await ctx.services.runner.capabilities().catch(() => null);
         if (now === null || !gitNeedsOutside(now) || typeof ctx.services.runner.runOutside !== 'function') {
           return { ok: false, status: 'policy_refused', modelText: SHELL_REFUSALS.outsideChanged, summary: 'Not run: commands no longer run that way on this computer' };
@@ -384,11 +374,14 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
         }
       }
       const ui = { kind: 'command' as const, command: firstLine(payload.command, 2000), exitCode: result.exitCode, timedOut: result.timedOut };
+      // A command that ran outside the container had the network, whatever the bot's own setting says: what it
+      // printed may be what it fetched, and counts as content from outside (learned trust; tools/executor.ts).
+      const meta = (exitCode: number | null): NonNullable<ToolOutput['meta']> => ({ exitCode, ...(prepared.outside ? { outside: 'content' as const } : {}) });
       const output = [...section('stdout', result.stdout), ...section('stderr', result.stderr)];
       if (result.truncated) output.push('[The output was longer than can be kept and was cut.]');
 
       if (result.cancelled) {
-        return { ok: false, status: 'cancelled', modelText: [refusalText('cancelled'), ...output].join('\n'), summary: 'Stopped', ui, meta: { exitCode: null } };
+        return { ok: false, status: 'cancelled', modelText: [refusalText('cancelled'), ...output].join('\n'), summary: 'Stopped', ui, meta: meta(null) };
       }
       if (result.timedOut) {
         const seconds = Math.round(payload.timeoutMs / 1000);
@@ -404,7 +397,7 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
           modelText: [statusLine(false, `${summary}.${raised} Everything it had started was stopped too. What it did up to then may be incomplete.`), ...output].join('\n'),
           summary,
           ui,
-          meta: { exitCode: null },
+          meta: meta(null),
         };
       }
       if (result.exitCode === null) {
@@ -416,7 +409,7 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
           return { ok: false, status: 'policy_refused', modelText: refusalText('runnerUnavailable'), summary: 'Not run: the command could not be contained', ui };
         }
         const why = result.stderr.trim() === '' ? 'The command could not be started.' : result.stderr.trim().split('\n').pop() ?? '';
-        return { ok: false, status: 'error', modelText: statusLine(false, why), summary: 'The command could not be started', ui, meta: { exitCode: null } };
+        return { ok: false, status: 'error', modelText: statusLine(false, why), summary: 'The command could not be started', ui, meta: meta(null) };
       }
       // The program ran and answered. A non-zero exit code is its answer (a search that found nothing exits 1),
       // not a failure of the tool: counting it as one made the loop guard treat normal results as errors.
@@ -431,7 +424,7 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
         modelText: [head, ...(output.length === 0 ? ['(no output)'] : output)].join('\n'),
         summary,
         ui,
-        meta: { exitCode: result.exitCode },
+        meta: meta(result.exitCode),
       };
     },
   };

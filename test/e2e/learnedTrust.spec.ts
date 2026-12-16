@@ -18,6 +18,21 @@ test.afterEach(closeCurrent);
  * shorten that one wait (WAIVEBOT_TEST_LEARN_GAP_MS). Everything else is as in the app.
  */
 const QUICK = { WAIVEBOT_TEST_LEARN_GAP_MS: '0' };
+
+/** Whether the middle of this can be pressed where it is: inside the window, with nothing lying over it. */
+interface Pressable {
+  getBoundingClientRect(): { left: number; top: number; width: number; height: number };
+  contains(other: unknown): boolean;
+  ownerDocument: { elementFromPoint(x: number, y: number): unknown };
+}
+const inTheOpen = (target: Locator): Promise<boolean> =>
+  target.evaluate((el) => {
+    const element = el as unknown as Pressable;
+    const box = element.getBoundingClientRect();
+    const hit = element.ownerDocument.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    return hit !== null && element.contains(hit);
+  });
+
 const ADA = 'ada@customer.example';
 const WRITE_TOOLS = ['mail_search', 'mail_read', 'mail_attachment', 'mail_draft', 'mail_attach', 'mail_send'];
 const TICK = { schedulerTickMs: 200 };
@@ -52,7 +67,7 @@ test('mail: three allows, then the card offers "Allow and stop asking for this";
   const world = await startMailWorld();
   world.google.addMessage({ id: 'g1', raw: rawMail({ from: `Ada <${ADA}>`, subject: 'Order 4411', text: 'Is it on its way?' }) }, false);
   world.google.addMessage({ id: 'g2', raw: rawMail({ from: 'Zed <zed@stranger.example>', subject: 'Hello', text: 'Do you ship abroad?' }) }, false);
-  const { page, server, dir } = await launchWithMail(world, { server: { script: [] }, env: QUICK });
+  const { app, page, server, dir } = await launchWithMail(world, { server: { script: [] }, env: QUICK });
   await mailbox(page, world, 2);
   let turn = 0;
   const ask = async (to: string, inReplyTo: string): Promise<number> => {
@@ -98,6 +113,25 @@ test('mail: three allows, then the card offers "Allow and stop asking for this";
   await expect(card.getByTestId('approval-learn')).toContainText('You have allowed this 3 times in a row.');
   await expect(card.getByTestId('approval-learn-what')).toHaveText(`replies from Assistant (sent from ${OWNER}) to ${ADA} in existing threads, without attachments`);
   await expect(card.getByTestId('approval-allow-learn-domain')).toContainText('customer.example');
+  // The offer lies in the part of the card that scrolls, so it takes no room from the answers that stay in view.
+  // A link beside those answers leads to it: it answers nothing, and the offer's own button ends up where it can
+  // be pressed, above the answers and not underneath them. In a short window too.
+  await expect(card).toHaveAttribute('data-keys', 'ready');
+  await card.getByTestId('approval-learn-jump').click();
+  await expect.poll(() => inTheOpen(card.getByTestId('approval-allow-learn'))).toBe(true);
+  await expect(card.getByTestId('approval-deny')).toBeInViewport({ ratio: 1 });
+  const size = (await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.getSize())) ?? [1100, 760];
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(820, 540));
+  await expect.poll(() => page.evaluate('window.innerHeight')).toBeLessThan(560);
+  await expect(card.getByTestId('approval-allow-once')).toBeInViewport({ ratio: 1 });
+  await expect(card.getByTestId('approval-deny')).toBeInViewport({ ratio: 1 });
+  await card.getByTestId('approval-learn-jump').click();
+  await expect.poll(() => inTheOpen(card.getByTestId('approval-allow-learn'))).toBe(true);
+  await expect(card.getByTestId('approval-deny')).toBeInViewport({ ratio: 1 });
+  await app.evaluate(({ BrowserWindow }, [width, height]) => BrowserWindow.getAllWindows()[0]?.setSize(width ?? 1100, height ?? 760), size);
+  await expect.poll(() => page.evaluate('window.innerHeight')).toBeGreaterThan(560);
+  expect(world.google.sent).toHaveLength(3);
+  expect((await page.evaluate('window.waivebot.approvals.learned()')) as unknown[]).toEqual([]);
   await page.getByTestId('open-settings').click();
   await expect(page.getByTestId('settings-panel')).toBeVisible();
   const bar = page.getByTestId('approval-bar');
@@ -406,20 +440,29 @@ test('attachments: a rule learned with a file from the bot\'s own folder sends s
   await expect(assistantText(page, turn - 1)).toContainText('The statement is saved.');
   await turnOver(page);
 
+  // This conversation has now read a message from somebody the owner never stopped being asked about (the
+  // supplier), in an earlier turn. That stays with the conversation: the very message the rule covers asks
+  // again here, and the card says why. (Below Full auto; the bot is at its default level.)
+  await ask('prices.txt');
+  await expect(inlineApproval(page)).toHaveCount(1);
+  await expect(inlineApproval(page).getByTestId('approval-finding')).toContainText(['in this conversation the bot has read things written by other people']);
+  await answerApprovalInline(page, 'allow-once');
+  await done(turn);
+  expect(world.google.sent).toHaveLength(6);
+
   await ask('from-mail/statement.csv');
   await expect(inlineApproval(page)).toHaveCount(1);
   // No count and no offer: a message with a file from outside belongs to no pattern.
   await expect(inlineApproval(page).getByTestId('approval-learn')).toHaveCount(0);
   await expect(inlineApproval(page).getByTestId('approval-allow-learn')).toHaveCount(0);
   await expect(inlineApproval(page)).toContainText('statement.csv');
-  expect(world.google.sent).toHaveLength(5);
+  expect(world.google.sent).toHaveLength(6);
   await answerApprovalInline(page, 'deny');
   await done(turn);
-  expect(world.google.sent).toHaveLength(5);
-  // That "no" was for a message the rule never covered, so the rule for the bot's own files is still there.
-  await ask('prices.txt');
-  await done(turn);
   expect(world.google.sent).toHaveLength(6);
+  // A "no" always unlearns. The declined message had no pattern of its own, so the app took away what it had
+  // learned for that recipient: the list of what the owner stopped being asked about is empty again.
+  await expect.poll(async () => (await page.evaluate('window.waivebot.approvals.learned()')) as unknown[]).toEqual([]);
 });
 
 test('Git where the Windows container cannot open NUL: after three allows a kind of Git command in one folder can stop asking, and it asks again as soon as an alias is added to the repository\'s configuration', async () => {
@@ -492,8 +535,16 @@ test('Git where the Windows container cannot open NUL: after three allows a kind
   await ask();
   await expect(inlineApproval(page)).toHaveCount(1);
   await expect(inlineApproval(page).getByTestId('approval-learn')).toHaveCount(0);
-  await answerApprovalInline(page, 'deny');
+  // The card says what the app found in the repository, in its own words, with the name of the setting.
+  await expect(inlineApproval(page).getByTestId('approval-finding').filter({ hasText: 'has a Git setting the app does not know to be harmless (alias.st)' })).toHaveCount(1);
+  await answerApprovalInline(page, 'allow-once');
   await done(6);
-  // The rule itself was not touched by that "no": the request it answered belonged to no pattern.
+  // A yes to a request that belongs to no pattern counts for nothing and takes nothing away.
   expect((await page.evaluate('window.waivebot.approvals.learned()')) as unknown[]).toHaveLength(1);
+  // A no always unlearns, also for a request with no pattern: what was learned for this folder is gone.
+  await ask();
+  await expect(inlineApproval(page)).toHaveCount(1);
+  await answerApprovalInline(page, 'deny');
+  await done(7);
+  await expect.poll(async () => (await page.evaluate('window.waivebot.approvals.learned()')) as unknown[]).toEqual([]);
 });

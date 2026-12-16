@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { normaliseMessageId } from './threading';
 import { existsSync } from 'node:fs';
 import { mkdir, open } from 'node:fs/promises';
 import { dirname, extname, join } from 'node:path';
@@ -18,7 +19,7 @@ import { MAX_DRAFT_ATTACHMENTS, MAX_MESSAGE_ATTACHMENT_BYTES, readOutgoingFile }
 import { canonicalAddresses, hashPayload, sha256Hex } from './payload';
 import { createSender } from './send';
 import type { ApprovedSender, Sender } from './send';
-import type { MailAttachmentRef, MailOutbox, MailService, MimeCodec, OutgoingMime } from './types';
+import type { MailAttachmentRef, MailOutbox, MailService, MimeCodec, OutgoingMime, SentRecord } from './types';
 
 export interface MailOutboxDeps {
   /** mail/ under the profile folder: outbox.sqlite lives here. */
@@ -60,7 +61,7 @@ export interface HostMailOutbox extends MailOutbox, ApprovedSender {
 // ---------------------------------------------------------------------------
 
 /** The version this build reads and writes. */
-export const OUTBOX_SCHEMA_VERSION = 2;
+export const OUTBOX_SCHEMA_VERSION = 3;
 
 /**
  * Entry n takes a database at version n to n + 1. A change of layout is a new
@@ -118,6 +119,11 @@ export const OUTBOX_MIGRATIONS: readonly string[] = [
     count INTEGER NOT NULL
   );
   `,
+  // 2 -> 3: the service's own id for a sent message, and the folder its copy was filed in, where known.
+  `
+  ALTER TABLE send_log ADD COLUMN server_id TEXT;
+  ALTER TABLE send_log ADD COLUMN server_folder TEXT;
+  `,
 ];
 
 /** The file was written by a newer build; writing to a layout this build does not know could damage it. */
@@ -161,6 +167,10 @@ export interface SendLogRow {
   payloadHash: string;
   messageId: string;
   sentAt: string;
+  /** The service's own id for the sent message, where the connector returned one. */
+  serverId?: string;
+  /** The folder the copy was filed in (a password mailbox). */
+  serverFolder?: string;
 }
 
 export interface OutboxStore {
@@ -175,6 +185,10 @@ export interface OutboxStore {
   isReleased(sha256: string, botId: string): boolean;
   logSend(row: SendLogRow): void;
   sendLog(mailboxId: string): SendLogRow[];
+  /** What was written down when this mailbox sent a message with this Message-ID through the app; null when it sent none. */
+  sentRecord(mailboxId: string, messageId: string): SentRecord | null;
+  /** Whether a file at this path was handed to this bot from a mail (the path it was copied to), whatever it holds now. */
+  isReleasedPath(path: string, botId: string): boolean;
   /**
    * Counts one message against the mailbox's day, or refuses when the day is
    * full. The window belongs to a local calendar day: it is opened (its day
@@ -302,14 +316,33 @@ export function openOutboxStore(db: SqliteDb): OutboxStore {
       ).run(row.sha256, row.botId, row.ref.mailboxId, row.ref.messageId, row.ref.attachmentId, row.path, row.at);
     },
     isReleased: (sha256, botId) => db.prepare('SELECT 1 AS found FROM releases WHERE sha256 = ? AND bot_id = ?').get(sha256, botId) !== undefined,
+    // Compared without regard to case: on Windows and on a Mac the same file answers to both spellings. (Where
+    // case does tell two files apart, a file beside a handed-over one that differs only in case counts as it.)
+    isReleasedPath: (path, botId) => {
+      const wanted = path.toLowerCase();
+      return db
+        .prepare('SELECT path FROM releases WHERE bot_id = ?')
+        .all(botId)
+        .some((row) => String((row as { path?: unknown }).path).toLowerCase() === wanted);
+    },
+    sentRecord(mailboxId, messageId) {
+      if (messageId === '') return null;
+      const row = db.prepare('SELECT server_id, server_folder FROM send_log WHERE mailbox_id = ? AND message_id = ? ORDER BY seq DESC LIMIT 1').get(mailboxId, messageId);
+      if (row === undefined) return null;
+      const serverId = text(row['server_id']);
+      const folder = text(row['server_folder']);
+      return { ...(serverId !== undefined ? { serverId } : {}), ...(folder !== undefined ? { folder } : {}) };
+    },
     logSend(row) {
-      db.prepare('INSERT INTO send_log (draft_id, mailbox_id, bot_id, payload_hash, message_id, sent_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+      db.prepare('INSERT INTO send_log (draft_id, mailbox_id, bot_id, payload_hash, message_id, sent_at, server_id, server_folder) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
         row.draftId,
         row.mailboxId,
         row.botId ?? null,
         row.payloadHash,
         row.messageId,
         row.sentAt,
+        row.serverId ?? null,
+        row.serverFolder ?? null,
       );
     },
     sendLog: (mailboxId) =>
@@ -318,6 +351,8 @@ export function openOutboxStore(db: SqliteDb): OutboxStore {
         .all(mailboxId)
         .map((row) => {
           const botId = text(row['bot_id']);
+          const serverId = text(row['server_id']);
+          const serverFolder = text(row['server_folder']);
           return {
             draftId: String(row['draft_id']),
             mailboxId: String(row['mailbox_id']),
@@ -325,6 +360,8 @@ export function openOutboxStore(db: SqliteDb): OutboxStore {
             payloadHash: String(row['payload_hash']),
             messageId: String(row['message_id']),
             sentAt: String(row['sent_at']),
+            ...(serverId !== undefined ? { serverId } : {}),
+            ...(serverFolder !== undefined ? { serverFolder } : {}),
           };
         }),
     takeSendSlot(mailboxId, max, now) {
@@ -625,6 +662,7 @@ export function createMailOutbox(deps: MailOutboxDeps): HostMailOutbox {
         maxFileBytes: attachmentLimits(deps.settings()).maxFileBytes,
         isQuarantinedMail: (sha256) => deps.attachments.isQuarantinedMail(sha256),
         isReleased: (sha256, bot) => Promise.resolve(db.isReleased(sha256, bot)),
+        wasHandedOver: (abs, bot) => db.isReleasedPath(abs, bot),
       });
       if (!checked.ok) throw new Error(checked.message);
       if (existing.attachments.some((entry) => entry.sha256 === checked.sha256)) return view(existing);
@@ -662,6 +700,15 @@ export function createMailOutbox(deps: MailOutboxDeps): HostMailOutbox {
 
     isReleased(sha256, botId) {
       return Promise.resolve(openStore()?.isReleased(sha256, botId) ?? false);
+    },
+
+    sentRecord(mailboxId, messageId) {
+      try {
+        return openStore()?.sentRecord(mailboxId, normaliseMessageId(messageId)) ?? null;
+      } catch {
+        // Not known is not "sent here".
+        return null;
+      }
     },
 
     async release(ref, botId): Promise<ReleaseAttachmentResult> {
