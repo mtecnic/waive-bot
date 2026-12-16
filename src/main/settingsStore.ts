@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
 import { access, mkdir, open, readFile, unlink } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import { Settings } from '../shared/settings';
+import { keepApprovalsInDm, Settings } from '../shared/settings';
 import { renameWithRetry } from './fsRetry';
 
 let tempCounter = 0;
@@ -217,7 +217,9 @@ export class SettingsStore {
     return this.update((current) => mergeChangedParts(current, wanted.data, from.data));
   }
 
-  private async store(value: Settings): Promise<Settings> {
+  private async store(wanted: Settings): Promise<Settings> {
+    // Rules about what a save may leave behind are applied here, where every save passes, whoever asked for it.
+    const value = keepApprovalsInDm(this.current, wanted);
     await writeFileAtomic(this.file, `${JSON.stringify(value, null, 2)}\n`);
     this.current = value;
     for (const listener of [...this.listeners]) {

@@ -184,6 +184,8 @@ async function rig(opts: RigOptions = {}): Promise<Rig> {
       discordPatch = { ...discordPatch, ...patch };
       settings = settingsWith(discordPatch, opts.bots);
       discord.onSettingsChanged(settings);
+      // As the main process does on every saved change of the settings.
+      made.desk.onSettingsChanged();
     },
     async restartMain() {
       await made.inbox.settled();
@@ -394,7 +396,7 @@ describe('what the message shows', () => {
     expect(labels(message)).toEqual(['Approve', 'Decline']);
   });
 
-  it('a command: the exact command line; a file: its path and never what would be written; a web request: the host only', async () => {
+  it('a command: the exact command line; a file: its path and never what would be written; a web request: host and path, never what follows the ?', async () => {
     const made = await rig();
     const run = await messageFor(made, (await ask(made, command('git status --short'))).item);
     expect(run.content).toContain('wants to run a command.');
@@ -411,9 +413,8 @@ describe('what the message shows', () => {
       (await ask(made, request({ kind: 'network-request', action: 'network', ruleKey: 'net:example.test', summary: 'Open example.test', payload: { tool: 'web_fetch', url: 'https://example.test/private/path?token=SECRETQUERY' } }))).item,
     );
     expect(fetch.content).toContain('wants to open a web address.');
-    expect(fetch.content).toContain('example.test');
+    expect(fetch.content).toContain('The address: `https://example.test/private/path`, with more after the ?');
     expect(fetch.content).not.toContain('SECRETQUERY');
-    expect(fetch.content).not.toContain('/private/path');
   });
 
   it('repeats the warnings of the app\'s own card: what was noticed about a command, the safety-gate reason, "runs outside the container"', async () => {
@@ -729,18 +730,66 @@ describe('who can press, and where', () => {
     await ended(made, secondMessage, '**No longer needed.**');
   });
 
-  it('switched off after the message was sent: the button answers "in waivebot", the buttons go, the request waits in the app', async () => {
+  it('switched off after the message was sent: the message is withdrawn at once, its button answers "in waivebot", and switching on again revives nothing', async () => {
     const made = await rig();
     const { item, decision } = await ask(made, request());
     const message = await messageFor(made, item);
+    const sent = message.sentButtons ?? [];
     made.setDiscord({ approvalsInDm: false });
-    const press = made.mock.pressButton(message, 'Approve', OWNER);
+    // Nobody pressed anything: the change of the setting alone takes the buttons off and says where to answer.
+    await ended(made, message, '**This request has to be answered in waivebot.**');
+    const press = made.mock.emitButton({ channelId: OWNER_DM, user: OWNER, messageId: message.id, customId: sent[0]?.customId ?? '' });
     expect(await whispered(made, press)).toMatchObject({ content: DISCORD_APPROVAL_TEXT.inApp, ephemeral: true });
-    await vi.waitFor(() => expect(message.buttons).toEqual([]), WAIT);
     expect(made.inbox.list().map((entry) => entry.id)).toEqual([item.id]);
     expect(refusals(made)[0]?.detail).toContain('switched off');
+
+    // On again: the old message stays withdrawn, its code is gone for good, and the waiting request is not sent again.
+    made.setDiscord({ approvalsInDm: true });
+    for (const button of sent) made.mock.emitButton({ channelId: OWNER_DM, user: OWNER, messageId: message.id, customId: button.customId });
+    await vi.waitFor(() => expect(made.mock.interactionCallbacks).toHaveLength(1 + sent.length), WAIT);
+    await made.desk.settled();
+    // An answer would show in the inbox at once; nothing later would.
+    await quiet();
+    expect(made.inbox.list().map((entry) => entry.id)).toEqual([item.id]);
+    expect(made.audit.filter((entry) => entry.status.startsWith('allowed') || entry.status.startsWith('denied'))).toEqual([]);
+    expect(withButtons(made)).toHaveLength(1);
+    expect(message.buttons).toEqual([]);
+    // A request that starts waiting now is sent as usual; the one from before is answered in the app.
+    const fresh = await ask(made, request());
+    await messageFor(made, fresh.item);
     expect(await made.inbox.decide(item.id, { decision: 'allow', scope: 'allow-once' })).toBe(true);
     expect((await decision).outcome).toBe('approved');
+    await made.desk.settled();
+    expect(latest(message)).toContain('**This request has to be answered in waivebot.**');
+  });
+
+  it('every change of what the switch was given for withdraws what is open: the owner\'s account no longer approved, another bot put on Discord, another Discord bot connected', async () => {
+    for (const change of [{ allowedUserIds: [OTHER.id] }, { botId: 'helper' }, { applicationId: '100000000000000099', botUserId: '100000000000000098' }, { enabled: false }]) {
+      const made = await rig({ bots: [defaultBot(), { ...defaultBot(), id: 'helper', name: 'Helper' }] });
+      const { item } = await ask(made, request());
+      const message = await messageFor(made, item);
+      const customId = message.buttons[0]?.customId ?? '';
+      made.setDiscord(change);
+      await ended(made, message, '**This request has to be answered in waivebot.**');
+      // Put back as it was: the message stays withdrawn.
+      made.setDiscord({ allowedUserIds: [OWNER.id, OTHER.id], botId: undefined, applicationId: undefined, botUserId: undefined, enabled: true });
+      made.mock.emitButton({ channelId: OWNER_DM, user: OWNER, messageId: message.id, customId });
+      await refused(made);
+      expect(made.inbox.list().map((entry) => entry.id), JSON.stringify(change)).toEqual([item.id]);
+      expect(message.buttons).toEqual([]);
+    }
+  });
+
+  it('a change that leaves it as it was withdraws nothing', async () => {
+    const made = await rig();
+    const { item, decision } = await ask(made, request());
+    const message = await messageFor(made, item);
+    made.setDiscord({ respondToMentions: false, allowedChannelIds: [GUILD_CHANNEL] });
+    await made.desk.settled();
+    expect(message.buttons).toHaveLength(4);
+    made.mock.pressButton(message, 'Approve', OWNER);
+    expect((await decision).outcome).toBe('approved');
+    expect(item.id).toBeDefined();
   });
 
   it('the owner mark moved to another account after sending: neither the old nor the new account can answer that message', async () => {
@@ -749,7 +798,9 @@ describe('who can press, and where', () => {
     const message = await messageFor(made, item);
     const customId = message.buttons[0]?.customId ?? '';
     made.setDiscord({ ownerUserId: OTHER.id });
-    const old = made.mock.pressButton(message, 'Approve', OWNER);
+    // The move withdraws the message by itself.
+    await ended(made, message, '**This request has to be answered in waivebot.**');
+    const old = made.mock.emitButton({ channelId: OWNER_DM, user: OWNER, messageId: message.id, customId });
     expect(await whispered(made, old)).toMatchObject({ content: DISCORD_APPROVAL_TEXT.notYours });
     // The new owner, from their own conversation with the bot and from the old one's.
     made.mock.emitButton({ channelId: OTHER_DM, user: OTHER, messageId: message.id, customId });
@@ -845,6 +896,36 @@ describe('limits', () => {
     expect((await (asked[DISCORD_APPROVAL_MAX_OPEN] as (typeof asked)[number]).decision).outcome).toBe('denied');
     await made.desk.settled();
     expect(dms(made)).toHaveLength(DISCORD_APPROVAL_MAX_OPEN + 2);
+  });
+});
+
+describe('limits and a change of the settings', () => {
+  it('what was only counted is not sent after the switch was off in between, and the counting line says where to answer', async () => {
+    const made = await rig();
+    const asked: Awaited<ReturnType<typeof ask>>[] = [];
+    for (let i = 0; i < DISCORD_APPROVAL_MAX_OPEN + 2; i += 1) asked.push(await ask(made, request({ payload: { tool: 'write_file', path: `notes/${i}.txt`, content: 'x' } })));
+    const note = await made.mock.waitFor(() => dms(made).find((m) => m.sentButtons === undefined && latest(m) === '2 more are waiting in waivebot.'), undefined, 'the line that counts the rest');
+    made.setDiscord({ approvalsInDm: false });
+    await vi.waitFor(() => expect(latest(note)).toBe('What is waiting has to be answered in waivebot.'), WAIT);
+    await vi.waitFor(() => expect(withButtons(made).every((m) => m.buttons.length === 0 && latest(m).includes('has to be answered in waivebot'))).toBe(true), WAIT);
+    made.setDiscord({ approvalsInDm: true });
+    // Room becomes free, in the app: nothing that was counted before is sent now.
+    expect(await made.inbox.decide((asked[0] as (typeof asked)[number]).item.id, { decision: 'deny' })).toBe(true);
+    await made.desk.settled();
+    expect(withButtons(made)).toHaveLength(DISCORD_APPROVAL_MAX_OPEN);
+    expect(made.inbox.list()).toHaveLength(DISCORD_APPROVAL_MAX_OPEN + 1);
+  });
+
+  it('a counted request is looked at again before it gets its own message: another bot on Discord by then means it is not sent', async () => {
+    const made = await rig({ bots: [defaultBot(), { ...defaultBot(), id: 'helper', name: 'Helper' }] });
+    const asked: Awaited<ReturnType<typeof ask>>[] = [];
+    for (let i = 0; i < DISCORD_APPROVAL_MAX_OPEN + 1; i += 1) asked.push(await ask(made, request({ payload: { tool: 'write_file', path: `notes/${i}.txt`, content: 'x' } })));
+    await made.mock.waitFor(() => dms(made).find((m) => m.sentButtons === undefined && latest(m) === '1 more is waiting in waivebot.'), undefined, 'the line that counts the rest');
+    made.setDiscord({ botId: 'helper' });
+    expect(await made.inbox.decide((asked[0] as (typeof asked)[number]).item.id, { decision: 'deny' })).toBe(true);
+    await made.desk.settled();
+    expect(withButtons(made)).toHaveLength(DISCORD_APPROVAL_MAX_OPEN);
+    expect(withButtons(made).every((m) => m.buttons.length === 0)).toBe(true);
   });
 });
 

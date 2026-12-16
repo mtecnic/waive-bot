@@ -83,3 +83,28 @@ export function offersAlways(item: Pick<ApprovalItem, 'alwaysAllowOffered' | 'fi
   // process still offers "always" for a request it holds, so does the card.
   return (item.state === 'pending' || item.state === 'queued') && item.alwaysAllowOffered && cautionLabels(item).length === 0;
 }
+
+/** Standing permissions for the built-in tools, said as what the bot may do. */
+const TOOL_GRANT_WORDS: Record<string, string> = {
+  write_file: 'Create and replace files in the folders it may use',
+  edit_file: 'Change files in the folders it may use',
+  delete_file: 'Delete files in the folders it may use (they go to Recently deleted)',
+  delegate_tasks: 'Hand out the tasks of a goal to helpers',
+};
+
+/**
+ * What a standing permission for this rule key covers, in words. The key is shown as text; it is exact and covers
+ * nothing else. One wording for the list of standing permissions on the Approvals page and for the line that
+ * says, before "Always" is pressed, what that answer would allow from then on.
+ */
+export function grantWords(ruleKey: string): string {
+  const key = ruleKey;
+  if (key.startsWith('tool:')) return TOOL_GRANT_WORDS[key.slice(5)] ?? (key.startsWith('tool:delegate:') ? `Hand work to the bot “${key.slice('tool:delegate:'.length)}”` : `Use “${key.slice(5).replace(/_/g, ' ')}”`);
+  if (key.startsWith('shell:')) return `Run the command “${key.slice(6)}”`;
+  if (key.startsWith('net:')) return `Open pages on ${key.slice(4)}`;
+  if (key.startsWith('mcp:')) return `Use the connected tool “${key.slice(4)}”`;
+  return `Do “${key}”`;
+}
+
+/** How long a standing "always" lasts, as the Approvals page says it. */
+export const GRANT_ALWAYS_WORDS = 'Always, without asking';

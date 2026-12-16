@@ -1,93 +1,133 @@
-import { askedEveryTime, offersAlways, warningLabels } from '../../shared/approvalCard';
+import { askedEveryTime, GRANT_ALWAYS_WORDS, grantWords, offersAlways, warningLabels } from '../../shared/approvalCard';
 import type { ApprovalItem } from '../../shared/approvals';
 import { DISCORD_CONTENT_MAX } from '../../shared/discordApprovals';
 import type { DiscordApprovalAnswer } from '../../shared/discordApprovals';
 import { MailSendPayload } from '../../shared/mail';
+import { sessionKindOfId } from '../../shared/sessions';
 import { mustAlwaysAsk } from './rules';
 
 /**
  * A waiting request as the owner reads it in a direct message on Discord. Written here, in the main process,
  * from the request the inbox stored; the agent host only carries the finished text.
  *
- * It is a short form, not the request. It names the bot, says what kind of action this is and what it is aimed
- * at (the command line, the file, the recipients and subject, the host), and repeats the warnings of the app's
- * own card. It never holds the text of a mail, what would be written into a file, or anything a tool returned:
- * a direct message leaves this computer and stays on a service the app does not control. The bot's own reason
- * for asking is left out as well, because a model wrote it.
+ * It is a short form, not the request. It names the bot, says where the request arose when that is not the
+ * owner's own chat, what kind of action this is and what it is aimed at (the command line, the file, the
+ * recipients and subject, the address), and repeats the warnings of the app's own card. It never holds the text
+ * of a mail, what would be written into a file, or anything a tool returned: a direct message leaves this
+ * computer and stays on a service the app does not control. The bot's own reason for asking is left out as
+ * well, because a model wrote it. For the kinds of action it can only name in one line, it says that there is
+ * more to read in the app.
  *
  * Which answers it offers is worked out by the same code as the card's buttons (shared/approvalCard.ts), and
  * never more than the main process would honour. Where the thing an owner has to read to say yes did not fit,
- * or cannot be shown faithfully, only "Decline" is offered, and the message says where the whole of it is.
+ * or cannot be shown exactly as it is, only "Decline" is offered, and the message says where the whole of it is.
+ * That holds for a command line and its folder, a database statement, a file's path, a web address and a list
+ * of recipients. A mail's subject may be cut: it is not what the yes is aimed at.
  */
 
 /** How much room each part may take. Together with the fixed words they stay inside one message (2000 characters). */
 const COMMAND_MAX = 800;
 const PATH_MAX = 260;
+const ADDRESS_MAX = 300;
 const LINE_MAX = 200;
 const RECIPIENTS_MAX = 400;
 const WARNINGS_MAX = 4;
 const CUT_MARK = ' … (cut)';
+const CHANGED_MARK = ' (not shown exactly)';
 
 export const DISCORD_WORDS = {
   readAll: 'Open waivebot to read all of it.',
   whole: 'The whole request is in waivebot. You can answer there or here.',
+  more: 'There is more to read in waivebot.',
   approved: 'Approved',
   approvedAlways: 'Approved, and allowed from now on',
   approvedTask: 'Approved for this task',
   declined: 'Declined',
   inApp: 'Answered in the app',
   gone: 'No longer needed',
-  more: (count: number): string => (count === 1 ? '1 more is waiting in waivebot.' : `${count} more are waiting in waivebot.`),
+  /** Said on a message whose buttons were withdrawn because the owner's settings for this changed. */
+  answerInApp: 'This request has to be answered in waivebot',
+  waiting: (count: number): string => (count === 1 ? '1 more is waiting in waivebot.' : `${count} more are waiting in waivebot.`),
   noMore: 'Nothing more is waiting in waivebot.',
+  restInApp: 'What is waiting has to be answered in waivebot.',
 } as const;
 
 export const DISCORD_BUTTON_LABELS: Record<DiscordApprovalAnswer, string> = { once: 'Approve', always: 'Always', task: 'Auto for this task', deny: 'Decline' };
 
 /**
- * Characters that would let a text look like something it is not once it is drawn: control characters other
- * than a line break and a tab, the marks that turn the reading direction round, and characters with no width.
- * A text that holds one is not shown as if it were exact.
+ * Characters that cannot be shown as what they are, by what Unicode says they are and not by a list of known
+ * tricks: every control character (Cc; a line break and a tab are let through where a text is shown as a
+ * block), every format character (Cf: the marks that turn the reading direction round, the joiners and other
+ * characters with no width, the soft hyphen, the Arabic letter mark, the Mongolian vowel separator, the tag
+ * characters), the line and paragraph separators (Zl, Zp), private-use characters and lone surrogates, every
+ * space that is not the plain one (Zs), and the letters that are drawn as nothing: the Hangul fillers and the
+ * Braille blank.
  */
-// eslint-disable-next-line no-control-regex
-const UNFAITHFUL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/;
+const HIDDEN = '\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\\p{Cs}\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000\\u115f\\u1160\\u3164\\uffa0\\u2800';
+/**
+ * Letters that are read from right to left (Hebrew, Arabic and the other scripts in those blocks). Next to
+ * Latin text they change the order in which a line is drawn without any mark doing it, so a command, a path or
+ * an address that holds one is not shown as if it were exact. A mail's subject may hold them.
+ */
+const RIGHT_TO_LEFT = '\\u0590-\\u08ff\\ufb1d-\\ufdff\\ufe70-\\ufeff\\u{10800}-\\u{10fff}\\u{1e800}-\\u{1efff}';
+/** For a text shown as a block: a line break and a tab are what they look like. */
+const NOT_EXACT_BLOCK = new RegExp(`(?![\\n\\t])[${HIDDEN}${RIGHT_TO_LEFT}]`, 'u');
+/** For a value on one line that is what a yes is aimed at (a folder, an address, a name the permission is for). */
+const NOT_EXACT_LINE = new RegExp(`[${HIDDEN}${RIGHT_TO_LEFT}]`, 'u');
+/** For a line of ordinary writing, such as a mail's subject: any script, nothing hidden. */
+const NOT_PLAIN_LINE = new RegExp(`[${HIDDEN}]`, 'u');
 
-interface Shown {
+export interface Shown {
   text: string;
-  /** False when the text was cut, or holds something that cannot be shown exactly as it is. */
+  /** True only when what is shown is the value itself, all of it and unchanged. */
   whole: boolean;
 }
 
-/** A text as a block of its own, character for character. A text that would end the block early, or is too long, is cut where that begins. */
-function exact(text: string, limit: number): Shown {
+/**
+ * A text as a block of its own, character for character. It is cut where it gets too long, where it holds
+ * something that cannot be shown as what it is, and where it would end the block early.
+ */
+export function exact(text: string, limit: number): Shown {
   let end = text.length;
   const fence = text.indexOf('```');
   if (fence !== -1) end = Math.min(end, fence);
-  const odd = UNFAITHFUL.exec(text);
+  const odd = NOT_EXACT_BLOCK.exec(text);
   if (odd !== null) end = Math.min(end, odd.index);
   end = Math.min(end, limit);
   const whole = end === text.length;
   return { text: `\`\`\`\n${text.slice(0, end)}${whole ? '' : CUT_MARK}\n\`\`\``, whole };
 }
 
-/** A short value on one line: line breaks become spaces, and the marks Discord would read as formatting are taken out of play. */
-function inline(text: string, limit: number = LINE_MAX): Shown {
-  const flat = text.replace(/\s+/g, ' ').trim();
-  const odd = UNFAITHFUL.exec(flat);
+/**
+ * A short value on one line. `strict` is for a value a yes is aimed at. The value is "whole" only when it is
+ * shown as it is: not cut, with no character that cannot be shown, and without any of the changes this makes to
+ * fit a line (runs of blank space made one space, a backtick shown as an apostrophe because it would end the
+ * span the value sits in). Anything else carries a visible mark.
+ */
+export function inline(text: string, limit: number = LINE_MAX, strict = false): Shown {
+  const flat = text.replace(/\s+/gu, ' ').trim();
+  const odd = (strict ? NOT_EXACT_LINE : NOT_PLAIN_LINE).exec(flat);
   const end = Math.min(flat.length, limit, odd === null ? flat.length : odd.index);
-  const whole = end === flat.length;
-  // A backtick would end the code span the value sits in; it is shown as an apostrophe.
-  return { text: `\`${flat.slice(0, end).replace(/`/g, "'")}${whole ? '' : CUT_MARK}\``, whole };
+  const cut = end < flat.length;
+  const kept = flat.slice(0, end);
+  const whole = !cut && flat === text && !kept.includes('`');
+  return { text: `\`${kept.replace(/`/g, "'")}${cut ? CUT_MARK : whole ? '' : CHANGED_MARK}\``, whole };
 }
 
 const asRecord = (value: unknown): Record<string, unknown> | null => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null);
 const asText = (value: unknown): string | null => (typeof value === 'string' && value !== '' ? value : null);
 
-/** The host of an address, or null when it is not a web address. Only the host is shown: a path or a query can hold anything. */
-function hostOf(url: string | null): string | null {
+/**
+ * A web address as host and path, and whether more follows them. The address is taken apart by the URL parser,
+ * which writes a host in its plain form (an international name as `xn--…`) and a path with everything outside
+ * plain characters encoded, so what is shown cannot be drawn as another address. A sign-in part is never shown.
+ */
+function addressOf(url: string | null): { shown: string; more: boolean } | null {
   if (url === null) return null;
   try {
     const parsed = new URL(url);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.host : null;
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return { shown: `${parsed.protocol}//${parsed.host}${parsed.pathname}`, more: parsed.search !== '' || parsed.hash !== '' };
   } catch {
     return null;
   }
@@ -110,18 +150,20 @@ function targetOf(item: Pick<ApprovalItem, 'kind' | 'payload' | 'summary' | 'rul
     const parsed = MailSendPayload.safeParse(item.payload);
     if (parsed.success) {
       const mail = parsed.data;
-      const to = inline(mail.to.length > 0 ? mail.to.join(', ') : 'nobody', RECIPIENTS_MAX);
-      const lines = [`From the mailbox: ${inline(mail.from).text}`, `To: ${to.text}`];
-      let readable = to.whole;
+      const from = inline(mail.from, LINE_MAX, true);
+      const to = inline(mail.to.length > 0 ? mail.to.join(', ') : 'nobody', RECIPIENTS_MAX, true);
+      const lines = [`From the mailbox: ${from.text}`, `To: ${to.text}`];
+      let readable = from.whole && to.whole;
       for (const [label, list] of [
         ['Copy to', mail.cc],
         ['Hidden copy to', mail.bcc],
       ] as const) {
         if (list.length === 0) continue;
-        const shown = inline(list.join(', '), RECIPIENTS_MAX);
+        const shown = inline(list.join(', '), RECIPIENTS_MAX, true);
         lines.push(`${label}: ${shown.text}`);
         readable = readable && shown.whole;
       }
+      // The subject is not what the yes is aimed at: it may be cut, with the mark.
       lines.push(`Subject: ${inline(mail.subject === '' ? '(no subject)' : mail.subject).text}`);
       lines.push(mail.attachments.length === 0 ? 'Files attached: none' : `Files attached: ${mail.attachments.length}`);
       lines.push('The text of the message is not shown here.');
@@ -134,12 +176,18 @@ function targetOf(item: Pick<ApprovalItem, 'kind' | 'payload' | 'summary' | 'rul
     if (command !== null) {
       const shown = exact(command, COMMAND_MAX);
       const lines = [shown.text];
+      let readable = shown.whole;
       const cwd = asText(payload?.['cwd']);
-      if (cwd !== null) lines.push(`In the folder: ${inline(cwd, PATH_MAX).text}`);
+      if (cwd !== null) {
+        // Where a command runs is part of what it does: a folder that cannot be shown whole is not approved from here.
+        const folder = inline(cwd, PATH_MAX, true);
+        lines.push(`In the folder: ${folder.text}`);
+        readable = readable && folder.whole;
+      }
       // Something fed to the command is part of what runs, and it is not shown here.
       const fed = asText(payload?.['stdin']) !== null;
       if (fed) lines.push('The command is also given text to read, which is not shown here.');
-      return { wants: 'run a command', lines, readable: shown.whole && !fed };
+      return { wants: 'run a command', lines, readable: readable && !fed };
     }
   }
 
@@ -148,30 +196,46 @@ function targetOf(item: Pick<ApprovalItem, 'kind' | 'payload' | 'summary' | 'rul
     if (sql !== null) {
       const shown = exact(sql, COMMAND_MAX);
       const lines = [shown.text];
+      let readable = shown.whole;
       const connection = asText(payload?.['connectorId']);
-      if (connection !== null) lines.push(`Through the connection: ${inline(connection).text}`);
-      return { wants: 'change data in a database', lines, readable: shown.whole };
+      if (connection !== null) {
+        const through = inline(connection, LINE_MAX, true);
+        lines.push(`Through the connection: ${through.text}`);
+        readable = readable && through.whole;
+      }
+      return { wants: 'change data in a database', lines, readable };
     }
   }
 
   if (tool === 'write_file' || tool === 'edit_file' || tool === 'delete_file' || item.kind === 'delete') {
     const path = asText(payload?.['path']);
     if (path !== null) {
+      // The path is the file that is written, changed or deleted: cut, it could be any file.
       const shown = exact(path, PATH_MAX);
       const wants = tool === 'write_file' ? 'write a file' : tool === 'edit_file' ? 'change a file' : payload?.['kind'] === 'directory' ? 'delete a folder' : 'delete a file';
       const lines = [shown.text];
       if (tool === 'write_file' || tool === 'edit_file') lines.push('What would be written is not shown here.');
-      return { wants, lines, readable: true };
+      return { wants, lines, readable: shown.whole };
     }
   }
 
   if (item.kind === 'network-request' || tool === 'web_fetch') {
-    const host = hostOf(asText(payload?.['url'])) ?? (item.ruleKey.startsWith('net:') ? item.ruleKey.slice(4) : null);
-    if (host !== null) return { wants: 'open a web address', lines: [`On the site: ${inline(host).text}`], readable: true };
+    const address = addressOf(asText(payload?.['url']));
+    if (address !== null) {
+      // Host and path, whole or not at all: the end of a host is who it belongs to, and a cut one could be anybody's.
+      const shown = inline(address.shown, ADDRESS_MAX, true);
+      return { wants: 'open a web address', lines: [`The address: ${shown.text}${address.more ? ', with more after the ?' : ''}`], readable: shown.whole };
+    }
+    if (item.ruleKey.startsWith('net:')) {
+      const host = inline(item.ruleKey.slice(4), ADDRESS_MAX, true);
+      return { wants: 'open a web address', lines: [`On the site: ${host.text}`, DISCORD_WORDS.more], readable: host.whole };
+    }
   }
 
-  // Every other kind: its name in the app's own words, and the one line the app itself titles the request with.
-  return { wants: KIND_WORDS[item.kind] ?? 'do something that needs your OK', lines: [inline(item.summary, 300).text], readable: true };
+  // Every other kind (an add-on tool, a change through a connection, a calendar entry, a step in the browser or
+  // in another app, a coding program, a plan, a hand-over): its name in the app's own words and the one line the
+  // app itself titles the request with. What it would do in detail is not here, and the message says so.
+  return { wants: KIND_WORDS[item.kind] ?? 'do something that needs your OK', lines: [inline(item.summary, 300).text, DISCORD_WORDS.more], readable: true };
 }
 
 const KIND_WORDS: Partial<Record<ApprovalItem['kind'], string>> = {
@@ -190,6 +254,36 @@ const KIND_WORDS: Partial<Record<ApprovalItem['kind'], string>> = {
   'engine-run': 'start a coding program',
   desktop: 'do something in another app',
 };
+
+const PLATFORM_NAMES: Record<string, string> = { discord: 'Discord', telegram: 'Telegram', slack: 'Slack' };
+
+/**
+ * Where the request arose, when that is not the owner's own chat with the bot: one fixed sentence, chosen here
+ * from the kind of conversation the request names. The owner should know that a yes answers something other
+ * people set in motion, or something that was not typed by them just now. The app's card says the same with the
+ * conversation's title (`describeAsker`); titles are kept by the page and a model can have written them, so
+ * this message has only the kind. Null for an ordinary chat.
+ */
+function askedWhere(item: Pick<ApprovalItem, 'sessionId'>): string | null {
+  const id = item.sessionId;
+  if (id === undefined) return null;
+  switch (sessionKindOfId(id)) {
+    case 'gateway':
+      return `Asked while answering people on ${PLATFORM_NAMES[id.slice(0, id.indexOf('-'))] ?? 'a chat platform'}.`;
+    case 'scheduled':
+      return 'Asked by a scheduled or mail-started task.';
+    case 'subagent':
+      return "Asked in a helper's task.";
+    case 'background':
+      return 'Asked in a background task.';
+    case 'group':
+      return 'Asked in a group chat of several bots.';
+    case 'workflow':
+      return 'Asked in a workflow.';
+    default:
+      return null;
+  }
+}
 
 /** A bot's name is the owner's own text; it is still kept to one line and free of marks Discord would read as formatting. */
 function plainName(name: string): string {
@@ -210,23 +304,39 @@ export interface DiscordApprovalMessage {
  */
 export function discordApprovalMessage(item: ApprovalItem): DiscordApprovalMessage {
   const target = targetOf(item);
-  const lines: string[] = [`**${plainName(item.botName)}** wants to ${target.wants}.`, ...target.lines];
+  const lines: string[] = [`**${plainName(item.botName)}** wants to ${target.wants}.`];
+  const where = askedWhere(item);
+  if (where !== null) lines.push(where);
+  lines.push(...target.lines);
   if (item.delegated !== undefined) lines.push(`This is work on the goal ${inline(item.delegated.goalTitle, 100).text}.`);
   const warnings = warningLabels(item);
   for (const label of warnings.slice(0, WARNINGS_MAX)) lines.push(`Warning: ${label}.`);
   if (warnings.length > WARNINGS_MAX) lines.push('There are more warnings; they are in waivebot.');
-  lines.push(target.readable ? DISCORD_WORDS.whole : DISCORD_WORDS.readAll);
 
   const answers: DiscordApprovalAnswer[] = [];
   if (target.readable) {
-    // What the card would offer, and never more than `decide` honours: an answer that would quietly be treated
-    // as "once" is not offered here under another name.
+    // Only what the app's card would offer, and of that only what `decide` gives the meaning its name promises.
+    // A request that must always be asked about (a mail, a command with a warning sign or outside the container,
+    // and the rest of `mustAlwaysAsk`) has no "always" and no "for this task": `decide` would turn either into
+    // "once". A request the rule on risky combinations holds gets no "for this task" either: where "always" is
+    // not offered for it, that permission is bound to this exact action and so covers nothing more than "once"
+    // does, and a yes that reaches outside should not read as wider than it is.
     const everyTime = mustAlwaysAsk(item) !== null;
     answers.push('once');
-    if (offersAlways(item) && !everyTime) answers.push('always');
-    if (!askedEveryTime(item) && !everyTime) answers.push('task');
+    if (offersAlways(item) && !everyTime) {
+      // What "Always" would allow from now on, in the words the Approvals page lists a standing permission with.
+      // The words hold the rule's own key (a tool, the first words of a command, a site): if that cannot be shown
+      // exactly, the answer is not offered.
+      const covers = inline(grantWords(item.ruleKey), 300, true);
+      if (covers.whole) {
+        answers.push('always');
+        lines.push(`"${DISCORD_BUTTON_LABELS.always}" gives ${plainName(item.botName)} this standing permission: ${covers.text}. ${GRANT_ALWAYS_WORDS}.`);
+      }
+    }
+    if (!askedEveryTime(item) && !everyTime && item.facts?.safetyGate !== true) answers.push('task');
   }
   answers.push('deny');
+  lines.push(target.readable ? DISCORD_WORDS.whole : DISCORD_WORDS.readAll);
 
   let content = lines.join('\n');
   // The parts are bounded so that this cannot happen; if it does, the message is cut and only "Decline" is left.

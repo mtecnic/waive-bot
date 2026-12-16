@@ -8,6 +8,7 @@ import type { ApprovalDescription, DescribeContext } from './describers';
 // The warnings and which answers a card offers follow from the request alone. They live in shared code, because the
 // main process writes the same request into a direct message on Discord and must offer exactly what the card does.
 export { askedEveryTime, FINDING_LABELS, offersAlways, OUTSIDE_CONTAINER_LABEL, SAFETY_GATE_LABEL, warningLabels } from '../../../../shared/approvalCard';
+import { GRANT_ALWAYS_WORDS, grantWords } from '../../../../shared/approvalCard';
 
 /**
  * What the card says about learned trust for a request whose pattern the app counts (shared/learnedTrust.ts), or
@@ -79,14 +80,6 @@ export function describeApproval(item: Pick<ApprovalItem, 'payload' | 'kind'>, c
     return null;
   }
 }
-
-/** Standing permissions for the built-in tools, said as what the bot may do. */
-const TOOL_GRANT_WORDS: Record<string, string> = {
-  write_file: 'Create and replace files in the folders it may use',
-  edit_file: 'Change files in the folders it may use',
-  delete_file: 'Delete files in the folders it may use (they go to Recently deleted)',
-  delegate_tasks: 'Hand out the tasks of a goal to helpers',
-};
 
 export interface PayloadField {
   name: string;
@@ -284,16 +277,10 @@ export function actionFields(item: Pick<ApprovalItem, 'payload' | 'kind'>, conte
 
 /** What a standing permission covers, in words. The key is shown as text; it is exact and covers nothing else. */
 export function describeGrant(grant: Pick<Grant, 'ruleKey' | 'scope' | 'expiresAt'>): { what: string; howLong: string } {
-  const key = grant.ruleKey;
-  let what: string;
-  if (key.startsWith('tool:')) what = TOOL_GRANT_WORDS[key.slice(5)] ?? (key.startsWith('tool:delegate:') ? `Hand work to the bot “${key.slice('tool:delegate:'.length)}”` : `Use “${key.slice(5).replace(/_/g, ' ')}”`);
-  else if (key.startsWith('shell:')) what = `Run the command “${key.slice(6)}”`;
-  else if (key.startsWith('net:')) what = `Open pages on ${key.slice(4)}`;
-  else if (key.startsWith('mcp:')) what = `Use the connected tool “${key.slice(4)}”`;
-  else what = `Do “${key}”`;
+  const what = grantWords(grant.ruleKey);
   const until = formatWhen(grant.expiresAt);
   let howLong: string;
-  if (grant.scope === 'always-allow') howLong = 'Always, without asking';
+  if (grant.scope === 'always-allow') howLong = GRANT_ALWAYS_WORDS;
   else if (grant.scope === 'allow-for-task') howLong = 'For the task it is working on now';
   else howLong = `Once, the next time it asks for exactly what you saw${until !== '' ? ` (until ${until})` : ''}`;
   return { what, howLong };

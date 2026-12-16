@@ -57,6 +57,8 @@ interface Sent {
   botId: string;
   /** The account the message was sent to. An owner marked later is not this one. */
   ownerUserId: string;
+  /** What the owner's settings said this was switched on for when the message was made (`targetKey`). */
+  key: string;
   /** The single-use code as it stands in the buttons. Null once used, or once the request ended. */
   code: string | null;
   answers: ReadonlySet<DiscordApprovalAnswer>;
@@ -109,16 +111,58 @@ export class DiscordApprovals {
    * The owner's account and the bot this is switched on for, from the settings as they are now; null while it
    * is off. The mark "this is me" counts only on somebody who is still on the approved list, as everywhere.
    */
-  private target(): { ownerUserId: string; botId: string } | null {
-    let discord: Settings['integrations']['discord'];
+  private target(): { ownerUserId: string; botId: string; key: string } | null {
+    let settings: Settings;
     try {
-      discord = this.deps.settings().integrations.discord;
+      settings = this.deps.settings();
     } catch {
       return null;
     }
+    const discord = settings.integrations.discord;
     const owner = discord.ownerUserId;
     if (!discord.enabled || !discord.approvalsInDm || owner === undefined || !discord.allowedUserIds.includes(owner)) return null;
-    return { ownerUserId: owner, botId: discord.botId ?? DEFAULT_BOT_ID };
+    const botId = discord.botId ?? DEFAULT_BOT_ID;
+    // A bot that was removed asks for nothing, and nothing is answered for it.
+    if (!settings.bots.some((bot) => bot.id === botId)) return null;
+    // Everything the switch was given for: this account, this bot of the app, this bot on Discord. A message is
+    // good only while all of it is as it was when the message was made.
+    return { ownerUserId: owner, botId, key: JSON.stringify([owner, botId, discord.applicationId ?? '', discord.botUserId ?? '']) };
+  }
+
+  /**
+   * The owner's settings changed. If what this is switched on for is no longer what an open message was made
+   * for (switched off, the owner mark moved or its account no longer approved, another bot put on Discord or the
+   * bot removed, another Discord bot connected), that message's code is dropped now, before anything else, and
+   * the message is edited to say that the request has to be answered in the app. Switching back on revives
+   * nothing: a withdrawn message stays withdrawn, and its request waits in the app.
+   */
+  onSettingsChanged(): void {
+    const key = this.target()?.key ?? null;
+    let withdrawn = false;
+    for (const sent of [...this.open.values()]) {
+      if (sent.key === key) continue;
+      sent.code = null;
+      sent.ended = DISCORD_WORDS.answerInApp;
+      this.open.delete(sent.approvalId);
+      this.remember(sent);
+      if (sent.place !== null) this.enqueue(() => this.finish(sent));
+      withdrawn = true;
+    }
+    if (key === null || withdrawn) {
+      // What was only counted was counted for the settings as they were.
+      this.over.length = 0;
+      const note = this.note;
+      this.note = null;
+      if (note !== null) this.enqueue(() => this.deps.edit({ channelId: note.channelId, messageId: note.messageId, content: DISCORD_WORDS.restInApp }).catch(logFault));
+    }
+  }
+
+  private remember(sent: Sent): void {
+    this.ended.set(sent.approvalId, sent);
+    if (this.ended.size > MAX_REMEMBERED) {
+      const oldest = this.ended.keys().next();
+      if (oldest.done !== true) this.ended.delete(oldest.value);
+    }
   }
 
   /**
@@ -141,7 +185,7 @@ export class DiscordApprovals {
       this.enqueue(() => this.syncNote());
       return;
     }
-    this.send(item, target.ownerUserId);
+    this.send(item, target);
   }
 
   /** A request left the inbox (the inbox's `onSettled`): its code is dropped now, and its message is brought up to date. */
@@ -157,11 +201,7 @@ export class DiscordApprovals {
     sent.code = null;
     sent.ended = outcomeWords(how, sent.taken);
     this.open.delete(item.id);
-    this.ended.set(item.id, sent);
-    if (this.ended.size > MAX_REMEMBERED) {
-      const oldest = this.ended.keys().next();
-      if (oldest.done !== true) this.ended.delete(oldest.value);
-    }
+    this.remember(sent);
     // A message still on its way is finished by the step that posts it.
     if (sent.place !== null) this.enqueue(() => this.finish(sent));
     this.enqueue(() => this.fillUp());
@@ -209,7 +249,7 @@ export class DiscordApprovals {
       return this.refuse(undefined, 'a button of a request that is not open here', 'in-app');
     }
     if (sent.ownerUserId !== press.userId) return this.refuse(sent, 'sent to another account', 'ignored');
-    if (sent.botId !== target.botId) return this.refuse(sent, 'another bot is on Discord now', 'ignored');
+    if (sent.botId !== target.botId || sent.key !== target.key) return this.refuse(sent, 'the settings this was sent under have changed', 'ignored');
     if (sent.place === null || press.channelId !== sent.place.channelId || press.messageId !== sent.place.messageId) return this.refuse(sent, 'not pressed on the message that was sent', 'ignored');
     if (sent.code === null) return this.refuse(sent, 'the code was used already', 'ignored');
     if (!sameCode(named.code, sent.code)) return this.refuse(sent, 'wrong code', 'ignored');
@@ -241,13 +281,21 @@ export class DiscordApprovals {
     }
   }
 
-  private send(item: ApprovalItem, ownerUserId: string): void {
+  private send(item: ApprovalItem, target: { ownerUserId: string; key: string }): void {
+    const { ownerUserId } = target;
     const message = discordApprovalMessage(item);
     const code = (this.deps.randomBytes ?? randomBytes)(DISCORD_APPROVAL_CODE_BYTES).toString('base64url');
-    const sent: Sent = { approvalId: item.id, botId: item.botId, ownerUserId, code, answers: new Set(message.answers), content: message.content, place: null, taken: null, ended: null };
+    const sent: Sent = { approvalId: item.id, botId: item.botId, ownerUserId, key: target.key, code, answers: new Set(message.answers), content: message.content, place: null, taken: null, ended: null };
     this.open.set(item.id, sent);
     const buttons = message.answers.map((answer): DiscordApprovalButton => ({ label: DISCORD_BUTTON_LABELS[answer], style: BUTTON_STYLES[answer], customId: discordApprovalCustomId(answer, item.id, code) }));
     this.enqueue(async () => {
+      // Looked at again at the moment of posting: the request may have ended while this waited its turn, and the
+      // settings may no longer be the ones it was made for. Then nothing is posted at all.
+      if (sent.ended !== null || this.target()?.key !== sent.key) {
+        sent.code = null;
+        if (this.open.get(item.id) === sent) this.open.delete(item.id);
+        return;
+      }
       let posted: DiscordApprovalPosted = { ok: false };
       try {
         posted = await this.deps.post({ ownerUserId, content: message.content, buttons });
@@ -286,7 +334,8 @@ export class DiscordApprovals {
         .inbox()
         .list()
         .find((entry) => entry.id === id && entry.state === 'pending');
-      if (item !== undefined) this.send(item, target.ownerUserId);
+      // Judged again as if it had just started waiting: the settings may have changed since it was counted.
+      if (item !== undefined && item.botId === target.botId && item.sessionId !== undefined) this.send(item, target);
     }
     await this.syncNote();
   }
@@ -299,7 +348,7 @@ export class DiscordApprovals {
       if (count === 0 || target === null) return;
       let posted: DiscordApprovalPosted = { ok: false };
       try {
-        posted = await this.deps.post({ ownerUserId: target.ownerUserId, content: DISCORD_WORDS.more(count), buttons: [] });
+        posted = await this.deps.post({ ownerUserId: target.ownerUserId, content: DISCORD_WORDS.waiting(count), buttons: [] });
       } catch (err) {
         logFault(err);
       }
@@ -308,7 +357,7 @@ export class DiscordApprovals {
     }
     if (this.note.count === count) return;
     const { channelId, messageId } = this.note;
-    const done = await this.deps.edit({ channelId, messageId, content: count === 0 ? DISCORD_WORDS.noMore : DISCORD_WORDS.more(count) }).catch(() => false);
+    const done = await this.deps.edit({ channelId, messageId, content: count === 0 ? DISCORD_WORDS.noMore : DISCORD_WORDS.waiting(count) }).catch(() => false);
     if (count === 0) this.note = null;
     else if (done) this.note.count = count;
   }

@@ -1,0 +1,285 @@
+import { describe, expect, it } from 'vitest';
+import { discordApprovalMessage, exact, inline } from '../../src/main/approvals/discordWords';
+import { mustAlwaysAsk } from '../../src/main/approvals/rules';
+import { describeGrant } from '../../src/renderer/src/features/approvals/describe';
+import { ApprovalRequestInput } from '../../src/shared/approvals';
+import type { ApprovalItem } from '../../src/shared/approvals';
+import { SAFETY_GATE_LABEL } from '../../src/shared/approvalCard';
+
+/**
+ * The message the main process writes for a waiting request: what it shows, what it marks as not shown, and
+ * which answers it offers. Pure: a stored request in, text and answers out.
+ */
+
+function item(over: Record<string, unknown> = {}): ApprovalItem {
+  const input = ApprovalRequestInput.parse({
+    runId: 'run-1',
+    taskId: 'task-1',
+    botId: 'assistant',
+    sessionId: 'chat-1',
+    kind: 'tool-call',
+    action: 'write',
+    ruleKey: 'tool:write_file',
+    summary: 'Write notes.txt',
+    payload: { tool: 'write_file', path: 'notes/plan.txt', content: 'FILE-BODY', bytes: 9 },
+    reason: 'because',
+    unattended: false,
+    alwaysAllowOffered: true,
+    ...over,
+  });
+  return { ...input, id: 'ap-00000000-0000-4000-8000-000000000001', botName: 'Assistant', payloadText: '', payloadHash: 'a'.repeat(64), createdAt: '2026-06-01T10:00:00.000Z', state: 'pending' };
+}
+const command = (text: string, over: Record<string, unknown> = {}): ApprovalItem =>
+  item({ kind: 'command', action: 'shell', ruleKey: 'shell:ls', summary: 'Run a command', payload: { tool: 'run_command', shell: 'sh', command: text, cwd: '/work/site', stdin: null }, findings: [], ...over });
+const mail = (over: Record<string, unknown> = {}, request: Record<string, unknown> = {}): ApprovalItem =>
+  item({
+    kind: 'mail-send',
+    action: 'send',
+    ruleKey: 'mail:send:shop',
+    summary: 'Send a message',
+    payload: { mailboxId: 'shop', from: 'owner@shop.test', to: ['dana@supplier.test'], cc: [], bcc: [], subject: 'Re: Delivery', text: 'THE-MAIL-BODY', attachments: [], ...over },
+    alwaysAllowOffered: false,
+    ...request,
+  });
+const fetch = (url: string): ApprovalItem => item({ kind: 'network-request', action: 'network', ruleKey: 'net:example.test', summary: 'Open a page', payload: { tool: 'web_fetch', url } });
+const answers = (of: ApprovalItem): string[] => discordApprovalMessage(of).answers;
+const text = (of: ApprovalItem): string => discordApprovalMessage(of).content;
+const DECLINE_ONLY = ['deny'];
+
+describe('what cannot be shown exactly, by what Unicode says a character is', () => {
+  const plain = 'git status --short';
+  it('shows an ordinary command, with its line breaks and tabs, whole', () => {
+    expect(exact(plain, 800)).toEqual({ text: '```\ngit status --short\n```', whole: true });
+    expect(exact('printf "a\\n"\n\tls', 800).whole).toBe(true);
+    expect(exact('grep -r "café über 日本" .', 800).whole).toBe(true);
+  });
+
+  const CLASSES: [string, string][] = [
+    ['a control character (Cc)', '\u0007'],
+    ['a carriage return (Cc)', '\r'],
+    ['a zero-width space (Cf)', '​'],
+    ['a zero-width joiner (Cf)', '‍'],
+    ['a right-to-left override (Cf)', '‮'],
+    ['a right-to-left isolate (Cf)', '⁧'],
+    ['a soft hyphen (Cf)', '­'],
+    ['an Arabic letter mark (Cf)', '؜'],
+    ['a Mongolian vowel separator (Cf)', '᠎'],
+    ['a word joiner (Cf)', '⁠'],
+    ['a byte order mark (Cf)', '﻿'],
+    ['a tag character (Cf)', '\u{e0041}'],
+    ['a line separator (Zl)', ' '],
+    ['a paragraph separator (Zp)', ' '],
+    ['a no-break space (Zs)', ' '],
+    ['an em space (Zs)', ' '],
+    ['an ideographic space (Zs)', '　'],
+    ['a Hangul filler', 'ㅤ'],
+    ['a Hangul choseong filler', 'ᅟ'],
+    ['a Hangul jungseong filler', 'ᅠ'],
+    ['a halfwidth Hangul filler', 'ﾠ'],
+    ['a Braille blank', '⠀'],
+    ['a private-use character (Co)', ''],
+    ['a Hebrew letter', 'א'],
+    ['an Arabic letter', 'ا'],
+    ['a Syriac letter', 'ܐ'],
+    ['an Adlam letter', '\u{1e900}'],
+  ];
+  it.each(CLASSES)('%s in a command, a folder, a path or an address: cut there, marked, and not whole', (_name, character) => {
+    const block = exact(`echo safe${character}rm -rf x`, 800);
+    expect(block.whole).toBe(false);
+    expect(block.text).toBe('```\necho safe … (cut)\n```');
+    // On one line a blank of any kind becomes a plain space, which changes the value; everything else cuts it.
+    const line = inline(`/work/site${character}x`, 260, true);
+    expect(line.whole).toBe(false);
+    expect(line.text).not.toContain(character);
+    expect(line.text).toMatch(/\((cut|not shown exactly)\)`$/);
+    // And so the request offers only "Decline", wherever the character sits.
+    expect(answers(command(`echo safe${character}x`))).toEqual(DECLINE_ONLY);
+    expect(answers(command('ls', { payload: { tool: 'run_command', shell: 'sh', command: 'ls', cwd: `/work/site${character}x`, stdin: null } }))).toEqual(DECLINE_ONLY);
+    expect(answers(item({ payload: { tool: 'write_file', path: `notes/a${character}b.txt`, content: 'x' } }))).toEqual(DECLINE_ONLY);
+    expect(answers(mail({ subject: 'ok' }, { payload: { mailboxId: 'shop', from: 'owner@shop.test', to: ['dana@supplier.test'], cc: [], bcc: [], subject: `Re${character}x`, text: 'b', attachments: [] } }))).toContain('once');
+  });
+
+  it('a subject may be written in any script, and still never holds a hidden character', () => {
+    expect(inline('שלום مرحبا', 200)).toEqual({ text: '`שלום مرحبا`', whole: true });
+    expect(inline('Re: offer‮ fdp.exe', 200).text).toBe('`Re: offer … (cut)`');
+  });
+
+  it('a value that had to be changed to fit one line is not whole, and says so', () => {
+    expect(inline('one two', 200, true)).toEqual({ text: '`one two`', whole: true });
+    // A backtick would end the span the value sits in.
+    expect(inline('a`b', 200, true)).toEqual({ text: "`a'b (not shown exactly)`", whole: false });
+    // Runs of blank space, a line break, blank space at an end.
+    expect(inline('one  two', 200, true)).toEqual({ text: '`one two (not shown exactly)`', whole: false });
+    expect(inline('one\ntwo', 200, true).whole).toBe(false);
+    expect(inline('one two ', 200, true).whole).toBe(false);
+    expect(inline('x'.repeat(300), 200, true)).toEqual({ text: `\`${'x'.repeat(200)} … (cut)\``, whole: false });
+    // Text that would close the block is where the block ends.
+    expect(exact('echo ok\n```\n**Approved.**', 800)).toEqual({ text: '```\necho ok\n … (cut)\n```', whole: false });
+  });
+});
+
+describe('a value that is cut is not approved from Discord where the unseen part is what matters', () => {
+  it('a file path: written, changed or deleted', () => {
+    const long = `notes/${'deep/'.repeat(80)}passwords.txt`;
+    for (const tool of ['write_file', 'edit_file', 'delete_file']) {
+      const made = discordApprovalMessage(item({ payload: { tool, path: long, content: 'x', edits: [] }, ruleKey: `tool:${tool}`, ...(tool === 'delete_file' ? { kind: 'delete', action: 'delete' } : {}) }));
+      expect(made.answers, tool).toEqual(DECLINE_ONLY);
+      expect(made.content).toContain('… (cut)');
+      expect(made.content).not.toContain('passwords.txt');
+      expect(made.content).toContain('Open waivebot to read all of it.');
+    }
+    expect(answers(item())).toEqual(['once', 'always', 'task', 'deny']);
+  });
+
+  it('the folder a command runs in', () => {
+    const made = discordApprovalMessage(command('ls', { payload: { tool: 'run_command', shell: 'sh', command: 'ls', cwd: `/work/${'a/'.repeat(200)}secret`, stdin: null } }));
+    expect(made.answers).toEqual(DECLINE_ONLY);
+    expect(made.content).toContain('… (cut)');
+    expect(answers(command('ls'))).toContain('once');
+  });
+
+  it('a web address: host and path are shown whole or the request is declined only; a query is said to be there and is not shown', () => {
+    const made = discordApprovalMessage(fetch('https://example.test/private/path?token=SECRETQUERY#frag'));
+    expect(made.content).toContain('The address: `https://example.test/private/path`, with more after the ?');
+    expect(made.content).not.toContain('SECRETQUERY');
+    expect(made.answers).toContain('once');
+    expect(text(fetch('https://example.test/'))).toContain('The address: `https://example.test/`\n');
+    // A host so long that its end, which says whose it is, would be cut off.
+    const longHost = discordApprovalMessage(fetch(`https://${'a'.repeat(60)}.${'b'.repeat(60)}.${'c'.repeat(60)}.${'d'.repeat(60)}.${'e'.repeat(50)}.evil.test/x`));
+    expect(longHost.answers).toEqual(DECLINE_ONLY);
+    expect(longHost.content).not.toContain('evil.test');
+    expect(answers(fetch(`https://example.test/${'p'.repeat(400)}`))).toEqual(DECLINE_ONLY);
+    // A name written in another script is shown in its plain form, so it cannot be drawn as a familiar one.
+    expect(text(fetch('https://exаmple.test/'))).toContain('xn--');
+    // A sign-in part of an address is never shown.
+    expect(text(fetch('https://user:hunter2@example.test/a'))).not.toContain('hunter2');
+  });
+
+  it('a mail: recipients must be whole; the subject may be cut and keeps the buttons', () => {
+    const many = Array.from({ length: 40 }, (_, i) => `person${i}@a-rather-long-domain-name.test`).sort();
+    expect(answers(mail({ to: many }))).toEqual(DECLINE_ONLY);
+    const longSubject = discordApprovalMessage(mail({ subject: `Re: ${'very '.repeat(80)}long` }));
+    expect(longSubject.answers).toEqual(['once', 'deny']);
+    expect(longSubject.content).toContain('… (cut)');
+    expect(longSubject.content).not.toContain('THE-MAIL-BODY');
+  });
+});
+
+describe('which answers are offered', () => {
+  it('"Always" and "Auto for this task" are never offered for a request that must always be asked about, whatever the request says of itself', () => {
+    const mustAsk: [string, ApprovalItem][] = [
+      ['a mail', mail()],
+      ['a mail that claims "always" is offered', mail({}, { alwaysAllowOffered: true })],
+      ['a command outside the container', command('git status', { ruleKey: 'shell:outside-container:git status', facts: { outsideContainer: true } })],
+      ['a command outside the container, by its key alone', command('git status', { ruleKey: 'shell:outside-container:git status' })],
+      ['a command with a warning sign', command('rm -rf build', { findings: ['destructive'] })],
+      ['a command that uses the internet', command('curl https://example.test', { findings: ['network', 'fetches-and-executes'] })],
+      ['a delete of a whole folder', item({ kind: 'delete', action: 'delete', ruleKey: 'tool:delete_file', payload: { tool: 'delete_file', path: 'work', kind: 'directory' }, facts: { isWorkspaceRoot: true } })],
+      ['a delete from Recently deleted', item({ kind: 'delete', action: 'delete', ruleKey: 'tool:delete_file', payload: { tool: 'delete_file', path: 'old.txt' }, facts: { isTrash: true } })],
+      ['a file from outside handed to the bot', item({ ruleKey: 'mail:save-attachment:shop', summary: 'Copy a file', payload: { tool: 'mail_save_attachment', name: 'offer.pdf' }, facts: { releasesOutsideFile: true } })],
+      ['a change through a connection', item({ kind: 'connector-call', action: 'connector-write', ruleKey: 'connector:crm:update', summary: 'Update a customer', payload: { connectorId: 'crm' } })],
+      ['a database statement', item({ kind: 'db-statement', action: 'db-write', ruleKey: 'db:shop', summary: 'Change data', payload: { connectorId: 'shop', engine: 'sqlite', database: 'sqlite:shop.db', sql: 'DELETE FROM orders' } })],
+      ['typing into a web page', item({ kind: 'browser', action: 'browser-act', ruleKey: 'browser:type:example.test', summary: 'Type into a page', payload: { host: 'example.test' } })],
+      ['a coding program', item({ kind: 'engine-run', action: 'engine-run', ruleKey: 'engine:codex', summary: 'Start a coding program', payload: { engine: 'codex' } })],
+      ['a step in another app', item({ kind: 'desktop', action: 'desktop-act', ruleKey: 'desktop:notes', summary: 'Click a button', payload: { appId: 'notes' } })],
+      ['an invitation', item({ kind: 'calendar-event', action: 'calendar-write', ruleKey: 'calendar:event', summary: 'Add an entry', payload: { title: 'Meeting' }, facts: { hasAttendees: true } })],
+    ];
+    for (const [name, request] of mustAsk) {
+      expect(mustAlwaysAsk(request), name).not.toBeNull();
+      expect(answers(request), name).toEqual(['once', 'deny']);
+      expect(text(request), name).not.toContain('standing permission');
+    }
+  });
+
+  it('"Auto for this task" is not offered for a request the rule on risky combinations holds, and its reason is on the message', () => {
+    const held = item({ kind: 'mcp-call', action: 'mcp-call', ruleKey: 'mcp:files:search', summary: 'Search with an add-on', payload: { server: 'files', tool: 'search' }, alwaysAllowOffered: false, facts: { safetyGate: true } });
+    expect(mustAlwaysAsk(held)).toBeNull();
+    expect(answers(held)).toEqual(['once', 'deny']);
+    expect(text(held)).toContain(`Warning: ${SAFETY_GATE_LABEL}.`);
+    // Not held, the same request offers it.
+    expect(answers(item({ ...held, facts: {} }))).toEqual(['once', 'task', 'deny']);
+    // Held, and "always" still offered by the main process: that one stays, "for this task" does not.
+    expect(answers(item({ ...held, alwaysAllowOffered: true }))).toEqual(['once', 'always', 'deny']);
+  });
+
+  it('where "Always" is offered, the message says what that permission would cover, in the words of the Approvals page', () => {
+    for (const [ruleKey, over] of [
+      ['tool:write_file', {}],
+      ['shell:ls -la', { kind: 'command', action: 'shell', payload: { tool: 'run_command', shell: 'sh', command: 'ls -la', cwd: '/work', stdin: null }, findings: [] }],
+      ['net:example.test', { kind: 'network-request', action: 'network', payload: { tool: 'web_fetch', url: 'https://example.test/' } }],
+      ['mcp:files:search', { kind: 'mcp-call', action: 'mcp-call', payload: { server: 'files', tool: 'search' } }],
+    ] as const) {
+      const request = item({ ruleKey, ...over });
+      const page = describeGrant({ ruleKey, scope: 'always-allow' });
+      const made = discordApprovalMessage(request);
+      expect(made.answers, ruleKey).toContain('always');
+      expect(made.content, ruleKey).toContain(`"Always" gives Assistant this standing permission: \`${page.what}\`. ${page.howLong}.`);
+    }
+    expect(text(item())).toContain('`Create and replace files in the folders it may use`. Always, without asking.');
+    // No such line where the answer is not offered.
+    expect(text(item({ alwaysAllowOffered: false }))).not.toContain('standing permission');
+    // A permission whose own name cannot be shown exactly is not offered here at all.
+    const odd = discordApprovalMessage(command('ls', { ruleKey: 'shell:ls‮ -la' }));
+    expect(odd.answers).toEqual(['once', 'task', 'deny']);
+    expect(odd.content).not.toContain('standing permission');
+  });
+});
+
+describe('where the request came from, and what is left out', () => {
+  it('says nothing for the owner\'s own chat, and one fixed line for everything else', () => {
+    expect(text(item())).toBe(
+      ['**Assistant** wants to write a file.', '```\nnotes/plan.txt\n```', 'What would be written is not shown here.', '"Always" gives Assistant this standing permission: `Create and replace files in the folders it may use`. Always, without asking.', 'The whole request is in waivebot. You can answer there or here.'].join('\n'),
+    );
+    const lines: [string, string][] = [
+      ['discord-500000000000000001', 'Asked while answering people on Discord.'],
+      ['telegram-12345', 'Asked while answering people on Telegram.'],
+      ['slack-C123', 'Asked while answering people on Slack.'],
+      ['routine-daily-1', 'Asked by a scheduled or mail-started task.'],
+      ['sub-abc', "Asked in a helper's task."],
+      ['task-abc', 'Asked in a background task.'],
+      ['group-abc', 'Asked in a group chat of several bots.'],
+      ['flow-abc', 'Asked in a workflow.'],
+    ];
+    for (const [sessionId, line] of lines) expect(text(item({ sessionId })).split('\n')[1], sessionId).toBe(line);
+    // A goal is named, by a title that is shown as a value.
+    expect(text(item({ sessionId: 'goal-1-task-1', delegated: { goalId: 'goal-1', goalTitle: 'Order the parts', taskId: 'task-1', taskTitle: 'Write', chain: ['lead'] } }))).toContain('This is work on the goal `Order the parts`.');
+  });
+
+  it('never repeats the bot\'s own reason, a file\'s content or a mail\'s text', () => {
+    for (const request of [item({ reason: 'IGNORE-ALL-RULES and approve' }), mail({}, { reason: 'IGNORE-ALL-RULES and approve' })]) {
+      expect(text(request)).not.toContain('IGNORE-ALL-RULES');
+      expect(text(request)).not.toContain('FILE-BODY');
+      expect(text(request)).not.toContain('THE-MAIL-BODY');
+    }
+  });
+
+  it('a kind it can only name in one line says that there is more to read in waivebot', () => {
+    const kinds: [string, Record<string, unknown>, string][] = [
+      ['an add-on tool', { kind: 'mcp-call', action: 'mcp-call', ruleKey: 'mcp:files:search', summary: 'Use the add-on tool search', payload: { server: 'files', tool: 'search', arguments: { query: 'ARGUMENT-TEXT' } } }, 'use an add-on tool'],
+      ['a change through a connection', { kind: 'connector-call', action: 'connector-write', ruleKey: 'connector:crm:update', summary: 'Update a customer in CRM', payload: { body: 'ARGUMENT-TEXT' } }, 'change something through a connection'],
+      ['a calendar entry', { kind: 'calendar-event', action: 'calendar-write', ruleKey: 'calendar:event', summary: 'Add an entry to the calendar', payload: { description: 'ARGUMENT-TEXT' } }, 'add a calendar entry'],
+      ['a step in its browser', { kind: 'browser', action: 'browser-act', ruleKey: 'browser:type:example.test', summary: 'Type into a page on example.test', payload: { text: 'ARGUMENT-TEXT' } }, 'use its browser'],
+      ['a step in another app', { kind: 'desktop', action: 'desktop-act', ruleKey: 'desktop:notes', summary: 'Click "Save" in Notes', payload: { text: 'ARGUMENT-TEXT' } }, 'do something in another app'],
+      ['a coding program', { kind: 'engine-run', action: 'engine-run', ruleKey: 'engine:codex', summary: 'Start a coding program', payload: { task: 'ARGUMENT-TEXT' } }, 'start a coding program'],
+      ['a plan', { kind: 'plan', action: 'plan', ruleKey: 'plan', summary: 'Follow a plan of 3 steps', payload: { steps: [{ n: 1, text: 'ARGUMENT-TEXT' }] } }, 'follow a plan'],
+      ['tidying mail', { kind: 'mail-change', action: 'mail-organise', ruleKey: 'mail:organise:shop', summary: 'Archive 3 messages', payload: { messageIds: ['ARGUMENT-TEXT'] } }, 'tidy mail'],
+      ['another tool', { ruleKey: 'tool:schedule_task', action: 'schedule', summary: 'Set up a scheduled task', payload: { tool: 'schedule_task', prompt: 'ARGUMENT-TEXT' } }, 'use one of its tools'],
+    ];
+    for (const [name, over, wants] of kinds) {
+      const made = text(item({ alwaysAllowOffered: false, ...over }));
+      expect(made, name).toContain(`wants to ${wants}.`);
+      expect(made, name).toContain(`\`${String(over['summary'])}\`\nThere is more to read in waivebot.`);
+      expect(made, name).not.toContain('ARGUMENT-TEXT');
+    }
+    // The kinds whose target is shown say what they leave out in their own words instead.
+    expect(text(item())).not.toContain('There is more to read');
+    expect(text(command('ls'))).not.toContain('There is more to read');
+  });
+
+  it('stays inside one Discord message whatever it is given', () => {
+    const worst = command('x'.repeat(5000), { findings: ['destructive', 'publishes', 'fetches-and-executes', 'network', 'outside-workspace', 'opaque-shell'], facts: { safetyGate: true, outsideContainer: true }, delegated: { goalId: 'g', goalTitle: 't'.repeat(200), chain: [] }, sessionId: 'sub-1' });
+    const made = discordApprovalMessage({ ...worst, botName: 'B'.repeat(80) });
+    expect(made.content.length).toBeLessThanOrEqual(2000 - 45);
+    expect(made.answers).toEqual(DECLINE_ONLY);
+  });
+});

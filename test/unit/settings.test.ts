@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_BOT_ID, defaultBot } from '../../src/shared/bots';
 import { DEFAULT_LIMITS } from '../../src/shared/budgets';
-import { discordModel, migrateSettings, providerLocation, Settings, SETTINGS_VERSION } from '../../src/shared/settings';
+import { discordModel, keepApprovalsInDm, migrateSettings, providerLocation, Settings, SETTINGS_VERSION } from '../../src/shared/settings';
 import { BUILTIN_TOOL_NAMES } from '../../src/shared/tools';
 
 const PROVIDER = {
@@ -43,6 +43,27 @@ describe('Settings defaults', () => {
     expect(on.version).toBe(before.version);
     // Written and read again it is the same file.
     expect(Settings.parse(JSON.parse(JSON.stringify(on)))).toEqual(on);
+  });
+
+  it('the rule for what a save may leave of "Allow approvals in my DMs": the same approved owner as before, or off', () => {
+    const ME = '123456789012345678';
+    const OTHER = '123456789012345679';
+    const make = (discord: Record<string, unknown>): Settings => Settings.parse({ integrations: { discord: { enabled: true, allowedUserIds: [ME, OTHER], ...discord } } });
+    const on = make({ ownerUserId: ME, approvalsInDm: true });
+    const off = make({ ownerUserId: ME });
+    // Unchanged where nothing about the mark changed, or the switch is off anyway.
+    expect(keepApprovalsInDm(on, on)).toBe(on);
+    expect(keepApprovalsInDm(off, on)).toBe(on);
+    expect(keepApprovalsInDm(on, off)).toBe(off);
+    expect(keepApprovalsInDm(make({}), make({ ownerUserId: OTHER }))).toEqual(make({ ownerUserId: OTHER }));
+    // Off where the mark is new, another account, gone, or no longer on the approved list.
+    for (const next of [make({ ownerUserId: OTHER, approvalsInDm: true }), make({ approvalsInDm: true }), make({ ownerUserId: ME, approvalsInDm: true, allowedUserIds: [OTHER] })]) {
+      const kept = keepApprovalsInDm(on, next);
+      expect(kept.integrations.discord.approvalsInDm).toBe(false);
+      // Nothing else of the save is touched.
+      expect({ ...kept.integrations.discord, approvalsInDm: true }).toEqual(next.integrations.discord);
+    }
+    expect(keepApprovalsInDm(make({}), on).integrations.discord.approvalsInDm).toBe(false);
   });
 
   it('fills in partial onboarding and discord objects', () => {

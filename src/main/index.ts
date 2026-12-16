@@ -214,6 +214,8 @@ async function main(): Promise<void> {
       return typeof done === 'object' && done !== null && (done as { ok?: unknown }).ok === true;
     },
   });
+  // A change of what the switch was given for withdraws what is open on Discord at once.
+  store.onChange(() => discordApprovals.onSettingsChanged());
   const approvals: ApprovalInbox = new ApprovalInbox({
     onWaiting: (item) => discordApprovals.onWaiting(item),
     onSettled: (item, how) => {

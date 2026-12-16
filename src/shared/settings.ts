@@ -538,6 +538,24 @@ export function findBot(settings: Settings, id: string): BotDefinition | undefin
   return settings.bots.find((b) => b.id === id);
 }
 
+/**
+ * "Allow approvals in my DMs" is given for one account: the approved person marked as the owner at the moment
+ * the switch was turned on. This is what a save may leave of it. The switch stays on only while that mark is
+ * the same account as before the save and that account is on the approved list; a save that moves the mark,
+ * takes it away, removes its person, or turns the switch on together with a new mark leaves it off. So nobody
+ * comes to be sent the owner's requests by a change of the mark alone, whatever wrote the settings.
+ *
+ * Applied by the main process to every save (main/settingsStore.ts). The page clears the switch in the same
+ * cases, so that what it shows is what is saved; this is the rule itself.
+ */
+export function keepApprovalsInDm(previous: Settings, next: Settings): Settings {
+  const discord = next.integrations.discord;
+  if (!discord.approvalsInDm) return next;
+  const owner = discord.ownerUserId;
+  if (owner !== undefined && owner === previous.integrations.discord.ownerUserId && discord.allowedUserIds.includes(owner)) return next;
+  return { ...next, integrations: { ...next.integrations, discord: { ...discord, approvalsInDm: false } } };
+}
+
 /** The Discord bot's model: its own choice, else the main model. */
 export function discordModel(settings: Settings): ModelRef | undefined {
   return settings.integrations.discord.model ?? settings.roles.main;
