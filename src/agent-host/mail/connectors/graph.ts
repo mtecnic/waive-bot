@@ -18,8 +18,6 @@ import { withBccForProvider } from './gmail';
 
 export const GRAPH_API_BASE = 'https://graph.microsoft.com/v1.0';
 const SERVICE = 'Microsoft 365';
-/** The largest draft kept as one message in the mailbox's Drafts folder. */
-const MAX_RAW_BYTES = 20 * 1024 * 1024;
 
 /**
  * Sending. Graph takes a whole message in one request only while the request
@@ -209,13 +207,21 @@ class GraphConnector implements MailboxConnector {
     if (destination !== undefined) await client.request({ method: 'POST', path: `${path}/move`, json: { destinationId: destination }, headers: IMMUTABLE_IDS }, signal);
   }
 
-  async saveDraft(raw: Uint8Array, existing: string | undefined, signal: AbortSignal): Promise<{ draftId: string }> {
+  async saveDraft(raw: Uint8Array, existing: string | undefined, signal: AbortSignal, source?: OutgoingMime): Promise<{ draftId: string }> {
     const client = this.client('draft');
     // Graph cannot replace the content of a draft made from a whole message, so the new one is written first and
     // the old one removed after: a failure in between leaves two drafts, never none.
-    const made = (await client.request({ method: 'POST', path: '/me/messages', body: this.encode(raw), contentType: 'text/plain', headers: IMMUTABLE_IDS }, signal)).json();
-    const draftId = stringField(made, 'id');
-    if (draftId === undefined) throw new MailConnectorError('protocol', 'Microsoft did not confirm that the draft was saved.');
+    let draftId: string | undefined;
+    if (raw.byteLength > GRAPH_SIMPLE_SEND_MAX_BYTES) {
+      // Too large for one request, exactly as when sending: the text first, then each file added to it.
+      if (source === undefined) throw new MailConnectorError('protocol', 'The draft is larger than Microsoft accepts in one piece (3 MB with its attachments), and it could not be taken apart.');
+      this.checkFiles(source.attachments);
+      draftId = await this.messageInPieces(client, this.deps.mime.compose({ ...source, attachments: [] }), source.attachments, 'draft', signal);
+    } else {
+      const made = (await client.request({ method: 'POST', path: '/me/messages', body: toBase64(raw), contentType: 'text/plain', headers: IMMUTABLE_IDS }, signal)).json();
+      draftId = stringField(made, 'id');
+      if (draftId === undefined) throw new MailConnectorError('protocol', 'Microsoft did not confirm that the draft was saved.');
+    }
     if (existing !== undefined && existing !== draftId) await this.deleteDraft(existing, signal).catch((err: unknown) => this.deps.log(`graph ${this.mailboxId}: an older copy of a draft could not be removed`, err));
     return { draftId };
   }
@@ -246,19 +252,33 @@ class GraphConnector implements MailboxConnector {
   /** A message too large for one request: the text as a draft, each file added to it, then the draft sent. */
   private async sendInPieces(envelope: { from: string; to: string[] }, source: OutgoingMime | undefined, signal: AbortSignal): Promise<{ id?: string }> {
     if (source === undefined) throw new MailConnectorError('protocol', 'The message is larger than Microsoft accepts in one piece (3 MB with its attachments), and it could not be taken apart.');
-    const files = source.attachments;
-    const total = files.reduce((sum, file) => sum + file.content.byteLength, 0);
     // Checked before anything is created, so a message that cannot go is never left half-made in the mailbox.
+    this.checkFiles(source.attachments);
+    const text = withBccForProvider(this.deps.mime.compose({ ...source, attachments: [] }), envelope.to, this.deps.mime);
+    const client = this.client('send');
+    const draftId = await this.messageInPieces(client, text, source.attachments, 'message', signal);
+    await client.request({ method: 'POST', path: `/me/messages/${encodeURIComponent(draftId)}/send`, headers: IMMUTABLE_IDS }, signal);
+    return {};
+  }
+
+  /** Refuses files that Microsoft would refuse, before anything is created in the mailbox. */
+  private checkFiles(files: OutgoingMime['attachments']): void {
+    const total = files.reduce((sum, file) => sum + file.content.byteLength, 0);
     if (files.some((file) => file.content.byteLength > GRAPH_MAX_ATTACHMENT_BYTES) || total > GRAPH_MAX_MESSAGE_ATTACHMENT_BYTES) {
       throw new MailConnectorError('protocol', `The files of this message are larger than Microsoft accepts (${megabytes(GRAPH_MAX_MESSAGE_ATTACHMENT_BYTES)} MB for all files of one message together).`);
     }
-    const text = withBccForProvider(this.deps.mime.compose({ ...source, attachments: [] }), envelope.to, this.deps.mime);
-    if (text.byteLength > GRAPH_SIMPLE_SEND_MAX_BYTES) throw new MailConnectorError('protocol', 'The text of this message is larger than Microsoft accepts (3 MB without its attachments).');
+  }
 
-    const client = this.client('send');
+  /**
+   * Makes a message in the Drafts folder out of its text and its files: the text in one request, then each file
+   * (a small one in one request, a large one through an upload session). Returns the id of what was made. When a
+   * file cannot be added, what was made so far is taken out again, so nothing half-made is left behind.
+   */
+  private async messageInPieces(client: RestClient, text: Uint8Array, files: OutgoingMime['attachments'], what: 'message' | 'draft', signal: AbortSignal): Promise<string> {
+    if (text.byteLength > GRAPH_SIMPLE_SEND_MAX_BYTES) throw new MailConnectorError('protocol', `The text of this ${what} is larger than Microsoft accepts (3 MB without its attachments).`);
     const made = (await client.request({ method: 'POST', path: '/me/messages', body: toBase64(text), contentType: 'text/plain', headers: IMMUTABLE_IDS }, signal)).json();
     const draftId = stringField(made, 'id');
-    if (draftId === undefined) throw new MailConnectorError('protocol', 'Microsoft did not confirm that the message was prepared.');
+    if (draftId === undefined) throw new MailConnectorError('protocol', what === 'draft' ? 'Microsoft did not confirm that the draft was saved.' : 'Microsoft did not confirm that the message was prepared.');
     const path = `/me/messages/${encodeURIComponent(draftId)}`;
     try {
       for (const file of files) {
@@ -279,11 +299,12 @@ class GraphConnector implements MailboxConnector {
     } catch (err) {
       // Nothing was sent. The half-made message is taken out of the Drafts folder again; if that fails too it stays
       // there as a draft the owner can see, which is not a message that went out.
-      await client.request({ method: 'DELETE', path, headers: IMMUTABLE_IDS }, AbortSignal.timeout(20_000)).catch((cleanup: unknown) => this.deps.log(`graph ${this.mailboxId}: a message that could not be sent was left in the Drafts folder`, cleanup));
+      await client
+        .request({ method: 'DELETE', path, headers: IMMUTABLE_IDS }, AbortSignal.timeout(20_000))
+        .catch((cleanup: unknown) => this.deps.log(`graph ${this.mailboxId}: a ${what} that could not be completed was left in the Drafts folder`, cleanup));
       throw err;
     }
-    await client.request({ method: 'POST', path: `${path}/send`, headers: IMMUTABLE_IDS }, signal);
-    return {};
+    return draftId;
   }
 
   /** The address of an upload session, or a refusal when it is not one of Microsoft's (or, in a test build, the stand-in's). */
@@ -425,11 +446,6 @@ class GraphConnector implements MailboxConnector {
 
   close(): Promise<void> {
     return Promise.resolve();
-  }
-
-  private encode(raw: Uint8Array): string {
-    if (raw.byteLength > MAX_RAW_BYTES) throw new MailConnectorError('protocol', 'The message is larger than Microsoft accepts this way (20 MB with its attachments).');
-    return toBase64(raw);
   }
 }
 

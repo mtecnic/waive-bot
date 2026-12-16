@@ -223,3 +223,59 @@ describe('Microsoft Graph: a message with large files (stand-in server)', () => 
     expect(graph.requests).toEqual([]);
   });
 });
+
+describe('Microsoft Graph: a draft with large files (stand-in server)', () => {
+  const save = (source: OutgoingMime, existing?: string): Promise<{ draftId: string }> => outlook.saveDraft(mimeCodec.compose(source), existing, never, source);
+
+  it('a draft over the one-request limit is kept as a draft with its files added, and the older copy is removed after', async () => {
+    const small = await save(message([]));
+    expect(graph.drafts().map((draft) => draft.id)).toEqual([small.draftId]);
+
+    const source = message([
+      { name: 'small.pdf', size: 1 * MB, seed: 5 },
+      { name: 'drawings.pdf', size: 8 * MB + 12_345, seed: 9 },
+    ]);
+    expect(mimeCodec.compose(source).byteLength).toBeGreaterThan(GRAPH_SIMPLE_SEND_MAX_BYTES);
+    const saved = await save(source, small.draftId);
+
+    // One draft, the new one; it was never sent.
+    expect(graph.drafts().map((draft) => draft.id)).toEqual([saved.draftId]);
+    expect(graph.sent).toEqual([]);
+    expect(graph.requestsTo(/\/send$/)).toHaveLength(0);
+    expect(graph.requestsTo(/sendMail$/)).toHaveLength(0);
+    // The text is the message itself, composed as a small draft's is, without a file.
+    const draft = graph.drafts()[0];
+    expect(draft?.raw).toBe(Buffer.from(mimeCodec.compose({ ...source, attachments: [] })).toString('utf8'));
+    expect(draft?.raw).toContain('Subject: The drawings you asked for');
+    expect(draft?.raw).not.toContain('multipart/mixed');
+    // Both files are on it byte for byte, each by the route for its size, and no piece carried the sign-in token.
+    const files = graph.draftAttachments.get(saved.draftId) ?? [];
+    expect(files.map((file) => [file.name, file.via, file.bytes.length])).toEqual([
+      ['small.pdf', 'inline', 1 * MB],
+      ['drawings.pdf', 'session', 8 * MB + 12_345],
+    ]);
+    expect(files[1]?.bytes.equals(Buffer.from(filler(8 * MB + 12_345, 9)))).toBe(true);
+    expect(graph.uploadRequests.some((request) => request.authorised)).toBe(false);
+    // Asked for with the credential for drafts, never the one for sending.
+    expect(new Set(rig.asked)).toEqual(new Set(['draft']));
+  });
+
+  it('when a file cannot be added the half-made draft is taken out again and the older copy stays', async () => {
+    const small = await save(message([]));
+    for (let i = 0; i < 20; i += 1) graph.uploadFaults.push(503);
+    const err = await failureOf(save(message([{ name: 'never.pdf', size: 4 * MB }]), small.draftId));
+    expect(err.kind).toBe('unavailable');
+    expect(graph.drafts().map((draft) => draft.id)).toEqual([small.draftId]);
+    expect(graph.sent).toEqual([]);
+  });
+
+  it('refuses files over the limit, and a large draft without its parts, before anything is created', async () => {
+    const tooMuch = await failureOf(save(message([{ name: 'a.pdf', size: 13 * MB }, { name: 'b.pdf', size: 13 * MB }])));
+    expect(tooMuch.kind).toBe('protocol');
+    expect(tooMuch.message).toContain('25 MB for all files of one message together');
+    const whole = await failureOf(outlook.saveDraft(mimeCodec.compose(message([{ name: 'big.pdf', size: 4 * MB }])), undefined, never));
+    expect(whole.kind).toBe('protocol');
+    expect(whole.message).toContain('could not be taken apart');
+    expect(graph.requests.filter((request) => request.method !== 'GET')).toEqual([]);
+  });
+});
