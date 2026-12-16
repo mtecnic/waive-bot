@@ -1,7 +1,7 @@
 import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { payloadHash } from '../../src/main/approvals/hash';
 import { ApprovalInbox, QUEUED_LIFETIME_MS, TOKEN_LIFETIME_MS } from '../../src/main/approvals/inbox';
 import type { ApprovalInboxDeps } from '../../src/main/approvals/inbox';
@@ -616,7 +616,8 @@ describe('ApprovalInbox', () => {
       const told: { id: string; listedThen: string[]; recordedThen: string[] }[] = [];
       const pending = inbox.request(request({ callId: 'call-7' }), 'r1', (id) => told.push({ id, listedThen: inbox.list().map((item) => item.id), recordedThen: audit.map((entry) => entry.status) }));
       const [item] = await waiting(inbox, 1);
-      expect(told).toHaveLength(1);
+      // The word goes out after the request is listed and recorded, so a moment after it shows in the list.
+      await vi.waitFor(() => expect(told).toHaveLength(1));
       // Whoever shows "waiting" on this word shows something a person can really answer: it is in the list, and on record.
       expect(told[0]).toEqual({ id: item?.id, listedThen: [item?.id], recordedThen: ['asked'] });
       expect(listed.at(-1)).toEqual([item?.id]);

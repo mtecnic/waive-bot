@@ -3,7 +3,7 @@
  * server. P-321 runs through it: a server that is busy, throttling or gone
  * is an error of its own kind, never "no messages".
  */
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createImapSmtpConnector, createTunedImapSmtpConnector, IMAP_MAX_MESSAGE_BYTES, parseImapCursor, parseImapRefId } from '../../../src/agent-host/mail/connectors/imapSmtp';
 import type { ImapFetchedMail } from '../../../src/agent-host/mail/connectors/imapSmtp';
 import { ImapClient, imapString } from '../../../src/agent-host/mail/imap/client';
@@ -434,8 +434,8 @@ describe('E3 IMAP: connection keeping', () => {
     const m = await start();
     const connector = createTunedImapSmtpConnector(mailboxFor(), depsFor(m, cert.caFile), { idleCloseMs: 60 });
     await connector.sync(null, SINCE, never);
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    expect(imapLines(m).at(-1)).toBe('LOGOUT');
+    // The goodbye comes when the idle timer fires and the line has crossed to the server: wait for it, not for a fixed time.
+    await vi.waitFor(() => expect(imapLines(m).at(-1)).toBe('LOGOUT'), { timeout: 5_000, interval: 20 });
     await connector.sync(null, SINCE, never);
     expect(m.connections.imap).toBe(2);
     await connector.close();
