@@ -4,9 +4,21 @@ import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { MockLlmServer, RecordedRequest } from '../fixtures/mockLlmServer';
 import { readUnlocked } from '../fixtures/platform';
+import { SLOW_MACHINE } from '../fixtures/waits';
 
 export function chatRequests(server: MockLlmServer): RecordedRequest[] {
   return server.requests.filter((r) => r.method === 'POST' && r.path.endsWith('/chat/completions'));
+}
+
+/**
+ * Stands still before a check that something did NOT happen in the running app (no window shown, no notice, no
+ * further request to the model): the app offers nothing later to wait for that would show it. A real wait,
+ * twice as long on a slow machine (a hosted runner, or Windows anywhere). Say at the call what would have
+ * happened. What is expected to happen is never waited for this way: that is an `expect(...)` or an
+ * `expect.poll(...)`, which end the moment it has.
+ */
+export function stillFor(page: Page, ms: number): Promise<void> {
+  return page.waitForTimeout(SLOW_MACHINE ? ms * 2 : ms);
 }
 
 export async function send(page: Page, text: string): Promise<void> {
@@ -52,6 +64,20 @@ const PICKER_WAIT_MS = 12_000 * (process.env.CI ? 2 : 1);
 
 export async function waitForPicker(page: Page, ref: string): Promise<void> {
   await expect(page.getByTestId('model-picker').locator(`option[value="${ref}"]`)).toHaveText(/mock-model$/, { timeout: PICKER_WAIT_MS });
+}
+
+/**
+ * Picks a model in the chat's picker and waits until the choice counts. The picker shows what is saved (or pinned
+ * to the conversation), not what was clicked, so it only has the new value once the app has taken it. A message
+ * sent before that goes to the model that was chosen before: a person cannot be that quick, a test can.
+ */
+export async function pickModel(page: Page, model: string | { index: number }): Promise<string> {
+  const picker = page.getByTestId('model-picker');
+  const value = typeof model === 'string' ? model : ((await picker.locator('option').nth(model.index).getAttribute('value')) ?? '');
+  expect(value, 'the model to pick').not.toBe('');
+  await picker.selectOption(value);
+  await expect(picker).toHaveValue(value);
+  return value;
 }
 
 /**
@@ -168,6 +194,17 @@ export function auditLines(dir: string): Record<string, unknown>[] {
     .split('\n')
     .filter((line) => line.trim() !== '')
     .map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+/**
+ * The activity log, once it holds what is expected. The main process writes the log; many rows (a guard's, an
+ * add-on's, the browser's, a goal's, mail's) it hears of from the agent host, which does not wait for the write
+ * before it carries on. So such a row can land a moment after the page shows the work as done. Rows that are
+ * expected are waited for with this; a check that something is NOT in the log reads `auditLines` afterwards.
+ */
+export async function auditOnce(dir: string, ready: (lines: Record<string, unknown>[]) => boolean, what: string): Promise<Record<string, unknown>[]> {
+  await expect.poll(() => ready(auditLines(dir)), { message: `the activity log: ${what}` }).toBe(true);
+  return auditLines(dir);
 }
 
 /** Every member the page can reach. A method added to the bridge must be added here on purpose. */

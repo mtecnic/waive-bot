@@ -15,6 +15,7 @@ import type { RelayStatus } from '../../../src/shared/relay';
 import { Settings } from '../../../src/shared/settings';
 import { startMockRelay } from '../../fixtures/mockRelay';
 import type { MockRelay } from '../../fixtures/mockRelay';
+import { WAIT_MS, quiet } from '../../fixtures/waits';
 
 const issuer = generateDeviceKeys();
 const LICENCE_KEY = Buffer.from(issuer.signPublic).toString('hex');
@@ -133,7 +134,8 @@ async function paired(r: Rig, phone = relay.phone, name = 'Phone'): Promise<stri
 async function settle(r: Rig, frames = 1): Promise<void> {
   const before = Object.values(r.client.diagnostics().dropped).reduce((a, b) => a + b, 0) + Object.values(r.client.diagnostics().handled).reduce((a, b) => a + b, 0);
   const total = (): number => Object.values(r.client.diagnostics().dropped).reduce((a, b) => a + b, 0) + Object.values(r.client.diagnostics().handled).reduce((a, b) => a + b, 0);
-  for (let i = 0; i < 200 && total() < before + frames; i += 1) {
+  // By the clock, not by a count of tries: the limit is for a failure, and this returns the moment the frames are dealt with.
+  for (const deadline = Date.now() + WAIT_MS; total() < before + frames && Date.now() <= deadline; ) {
     await new Promise((resolve) => setTimeout(resolve, 5));
     await r.client.idle();
   }
@@ -175,7 +177,8 @@ describe('relay client: there is no relay', () => {
       await remote.client.start();
       expect(remote.client.status(), url).toMatchObject({ available: false, state: 'unavailable' });
     }
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    // A real wait: a connection would be made to the stand-in relay on this computer, and nothing later shows that none was.
+    await quiet();
     expect(relay.connections()).toBe(0);
   });
 
@@ -224,7 +227,8 @@ describe('relay client against the mock relay', () => {
     await r.client.start();
     expect(r.client.status()).toMatchObject({ available: true, state: 'off' });
     expect(await r.client.startPairing()).toEqual({ ok: false, message: RELAY_COPY.off });
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    // A real wait: a connection would be made to the stand-in relay on this computer, and nothing later shows that none was.
+    await quiet();
     expect(relay.connections()).toBe(0);
     expect(r.vault.writes).toEqual([]);
     r.setSettings({ enabled: true });
@@ -321,7 +325,8 @@ describe('relay client against the mock relay', () => {
     // The status stops offering the code the moment it runs out; the note in the activity log follows.
     await relay.waitFor(() => r.audits.some((a) => a.action === 'pair' && a.status === 'expired'));
     relay.phone.join(started.offer.code);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    // A real wait: an answer to the late code would come back over the relay, and nothing later shows that none did.
+    await quiet();
     expect(relay.phone.sas()).toBeUndefined();
     expect(await r.client.confirmPairing('123456')).toEqual({ ok: false, message: RELAY_COPY.noPairing });
   });

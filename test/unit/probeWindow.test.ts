@@ -3,6 +3,7 @@ import { PROBE_MAX_TOKENS, probeWindow } from '../../src/providers/local/probeWi
 import type { AdapterContext } from '../../src/providers/types';
 import { startMockRoutes } from '../fixtures/mockRuntimes';
 import type { MockRoute, MockRoutesRuntime } from '../fixtures/mockRuntimes';
+import { WAIT } from '../fixtures/waits';
 
 const running: MockRoutesRuntime[] = [];
 async function server(routes: Record<string, MockRoute>): Promise<MockRoutesRuntime> {
@@ -45,7 +46,7 @@ describe('impossible-reply probe (P-037)', () => {
     const started = Date.now();
     expect(await probeWindow(ctx(srv.rootUrl), 'm', signal())).toBeUndefined();
     expect(Date.now() - started).toBeLessThan(1_000);
-    await expect.poll(() => srv.closedByClient(), { timeout: 1_000 }).toBe(1);
+    await expect.poll(() => srv.closedByClient(), WAIT).toBe(1);
   });
 
   it('asks the cheaper routes first on a local server, in order, and stops at the first that answers', async () => {

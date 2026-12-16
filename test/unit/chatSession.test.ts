@@ -4,6 +4,7 @@ import type { ChatSessionDeps, ChatTurnRequest } from '../../src/agent-host/chat
 import type { StreamEvent } from '../../src/shared/events';
 import { createLoopHarness, fakeTool, requestText, TEST_MODEL } from '../fixtures/loopHarness';
 import type { HarnessOptions, LoopHarness } from '../fixtures/loopHarness';
+import { WAIT } from '../fixtures/waits';
 
 // A chat turn reads the conversation through this function, which is not injected.
 vi.mock('../../src/agent-host/context/requestRenderer', async () => {
@@ -238,7 +239,8 @@ describe('both paths', () => {
     });
     const firstEvents: StreamEvent[] = [];
     const running = runChatTurn(deps, chat('One'), (e) => firstEvents.push(e), first.signal);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Stopped once the answer is on the page and the model has gone quiet: the late text comes only after that point.
+    await vi.waitFor(() => expect(JSON.stringify(firstEvents)).toContain('Old turn'), WAIT);
     first.abort();
     await running;
     await runChatTurn(deps, chat('Two', {}, 't2'), emit, new AbortController().signal);

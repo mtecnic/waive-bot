@@ -12,6 +12,7 @@ import type { BotDefinition } from '../../../src/shared/bots';
 import { gate, goalRig, handOut } from './rig';
 import type { Asked, GoalRig } from './rig';
 import type { ScriptStep } from '../../fixtures/loopHarness';
+import { quiet } from '../../fixtures/waits';
 
 vi.mock('../../../src/agent-host/context/requestRenderer', async () => {
   const h = await import('../../fixtures/loopHarness');
@@ -527,8 +528,9 @@ describe('across a restart', () => {
     expect(listed.state).toBe('interrupted');
     expect(listed.note).toBe(INTERRUPTED_BY_CLOSING);
     expect(listed.tasks[0]?.summary).toContain('Line 14 was typed twice.');
-    // Nothing ran by itself.
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    // Nothing ran by itself. A real wait: a goal that wrongly went on would ask a model after reading its file,
+    // and one that is waiting for the owner offers nothing later that would show it did not.
+    await quiet();
     expect(after.h.requests).toHaveLength(0);
 
     expect(after.goals.resume(id)).toEqual({ ok: true });

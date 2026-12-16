@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { closeCurrent, launch, onClose } from './harness';
-import { answerApproval, auditLines, brokerStats, chatBodies, HOST_TAP_ENV, openPlace, profileText, readSettings, send, sentToHost, transcriptRecords, turnOver, waitForPicker, settingsReachedHost } from './helpers';
+import { answerApproval, auditLines, auditOnce, brokerStats, chatBodies, HOST_TAP_ENV, openPlace, profileText, readSettings, send, sentToHost, settingsReachedHost, transcriptRecords, turnOver, waitForPicker } from './helpers';
 
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -83,7 +83,7 @@ test('a tool server is added in the page, its tools are ticked, and a bot uses t
   expect(last).toContain('<mcp_result server=\\"files\\" tool=\\"add\\">\\n42\\n</mcp_result>');
   expect(last).toContain('<mcp_result server=\\"files\\" tool=\\"echo\\">\\nhello from the bot\\n</mcp_result>');
   expect(JSON.stringify(first.messages[0])).toContain('Tools from add-ons');
-  const audit = auditLines(dir).filter((line) => line['kind'] === 'mcp');
+  const audit = (await auditOnce(dir, (lines) => lines.filter((line) => line['kind'] === 'mcp' && line['action'] === 'call').length >= 2, 'both add-on calls')).filter((line) => line['kind'] === 'mcp');
   expect(audit.filter((line) => line['action'] === 'call').map((line) => line['status'])).toEqual(['ok', 'ok']);
   expect(JSON.stringify(audit)).not.toContain('hello from the bot');
 });

@@ -9,6 +9,7 @@ import type { ChatHostMessage } from '../../src/shared/ipc';
 import { startMockLlmServer } from '../fixtures/mockLlmServer';
 import type { MockLlmServer } from '../fixtures/mockLlmServer';
 import { removeTempDirAsync } from '../fixtures/platform';
+import { WAIT_MS } from '../fixtures/waits';
 
 function testPolicy(root: string): unknown {
   return {
@@ -86,7 +87,7 @@ class FakeClient implements ClientPort {
   }
 }
 
-async function until(check: () => boolean, timeoutMs = 5000): Promise<void> {
+async function until(check: () => boolean, timeoutMs = WAIT_MS): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!check()) {
     if (Date.now() > deadline) throw new Error('condition not reached in time');
@@ -177,8 +178,12 @@ describe('startAgentHost', () => {
     const other = connect();
     client.send(start('t1'));
     await until(() => client.text('t1') !== '');
+    const pieces = (): number => client.received.filter((m) => m.turnId === 't1' && m.event.type === 'text-delta').length;
+    const before = pieces();
     other.send({ type: 'chat.abort', turnId: 't1' });
-    await new Promise((r) => setTimeout(r, 150));
+    // Not a length of time: two more pieces of the answer, which the server sends a tenth of a second apart.
+    // A turn that had been stopped would be sent none, so their arrival is what shows it was left running.
+    await until(() => pieces() >= before + 2);
     expect(host.activeTurns()).toEqual(['t1']);
     expect(client.finishes('t1')).toEqual([]);
 

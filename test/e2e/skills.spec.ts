@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { closeCurrent, launch, onClose } from './harness';
-import { answerApproval, auditLines, chatBodies, openPlace, send, transcriptRecords, turnOver, waitForPicker, wireText, settingsReachedHost } from './helpers';
+import { answerApproval, auditOnce, chatBodies, openPlace, send, settingsReachedHost, transcriptRecords, turnOver, waitForPicker, wireText } from './helpers';
 import type { WireBody } from './helpers';
 import { makeTempDir, removeTempDir } from '../fixtures/platform';
 
@@ -159,7 +159,7 @@ test('M8: a skill from a folder is quarantined with its findings as short excerp
   await page.getByTestId(`skill-proposal-apply-${proposals[0]!.id}`).click();
   // Applied means it exists, waiting for the same review as any other skill; it is still switched on for nobody.
   await expect.poll(async () => ((await page.evaluate('window.waivebot.skills.list()')) as { name: string; state: string }[]).map((skill) => [skill.name, skill.state]).sort()).toEqual([['returns-check', 'quarantined'], ['weekly-report', 'changed']]);
-  expect(auditLines(dir).some((line) => line['kind'] === 'skill')).toBe(true);
+  await auditOnce(dir, (lines) => lines.some((line) => line['kind'] === 'skill'), 'a row for the skill');
   // The folder the owner picked is as it was.
   expect(existsSync(join(folder, 'scripts', 'totals.py'))).toBe(true);
 });

@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { HARD_MAX_TIMEOUT_MS, killTree, spawnBounded } from '../../src/agent-host/sandbox/proc';
 import type { SpawnSpec } from '../../src/agent-host/sandbox/proc';
+import { WAIT } from '../fixtures/waits';
 
 const never = new AbortController().signal;
 
@@ -74,8 +75,8 @@ describe.skipIf(process.platform !== 'linux')('spawnBounded (P-212, P-216, P-217
     expect(Date.now() - started).toBeLessThan(5000);
     const child = Number(/child=(\d+)/.exec(result.stdout)?.[1]);
     expect(child).toBeGreaterThan(1);
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(alive(child)).toBe(false);
+    // The signal has been sent; the kernel ends the process a moment later. Wait for that, not for a fifth of a second.
+    await vi.waitFor(() => expect(alive(child)).toBe(false), WAIT);
     expect(alive(process.pid)).toBe(true);
   });
 
@@ -101,8 +102,8 @@ describe.skipIf(process.platform !== 'linux')('spawnBounded (P-212, P-216, P-217
     expect(result.exitCode).toBe(0);
     expect(Date.now() - started).toBeLessThan(5000);
     const background = Number(/bg=(\d+)/.exec(result.stdout)?.[1]);
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(alive(background)).toBe(false);
+    expect(background).toBeGreaterThan(1);
+    await vi.waitFor(() => expect(alive(background)).toBe(false), WAIT);
   });
 
   it('never runs longer than the hard maximum, whatever was asked for', () => {

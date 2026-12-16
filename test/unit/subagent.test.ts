@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createBudgetMeter } from '../../src/agent-host/budgets/meter';
 import type { AgentTurnRequest, RunRegistry, SpillStore, ToolRunContext, TurnResult } from '../../src/agent-host/contracts';
 import { STANDARD_PROFILE } from '../../src/agent-host/profile';
@@ -11,6 +11,7 @@ import { BudgetLimits, emptyTotals } from '../../src/shared/budgets';
 import type { StreamEvent } from '../../src/shared/events';
 import { Settings } from '../../src/shared/settings';
 import { BUILTIN_TOOL_NAMES } from '../../src/shared/tools';
+import { WAIT } from '../fixtures/waits';
 
 const settings = Settings.parse({
   bots: [
@@ -260,6 +261,9 @@ describe('a helper cannot answer or wait on an approval by itself (P-233)', () =
       { timeoutMs: 15, graceMs: 15 },
     );
     const pending = r.run(spec(), r.parent());
+    // The helper is under way, so its deadline (15 ms, and 15 more) is on the timer. From here the wait is exact
+    // on any machine: a timer that is due earlier always runs first, and the stop is made inside it.
+    await vi.waitFor(() => expect(r.requests).toHaveLength(1), WAIT);
     await new Promise((resolve) => setTimeout(resolve, 120));
     expect(r.requests[0]!.signal.aborted).toBe(false);
     finish(done('Done after the owner said yes.'));
@@ -364,7 +368,8 @@ describe('the report (P-285, P-286)', () => {
     const controller = new AbortController();
     const r = rig((_req, _emit, signal) => new Promise<TurnResult>((resolve) => signal.addEventListener('abort', () => resolve(done('', { exit: 'cancelled_stream', outcome: 'stopped' })))));
     const pending = r.run(spec(), r.parent({ signal: controller.signal } as Partial<ToolRunContext>));
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    // Stopped once the helper is at work, not after a length of time.
+    await vi.waitFor(() => expect(r.requests).toHaveLength(1), WAIT);
     controller.abort();
     const report = await pending;
     expect(report).toMatchObject({ ok: false, exit: 'cancelled_stream' });

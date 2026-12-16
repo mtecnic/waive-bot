@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createTurnStateStore, emptyTurnState, interruptedWork, TurnState } from '../../src/agent-host/runs/turnState';
+import { WAIT } from '../fixtures/waits';
 
 const dir = (): Promise<string> => mkdtemp(join(tmpdir(), 'waivebot-state-'));
 const AT = '2026-12-04T10:00:00.000Z';
@@ -46,7 +47,7 @@ describe('P-078 turn state is persisted and validated on load', () => {
     const folder = await dir();
     const handle = await createTurnStateStore(folder).handle('chat-1');
     handle.admit({ id: 'call-1', kind: 'tool-call', turnId: 't1', name: 'write_file', effect: 'write', at: AT });
-    await expect.poll(async () => readFile(join(folder, 'chat-1.state.json'), 'utf8').catch(() => ''), { timeout: 2000 }).toContain('call-1');
+    await expect.poll(async () => readFile(join(folder, 'chat-1.state.json'), 'utf8').catch(() => ''), WAIT).toContain('call-1');
   });
 
   it('sets a file that fails validation aside and starts empty', async () => {

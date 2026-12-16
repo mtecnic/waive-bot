@@ -9,6 +9,7 @@ import { REAL_TIMERS } from '../../../src/providers/types';
 import { ManagedRuntimeSettings } from '../../../src/shared/runtime';
 import type { HardwareInfo, ManagedRuntimeStatus } from '../../../src/shared/runtime';
 import { Settings } from '../../../src/shared/settings';
+import { WAIT_MS } from '../../fixtures/waits';
 
 export const MOCK_BINARY = resolve(__dirname, '../../fixtures/mockLlamaBinary.mjs');
 
@@ -25,7 +26,8 @@ export function alive(pid: number): boolean {
   }
 }
 
-export async function until(check: () => boolean | Promise<boolean>, ms = 5000): Promise<void> {
+/** Waits for something a started program does. The limit is for a failure, not a delay: starting a program takes a slow machine seconds. */
+export async function until(check: () => boolean | Promise<boolean>, ms = WAIT_MS): Promise<void> {
   const end = Date.now() + ms;
   for (;;) {
     if (await check()) return;
@@ -70,7 +72,7 @@ export async function makeRig(options: { settings?: Partial<ManagedRuntimeSettin
       return proc;
     },
     fetch: (input, init) => fetch(input, init),
-    reportProvider: (info) => reported.push(info),
+    reportProvider: (info) => void reported.push(info),
     onStatus: (status) => statuses.push(status),
     audit: (entry) => audits.push(entry),
     overrides: { nodeBinary: true },

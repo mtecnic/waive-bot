@@ -1,11 +1,22 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { activityOf, createRunRegistry, MAX_RECENT_RUNS, RunRefusedError } from '../../src/agent-host/runs/runRegistry';
 import type { RunInit } from '../../src/agent-host/contracts';
 import { DEFAULT_LIMITS } from '../../src/shared/budgets';
 import type { BudgetLimits } from '../../src/shared/budgets';
 import type { RunSummary } from '../../src/shared/runs';
+import { WAIT, drained } from '../fixtures/waits';
 
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * The registry gathers status changes with the system's own timer and clock. The two tests about that put the
+ * test runner's clock in their place (`vi.useFakeTimers()`), and this moves it on: the same spans as before,
+ * without waiting them out and without depending on how fast the machine is.
+ */
+const later = (ms: number): Promise<unknown> => vi.advanceTimersByTimeAsync(ms);
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 function registry(limits: Partial<BudgetLimits> = {}) {
   const statuses: RunSummary[][] = [];
@@ -146,6 +157,7 @@ describe('P-106 stopAll', () => {
 
 describe('P-108 run status goes out throttled', () => {
   it('sends the first change at once and gathers a burst into one later update', async () => {
+    vi.useFakeTimers();
     const { runs, statuses } = registry();
     const run = runs.start(init());
     expect(statuses).toHaveLength(1);
@@ -153,11 +165,11 @@ describe('P-108 run status goes out throttled', () => {
     for (let step = 1; step <= 40; step += 1) run.setStep(step);
     run.setState('waiting-approval');
     expect(statuses).toHaveLength(1);
-    await sleep(400);
+    await later(400);
     expect(statuses).toHaveLength(2);
     expect(statuses[1]?.[0]).toMatchObject({ step: 40, state: 'waiting-approval' });
     run.end();
-    await sleep(400);
+    await later(400);
     expect(statuses[statuses.length - 1]).toEqual([]);
   });
 });
@@ -175,12 +187,14 @@ describe('P-289 background slot and yielding to chat', () => {
       order.push('third');
       return release;
     });
-    await sleep(10);
+    // The slot is handed on by promises alone (no timer, nothing outside this process): once everything that is
+    // ready to run has run, whoever was going to get it has it.
+    await drained();
     expect(order).toEqual([]);
     release1();
     release1();
     const release2 = await second;
-    await sleep(10);
+    await drained();
     expect(order).toEqual(['second']);
     release2();
     (await third)();
@@ -193,20 +207,19 @@ describe('P-289 background slot and yielding to chat', () => {
     const chat = runs.start(init());
     let resumed = false;
     void runs.yieldToChat(new AbortController().signal).then(() => (resumed = true));
-    await sleep(10);
+    // As above: promises alone, so "not yet" is exact once everything ready to run has run.
+    await drained();
     expect(resumed).toBe(false);
     chat.setState('waiting-approval');
-    await sleep(10);
-    expect(resumed).toBe(true);
+    await vi.waitFor(() => expect(resumed).toBe(true), WAIT);
 
     chat.setState('running');
     let again = false;
     void runs.yieldToChat(new AbortController().signal).then(() => (again = true));
-    await sleep(10);
+    await drained();
     expect(again).toBe(false);
     chat.end();
-    await sleep(10);
-    expect(again).toBe(true);
+    await vi.waitFor(() => expect(again).toBe(true), WAIT);
   });
 
   it('does not make background runs wait for each other', async () => {
@@ -280,6 +293,7 @@ describe('P-377 the board reads run kinds, parent links, status and what ended f
   });
 
   it('a background run carries its kind and its parent link, and every change of it is sent as status', async () => {
+    vi.useFakeTimers();
     const { runs, statuses } = ticking();
     const chat = runs.start(init());
     chat.setState('waiting-approval');
@@ -288,10 +302,10 @@ describe('P-377 the board reads run kinds, parent links, status and what ended f
     expect(task.taskId).toBe(chat.taskId);
     task.setStep(2);
     task.setState('waiting-approval');
-    await sleep(320);
+    await later(320);
     expect(statuses[statuses.length - 1]?.find((run) => run.id === task.id)).toMatchObject({ kind: 'background', parentId: chat.id, state: 'waiting-approval', step: 2 });
     task.end();
-    await sleep(320);
+    await later(320);
     // The end goes out too: the last status no longer lists it, and it is in what ended, with its parent link.
     expect(statuses[statuses.length - 1]?.some((run) => run.id === task.id)).toBe(false);
     expect(runs.recent(1)[0]).toMatchObject({ id: task.id, kind: 'background', parentId: chat.id, outcome: 'done' });

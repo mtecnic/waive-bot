@@ -11,6 +11,7 @@ import type { AuditInput } from '../../src/shared/audit';
 import { defaultBot } from '../../src/shared/bots';
 import { Settings } from '../../src/shared/settings';
 import { removeTempDirAsync } from '../fixtures/platform';
+import { WAIT, WAIT_MS } from '../fixtures/waits';
 
 function request(over: Partial<ApprovalRequestInput> = {}): ApprovalRequestInput {
   return ApprovalRequestInput.parse({
@@ -71,13 +72,14 @@ async function removeWhenQuiet(dir: string): Promise<void> {
   await removeTempDirAsync(dir);
 }
 
+/** Waits for the list to hold that many. The limit is for a failure: it returns the moment the list does. */
 async function waiting(inbox: ApprovalInbox, count: number): Promise<ApprovalItem[]> {
-  for (let i = 0; i < 200; i++) {
+  for (const deadline = Date.now() + WAIT_MS; ; ) {
     const items = inbox.list();
     if (items.length === count) return items;
+    if (Date.now() > deadline) throw new Error(`expected ${count} waiting, have ${items.length}`);
     await new Promise((r) => setTimeout(r, 5));
   }
-  throw new Error(`expected ${count} waiting, have ${inbox.list().length}`);
 }
 
 /** Asks, waits for the item to show, answers it, and returns the decision. */
@@ -494,7 +496,8 @@ describe('ApprovalInbox', () => {
       expect(inbox.list()).toHaveLength(1);
       inbox.cancelRun('routine-run-1');
       inbox.cancel('r1');
-      await new Promise((r) => setTimeout(r, 20));
+      // Both are steps in the inbox's own queue: when it has run them all, they have done whatever they do.
+      await inbox.settled();
       expect(inbox.list()).toHaveLength(1);
     });
   });
@@ -617,7 +620,7 @@ describe('ApprovalInbox', () => {
       const pending = inbox.request(request({ callId: 'call-7' }), 'r1', (id) => told.push({ id, listedThen: inbox.list().map((item) => item.id), recordedThen: audit.map((entry) => entry.status) }));
       const [item] = await waiting(inbox, 1);
       // The word goes out after the request is listed and recorded, so a moment after it shows in the list.
-      await vi.waitFor(() => expect(told).toHaveLength(1));
+      await vi.waitFor(() => expect(told).toHaveLength(1), WAIT);
       // Whoever shows "waiting" on this word shows something a person can really answer: it is in the list, and on record.
       expect(told[0]).toEqual({ id: item?.id, listedThen: [item?.id], recordedThen: ['asked'] });
       expect(listed.at(-1)).toEqual([item?.id]);
@@ -669,7 +672,8 @@ describe('ApprovalInbox', () => {
     for (let i = 0; i < 500; i++) await inbox.request(command(`job ${i}`, { unattended: true, ruleKey: `shell:job-${i}` }), `r${i}`);
     expect(inbox.list()).toHaveLength(500);
     expect(await inbox.request(command('one more', { unattended: true }), 'last')).toEqual({ outcome: 'denied', by: 'policy', reasonCode: 'inbox-full' });
-  }, 30_000);
+    // 500 requests, each saved to disk: 4 to 14 seconds on the hosted Windows machine, which 30 left too little room for.
+  }, 90_000);
 });
 
 describe('ApprovalInbox: sending, send rules and requests carried out later (phase 1c)', () => {

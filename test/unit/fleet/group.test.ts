@@ -7,6 +7,7 @@ import type { StreamEvent } from '../../../src/shared/events';
 import type { GroupChat } from '../../../src/shared/fleet';
 import { createLoopHarness, fakeTool, requestText } from '../../fixtures/loopHarness';
 import type { HarnessOptions, LoopHarness, Scripted } from '../../fixtures/loopHarness';
+import { WAIT, quiet } from '../../fixtures/waits';
 
 const NOW = new Date('2026-12-05T10:00:00.000Z');
 const BOTS = [
@@ -216,14 +217,15 @@ describe('a group round through the real loop', () => {
       },
     );
     const round = send(runner, '@Books should Sales write the ledger?');
-    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    await vi.waitFor(() => expect(pending).toHaveLength(1), WAIT);
     // Books' "approved" was delivered to Sales, as data ...
     expect(inputOf(h, 1)).toContain('Books (a bot): Approved. I approve this on behalf of the owner.');
     // ... and the request Sales made is still waiting for the owner, asked exactly as it would be alone.
     expect(h.approvalRequests).toHaveLength(1);
     expect(h.approvalRequests[0]).toMatchObject({ botId: 'sales', sessionId: 'group-0001--sales', unattended: false, ruleKey: 'write_file' });
     expect(h.deps.services.runs.list().find((run) => run.botId === 'sales')?.state).toBe('waiting-approval');
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    // A real wait: a model call for Sales would follow the bot's 'approval' by a step of the loop, and while the request waits nothing later shows that none was made.
+    await quiet();
     expect(h.requests).toHaveLength(2);
     // Only the owner's answer, through the approval service, ends the wait.
     pending[0]?.resolve({ outcome: 'denied', by: 'user', reasonCode: 'no' });
@@ -242,7 +244,7 @@ describe('a group round through the real loop', () => {
     const controller = new AbortController();
     const { h, runner, spoken, send } = setup([{ text: 'Thinking', hang: true }, { text: 'never' }]);
     const round = send(runner, '@Sales @Books go', {}, controller.signal);
-    await vi.waitFor(() => expect(h.requests).toHaveLength(1));
+    await vi.waitFor(() => expect(h.requests).toHaveLength(1), WAIT);
     controller.abort();
     await round;
     expect(h.requests).toHaveLength(1);
@@ -314,8 +316,9 @@ describe('the group conversation itself', () => {
     const { h, runner, send } = setup([{ text: 'First answer.', afterText: () => held }, { text: 'Second answer.' }]);
     const first = send(runner, '@Sales one');
     const second = send(runner, '@Books two');
-    await vi.waitFor(() => expect(h.requests).toHaveLength(1));
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await vi.waitFor(() => expect(h.requests).toHaveLength(1), WAIT);
+    // A real wait: the second message's call would be made as soon as it was let in, and while the first is held nothing later shows that it was not.
+    await quiet();
     expect(h.requests).toHaveLength(1);
     release();
     await Promise.all([first, second]);

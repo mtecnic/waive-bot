@@ -9,6 +9,7 @@ import type { ProviderErrorKind } from '../../../src/shared/events';
 import type { GatewayPlatform, GatewayStatus } from '../../../src/shared/gateway';
 import { Settings } from '../../../src/shared/settings';
 import { ManualClock } from '../../fixtures/mockDiscord';
+import { WAIT_MS } from '../../fixtures/waits';
 
 /** A failure the fake adapter reports as "the connection is gone". */
 export class LostConnection extends Error {}
@@ -231,7 +232,7 @@ export function makeRig(options: RigOptions = {}): Rig {
     logs,
     stateDir,
     async pump(check, what = 'condition', stepMs = 10) {
-      const deadline = Date.now() + 4000;
+      const deadline = Date.now() + WAIT_MS;
       for (;;) {
         const value = check();
         if (value !== undefined && value !== null && value !== false) return value;

@@ -8,6 +8,7 @@ import type { EngineEntry, EngineId } from '../../../src/shared/engines';
 import { Settings } from '../../../src/shared/settings';
 import { ENGINE_FIXTURES, standInProgram } from '../../fixtures/engines/standIns';
 import { makeTempDir, removeTempDirAsync, WINDOWS } from '../../fixtures/platform';
+import { WAIT_MS } from '../../fixtures/waits';
 
 export const FIXTURES = ENGINE_FIXTURES;
 /**
@@ -108,7 +109,7 @@ export const alive = (pid: number): boolean => {
   }
 };
 
-export async function waitFor(check: () => boolean | Promise<boolean>, ms = WINDOWS ? 30_000 : 5000): Promise<boolean> {
+export async function waitFor(check: () => boolean | Promise<boolean>, ms = WINDOWS ? 30_000 : WAIT_MS): Promise<boolean> {
   const end = Date.now() + ms;
   for (;;) {
     if (await check()) return true;

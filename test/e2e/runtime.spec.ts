@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fixtureBytes, makeZip, sha256Hex, startMockDownloads } from '../fixtures/mockRuntimeDownloads';
 import { closeApp, closeCurrent, launch, onClose } from './harness';
-import { assistantText, readSettings, send, turnOver, waitForPicker } from './helpers';
+import { assistantText, pickModel, readSettings, send, turnOver, waitForPicker } from './helpers';
 import { makeTempDir, pidsWithCommandLine, removeTempDir, WINDOWS } from '../fixtures/platform';
 
 /**
@@ -67,9 +67,8 @@ test('the runner: chosen files, Start reaches "ready" with the window read back 
   const option = page.getByTestId('model-picker').locator('option[value^="managed-llama/"]');
   await expect(option).toHaveCount(1);
   const managedModel = (await option.getAttribute('value')) ?? '';
-  await page.getByTestId('model-picker').selectOption(managedModel);
   // The choice is saved before it counts (the picker shows what is saved): wait for it, as a person's next keystroke would.
-  await expect(page.getByTestId('model-picker')).toHaveValue(managedModel);
+  await pickModel(page, managedModel);
   await send(page, 'Hello');
   await expect(assistantText(page, 0)).toContainText('Hello from the stand-in runner.', { timeout: 30_000 });
   await turnOver(page);

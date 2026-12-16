@@ -6,7 +6,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { AgentTurnRequest } from '../../../src/agent-host/contracts';
 import { parseVerdict, matchPattern } from '../../../src/agent-host/flows/checks';
 import { INTERRUPTED_MESSAGE, isQueuedApproval } from '../../../src/agent-host/flows/runtime';
@@ -15,6 +15,7 @@ import { FLOW_FAN_OUT_WARNING } from '../../../src/shared/flowTemplates';
 import { cutShort, done, file, gateway, makeRig, QUEUED, started } from './rig';
 import type { TurnScript } from './rig';
 import { NO_SYMLINKS } from '../../fixtures/platform';
+import { WAIT } from '../../fixtures/waits';
 
 const textOf = (request: AgentTurnRequest): string => ('text' in request.input ? request.input.text : '');
 /** The item a fan-out turn was given: the last line of its data frame. */
@@ -720,10 +721,12 @@ describe('progress on disk, Stop and Resume', () => {
     const runId = await started(first, 'batch');
     await expect.poll(async () => (await first.flows.read(runId))?.steps[0]?.items?.done).toBe(3);
     const doneBefore = first.requests.slice(0, 3).map(itemOf);
-    // Give the last save a moment to reach the disk, then "crash": nothing is shut down.
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    const onDisk = JSON.parse(readFileSync(join(first.dir, 'flows', 'runs', `${runId}.json`), 'utf8')) as { version: number; run: { state: string } };
-    expect(onDisk).toMatchObject({ version: FLOW_RUN_STORE_VERSION, run: { state: 'running' } });
+    // The last save reaches the disk a moment after the change it records: wait for the file to say what the
+    // run says (three items done, five turns started), then "crash": nothing is shut down.
+    await vi.waitFor(() => {
+      const onDisk = JSON.parse(readFileSync(join(first.dir, 'flows', 'runs', `${runId}.json`), 'utf8')) as { version: number; run: { state: string } };
+      expect(onDisk).toMatchObject({ version: FLOW_RUN_STORE_VERSION, run: { state: 'running', agentRuns: 5, steps: [{ items: { done: 3 } }, {}] } });
+    }, WAIT);
 
     const second = first.reopened((request) => done(`did ${itemOf(request)} later`));
     const listed = await second.flows.runs();
@@ -759,7 +762,11 @@ describe('progress on disk, Stop and Resume', () => {
     });
     const runId = await started(first, 'fix');
     await expect.poll(() => first.requests.length).toBe(3);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    // The third turn is counted and the second turn's detector is saved a moment later: wait for the file to hold both.
+    await vi.waitFor(() => {
+      const onDisk = JSON.parse(readFileSync(join(first.dir, 'flows', 'runs', `${runId}.json`), 'utf8')) as unknown;
+      expect(onDisk).toMatchObject({ data: { loop: { guard: { turnsSeen: 2 } } }, run: { state: 'running', agentRuns: 3 } });
+    }, WAIT);
 
     const handedIn: unknown[] = [];
     const second = first.reopened((request) => {

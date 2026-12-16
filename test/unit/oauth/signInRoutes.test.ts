@@ -23,6 +23,7 @@ import type { MockSignIn } from '../../fixtures/mockSignIn';
 import { ask, makeBroker } from '../broker/helpers';
 import { rig } from './helpers';
 import type { Rig } from './helpers';
+import { until } from '../../fixtures/waits';
 
 /** The components are .tsx files, which the type check of the tests does not compile; they are loaded by path at run time. */
 const FEATURE = '../../../src/renderer/src/features/signin';
@@ -194,8 +195,12 @@ describe('Sign in with ChatGPT against the stand-in (S8, X-33)', () => {
     }
     // Cancel while the page is open.
     mock.oauth.mode = 'never-answer';
+    const asked = mock.oauth.requestsTo('/authorize').length;
     const waiting = routes.start('chatgpt');
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    // Cancel means something once the page is open, which is when the service has been asked for it: wait for
+    // that request, not for a tenth of a second (a Cancel that comes before it is not heard, and the page would
+    // then run into its own time limit).
+    await until(() => mock.oauth.requestsTo('/authorize').length > asked, 'the sign-in page to be asked for');
     routes.cancel();
     expect(await waiting).toEqual({ ok: false, code: 'cancelled', message: SIGNIN_COPY.cancelled });
     expect(await vaultFile()).toBe('');
