@@ -10,7 +10,7 @@ import { MOCK_CLIENT_ID, startMockOAuth } from '../fixtures/mockOAuth';
 import { startMockSheets } from '../fixtures/mockSheets';
 import { startMockSsh } from '../fixtures/mockSsh';
 import { closeCurrent, launch, onClose } from './harness';
-import { assistantText, auditLines, brokerStats, chatBodies, chatRequests, HOST_TAP_ENV, openPlace, profileText, readSettings, send, sentToHost, transcriptRecords, transcriptText, turnOver, waitForPicker, wireText } from './helpers';
+import { assistantText, auditLines, auditOnce, brokerStats, chatBodies, chatRequests, HOST_TAP_ENV, openPlace, profileText, readSettings, send, sentToHost, transcriptRecords, transcriptText, turnOver, waitForPicker, wireText } from './helpers';
 import { everyFile } from './mailWorld';
 import { makeTempDir, removeTempDir } from '../fixtures/platform';
 
@@ -556,7 +556,7 @@ test('a smart home: an address and a token are all it takes, at Trusted a light 
   expect(everyFile(dir).filter((file) => !/^vault\.json/.test(file.file) && file.text.includes(token)).map((file) => file.file)).toEqual([]);
 });
 
-test('Google Sheets: the owner signs in and adds a spreadsheet by its link; a bot reads it, adding rows and changing cells ask with the exact values, a cell somebody changed in the meantime is left alone, and rows go in without asking only where the owner ticked that', async () => {
+test('Google Sheets: the owner signs in and adds a spreadsheet by its link; a bot reads it, adding rows and changing cells ask with the exact values, a cell somebody changed in the meantime is left alone, rows go in without asking only where the owner ticked that, and signing out stops a bot in the middle of its work', async () => {
   const READ = 'https://www.googleapis.com/auth/spreadsheets.readonly';
   const CHANGE = 'https://www.googleapis.com/auth/spreadsheets';
   const ORDERS = 'made-up-orders-sheet';
@@ -592,6 +592,8 @@ test('Google Sheets: the owner signs in and adds a spreadsheet by its link; a bo
         { toolCalls: [{ name: 'google-sheets__add_rows', args: { spreadsheet: 'Orders 2026', tab: 'Stock', rows: [['Bowl', 7]] } }] },
         { toolCalls: [cells(8)] },
         { text: 'The bowls are in the list.' },
+        { toolCalls: [{ name: 'google-sheets__add_rows', args: { spreadsheet: 'Orders 2026', tab: 'Stock', rows: [['Fork', 5]] } }] },
+        { text: 'The forks are not in the list.' },
       ],
     },
   });
@@ -693,6 +695,9 @@ test('Google Sheets: the owner signs in and adds a spreadsheet by its link; a bo
   const tick = page.getByTestId('sheets-add-unasked');
   await expect(tick).not.toBeChecked();
   await expect(page.getByTestId('sheets-row')).toContainText('if this spreadsheet is shared, a bot that was tricked could write private things there for those people to read');
+  // When the app asks all the same, and what else the tick changes for the bots that use the connection.
+  await expect(page.getByTestId('sheets-row')).toContainText('At most 200 rows a day go in this way; after that the app asks again. It also asks when a value looks like a formula');
+  await expect(page.getByTestId('sheets-tick-holds-back')).toContainText('on Discord, Telegram and Slack they answer in words only, also to you');
   await tick.click();
   await expect(tick).toBeChecked();
   await expect(page.getByTestId('connector-note')).toContainText('Bots add rows to this spreadsheet without asking you');
@@ -728,6 +733,37 @@ test('Google Sheets: the owner signs in and adds a spreadsheet by its link; a bo
   await expect(page.getByTestId('sheets-signed-in')).toHaveAttribute('data-signed-in', 'no');
   expect(saved()).toMatchObject({ allowChanges: true });
   expect(saved().spreadsheets[0]).not.toHaveProperty('addRowsUnasked');
+
+  // Signed in and ticked once more. The owner signs out while a call is at work: its last look at the headings has just
+  // been asked for, and the rows would go with the same sign-in a moment later. The main process does not let them out.
+  await page.getByTestId('sheets-sign-in').click();
+  await expect(page.getByTestId('sheets-signed-in')).toHaveAttribute('data-signed-in', 'yes');
+  await tick.click();
+  await expect(tick).toBeChecked();
+  const written = sheets.writes().length;
+  let looks = 0;
+  let signedOut = false;
+  sheets.before = async (request) => {
+    if (!request.url.includes('batchGet') || (looks += 1) !== 3) return;
+    await page.evaluate(`window.waivebot.connectors.sheetsSignOut('google-sheets')`);
+    signedOut = true;
+  };
+  await openPlace(page, 'chat');
+  await send(page, 'Five forks came in');
+  await expect(assistantText(page, 2)).toContainText('The forks are not in the list.');
+  await turnOver(page);
+  expect(signedOut).toBe(true);
+  expect(toolTexts(dir).at(-1)).toMatchObject({ name: 'google-sheets__add_rows', ok: false });
+  expect(sheets.writes()).toHaveLength(written);
+  expect(stock.flat()).not.toContain('Fork');
+
+  // Each time the tick was set or ended is a line in the activity log, with the reason and without a name.
+  const ticks = (lines: Record<string, unknown>[]) => lines.filter((line) => line['action'] === 'sheet-rows-unasked').map((line) => [line['kind'], line['status'], line['resource'], line['detail']]);
+  const log = await auditOnce(dir, (lines) => ticks(lines).length >= 4, 'both times the tick was set, and both times it ended');
+  const [set, off, out] = ['the owner ticked it on the connection’s page', 'changes-switched-off', 'taken-back'].map((why) => `spreadsheet ${ORDERS}; ${why}`);
+  expect(ticks(log)).toEqual([['grant', 'switched-on', 'connector google-sheets', set], ['grant', 'ended', 'connector google-sheets', off], ['grant', 'switched-on', 'connector google-sheets', set], ['grant', 'ended', 'connector google-sheets', out]]);
+  expect(log.filter((line) => line['status'] === 'allowed-by-sheet-tick')).toHaveLength(2);
+
   expect(sheets.requests.every((request) => request.url.startsWith(`/v4/spreadsheets/${ORDERS}`))).toBe(true);
 
   // No token in anything main told the agent host, in any file but the vault, on the page, or in what the model saw.

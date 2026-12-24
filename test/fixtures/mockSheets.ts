@@ -49,8 +49,8 @@ export interface MockSheets {
   requests: MockSheetsRequest[];
   /** What a token may do; undefined is an unknown or ended one. */
   allows: (token: string) => 'read' | 'change' | undefined;
-  /** Runs before a request is answered: somebody else working in the spreadsheet. */
-  before?: (request: MockSheetsRequest) => void;
+  /** Runs before a request is answered: somebody else working in the spreadsheet. The answer waits for a promise. */
+  before?: (request: MockSheetsRequest) => void | Promise<void>;
   /** The next answer instead of the real one. */
   nextAnswer?: { status: number; headers?: Record<string, string>; body?: string; /** The work is done all the same: only the answer is lost. */ afterWork?: boolean };
   /** Requests that change something, as they came. */
@@ -204,10 +204,10 @@ export async function startMockSheets(books: Record<string, MockSpreadsheet>): P
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on('data', (chunk: Buffer) => chunks.push(chunk));
-    req.on('end', () => {
+    const respond = async (): Promise<void> => {
       const request: MockSheetsRequest = { method: req.method ?? '', url: req.url ?? '/', headers: Object.fromEntries(Object.entries(req.headers).map(([key, value]) => [key, String(value)])), body: Buffer.concat(chunks).toString('utf8') };
       mock.requests.push(request);
-      mock.before?.(request);
+      await mock.before?.(request);
       const send = (status: number, body: string, headers: Record<string, string> = {}): void => {
         res.writeHead(status, { 'content-type': 'application/json; charset=UTF-8', ...headers });
         res.end(body);
@@ -223,7 +223,8 @@ export async function startMockSheets(books: Record<string, MockSpreadsheet>): P
         if (!(err instanceof Refused)) throw err;
         send(err.code, JSON.stringify({ error: { code: err.code, message: err.message, status: err.status } }));
       }
-    });
+    };
+    req.on('end', () => void respond());
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   mock.origin = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
