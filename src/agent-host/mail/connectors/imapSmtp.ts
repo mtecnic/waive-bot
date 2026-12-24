@@ -145,12 +145,17 @@ function build(mailbox: MailboxConfig, deps: MailConnectorDeps, tuning: ImapSmtp
     session = undefined;
   };
 
+  // Told by a count and not by the clock: a timer can fire a moment early by the clock, and the connection would then stay open for good.
+  let armed = 0;
   const armIdle = (): void => {
     clearTimeout(idleTimer);
+    armed += 1;
+    const mine = armed;
     idleTimer = setTimeout(() => {
       void exclusive(async () => {
         const idle = session;
-        if (idle === undefined || Date.now() - idle.lastUsed < idleCloseMs) return;
+        // Used again while this waited for its turn: that use set the next timer.
+        if (idle === undefined || mine !== armed) return;
         session = undefined;
         await idle.client.logout();
       });

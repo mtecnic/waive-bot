@@ -443,6 +443,20 @@ describe('E3 IMAP: connection keeping', () => {
     expect(kindOf(await failure(connector.sync(null, SINCE, never)))).toBe('unavailable');
   });
 
+  it('closes an unused connection also when the clock says that less time has passed than the timer waited', async () => {
+    const m = await start();
+    const connector = createTunedImapSmtpConnector(mailboxFor(), depsFor(m, cert.caFile), { idleCloseMs: 60 });
+    // Timers and the clock are two different counts: a timer often fires a millisecond early by the clock, and the clock can be set back.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    try {
+      await connector.sync(null, SINCE, never);
+      await vi.waitFor(() => expect(imapLines(m).at(-1)).toBe('LOGOUT'), { timeout: 4_000, interval: 20 });
+    } finally {
+      clock.mockRestore();
+      await connector.close();
+    }
+  });
+
   it('a mailbox without server details answers "unavailable" and asks for no credential', async () => {
     const m = await start();
     const deps = depsFor(m, cert.caFile);
