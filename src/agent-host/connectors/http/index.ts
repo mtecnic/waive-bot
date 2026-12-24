@@ -12,6 +12,7 @@ import { CALL_TIMEOUT_MS, executeCall } from './call';
 import type { PlanFailure, PlannedRequest } from './request';
 import { displayRequest, isFormRequest, planRequest } from './request';
 import { argsSchemaFor, pathPlaceholders } from './schema';
+import { shapeAnswer } from './shape';
 
 /**
  * The connector for an owner's own web service: one tool per operation.
@@ -85,6 +86,13 @@ function planFailureOutput(failure: PlanFailure, name: string): ToolOutput {
         modelText: `${REFUSAL_PREFIX}The value for "${failure.parameter}" must be one short line of text. ${RETRY_NOTE} Send the call again with a plain value.`,
         summary: 'Not sent: a value was not plain text',
       };
+    case 'date-value':
+      return {
+        ok: false,
+        status: 'invalid_args',
+        modelText: `${REFUSAL_PREFIX}The value for "${failure.parameter}" must be a day such as 2026-03-14. ${RETRY_NOTE} Send the call again with the date written that way.`,
+        summary: 'Not sent: a date was not written as a date',
+      };
     case 'form-value':
       return {
         ok: false,
@@ -121,6 +129,15 @@ interface OutputContext {
   operation: HttpOperation;
   tool: string;
   writes: boolean;
+}
+
+/** A successful answer cut down to the parts the action names. Everything else is passed on as it came. */
+function shaped(outcome: CallOutcome, operation: HttpOperation): CallOutcome {
+  if (operation.keep === undefined || outcome.kind !== 'response' || outcome.redirect !== undefined || outcome.status < 200 || outcome.status >= 300) return outcome;
+  const text = outcome.truncated || outcome.binary ? null : shapeAnswer(outcome.text, operation.keep);
+  // Nothing of it is passed on: a page where data was expected, or half a list, would be read as the answer.
+  if (text === null) return { ...outcome, text: '', binary: false, unusable: outcome.truncated ? 'too-large' : 'not-data' };
+  return { ...outcome, text };
 }
 
 /** One outcome, one wording. The page's test panel and the model's result are both built from this. */
@@ -250,6 +267,19 @@ export function describeOutcome(outcome: CallOutcome, context: OutputContext): {
           advice: `${RETRY_NOTE} Correct what it objects to and send the call again; the same call will be rejected the same way.`,
           summary: `${name} rejected the request (${http})`,
           body: excerpt(outcome.text, name, ERROR_EXCERPT_CHARS),
+        };
+      }
+      if (outcome.unusable !== undefined) {
+        const large = outcome.unusable === 'too-large';
+        const unsure = context.writes ? ' It is not known whether the change was made: check with a read before sending it again.' : '';
+        return {
+          ok: false,
+          headline: large
+            ? `FAILED: The answer was too large to read. ${NOT_AN_ANSWER}${unsure}`
+            : `FAILED: Something answered at that address, but not with the data this service sends (${http}). ${NOT_AN_ANSWER}${unsure}`,
+          advice: large ? `${RETRY_NOTE} Ask for fewer at a time or a shorter period.` : `${PERMANENT_NOTE} Say in your reply that the address of "${name}" on the Your data page needs checking.`,
+          summary: large ? `The answer from ${name} was too large` : `${name} did not answer with its data`,
+          body: '',
         };
       }
       const lines: string[] = [];
@@ -388,7 +418,7 @@ export function createHttpApiHandler(options: HttpHandlerOptions = {}): Connecto
         if (outcome.kind === 'refused') await auditRefusal(ctx.services.audit, who(ctx), tool, connector.id, `why=${outcome.why} hop=${outcome.hop} at=${outcome.at}`);
         // A server on the way that shows another identity than the one the owner confirmed is recorded too: it is the other sign of somebody in between.
         if (outcome.kind === 'unavailable' && outcome.why === 'tunnel-identity') await auditRefusal(ctx.services.audit, who(ctx), tool, connector.id, 'why=tunnel-identity');
-        return toToolOutput(outcome, context);
+        return toToolOutput(shaped(outcome, operation), context);
       },
     };
   };
@@ -444,13 +474,15 @@ export function createHttpApiHandler(options: HttpHandlerOptions = {}): Connecto
         if (status === 401 || status === 403) return `The service did not accept the sign-in details (HTTP ${status}).`;
         if (status === 404 || status === 410) return `The service answered that nothing exists at that address (HTTP ${status}).`;
         if (status >= 400 || status < 200 || status >= 300) return `The service rejected the request (HTTP ${status}).`;
+        if (outcome.unusable === 'too-large') return 'The answer was too large to read. Ask for fewer at a time.';
+        if (outcome.unusable !== undefined) return 'Something answered at that address, but not with the data this service sends. Check the address.';
         return `It worked: the service answered (HTTP ${status}).`;
       }
     }
   };
 
   const testResult = (outcome: CallOutcome, context: OutputContext, request: NonNullable<ConnectorTestResult['request']>): ConnectorTestResult => {
-    const ok = outcome.kind === 'response' && outcome.redirect === undefined && outcome.status >= 200 && outcome.status < 300;
+    const ok = outcome.kind === 'response' && outcome.redirect === undefined && outcome.unusable === undefined && outcome.status >= 200 && outcome.status < 300;
     const result: ConnectorTestResult = { ok, message: ownerMessage(outcome, context), request, durationMs: outcome.durationMs };
     if (outcome.kind === 'response') {
       const text = outcome.binary ? `(a file that is not text, ${outcome.bytes} bytes)` : outcome.text;
@@ -485,6 +517,8 @@ export function createHttpApiHandler(options: HttpHandlerOptions = {}): Connecto
               ? `The value for "${plan.parameter}" cannot be used in an address. Enter one plain id or name, without "/", "?", "#" or "..".`
               : plan.reason === 'header-value'
                 ? `The value for "${plan.parameter}" must be one short line of text.`
+                : plan.reason === 'date-value'
+                  ? `The value for "${plan.parameter}" must be a day, written like 2026-03-14.`
                 : plan.reason === 'form-value'
                   ? `This action sends its content as a form, which holds names and plain values only. The value for "${plan.parameter}" is a list or has fields of its own.`
                 : plan.reason === 'plaintext'
@@ -515,7 +549,7 @@ export function createHttpApiHandler(options: HttpHandlerOptions = {}): Connecto
           detail: `by=owner ms=${outcome.durationMs}`,
         })
         .catch(() => undefined);
-      return mask(testResult(outcome, context, request), secrets);
+      return mask(testResult(shaped(outcome, operation), context, request), secrets);
     },
 
     async verify(connector, botId, deps, signal): Promise<{ ok: boolean; message: string }> {
@@ -536,14 +570,15 @@ export function createHttpApiHandler(options: HttpHandlerOptions = {}): Connecto
       }
       const credential = await deps.credential(connector.id, botId);
       if (credential === null) return { ok: false, message: `This bot cannot use "${name}" yet. Tick the bot under "Bots that may use this" and save first.` };
-      const outcome = await executeCall(connector, request, { credential, tunnel: deps.tunnel, signal, noteSecret: () => undefined, ...callOptions });
+      const answered = await executeCall(connector, request, { credential, tunnel: deps.tunnel, signal, noteSecret: () => undefined, ...callOptions });
+      const outcome = simple !== undefined ? shaped(answered, simple) : answered;
       const context: OutputContext = { connector, operation: simple ?? { name: 'probe', description: '', method: 'HEAD', path: '/', parameters: [], bodyEncoding: 'json', access: 'read' }, tool: 'verify', writes: false };
       if (outcome.kind !== 'response') return { ok: false, message: ownerMessage(outcome, context) };
       if (outcome.status === 401 || outcome.status === 403) return { ok: false, message: ownerMessage(outcome, context) };
       if (outcome.status === 429 || outcome.status >= 500) return { ok: false, message: ownerMessage(outcome, context) };
       // A bare address often has nothing at it (404, 405); the service answering at all is what was asked.
       if (simple === undefined) return { ok: true, message: `"${name}" is reachable and answered (HTTP ${outcome.status}).` };
-      if (outcome.status >= 200 && outcome.status < 300) return { ok: true, message: `"${name}" is reachable and accepted the sign-in details.` };
+      if (outcome.unusable === undefined && outcome.status >= 200 && outcome.status < 300) return { ok: true, message: `"${name}" is reachable and accepted the sign-in details.` };
       return { ok: false, message: ownerMessage(outcome, context) };
     },
   };

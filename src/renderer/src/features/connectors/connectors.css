@@ -123,6 +123,24 @@ button.connector-choice {
   gap: 6px;
 }
 
+/* How to get a key, step by step, beside the boxes it goes into. */
+.connector-steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding-left: var(--space-5);
+}
+
+.connector-check-note {
+  display: block;
+}
+
+/* A tick with a note under it: the box stays beside the first line. */
+.connector-check:has(.connector-check-note) {
+  align-items: flex-start;
+}
+
 .connector-ops {
   width: 100%;
   border-collapse: collapse;

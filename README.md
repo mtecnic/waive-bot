@@ -24,7 +24,7 @@ Every picture in this file is taken from the running app by a test, with made-up
 
 - **Handles the inbox.** Sorts new mail, writes draft replies, and sends only what you allow. It connects to any mailbox by IMAP and SMTP with a password, and to Gmail and Microsoft 365 by sign-in once you have registered an app of your own with them. One-time codes, password resets and security alerts are kept from every bot and every model.
 - **Reads your paperwork.** PDF, Word, Excel and PowerPoint files, the old Office formats included, in a separate limited process that is handed the bytes of one file and never a path.
-- **Answers from your own data.** SQLite, PostgreSQL, MySQL, MariaDB and SQL Server, web services, and CSV files in a folder you share. A database is read-only unless you switch changes on.
+- **Answers from your own data.** SQLite, PostgreSQL, MySQL, MariaDB and SQL Server, web services, a WooCommerce shop or a Stripe account, and CSV files in a folder you share. A database is read-only unless you switch changes on.
 - **Works to a schedule, or when something arrives.** A task runs at set times, when new mail matches, or when a file lands in a watched folder. A lead bot can split a goal into tasks, hand them to helper bots and write up the result.
 - **Keeps going with the window closed.** On Windows it stays in the notification area. A bot can also be reached from Discord, Telegram or Slack.
 - **Keeps a bot's commands in a container.** On Windows each command runs inside an AppContainer that the app tests at every start and uses only if every test passed; on Linux, inside namespaces. Where no container holds, every command asks first.
@@ -438,7 +438,8 @@ State: Tested against mock services only
 
 ### Your data: web services, databases, folders, webhooks
 
-- **HTTP APIs**: connect a web service from its OpenAPI description (a standard file that lists what a web service offers) or a form, with an API key, a login or an OAuth sign-in. Each connection can reach only the addresses listed for it.
+- **Shops, ready-made**: pick WooCommerce or Stripe, give the shop's address and a key, tick the bots, and the app checks at once whether it works. Bots can then look up orders, products, stock, customers and sales figures (WooCommerce), or payments, invoices, payouts, disputes and the balance (Stripe). Amounts and dates arrive readable, and only the parts of an answer that matter: a customer's network address or a payment token is left out before a bot sees it. For WooCommerce you can also let bots ask to set an order's state, add a note, or change a stock figure or a price; refunds are never offered. Stripe is reading only, and a live key that can do everything there is turned away in favour of a restricted one.
+- **HTTP APIs**: connect any other web service from its OpenAPI description (a standard file that lists what a web service offers) or a form, with an API key, a login or an OAuth sign-in. Each connection can reach only the addresses listed for it.
 - **Databases**: SQLite, PostgreSQL, MySQL or MariaDB, and Microsoft SQL Server, read-only unless you switch changes on. A change shows the exact statement and asks every time, unless you set that bot to Full auto. A database whose certificate cannot be checked (one it made itself, say) can be trusted by its fingerprint: you are shown it, and any other certificate is refused from then on.
 - **Tunnels**: a database on an office server can be reached through an SSH server, with the host key pinned.
 - **Watched folders**: a bot can list and query CSV files in a folder you share (Excel files read-only) and add a row after you say yes (at Full auto, without asking).
@@ -449,7 +450,7 @@ State: Tested against mock services only
 
 (The red warnings are intended: the test service is at a plain-http address on the same computer.)
 
-Gaps: SQL Server signs in with a SQL Server user name and password only (no Windows sign-in, no Microsoft Entra ID), and it has no read-only switch, so there the app checks each statement and undoes whatever a question did, and a read-only login is what really protects the data. MySQL and MariaDB sign in with a password the usual ways (MariaDB's ed25519 and PAM sign-ins are not built). None of the three was tried against a hosted service such as Azure SQL. Tunnel fields exist on the database page only; for a web service a tunnel must be written in the settings file. No Google Sheets and no writing of Excel files. No ready-made connectors for shop or accounting tools. Database passwords and SSH credentials are still handed to the agent process for the length of one call.
+Gaps: SQL Server signs in with a SQL Server user name and password only (no Windows sign-in, no Microsoft Entra ID), and it has no read-only switch, so there the app checks each statement and undoes whatever a question did, and a read-only login is what really protects the data. MySQL and MariaDB sign in with a password the usual ways (MariaDB's ed25519 and PAM sign-ins are not built). None of the three was tried against a hosted service such as Azure SQL. Tunnel fields exist on the database page only; for a web service a tunnel must be written in the settings file. No Google Sheets. WooCommerce and Stripe were tried against a stand-in built from their documentation, never against a real shop or account; a web server that drops the sign-in header before it reaches WooCommerce does not work with it (the check then says that the sign-in was not accepted). No ready-made connection yet for Shopify or an accounting tool. Database passwords and SSH credentials are still handed to the agent process for the length of one call.
 
 State: Tested against mock services only
 
@@ -595,6 +596,7 @@ This is the single reference for the state of every feature. The tour sections a
 | Writing Excel files | Works (tested here) | Opened with LibreOffice and an Excel library, never with Microsoft Excel. No charts, no formulas but the app's own totals, and a change means writing the whole file again |
 | Calendar | Tested against mock services only | Microsoft calendar has unit tests only |
 | HTTP API connectors | Tested against mock services only | No tunnel fields on the page |
+| Ready-made shop connections (WooCommerce, Stripe) | Tested against mock services only | Never tried with a real shop or account; no Shopify; Stripe is reading only |
 | Databases | Tested against real servers, on the Linux CI runner and on the build machine (SQLite, PostgreSQL 16, and MySQL 8.4, MariaDB 11.4 and SQL Server 2022 in containers) | No hosted service was tried. SQL Server: no Windows or Entra ID sign-in, and read-only rests on the login |
 | SSH tunnels | Tested against mock services only | Stand-in SSH server only |
 | Watched folders | Works (tested here) | Excel is read-only; no Google Sheets |
@@ -672,7 +674,7 @@ What was skipped, and why. On the Linux runner: the six tests that retake the pi
 - **Nothing runs while the app is not running.** Scheduled tasks, messaging bots, watched folders and the model runner live inside the app. On Windows, closing the window does not quit it (it stays in the notification area, see [Working with the window closed](#working-with-the-window-closed)); Quit does. There is no Windows service, and nothing runs before you sign in to Windows.
 - **The installer is not signed and there is no auto-update.** What a release still needs is listed in [Before a release](#before-a-release).
 - **The tests are not shown to be stable.** Before 2026-12-15 a few unit tests that waited a fixed length of time failed now and then and passed when run again (in `mailWire/imap.test.ts` and `discordIntegration.test.ts`; one run ended with an unhandled error from `approvalInbox.test.ts`), and three more failed on the slower hosted Windows machine. Those tests now wait for the thing they check. The run read for this file passed in full, which is one run and does not show that they are fixed. One end-to-end test ("Handle my inbox" in `workflows.spec.ts`) has failed now and then, cause not found.
-- Of the 101 written requirements, 55 are built, 43 are built in part, 2 are an interface only and 1 is not built. "Built" never means checked on a Windows desktop or against a real service. The list is in [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md).
+- Of the 101 written requirements, 55 are built, 44 are built in part and 2 are an interface only. "Built" never means checked on a Windows desktop or against a real service. The list is in [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md).
 
 ## What is not built, and what is not proven
 
@@ -695,7 +697,7 @@ Each line was checked against the code on 2026-12-07, and looked up in the code 
 - **Learned trust for anything but sending mail and Git on Windows.** A `push`, a command that throws work away and `clone` are never learned, and nothing is learned from an answer given on Discord.
 - **A switch for light or dark in the app.** The window follows the system's setting.
 - **Google Sheets.** And in Excel files a bot writes: formulas, charts, and changes to a workbook that another program saved.
-- **Ready-made connectors** for shop or accounting tools, an add-on catalogue, and a publisher key that ships with the app.
+- **Ready-made connections** for Shopify and for accounting tools (WooCommerce and Stripe have one), an add-on catalogue, and a publisher key that ships with the app.
 - **The newest MCP revisions** (2025-11-25 and 2026-07-28), and MCP resources and prompts.
 - **A spending limit for outside services** other than model use, and subscription limits shown beside API spend.
 - **Sign-in to an IMAP mailbox other than by password**, and "email your bot" on Microsoft 365 mailboxes.
