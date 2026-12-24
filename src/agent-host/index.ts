@@ -56,6 +56,7 @@ import { runChatTurn } from './chatSession';
 import type { ChatSessionDeps } from './chatSession';
 import { databaseHandler, browseSchema } from './connectors/db/index';
 import { createFolderWatcher, filesHandler } from './connectors/files/index';
+import { createSheetsHandler } from './connectors/sheets/index';
 import type { FolderWatcher } from './connectors/files/index';
 import { createHttpApiHandler } from './connectors/http/index';
 import { importOpenApi } from './connectors/openapi/index';
@@ -929,7 +930,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         // A web service reached directly gets handles; a database or a tunnelled service needs the value itself
         // (their connections are made here, in protocols the broker does not speak).
         const connector = getSettings().connectors.find((entry) => entry.id === connectorId);
-        const direct = BROKERED.has('connector') && connector?.kind === 'http-api' && connector.tunnel === undefined;
+        // The token for Google Sheets is only ever given as a handle, whatever is brokered otherwise.
+        const direct = connector?.kind === 'google-sheets' || (BROKERED.has('connector') && connector?.kind === 'http-api' && connector.tunnel === undefined);
         const released = await link.resolveConnectorSecret(connectorId, botId, direct ? { via: 'broker' } : undefined);
         if (released.ok) return released.value;
         return released.reason === 'not-answering' ? 'not-answering' : null;
@@ -939,7 +941,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       now,
       log,
     };
-    const connectors = createConnectorService({ registry, handlers: [createHttpApiHandler({ audit, ...(BROKERED.has('connector') ? { brokerFetch } : {}) }), databaseHandler, filesHandler], deps: connectorDeps });
+    const connectors = createConnectorService({ registry, handlers: [createHttpApiHandler({ audit, ...(BROKERED.has('connector') ? { brokerFetch } : {}) }), databaseHandler, filesHandler, createSheetsHandler({ brokerFetch, ...(testOverrides.googleSheetsApiBase !== undefined ? { apiBase: testOverrides.googleSheetsApiBase } : {}) })], deps: connectorDeps });
 
     // ----- Phase 2 services. Each comes from its own factory; one that is still a placeholder is simply inert. -----
     /** An audit line from a service that has no run of its own. Never throws: recording must not break the work. */
