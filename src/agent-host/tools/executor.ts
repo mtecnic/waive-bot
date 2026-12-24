@@ -72,6 +72,7 @@ const DENIED_BECAUSE: ReadonlyMap<string, readonly [key: RefusalKey, summary: st
   ['home-secure-unattended', ['homeNeedsOwner', HOME_NEEDS_OWNER_SUMMARY]],
   ['connection-removed', ['connectionChanged', 'Not done: the connection was removed']],
   ['connection-moved', ['connectionChanged', 'Not done: the address of the connection was changed']],
+  ['connection-narrowed', ['connectionNarrowed', 'Not done: the connection no longer covers this']],
   ['calendar-removed', ['calendarRemoved', 'Not done: bots may no longer use that calendar']],
 ]);
 
@@ -187,6 +188,7 @@ interface Outcome {
   ok: boolean;
   modelText: string;
   summary: string;
+  modelSummary?: string;
   preview?: string;
   ui?: ExecutedCall['ui'];
   images?: ExecutedCall['images'];
@@ -218,7 +220,10 @@ interface AuditFacts {
  *
  * The rate-limit window and the concurrency slot are taken only after the
  * approval is in: a request can wait for its answer for hours, and must hold
- * neither while it does.
+ * neither while it does. One kind of tool counts for the rate limit before
+ * it: one that has to ask a service on the network in order to say what it
+ * would do (`approvalReads`). Otherwise a bot could have a service asked
+ * without end by asking for changes that are refused.
  */
 /**
  * The result limits of the profile a run works on, by the context its calls
@@ -265,12 +270,12 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
    * writes is an input. Where there is no record, the answer is "it has": not known is never "nothing read".
    */
   const MAX_SENDERS_REMEMBERED = 200;
-  const noteTakenIn = (spec: AnyToolSpec, output: ToolOutput, ctx: ToolRunContext): void => {
+  const noteTakenIn = (spec: AnyToolSpec, output: ToolOutput, ctx: ToolRunContext, framedRefusal = false): void => {
     const what = output.meta?.outside;
     // A command that may use the network can print whatever it fetched, and so can one that ran outside the
     // container, whatever the bot's network setting says. (A policy that does not say is not "off".)
     const onlineCommand = spec.contentKind === 'command' && (ctx.policy as Partial<ToolRunContext['policy']>).network?.mode !== 'off';
-    const fromOutside = spec.contentKind === 'external' || spec.category === 'fleet' || spec.category === 'fleet-task' || onlineCommand || what === 'content';
+    const fromOutside = framedRefusal || spec.contentKind === 'external' || spec.category === 'fleet' || spec.category === 'fleet-task' || onlineCommand || what === 'content';
     if (!fromOutside || what === 'none') return;
     try {
       ctx.turnState.update((state) => {
@@ -352,13 +357,18 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
     const ok = output.ok === true;
     // Counted before anything is cut or framed: what the conversation took in is a fact about the call, not about
     // its text. A call that failed counts as well when the tool ran: the error an outside service sent back
-    // is its words, and they reach the model.
-    if (ok || ran) noteTakenIn(spec, output, ctx);
+    // is its words, and they reach the model. A tool that refused before anybody was asked has not run, but it may
+    // have looked first (`approvalReads`) and say what it found: which tabs or columns there are, by names other
+    // people chose. It says so itself, by framing them as data; a refusal in the app's own fixed words does not count.
+    const framedRefusal = !ran && output.meta?.dataFramed === true;
+    if (ok || ran || framedRefusal) noteTakenIn(spec, output, ctx, framedRefusal);
     let status: ToolResultStatus = output.status ?? (ok ? 'ok' : 'error');
     // A tool cannot report success and failure at once; `ok` is what is logged, shown and counted.
     if (ok && status !== 'ok') status = 'ok';
     if (!ok && status === 'ok') status = 'error';
     const summary = oneLine(output.summary, 300) || (ok ? `${spec.name} finished` : `${spec.name} failed`);
+    // The page's line may repeat a name out of what was read. In front of the model's text it would stand outside the data frame, as if the app said it.
+    const modelSummary = output.modelSummary === undefined ? undefined : oneLine(output.modelSummary, 300) || (ok ? 'done' : 'not done');
     const limits = limitsByContext.get(ctx) ?? profile.results;
     const exempt = output.meta?.spillExempt === true;
     const durable = output.meta?.durable;
@@ -418,7 +428,7 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
     for (const note of notes) body += `\n[Note: ${note}.]`;
 
     const preview = previewOf(body);
-    const modelText = hasStatusLine(body) ? body : `${statusLine(ok, summary)}\n${body}`;
+    const modelText = hasStatusLine(body) ? body : `${statusLine(ok, modelSummary ?? summary)}\n${body}`;
 
     // The page's payload is checked like any other input and travels beside the model's text, never inside it.
     const ui = output.ui === undefined ? undefined : ToolUiPayload.safeParse(output.ui);
@@ -431,6 +441,7 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
       ok,
       modelText,
       summary,
+      ...(modelSummary !== undefined ? { modelSummary } : {}),
       ...(preview !== '' ? { preview } : {}),
       ...(ui?.success === true ? { ui: ui.data } : {}),
       ...(images !== undefined && images.length > 0 ? { images } : {}),
@@ -540,6 +551,23 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
       facts.gate = 'no-approval-rule';
       return refused('noApprovalRule', 'policy_refused', 'Not run: this tool has no approval rule');
     }
+    // Taken only when a call is about to run: one that waits for an answer has used nothing. The exception is a tool
+    // that has to look something up on the network to say what it would do: it counts before that, once for the
+    // whole call, so that asking again and again is slowed down like anything else.
+    const overLimit = (): Outcome | null => {
+      if (spec.rateLimit === undefined) return null;
+      const taken = rateLimiter.take(`${ctx.botId}\u0000${spec.name}`, spec.rateLimit);
+      if (taken.ok) return null;
+      facts.gate = 'rate-limit';
+      const seconds = Math.max(1, Math.ceil(taken.retryAfterMs / 1000));
+      facts.facts = { ...facts.facts, retryAfterS: seconds };
+      return refused('rateLimited', 'rate_limited', 'Paused: called too often', `It can be used again in about ${seconds} second${seconds === 1 ? '' : 's'}.`);
+    };
+    const countsBeforeAsking = spec.approvalReads === true && spec.approval !== undefined;
+    if (countsBeforeAsking) {
+      const paused = overLimit();
+      if (paused !== null) return paused;
+    }
     let approvedVia: string | undefined;
     let redeem: { token: ApprovalToken; payload: unknown } | undefined;
     if (spec.approval !== undefined) {
@@ -552,7 +580,8 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
         if (early === null || typeof early !== 'object' || typeof early.modelText !== 'string' || typeof early.summary !== 'string') {
           return refused('internalError', 'error', `${spec.name} failed unexpectedly`);
         }
-        // The tool refused in its own fixed words before it did anything: nothing was brought in.
+        // The tool did nothing, and most refusals here are its own fixed words. One that repeats what it found
+        // while it looked is framed as data, and `shape` counts that as taken in from outside.
         return shape(spec, { ...early, ok: false }, ctx, [], false);
       }
       const descriptor = described.descriptor;
@@ -651,15 +680,10 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
       }
     }
 
-    // 7. Rate limit, taken only now: a call waiting for an answer has used nothing.
-    if (spec.rateLimit !== undefined) {
-      const taken = rateLimiter.take(`${ctx.botId}\u0000${spec.name}`, spec.rateLimit);
-      if (!taken.ok) {
-        facts.gate = 'rate-limit';
-        const seconds = Math.max(1, Math.ceil(taken.retryAfterMs / 1000));
-        facts.facts = { ...facts.facts, retryAfterS: seconds };
-        return refused('rateLimited', 'rate_limited', 'Paused: called too often', `It can be used again in about ${seconds} second${seconds === 1 ? '' : 's'}.`);
-      }
+    // 7. Rate limit, taken only now: a call waiting for an answer has used nothing (but see `approvalReads`).
+    if (!countsBeforeAsking) {
+      const paused = overLimit();
+      if (paused !== null) return paused;
     }
 
     // 8. Concurrency slot: queued, never refused. A tool that starts a helper takes none itself, because the
@@ -731,7 +755,7 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
       const partial = outcome.kind === 'done' && typeof outcome.value.modelText === 'string' ? outcome.value : undefined;
       const base = refused('timeout', 'timeout', `Stopped: ${spec.name} took too long`);
       if (partial === undefined) return base;
-      const shaped = await shape(spec, { ...partial, ok: false, status: 'timeout' }, ctx, []);
+      const { modelSummary: _early, ...shaped } = await shape(spec, { ...partial, ok: false, status: 'timeout' }, ctx, []);
       return { ...shaped, status: 'timeout', ok: false, summary: base.summary, modelText: `${base.modelText}\n${shaped.modelText}` };
     }
     if (outcome.kind === 'threw') {
@@ -788,6 +812,7 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
         ok: outcome.ok,
         modelText: ownFile ? outcome.modelText : scrubSecrets(outcome.modelText, secrets),
         summary: scrubSecrets(outcome.summary, secrets),
+        ...(outcome.modelSummary !== undefined ? { modelSummary: scrubSecrets(outcome.modelSummary, secrets) } : {}),
         ...(outcome.preview !== undefined ? { preview: ownFile ? outcome.preview : scrubSecrets(outcome.preview, secrets) } : {}),
         ...(outcome.ui !== undefined ? { ui: outcome.ui } : {}),
         ...(outcome.images !== undefined ? { images: outcome.images } : {}),

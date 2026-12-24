@@ -6,7 +6,7 @@ import type { ConnectorTestCallReq } from '../../../shared/ipc';
 import type { AnyToolSpec, ApprovalDescriptor, ToolOutput, ToolRunContext } from '../../contracts';
 import { HOME_NEEDS_OWNER_SUMMARY, LIST_IT_NOTE, NO_OTHER_WAY_NOTE, PERMANENT_NOTE, REFUSAL_PREFIX, RETRY_NOTE, RefusedBeforeAsking, refusalText } from '../../tools/refusals';
 import type { SafeFetchOptions, SafeFetchResult } from '../../web/fetch';
-import { frameConnectorData, maskSecrets, secretForms } from '../framing';
+import { frameConnectorData, maskSecrets, NOT_AN_ANSWER, NOT_ANSWERING, secretForms } from '../framing';
 import type { ConnectorDeps, ConnectorKindHandler } from '../types';
 import type { CallOutcome } from './call';
 import { CALL_TIMEOUT_MS, executeCall } from './call';
@@ -133,10 +133,6 @@ function planFailureOutput(failure: PlanFailure, name: string): ToolOutput {
 
 /** The service that gives this connection its token is down or slow. Nothing was sent, and the saved details may be fine. */
 const SIGN_IN_DOWN: CallOutcome = { kind: 'unavailable', why: 'sign-in', detail: 'sign-in', sent: false, durationMs: 0 };
-
-const NOT_ANSWERING = 'The service is not answering right now';
-/** Said with every outage, so "could not ask" is never read as "asked, and there is nothing" (P-321). */
-const NOT_AN_ANSWER = 'This is an outage or a pause, not an answer: it says nothing about what the service holds, so do not conclude that nothing was found.';
 
 function excerpt(text: string, name: string, max: number): string {
   if (text.trim() === '') return '';

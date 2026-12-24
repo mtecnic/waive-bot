@@ -265,6 +265,10 @@ const IPC: typeof SharedIpc = {
   mcpAuthStatus: 'mcp:authStatus',
   connectorsSetOAuthClientSecret: 'connectors:setOAuthClientSecret',
   connectorsHasOAuthClientSecret: 'connectors:hasOAuthClientSecret',
+  connectorsSheetsSignIn: 'connectors:sheetsSignIn',
+  connectorsSheetsSignOut: 'connectors:sheetsSignOut',
+  connectorsSheetsLookUp: 'connectors:sheetsLookUp',
+  connectorsSheetsLetAddRows: 'connectors:sheetsLetAddRows',
   mailListFolders: 'mail:listFolders',
   mailCheckDav: 'mail:checkDav',
   mailSaveDav: 'mail:saveDav',
@@ -586,6 +590,12 @@ const api: WaivebotApi = {
       await ipcRenderer.invoke(IPC.connectorsSetOAuthClientSecret, { connectorId, value });
     },
     hasOAuthClientSecret: (connectorId) => ipcRenderer.invoke(IPC.connectorsHasOAuthClientSecret, { connectorId }),
+    sheetsSignIn: (connectorId) => ipcRenderer.invoke(IPC.connectorsSheetsSignIn, { connectorId }),
+    sheetsSignOut: async (connectorId) => {
+      await ipcRenderer.invoke(IPC.connectorsSheetsSignOut, { connectorId });
+    },
+    sheetsLookUp: (connectorId, link) => ipcRenderer.invoke(IPC.connectorsSheetsLookUp, { connectorId, link }),
+    sheetsLetAddRows: (connectorId, spreadsheetId, on) => ipcRenderer.invoke(IPC.connectorsSheetsLetAddRows, { connectorId, spreadsheetId, on }),
   },
   runtime: {
     status: () => ipcRenderer.invoke(IPC.runtimeStatus),

@@ -262,6 +262,8 @@ export function describeEntry(entry: Pick<AuditEntry, 'kind' | 'status' | 'tool'
           return `${bot} was let through to ${what} by a standing permission you gave.`;
         case 'allowed-by-learned-rule':
           return `${bot} was let through to ${what} without asking, because you chose to stop being asked for exactly that.`;
+        case 'allowed-by-sheet-tick':
+          return `${bot} was let through to ${what} without asking, because you ticked "Bots may add rows here without asking" for that spreadsheet.`;
         case 'denied-by-user':
           return `You said no when ${bot} asked to ${what}.`;
         case 'dismissed':
@@ -276,6 +278,11 @@ export function describeEntry(entry: Pick<AuditEntry, 'kind' | 'status' | 'tool'
           return `${bot} asked to ${what}.`;
       }
     case 'grant':
+      if (entry.action === 'sheet-rows-unasked') {
+        return entry.status === 'switched-on'
+          ? 'You let bots add rows to one of your Google spreadsheets without asking.'
+          : 'Bots ask again before they add rows to one of your Google spreadsheets: you took the tick away, signed in again or out, or the spreadsheet, its connection or the right to change it is gone.';
+      }
       if (entry.status === 'allowed-always') return `You gave ${bot} a standing permission to ${what}.`;
       if (entry.status === 'allowed-next-run') return `You allowed ${bot} to ${what} the next time it runs, exactly as shown to you.`;
       if (entry.status === 'revoked') return `You took back a permission from ${bot}: to ${what}.`;
@@ -331,7 +338,7 @@ export function describeEntry(entry: Pick<AuditEntry, 'kind' | 'status' | 'tool'
       const who = tested ? 'You' : bot;
       const worked = entry.status === 'ok' || entry.status === 'ok-truncated' || /^http-2\d\d$/.test(entry.status);
       const [did, toDo] =
-        entry.action === 'db-write' || entry.action === 'test-call-write'
+        entry.action === 'db-write' || entry.action === 'test-call-write' || entry.action === 'sheets-add-rows' || entry.action === 'sheets-change-cells'
           ? ['changed something in', 'change something in']
           : entry.action === 'db-schema'
             ? ['looked at what is in', 'look at what is in']

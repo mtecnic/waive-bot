@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { AnyToolSpec, ExecutedCall, OfferCtx, SpillStore, ToolRegistry, ToolRunContext } from '../../../src/agent-host/contracts';
+import type { AnyToolSpec, ExecutedCall, OfferCtx, SpillStore, ToolRegistry, ToolRunContext, TurnStateHandle } from '../../../src/agent-host/contracts';
 import { createHttpApiHandler } from '../../../src/agent-host/connectors/http/index';
 import type { HttpHandlerOptions } from '../../../src/agent-host/connectors/http/index';
 import { createConnectorService } from '../../../src/agent-host/connectors/service';
@@ -61,8 +61,8 @@ export interface Rig {
   events: StreamEvent[];
   offerCtx(botId: string): OfferCtx;
   offeredNames(botId: string): string[];
-  /** `from`: another conversation than an ordinary chat, or a run with nobody there. */
-  execute(botId: string, name: string, args?: unknown, from?: { sessionId?: string; unattended?: boolean }): Promise<ExecutedCall>;
+  /** `from`: another conversation than an ordinary chat, a run with nobody there, or a conversation whose saved state the test looks at. */
+  execute(botId: string, name: string, args?: unknown, from?: { sessionId?: string; unattended?: boolean; turnState?: TurnStateHandle }): Promise<ExecutedCall>;
 }
 
 export interface RigOptions {
