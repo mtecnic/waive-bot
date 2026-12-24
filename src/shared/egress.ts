@@ -1,11 +1,13 @@
 import { davPartitionsUnder } from './dav';
 import { DISCORD_ORIGIN } from './discord';
 import { SLACK_ORIGIN, TELEGRAM_ORIGIN } from './gateway';
+import { GOOGLE_SHEETS_ORIGIN } from './googleSheets';
 import { OAUTH_ENDPOINTS } from './oauth';
 import { RUNTIME_DOWNLOAD_HOSTS } from './runtime';
 import { searchOrigin } from './search';
 import type { Settings } from './settings';
-import { isLoopbackHost } from './url';
+import { RELEASES_ORIGIN } from './updates';
+import { isLoopbackHost, isLoopbackUrl } from './url';
 
 /**
  * Every place the app may connect to with these settings, and why. Shown
@@ -87,6 +89,11 @@ export function egressDestinations(settings: Settings): EgressDestination[] {
   for (const connector of settings.connectors) {
     if (!connector.enabled || connector.kind === 'files') continue;
     const why = `Your connection "${connector.name}"`;
+    if (connector.kind === 'google-sheets') {
+      addUrl(GOOGLE_SHEETS_ORIGIN, why);
+      for (const url of [OAUTH_ENDPOINTS.google.authUrl, OAUTH_ENDPOINTS.google.tokenUrl]) addUrl(url, `${why} (signing in)`);
+      continue;
+    }
     if (connector.tunnel !== undefined) add(connector.tunnel.port === 22 ? connector.tunnel.host.toLowerCase() : `${connector.tunnel.host.toLowerCase()}:${connector.tunnel.port}`, `${why} (secure tunnel)`);
     if (connector.kind === 'database') {
       // Through a tunnel the database is reached from the far end, not from this PC.
@@ -148,6 +155,8 @@ export function egressDestinations(settings: Settings): EgressDestination[] {
     for (const host of RUNTIME_DOWNLOAD_HOSTS) add(host, 'Downloading the built-in model runner and its models, when you ask for it');
   }
 
+  if (settings.updates.check) addUrl(RELEASES_ORIGIN, 'Asking once a day whether there is a newer waivebot, which you switched on');
+
   for (const bot of settings.bots) {
     if (bot.network.mode === 'allowlist') for (const host of bot.network.hosts) add(host.toLowerCase(), `Sites the bot "${bot.name}" may open`);
     for (const credential of bot.credentials) addUrl(credential.origin, `A saved login of the bot "${bot.name}"`);
@@ -181,8 +190,16 @@ export function botsWithOpenNetwork(settings: Settings): string[] {
 export const SCAN_NOTE =
   'When you choose to look for model servers on your network, the app asks the addresses of your own local network (never the internet) whether a model server answers there. Servers found that way are asked again each time the app starts, until you forget them in Settings.';
 
+/**
+ * A model the owner has Ollama download comes to Ollama, not to the app: the app speaks only to Ollama on this
+ * computer. Said while such an Ollama is connected, because Settings offers the download then.
+ */
+export const OLLAMA_LIBRARY_NOTE =
+  'When you ask for a model to be downloaded, Ollama on this computer fetches it from its own library on the internet. That is a connection of Ollama, not of waivebot: waivebot only tells Ollama which model, and only when you press the button. Ollama may also look for updates by itself.';
+
 export function egressNotes(settings: Settings): string[] {
   const notes: string[] = [SCAN_NOTE];
+  if (settings.providers.some((p) => p.enabled && p.preset === 'ollama' && isLoopbackUrl(p.baseUrl))) notes.push(OLLAMA_LIBRARY_NOTE);
   const programs = settings.mcp.servers.filter((server) => server.enabled && server.transport.kind !== 'http').map((server) => `"${server.label}"`);
   if (programs.length > 0) {
     notes.push(

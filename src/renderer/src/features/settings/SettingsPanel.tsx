@@ -19,10 +19,12 @@ import { ImporterPanel } from '../importer/ImporterPanel';
 import { InsightsPanel } from '../insights/InsightsPanel';
 import { VoiceSettings } from '../voice/VoiceSettings';
 import { RuntimePanel } from '../runtime/RuntimePanel';
+import { ModelDownloadSettings } from '../modelDownload/ModelDownloadSettings';
 import { DiscordSettings } from './DiscordSettings';
 import { copy, problemText } from '../onboarding/copy';
 import { FallbackList, ModelRoles, SafetySettings, SelfCheck } from './AgentSettings';
 import { BackgroundSettings } from '../background/BackgroundSettings';
+import { UpdateSettings } from '../updates/UpdateSettings';
 import { takeSection } from './focus';
 import { ExtraKeyControl, LearnedNotes } from './ProviderExtras';
 import { draftFor, providerFromDraft } from './presets';
@@ -805,6 +807,7 @@ export function SettingsPanel({ settings }: { settings: Settings }) {
             </div>
           )}
           <ProviderList settings={settings} />
+          <ModelDownloadSettings settings={settings} focus={focus === 'model-download'} />
           <AddProviderForm settings={settings} focus={focus === 'add-provider'} />
         </section>
         <section aria-labelledby="settings-discord" data-testid="settings-discord">
@@ -829,6 +832,7 @@ export function SettingsPanel({ settings }: { settings: Settings }) {
         <VoiceSettings settings={settings} />
         <InsightsPanel settings={settings} />
         <ImporterPanel />
+        <UpdateSettings settings={settings} />
         <EgressList settings={settings} />
         {!simple && <ChatSettings settings={settings} />}
       </div>

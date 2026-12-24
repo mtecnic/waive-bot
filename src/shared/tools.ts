@@ -61,6 +61,8 @@ export const ActionClass = z.enum([
   'home-switch',
   /** A lock, a door, a blind, an alarm, a script, and every kind the app does not know. Always asked. */
   'home-secure',
+  /** Rows added to, or cells changed in, a Google spreadsheet the owner shares (shared/googleSheets.ts). Allowed for good one kind of change and one spreadsheet at a time. */
+  'sheet-write',
   /** A database statement that is not a plain read. */
   'db-write',
   // Phase 2. Each has a row in every preset (main/approvals/rules.ts).

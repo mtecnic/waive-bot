@@ -18,10 +18,14 @@ import { trifectaGate } from '../../shared/trifecta';
 import type { TrifectaGate, TrifectaFacts } from '../../shared/trifecta';
 import type { AuditLog } from '../audit/auditLog';
 import { quarantineFile, readFileIfExists, writeFileAtomic } from '../settingsStore';
+import { sheetTickFor } from '../sheetTicks';
+import type { TickedRows } from '../sheetTicks';
 import { payloadHash } from './hash';
+import { SheetRowCount } from './sheetRowCount';
 import type { LearnedNotice, LearnedRule, LearnProgress } from '../../shared/learnedTrust';
 import { patternKey } from './learnedGate';
 import type { Judged, LearnedGate, LearnPlace } from './learnedGate';
+import type { ConnectionGone } from './rules';
 import { connectionOfRuleKey, GATE_HELD_CLASSES, grantCovers, HOME_CLASSES, LEARNED_TRUST_REASONS, levelUnderGate, mustAlwaysAsk, resolveRequest, ruleFor, runsOutsideContainer } from './rules';
 
 /**
@@ -205,6 +209,8 @@ interface IssuedToken {
   used: boolean;
   /** What the token was issued for, so a redeemed send can be counted. */
   request: ApprovalRequestInput;
+  /** The owner's tick for a spreadsheet that gave this yes. It is looked at again when the token is used. */
+  tick?: TickedRows;
 }
 
 /**
@@ -232,7 +238,12 @@ export class ApprovalInbox {
   /** One line of work at a time: two decisions, or a decision and an expiry, never interleave. */
   private queue: Promise<unknown> = Promise.resolve();
 
-  constructor(private readonly deps: ApprovalInboxDeps) {}
+  /** Rows added by the owner's tick for a spreadsheet, per day. Made here, so that no inbox is without it. */
+  private readonly sheetRows: SheetRowCount;
+
+  constructor(private readonly deps: ApprovalInboxDeps) {
+    this.sheetRows = new SheetRowCount(deps.dir);
+  }
 
   /**
    * Reads what was waiting when the app last closed. A request that was
@@ -334,11 +345,11 @@ export class ApprovalInbox {
       // What this level would run without asking, of the classes that reach outside.
       const widened = GATE_HELD_CLASSES.has(asked.action) && ruleFor(level, asked.action, messaging) === 'allow';
       // A lock or a door is not among these: it asks every time as it is, whatever the rule says about the bot.
-      const homeClass = asked.action === 'home-control' || asked.action === 'home-switch';
+      const oneByOne = asked.action === 'home-control' || asked.action === 'home-switch';
       let gateHolds = false;
       let strictlyHeld = false;
-      let homeHeld = false;
-      if (strictClass || widened || homeClass) {
+      let alwaysHeld = false;
+      if (strictClass || widened || oneByOne) {
         const facts = this.deps.trifectaFacts?.() ?? {};
         const gates = [readGate(settingsAtLevel(settings, bot, own), bot.id, facts), ...holders.map((holder) => readGate(settings, holder.id, facts))];
         const accepted = [bot, ...holders].every((entry) => acceptsGateRisk(entry, level));
@@ -346,8 +357,8 @@ export class ApprovalInbox {
           const mcpHeld = gates.some((entry) => entry.mcpReadAsks);
           const networkHeld = gates.some((entry) => entry.networkAsks);
           strictlyHeld = (asked.action === 'mcp-read' && mcpHeld) || (asked.action === 'network' && networkHeld);
-          homeHeld = homeClass && networkHeld;
-          gateHolds = strictlyHeld || homeHeld || (widened && (asked.action === 'mcp-call' || asked.action === 'mcp-read' ? mcpHeld : networkHeld));
+          alwaysHeld = oneByOne && networkHeld;
+          gateHolds = strictlyHeld || alwaysHeld || (widened && (asked.action === 'mcp-call' || asked.action === 'mcp-read' ? mcpHeld : networkHeld));
         }
       }
       const readRegated = strictlyHeld && asked.action === 'mcp-read';
@@ -358,7 +369,8 @@ export class ApprovalInbox {
         ...asked,
         ...(readRegated ? { action: 'mcp-call' as const } : {}),
         // What does not offer "always" is not answered by one given earlier either (`grantCovers`).
-        ...(strictlyHeld || homeHeld ? { alwaysAllowOffered: false } : {}),
+        // For a spreadsheet none is ever offered, whatever the asker says: the owner has a tick for that (sheetTicks.ts).
+        ...(strictlyHeld || alwaysHeld || asked.action === 'sheet-write' ? { alwaysAllowOffered: false } : {}),
         ...(asked.facts !== undefined || gateHolds ? { facts: gateFacts } : {}),
       };
 
@@ -386,7 +398,7 @@ export class ApprovalInbox {
         messaging,
         // A strictly held request can be let through only by a yes to this exact payload.
         // The same for the owner's home when other people on a messaging platform ask: "always" was said to the bot, not to them.
-        // (Where the rule on risky combinations holds a home, a yes for this very action in this task still counts.)
+        // (Where the rule on risky combinations holds one of these, a yes for this very action in this task still counts.)
         grants: strictlyHeld || (messaging && asked.unattended && HOME_CLASSES.has(asked.action)) ? this.grantList.filter((grant) => grant.scope === 'next-run') : holders.length > 0 ? this.grantList.filter(standing) : this.grantList,
         nowMs: now.getTime(),
       });
@@ -409,6 +421,28 @@ export class ApprovalInbox {
         });
         if (!recorded) return denied('audit-unavailable');
         return { outcome: 'approved', token: this.issueToken(approvalId, hash, scope, request, now), via: resolution.via };
+      }
+
+      // Rows for a spreadsheet the owner ticked for exactly that have one way past a person (main/sheetTicks.ts). It
+      // is looked at after the level had its say, so a bot that may only read stays there. The rule on risky
+      // combinations does not take it back: the owner said yes to this way out by itself, next to a warning, and
+      // the tick counts as a way out for everything else that rule holds. Past the day's number of rows for that
+      // spreadsheet (sheetRowCount.ts) the owner is asked like anybody without a tick.
+      if (request.action === 'sheet-write') {
+        const tick = this.tickCovering(request);
+        const approvalId = newId();
+        if (tick !== null && this.sheetRows.reserve(approvalId, tick.spreadsheetId, tick.rows, now, now.getTime() + TOKEN_LIFETIME_MS)) {
+          const recorded = await this.recordStrict({
+            ...auditBase(request, hash),
+            status: 'allowed-by-sheet-tick',
+            detail: `ticked by the owner for spreadsheet ${tick.spreadsheetId}; approval ${approvalId}${request.unattended ? '; nobody was present' : ''}`,
+          });
+          if (!recorded) {
+            this.sheetRows.release(approvalId);
+            return denied('audit-unavailable');
+          }
+          return { outcome: 'approved', token: this.issueToken(approvalId, hash, 'allow-once', request, now, tick), via: 'rule' };
+        }
       }
 
       // A send that must be asked has one way past a person: a standing send rule the owner wrote, judged here by code.
@@ -744,9 +778,10 @@ export class ApprovalInbox {
    * stood behind it then: an id is used again as soon as it is free, so without this an "always" given to the
    * old connection would answer for whatever is set up next under the same name. Every permission for it goes,
    * whatever its scope, and a request that still waits is closed: nothing runs, and its asker is told why.
+   * With `only`, just those whose key it says yes to: one spreadsheet of a connection that keeps the others.
    */
-  forgetConnection(connectionId: string, why: 'connection-removed' | 'connection-moved'): Promise<void> {
-    return this.forgetWhere((ruleKey) => connectionOfRuleKey(ruleKey) === connectionId, why);
+  forgetConnection(connectionId: string, why: ConnectionGone, only: (ruleKey: string, scope?: ApprovalScope | 'next-run') => boolean = () => true): Promise<void> {
+    return this.forgetWhere((ruleKey, scope) => connectionOfRuleKey(ruleKey) === connectionId && only(ruleKey, scope), why);
   }
 
   /** The same for a calendar the owner no longer lets bots use: the next one they choose starts with nothing allowed. */
@@ -754,9 +789,9 @@ export class ApprovalInbox {
     return this.forgetWhere(gone, 'calendar-removed');
   }
 
-  private forgetWhere(meant: (ruleKey: string) => boolean, why: 'connection-removed' | 'connection-moved' | 'calendar-removed'): Promise<void> {
+  private forgetWhere(meant: (ruleKey: string, scope?: ApprovalScope | 'next-run') => boolean, why: ConnectionGone | 'calendar-removed'): Promise<void> {
     return this.enqueue(async () => {
-      const gone = this.grantList.filter((grant) => meant(grant.ruleKey));
+      const gone = this.grantList.filter((grant) => meant(grant.ruleKey, grant.scope));
       if (gone.length > 0) {
         this.grantList = this.grantList.filter((grant) => !gone.includes(grant));
         await this.saveGrants();
@@ -778,6 +813,8 @@ export class ApprovalInbox {
    * True only for an unexpired token this inbox issued, presented with the
    * exact payload it was issued for, and only the first time: a token is
    * single-use. One changed byte in the payload is another hash and is refused.
+   * A yes that the owner's tick for a spreadsheet gave holds only while the tick
+   * still gives it: it is judged once more here, on the settings of this moment.
    */
   verify(token: ApprovalToken, payload: unknown): boolean {
     const parsed = ApprovalToken.safeParse(token);
@@ -798,6 +835,15 @@ export class ApprovalInbox {
     }
     if (hash !== issued.token.payloadHash) return false;
     issued.used = true;
+    if (issued.tick !== undefined) {
+      const tick = this.tickCovering(issued.request);
+      if (tick === null) {
+        this.sheetRows.release(issued.token.approvalId);
+        return false;
+      }
+      // Counted now, when the rows are about to be written; the count is what today's next request is judged on.
+      void this.sheetRows.note(issued.token.approvalId, tick.spreadsheetId, tick.rows, this.deps.now()).catch(logFault);
+    }
     // Every message that is about to leave is counted, whoever allowed it; the count is what tomorrow's rule is judged on.
     if (issued.request.kind === 'mail-send' && this.deps.sendRules !== undefined) {
       try {
@@ -807,6 +853,35 @@ export class ApprovalInbox {
       }
     }
     return true;
+  }
+
+  /**
+   * The owner's tick that covers this request as the settings are at this moment, or null. Everything that is
+   * needed for it is looked up here and nothing is handed in, because it is asked twice: when the request comes in,
+   * and when the yes it was given is about to be used. A tick that was taken away in between, a bot that lost the
+   * tool, was set to "Read only" or deleted, answering from Discord switched off: each ends that yes.
+   *
+   * It is never an answer to other people: a turn on a messaging platform counts only where this process agrees
+   * that it is the owner's own direct messages, and a request that names no conversation at all is not taken for
+   * the owner's. A fault while judging is "not ticked".
+   */
+  private tickCovering(request: ApprovalRequestInput): TickedRows | null {
+    try {
+      if (request.sessionId === undefined) return null;
+      const messaging = isMessagingSession(request.sessionId);
+      if (messaging && (request.unattended || this.deps.ownerAtMessaging?.(request) !== true)) return null;
+      const settings = this.deps.settings();
+      const askers = [...new Set([request.botId, ...(request.delegated?.chain ?? [])])].map((id) => findBot(settings, id));
+      if (!askers.every((bot) => bot !== undefined)) return null;
+      const [bot, ...holders] = askers;
+      if (bot === undefined) return null;
+      const level = holders.reduce((strictest, holder) => stricterPreset(strictest, holder.preset), levelInForce(bot.preset, request.chatPreset, request.unattended));
+      if (ruleFor(level, 'sheet-write', messaging) === 'deny') return null;
+      return sheetTickFor(request, settings, askers);
+    } catch (err) {
+      logFault(err);
+      return null;
+    }
   }
 
   /**
@@ -986,7 +1061,7 @@ export class ApprovalInbox {
     return Math.max(1, ms);
   }
 
-  private issueToken(approvalId: string, hash: string, scope: ApprovalScope, request: ApprovalRequestInput, now: Date): ApprovalToken {
+  private issueToken(approvalId: string, hash: string, scope: ApprovalScope, request: ApprovalRequestInput, now: Date, tick?: TickedRows): ApprovalToken {
     const token: ApprovalToken = {
       approvalId,
       payloadHash: hash,
@@ -998,7 +1073,7 @@ export class ApprovalInbox {
     };
     // Old tokens are dropped as new ones are issued, so the map stays small.
     for (const [id, issued] of this.tokens) if (isPast(issued.token.expiresAt, now.getTime())) this.tokens.delete(id);
-    this.tokens.set(approvalId, { token, used: false, request });
+    this.tokens.set(approvalId, { token, used: false, request, ...(tick !== undefined ? { tick } : {}) });
     return token;
   }
 
@@ -1114,6 +1189,7 @@ export class ApprovalInbox {
     for (;;) {
       const seen = this.queue;
       await seen;
+      await this.sheetRows.saved();
       if (seen === this.queue) return;
     }
   }

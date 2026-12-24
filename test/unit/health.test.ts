@@ -355,6 +355,27 @@ describe('checkModelHealth', () => {
     expect(unknown.contextLength).toBeUndefined();
   });
 
+  it('asks for the window again once the model has answered, when it was unknown before', async () => {
+    // Ollama loads a model on its first request, and can say only then how large the window is that it gave it.
+    const answers = (): ReturnType<typeof fake> => fake((req) => (isToolProbe(req) ? goodToolCall : reply(6, 100, 20)));
+    let asked = 0;
+    const reread = (context: number | undefined) => () => {
+      asked += 1;
+      return Promise.resolve(context);
+    };
+    const small = await check(answers(), { rereadContext: reread(4096), contextFix: 'One tap.' });
+    expect(small).toMatchObject({ ok: true, contextLength: 4096, contextOk: false });
+    expect(small.problems).toEqual([expect.objectContaining({ code: 'context-too-small', fix: 'One tap.' })]);
+    expect((await check(answers(), { rereadContext: reread(MIN_AGENT_CONTEXT) })).contextOk).toBe(true);
+    expect((await check(answers(), { rereadContext: reread(undefined) })).contextOk).toBeUndefined();
+    expect((await check(answers(), { rereadContext: () => Promise.reject(new Error('gone')) })).ok).toBe(true);
+    expect(asked).toBe(3);
+    // Not when it is known already, and not when the model did not answer.
+    expect((await check(answers(), { knownContext: 65_536, rereadContext: reread(1) })).contextLength).toBe(65_536);
+    await check(fake(() => failure('network')), { rereadContext: reread(1) });
+    expect(asked).toBe(3);
+  });
+
   it('still reports the context when the model cannot be reached', async () => {
     const report = await check(fake(() => failure('network')), { knownContext: 2048 });
     expect(report.ok).toBe(false);

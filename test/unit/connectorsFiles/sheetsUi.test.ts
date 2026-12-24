@@ -93,7 +93,7 @@ describe('shared folders: the section, rendered', async () => {
     const html = renderToStaticMarkup(createElement(SheetsSection, { settings: base(), saveSettings: save }));
     for (const id of ['sheets-section', 'files-connector-add', 'files-xlsx-note', 'files-none']) expect(html).toContain(`data-testid="${id}"`);
     expect(html).toContain('Excel files (.xlsx) can be read but not changed');
-    expect(html).toContain('Google Sheets is not available in this version');
+    expect(html).toContain('Spreadsheets in Google Sheets are a connection of their own');
     expect(html).not.toContain('not available in this version yet.');
   });
 

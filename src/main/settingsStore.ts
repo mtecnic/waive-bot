@@ -3,6 +3,8 @@ import { access, mkdir, open, readFile, unlink } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { keepApprovalsInDm, Settings } from '../shared/settings';
 import { renameWithRetry } from './fsRetry';
+import { keepSheetTicks, withSheetTick } from './sheetTicks';
+import type { SheetTick } from './sheetTicks';
 
 let tempCounter = 0;
 
@@ -217,9 +219,23 @@ export class SettingsStore {
     return this.update((current) => mergeChangedParts(current, wanted.data, from.data));
   }
 
-  private async store(wanted: Settings): Promise<Settings> {
+  /**
+   * The owner's tick "Bots may add rows here without asking" for one spreadsheet (sheetTicks.ts). The one way such
+   * a tick is ever set: `set`, `update` and `merge` can keep one or end it, whatever they are given. Called for the
+   * owner's click on the connection's page. False when there is nothing to tick, and then nothing is saved.
+   */
+  tickSheet(tick: SheetTick): Promise<boolean> {
+    return this.enqueue(async () => {
+      const wanted = withSheetTick(this.current, tick);
+      if (wanted === null) return false;
+      await this.store(wanted, tick);
+      return true;
+    });
+  }
+
+  private async store(wanted: Settings, ticked?: SheetTick): Promise<Settings> {
     // Rules about what a save may leave behind are applied here, where every save passes, whoever asked for it.
-    const value = keepApprovalsInDm(this.current, wanted);
+    const value = keepSheetTicks(this.current, keepApprovalsInDm(this.current, wanted), ticked);
     await writeFileAtomic(this.file, `${JSON.stringify(value, null, 2)}\n`);
     this.current = value;
     for (const listener of [...this.listeners]) {

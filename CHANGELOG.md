@@ -13,6 +13,7 @@ Every line below is built. What kind of test stands behind it, and on which mach
 - Named bots, each with its own instructions, model, tools, folder and saved logins.
 - Five ready-made helpers: handle my inbox, morning briefing, sort invoices and documents, watch a site or price, ask my own data.
 - A first-run guide in the chat that looks for a model on this PC, checks it and offers six goals to start from.
+- With Ollama installed and no model in it, the guide lists the models that fit this PC and has Ollama download the one you choose, with progress and a Stop button; Settings has the same list under "Download another model". Nothing is downloaded until you press the button.
 - A chat in which every tool call is a card with one plain line, and a long task shows its to-do list.
 - A task can be stopped, added to while it runs, or asked to show a plan first.
 - A bot's file changes are kept, so one click undoes them, and a file opens beside the chat with its earlier versions.
@@ -70,6 +71,7 @@ Every line below is built. What kind of test stands behind it, and on which mach
 - A smart home that runs on Home Assistant is connected with its address and a token: bots look up devices, sensors and what happened when, and may work lights, music, plugs, heating and scenes if you allow it. Locks, doors, garages, blinds, alarms and scripts ask every single time, at every level, wait five minutes at most for the answer, and only work from a chat with you, not from a goal, a workflow or a scheduled task.
 - Shopify is connected with the client ID and secret of a small app you make there: bots look up orders, products, stock and customers, and may ask to write an order's note, tag an order, set a price or adjust the stock if you allow it. Shopify gives the orders of the last 60 days.
 - WooCommerce and Stripe are connected with an address and a key: bots look up orders, stock, customers, payments and payouts, and in WooCommerce may ask to change an order's state, a stock figure or a price if you allow it.
+- Spreadsheets in Google Sheets are added one by one by their link, after a sign-in with Google: bots read and search those and no others, and may ask to add rows or change cells if you allow it. You see the exact rows, or the old and the new value of each cell, first. For one spreadsheet at a time you can choose that bots add rows without asking, up to 200 a day.
 - Any other web service is connected from its OpenAPI description or a form, and can reach only the addresses listed for it.
 - SQLite, PostgreSQL, MySQL, MariaDB and SQL Server databases are read-only unless you switch changes on.
 - A database on an office server can be reached through an SSH server, with the host key pinned.
@@ -108,11 +110,15 @@ Every line below is built. What kind of test stands behind it, and on which mach
 - Models on your own computer: Ollama, LM Studio, llama.cpp `llama-server`, vLLM and any OpenAI-compatible server.
 - Hosted models: OpenAI, Anthropic, Google Gemini, xAI and OpenRouter, and as advanced choices OpenAI's Responses API and AWS Bedrock.
 - Each bot has its own model, and four roles (main, planner, fast and vision) can each have one.
-- A health check sends a real test message and reports reachability, speed, context size and tool use, with a fix where one exists.
+- A health check sends a real test message and reports reachability, speed, context size and tool use, with a fix where one exists. For a model on your own computer or network it reads the context size again once the model has answered, so a model that was not loaded before is judged too.
 - For a small local model the app uses shorter instructions, at most twelve tools and one tool call at a time.
 - The app can start, watch and stop a `llama-server` program and a model file you already have.
 - A busy server is retried, a second key or a backup model can take over, and a model that stops answering is timed out.
 - "Look on my network" asks private addresses around this PC for a model server, and only when you choose it.
+
+### New versions
+
+- The app can tell you when a newer version is out. It is off until you switch it on, asks github.com once a day, and never installs anything by itself.
 
 ### Safety
 
@@ -157,14 +163,14 @@ Taken from the README, which gives the reason for each under [What is not built,
 
 - A signed installer, and auto-update.
 - A Windows service: nothing runs while the app is not running or before you sign in to Windows.
-- Downloading a model or a model runner for you.
+- Installing a model app such as Ollama for you, or downloading a model runner.
 - Text recognition (OCR) on this computer.
 - Desktop control, and driving your own signed-in browser.
 - A hosted relay for approvals and messages on a phone.
 - Docker, WSL2 or SSH as a place to run commands.
 - Answering a request from Slack; only Discord and Telegram have the buttons.
 - WhatsApp, Teams, Signal, and email as a chat channel.
-- Google Sheets.
+- In Google Sheets: deleting, clearing, formatting, sharing, formulas, and picking a spreadsheet from your Google Drive.
 - Ready-made connections for Shopify and accounting tools, and an add-on catalogue.
 - Windows sign-in and Microsoft Entra ID sign-in for SQL Server.
 - A list of allowed sites for a bot's commands: inside a container a command has the whole internet or none.

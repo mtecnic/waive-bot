@@ -50,6 +50,7 @@ export const PRESET_RULES: Record<PermissionPreset, Record<ActionClass, RuleOutc
     'home-control': 'deny',
     'home-switch': 'deny',
     'home-secure': 'deny',
+    'sheet-write': 'deny',
     'db-write': 'deny',
     // Nothing is opened, typed, called or handed over; a tool the owner marked as only looking is still looking.
     'browser-navigate': 'deny',
@@ -89,6 +90,7 @@ export const PRESET_RULES: Record<PermissionPreset, Record<ActionClass, RuleOutc
     'home-control': 'ask',
     'home-switch': 'ask',
     'home-secure': 'ask',
+    'sheet-write': 'ask',
     'db-write': 'ask',
     // A site off the owner's list, anything typed into a page, and an add-on's tool each ask.
     'browser-navigate': 'ask',
@@ -133,6 +135,7 @@ export const PRESET_RULES: Record<PermissionPreset, Record<ActionClass, RuleOutc
     'home-control': 'ask',
     'home-switch': 'ask',
     'home-secure': 'ask',
+    'sheet-write': 'ask',
     'db-write': 'ask',
     // Nothing here can be undone from the app, so this level does not wave it through: a site or an add-on tool
     // runs unasked only once the owner allowed exactly that site or that tool, and typing into a page always asks.
@@ -177,6 +180,7 @@ export const PRESET_RULES: Record<PermissionPreset, Record<ActionClass, RuleOutc
     'home-control': 'allow',
     'home-switch': 'ask',
     'home-secure': 'ask',
+    'sheet-write': 'ask',
     'db-write': 'ask',
     // Opening and reading a page runs; typing into one or sending a form does not.
     'browser-navigate': 'allow',
@@ -215,6 +219,7 @@ export const PRESET_RULES: Record<PermissionPreset, Record<ActionClass, RuleOutc
     'home-control': 'allow',
     'home-switch': 'ask',
     'home-secure': 'ask',
+    'sheet-write': 'allow',
     'db-write': 'allow',
     'browser-navigate': 'allow',
     'browser-act': 'allow',
@@ -232,8 +237,8 @@ export const PRESET_RULES: Record<PermissionPreset, Record<ActionClass, RuleOutc
  * without asking. While the rule on risky combinations (SEC5) holds a bot back, each of them is judged by the
  * row of "Auto inside its folder" instead, whatever the bot's level: the two loosest levels then add nothing
  * that reaches outside. (A web request and an add-on tool marked as only reading are held more strictly still,
- * as they always were: asked every time, with no standing answer. For the owner's home no "always" answers
- * either. Both parts are in the inbox.)
+ * as they always were: asked every time, with no standing answer. For the owner's home no "always" answers either.
+ * Both parts are in the inbox.)
  */
 export const GATE_HELD_CLASSES: ReadonlySet<ActionClass> = new Set<ActionClass>([
   'network',
@@ -244,6 +249,7 @@ export const GATE_HELD_CLASSES: ReadonlySet<ActionClass> = new Set<ActionClass>(
   'connector-write',
   // Nothing leaves the computer with a light. It is held all the same: a stranger's text should not work the house either.
   'home-control',
+  'sheet-write',
   'db-write',
   'engine-run',
   'desktop-act',
@@ -278,9 +284,12 @@ export function ruleFor(level: PermissionPreset, action: ActionClass, messaging 
 /** The kinds of action on the owner's home (shared/homeAssistant.ts). */
 export const HOME_CLASSES: ReadonlySet<ActionClass> = new Set<ActionClass>(['home-control', 'home-switch', 'home-secure']);
 
+/** Why permissions for a connection are taken back: it is gone, it leads somewhere else, or the owner took a spreadsheet or the right to change away from it. The last: a kind of permission that is not given any more. */
+export type ConnectionGone = 'connection-removed' | 'connection-moved' | 'connection-narrowed' | 'not-given-any-more';
+
 /**
  * The connection a rule key belongs to, by the id the owner's settings have for it, or null for any other key:
- * a web service or a home (`connector:<id>:…`), a database (`database:<id>`) or shared folders (`files:<id>`).
+ * a web service, a home or Google Sheets (`connector:<id>:…`), a database (`database:<id>`) or shared folders (`files:<id>`).
  * An id holds no colon (shared/ids.ts), so the first two parts are never one id cut in two.
  */
 export function connectionOfRuleKey(ruleKey: string): string | null {
@@ -387,10 +396,12 @@ export const LEARNED_TRUST_REASONS: readonly string[] = ['send-needs-approval', 
  *   program asked a person, and a level is not one.
  *
  * At every level except "Full auto":
- * - a call that changes something on a connected API, a database statement
- *   that is not a read, text typed into a web page, one of the owner's
- *   coding programs being started, a click or keystroke in another app, and
- *   a calendar event that invites people.
+ * - a call that changes something on a connected API, a row or a cell of
+ *   the owner's spreadsheets, a database statement that is not a read, text
+ *   typed into a web page, one of the owner's coding programs being started,
+ *   a click or keystroke in another app, and a calendar event that invites
+ *   people. (Rows added to a spreadsheet have one more way: the owner's tick
+ *   for that spreadsheet, which is looked at by the inbox, not here.)
  *
  * `level` is the level in force. Left out, the strictest reading applies,
  * which is also what decides whether a standing "always" or "for this task"
@@ -425,6 +436,9 @@ export function mustAlwaysAsk(request: ApprovalRequestInput, level?: PermissionP
     return null;
   }
   if (request.action === 'connector-write') return 'connector-write';
+  // Rows and cells of the owner's spreadsheets are what any other change through a connection is. The one way past
+  // the owner is their tick for one spreadsheet, for added rows only, which the inbox looks at (main/sheetTicks.ts).
+  if (request.action === 'sheet-write') return 'sheet-write';
   if (request.action === 'db-write') return 'db-write';
   // What is typed into a stranger's page, or a form sent to it, is different every time: no earlier yes saw this one.
   if (request.action === 'browser-act') return 'browser-act';

@@ -37,7 +37,7 @@ import type { PathRefusal, Resolved, SharedFolder } from './paths';
  *
  * Excel files (.xlsx) are read through the isolated document reader, by
  * hash, like every other document; they cannot be appended to. Google
- * Sheets is not built.
+ * Sheets is a connection of its own (connectors/sheets).
  */
 
 /** A CSV larger than this is not loaded: a table of that size belongs in a database connector. */

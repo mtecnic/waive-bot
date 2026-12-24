@@ -3,7 +3,9 @@ import type { ApprovalItem } from '../../../shared/approvals';
 import type { MeterSnapshot } from '../../../shared/budgets';
 import type { DiscordStatus } from '../../../shared/discord';
 import type { DetectedRuntime, HealthProgress, HealthReport, ModelInfo, ScanProgress, SystemInfo } from '../../../shared/models';
+import type { ModelDownloadStatus } from '../../../shared/modelOffers';
 import type { ReviewSummary } from '../../../shared/review';
+import { isLoopbackUrl } from '../../../shared/url';
 import type { AppView } from '../shell/navItems';
 import type { RunSummary } from '../../../shared/runs';
 import type { ModelRef, Onboarding, Settings } from '../../../shared/settings';
@@ -42,7 +44,10 @@ export interface HealthState {
   progress?: HealthProgress;
 }
 
-export type SettingsFocus = 'runtimes' | 'add-provider' | null;
+export type SettingsFocus = 'runtimes' | 'add-provider' | 'model-download' | null;
+
+/** The places that show a model download in full. While one of them is on screen, the line below every page is not needed. */
+export type DownloadPlace = 'guide' | 'settings';
 
 /** The app's main places, one per entry of the left rail. */
 export type { AppView };
@@ -65,6 +70,12 @@ export interface AppState {
    */
   keys: Record<string, boolean>;
   scan: ScanState;
+  /** The model Ollama is downloading for the owner, or how the last download ended; as last pushed by the agent host. */
+  modelDownload: ModelDownloadStatus;
+  /** The download (`run`) whose end the owner has dealt with: nothing more is said about it. */
+  modelDownloadSeen: string | null;
+  /** Which places show the download in full right now. */
+  downloadShown: Record<DownloadPlace, boolean>;
   /** Latest health check per model, keyed by ModelRef ("providerId/modelId"). */
   health: Record<string, HealthState>;
   /** null until asked for. */
@@ -113,6 +124,13 @@ export interface AppState {
   runNetworkScan(): Promise<void>;
   /** Applies a progress update pushed from the agent host. */
   acceptScanProgress(progress: ScanProgress): void;
+  /** Asks once how the model download stands: one may be running from before this page was loaded. */
+  refreshModelDownload(): Promise<void>;
+  /** Applies a status pushed from the agent host. A finished download is looked for on this PC, and its provider's list is read again. */
+  acceptModelDownload(status: ModelDownloadStatus): void;
+  /** The owner has seen how it ended, or has gone on from there. */
+  dismissModelDownload(): void;
+  setDownloadShown(place: DownloadPlace, shown: boolean): void;
   /** Where a running model check is. Ignored for a model that is not being checked. */
   acceptHealthProgress(model: ModelRef, progress: HealthProgress): void;
   /** Stops a model check that is still waiting. The check then ends with a report that says it was stopped. */
@@ -176,6 +194,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
   models: {},
   keys: {},
   scan: { status: 'idle', progress: null, runtimes: [] },
+  modelDownload: { state: 'none' },
+  modelDownloadSeen: null,
+  downloadShown: { guide: false, settings: false },
   health: {},
   systemInfo: null,
   discord: null,
@@ -317,6 +338,30 @@ export const useAppStore = create<AppState>()((set, get) => ({
   acceptScanProgress(progress) {
     // Progress that arrives after the result (or with no scan running) is stale.
     set((s) => (s.scan.status === 'scanning' ? { scan: { ...s.scan, progress } } : s));
+  },
+
+  async refreshModelDownload() {
+    const before = get().modelDownload;
+    const status = await window.waivebot.providers.modelDownload().catch(() => null);
+    // A status that was pushed meanwhile is newer than this answer.
+    if (status !== null && get().modelDownload === before) get().acceptModelDownload(status);
+  },
+
+  acceptModelDownload(status) {
+    set({ modelDownload: status });
+    if (status.state !== 'done') return;
+    void get().runDetect();
+    for (const provider of get().settings?.providers ?? []) {
+      if (provider.enabled && provider.local && isLoopbackUrl(provider.baseUrl)) void get().loadModels(provider.id);
+    }
+  },
+
+  dismissModelDownload() {
+    set((s) => (s.modelDownload.state === 'none' ? s : { modelDownloadSeen: s.modelDownload.run }));
+  },
+
+  setDownloadShown(place, shown) {
+    set((s) => (s.downloadShown[place] === shown ? s : { downloadShown: { ...s.downloadShown, [place]: shown } }));
   },
 
   acceptHealthProgress(model, progress) {

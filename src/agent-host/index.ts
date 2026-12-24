@@ -18,6 +18,7 @@ import { isDavUse } from '../shared/mailAccess';
 import type { ContextFixOffer, ContextFixResult, SelfCheckRow } from '../shared/providersExtra';
 import type { SandboxPolicy } from '../shared/sandbox';
 import { MANAGED_PROVIDER_ID } from '../shared/runtime';
+import type { HardwareInfo } from '../shared/runtime';
 import { discordModel, slackModel, telegramModel } from '../shared/settings';
 import type { ModelRef, ProviderConfig, Settings } from '../shared/settings';
 import { telegramOwner } from '../shared/telegramOwner';
@@ -58,6 +59,7 @@ import { runChatTurn } from './chatSession';
 import type { ChatSessionDeps } from './chatSession';
 import { databaseHandler, browseSchema } from './connectors/db/index';
 import { createFolderWatcher, filesHandler } from './connectors/files/index';
+import { createSheetsHandler } from './connectors/sheets/index';
 import type { FolderWatcher } from './connectors/files/index';
 import { createHttpApiHandler } from './connectors/http/index';
 import { importOpenApi } from './connectors/openapi/index';
@@ -126,6 +128,8 @@ import { createSubagentRunner } from './roster/subagent';
 import { createLedger } from './runs/ledger';
 import { APP_CLOSING_REASON, createRunRegistry } from './runs/runRegistry';
 import { createManagedRuntime } from './runtime/supervisor';
+import { createModelDownloads, ollamaFreeBytes } from './modelDownload';
+import type { ModelDownloads } from './modelDownload';
 import type { ManagedRuntime } from './runtime/supervisor';
 import { baseHostEnv } from './sandbox/env';
 import { startLongProcess } from './sandbox/longProcess';
@@ -303,6 +307,8 @@ interface HostParts {
   /** Starts a turn by itself when a background job comes back to a conversation nobody is writing in. */
   carryOn: CarryOn;
   runtime: ManagedRuntime;
+  /** The one model Ollama may be downloading for the owner. */
+  modelDownloads: ModelDownloads;
   folders: FolderWatcher;
   repairs: RepairStore;
   readiness: ReadinessWatch;
@@ -351,6 +357,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
   let userDataDir: string | null = null;
   let store: TranscriptStore | null = null;
   let testOverrides: HostTestOverrides = {};
+  let ollamaModelsDir: string | undefined;
   /** One scan at a time: a second request joins the one already sweeping the network. */
   let scanInFlight: Promise<unknown> | null = null;
   /** One entry per running turn; turn ids are unique across ports so events cannot be confused. */
@@ -558,6 +565,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
     {
       onInit(init) {
         testOverrides = init.testOverrides;
+        ollamaModelsDir = init.ollamaModelsDir;
         // On Windows: also trust the certificate authorities this computer trusts. Node's own reading of the store
         // first; when it has none, main is asked once. Until an answer is there the shipped authorities are used.
         if (loadSystemRootsFromNode() === null) {
@@ -975,7 +983,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         // A web service reached directly gets handles; a database or a tunnelled service needs the value itself
         // (their connections are made here, in protocols the broker does not speak).
         const connector = getSettings().connectors.find((entry) => entry.id === connectorId);
-        const direct = BROKERED.has('connector') && connector?.kind === 'http-api' && connector.tunnel === undefined;
+        // The token for Google Sheets is only ever given as a handle, whatever is brokered otherwise.
+        const direct = connector?.kind === 'google-sheets' || (BROKERED.has('connector') && connector?.kind === 'http-api' && connector.tunnel === undefined);
         const released = await link.resolveConnectorSecret(connectorId, botId, direct ? { via: 'broker' } : undefined);
         if (released.ok) return released.value;
         return released.reason === 'not-answering' ? 'not-answering' : null;
@@ -985,7 +994,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       now,
       log,
     };
-    const connectors = createConnectorService({ registry, handlers: [createHttpApiHandler({ audit, ...(BROKERED.has('connector') ? { brokerFetch } : {}) }), databaseHandler, filesHandler], deps: connectorDeps });
+    const connectors = createConnectorService({ registry, handlers: [createHttpApiHandler({ audit, ...(BROKERED.has('connector') ? { brokerFetch } : {}) }), databaseHandler, filesHandler, createSheetsHandler({ brokerFetch, ...(testOverrides.googleSheetsApiBase !== undefined ? { apiBase: testOverrides.googleSheetsApiBase } : {}) })], deps: connectorDeps });
 
     // ----- Phase 2 services. Each comes from its own factory; one that is still a placeholder is simply inert. -----
     /** An audit line from a service that has no run of its own. Never throws: recording must not break the work. */
@@ -1108,10 +1117,24 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       progress: (platform) => progressText(goals.list().find((goal) => goal.origin === platform)),
     };
     const group = createGroupChatRunner({ settings: getSettings, roster, runTurn: (request, emit, signal) => runAgentTurn(loop, request, emit, signal), transcripts, now, log });
+    const hardware = async (): Promise<HardwareInfo | null> => {
+      const read = await link.hardware();
+      const memoryBytes = testOverrides.modelDownload?.memoryBytes;
+      return read === null || memoryBytes === undefined ? read : { ...read, ramBytes: memoryBytes };
+    };
+    const modelDownloads = createModelDownloads({
+      detect: detectRuntimes,
+      memoryBytes: async () => (await hardware())?.ramBytes ?? 0,
+      freeBytes: () => (testOverrides.modelDownload?.freeBytes !== undefined ? Promise.resolve(testOverrides.modelDownload.freeBytes) : ollamaFreeBytes(ollamaModelsDir)),
+      onStatus: (status) => link.notify({ type: 'event', event: 'providers.modelDownload', status }),
+      audit: (entry) => void audit.append({ kind: 'model', ...entry }).catch((err: unknown) => log('an audit line could not be written', err)),
+      now: () => now().getTime(),
+      ...(testOverrides.modelDownload?.stallMs !== undefined ? { stallMs: testOverrides.modelDownload.stallMs } : {}),
+    });
     const runtime = createManagedRuntime({
       dir: join(dir, 'runtime'),
       settings: () => getSettings().runtime,
-      hardware: () => link.hardware(),
+      hardware,
       startProcess: (spec) => startLongProcess(spec),
       fetch: plainFetch,
       reportProvider: (info) => {
@@ -1696,7 +1719,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       schedulerStore?.close();
       memory.close();
     };
-    return { services, registry, turnStates, loop, runs, scheduler, outbox, attachments, connectorDeps, gateway, telegram, gatewayGoals, knowledge, group, runtime, folders, repairs, readiness, mcp, worktrees, flows, voice, canvas, presummary, desktop, carryOn, closeFiles };
+    return { services, registry, turnStates, loop, runs, scheduler, outbox, attachments, connectorDeps, gateway, telegram, gatewayGoals, knowledge, group, runtime, modelDownloads, folders, repairs, readiness, mcp, worktrees, flows, voice, canvas, presummary, desktop, carryOn, closeFiles };
   }
 
   /**
@@ -1988,6 +2011,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         ctx: { config: provider, ...access },
         modelId,
         ...(known.context !== undefined ? { knownContext: known.context } : {}),
+        ...(provider.local ? { rereadContext: () => knownContextFor(provider, modelId, access).then((now) => now.context) } : {}),
         ...(known.fix !== undefined ? { contextFix: known.fix } : {}),
         ...(coldLoadMs !== undefined ? { coldLoadMs } : {}),
         ...(testOverrides.healthLoadingHintMs !== undefined ? { loadingHintMs: testOverrides.healthLoadingHintMs } : {}),
@@ -2463,6 +2487,15 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         return result;
       }
 
+      // The owner's click, passed on by main: the only way to these three. The request was checked against the list there and on arrival here.
+      case 'providers.modelDownload':
+        return requireParts().modelDownloads.status();
+      case 'providers.startModelDownload':
+        return requireParts().modelDownloads.start(request.req);
+      case 'providers.cancelModelDownload':
+        requireParts().modelDownloads.cancel();
+        return null;
+
       case 'mail.status':
         return requireParts().services.mail.status();
       case 'mail.verifyImap':
@@ -2708,6 +2741,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       const built = parts;
       if (built !== null) {
         built.carryOn.stop();
+        // Closes the connection to Ollama, which is what makes it stop. First: nothing else depends on it.
+        await built.modelDownloads.shutdown().catch((err: unknown) => log('the model download did not stop cleanly', err));
         await built.scheduler.stop().catch((err: unknown) => log('scheduler did not stop cleanly', err));
         await built.services.mail.stop().catch((err: unknown) => log('mail did not stop cleanly', err));
         // A draft still being copied to its mailbox gets a moment; then the drafts file is closed so nothing is left half-written.
