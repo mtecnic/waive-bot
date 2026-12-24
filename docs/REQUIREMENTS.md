@@ -1121,3 +1121,9 @@ Not one of the numbered requirements. It uses the ready-made form of C8 for dail
 **Requirement whose status changed:** none.
 
 **Tests.** `test/unit/connectors/homeAssistant.test.ts`, "the owner's home" in `test/unit/approvalInbox.test.ts`, "plain http and where a name leads at that moment" in `test/unit/broker/credentialBroker.test.ts` and the last test of `test/e2e/connectors.spec.ts`, against `test/fixtures/mockHome.ts`, whose answers follow the code of Home Assistant 2026.12.3. **Never tried against a real Home Assistant.**
+
+## Learned trust: the name of a remote (2026-12-24)
+
+A gap in the check a learned Git rule for fetching goes through, found while reading it again and shown with real Git. Git looks an address on the command line up among the names of the repository's remotes before it takes it for an address. A bot can write its repository's settings, so it could name a remote after the address a rule was learned for and point that remote somewhere else: `git fetch <the learned address>` then went to the other place, and the check read the address off the command line. Now a remote's settings pass only where the remote has a plain name (letters, digits, dot, underscore and dash), which no address can be mistaken for; any other name makes every Git command in that repository ask, and the card says so. Nothing else changes, and no rule has to be learned again.
+
+**Tests.** `test/unit/learnedTrust/gitReal.test.ts` (real Git goes to the other place, and the check asks) and `gitConfig.test.ts` (names that pass and names that do not); both fail without the change.
