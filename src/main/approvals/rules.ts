@@ -232,7 +232,8 @@ export const PRESET_RULES: Record<PermissionPreset, Record<ActionClass, RuleOutc
  * without asking. While the rule on risky combinations (SEC5) holds a bot back, each of them is judged by the
  * row of "Auto inside its folder" instead, whatever the bot's level: the two loosest levels then add nothing
  * that reaches outside. (A web request and an add-on tool marked as only reading are held more strictly still,
- * as they always were: asked every time, with no standing answer. That part is in the inbox.)
+ * as they always were: asked every time, with no standing answer. For the owner's home no "always" answers
+ * either. Both parts are in the inbox.)
  */
 export const GATE_HELD_CLASSES: ReadonlySet<ActionClass> = new Set<ActionClass>([
   'network',
@@ -276,6 +277,15 @@ export function ruleFor(level: PermissionPreset, action: ActionClass, messaging 
 
 /** The kinds of action on the owner's home (shared/homeAssistant.ts). */
 export const HOME_CLASSES: ReadonlySet<ActionClass> = new Set<ActionClass>(['home-control', 'home-switch', 'home-secure']);
+
+/**
+ * The connection a rule key belongs to, by the id the owner's settings have for it, or null for any other key:
+ * a web service or a home (`connector:<id>:…`), a database (`database:<id>`) or shared folders (`files:<id>`).
+ * An id holds no colon (shared/ids.ts), so the first two parts are never one id cut in two.
+ */
+export function connectionOfRuleKey(ruleKey: string): string | null {
+  return (/^connector:([^:]+):/.exec(ruleKey) ?? /^(?:database|files):([^:]+)$/.exec(ruleKey))?.[1] ?? null;
+}
 
 /** Rule keys of requests that copy a mail attachment out of safekeeping into a bot's folder. */
 export const ATTACHMENT_RELEASE_RULE_PREFIX = 'mail:save-attachment:';
@@ -488,7 +498,8 @@ export interface ResolveInput extends RuleInput {
  *    lift a refusal, so switching a bot to Read only stops it at once,
  *    whatever was allowed earlier.
  * 2. A grant for exactly this payload (the user saw it in the inbox and
- *    allowed it for the next run).
+ *    allowed it for the next run). It answers neither for a command outside
+ *    the container nor for a lock, a door or a script of the owner's home.
  * 3. `mustAlwaysAsk` at the level in force: nothing below this line can
  *    answer for the user.
  * 4. A grant for this task.
@@ -508,8 +519,10 @@ export function resolveRequest(input: ResolveInput): Resolution {
   const presetOutcome = ruleFor(preset, request.action, messaging);
   if (presetOutcome === 'deny') return { outcome: 'deny', reasonCode: `preset-${level}` };
 
-  // Not for a command that would leave the container: its yes is given by a person who is there, at that moment.
-  const nextRun = runsOutsideContainer(request) ? undefined : grants.find((grant) => grant.scope === 'next-run' && grantCovers(grant, request, nowMs));
+  // Not for a command that would leave the container, and not for a lock or a door of the owner's home: the yes to
+  // either is given by a person who is there, at that moment. No such permission is made today; one that an older
+  // file still holds, or that comes about some other way, must not open the door at night.
+  const nextRun = runsOutsideContainer(request) || request.action === 'home-secure' ? undefined : grants.find((grant) => grant.scope === 'next-run' && grantCovers(grant, request, nowMs));
   if (nextRun !== undefined) return { outcome: 'allow', via: 'grant', grant: nextRun };
 
   const mustAsk = mustAlwaysAsk(request, level);

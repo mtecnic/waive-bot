@@ -79,8 +79,9 @@ export interface SessionView {
 
 /**
  * The kind of a conversation by the way the agent host names it. The page uses it to say what a conversation is;
- * the main process uses it to say, in a request it sends to the owner, where the request arose. The id is the
- * host's own, so this is a label and never a reason to allow anything.
+ * the main process uses it to say, in a request it sends to the owner, where the request arose, and to refuse a
+ * lock or a door outside a chat the owner is in (`homeSecureMayAsk` in ./homeAssistant). The id is the host's
+ * own, so this is a label and never a reason to allow anything.
  */
 export function sessionKindOfId(id: string): SessionSummary['kind'] {
   if (id.startsWith('discord-') || id.startsWith('telegram-') || id.startsWith('slack-')) return 'gateway';

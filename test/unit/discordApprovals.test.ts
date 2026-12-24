@@ -878,6 +878,14 @@ describe('who can press, and where', () => {
     expect(made.audit.filter((entry) => entry.status.startsWith('allowed'))).toEqual([]);
   });
 
+  it('a lock nobody answered in time is said to be too late, not to be no longer needed', async () => {
+    const made = await rig({ expiryMs: 250 });
+    const { item, decision } = await ask(made, request({ kind: 'connector-call', action: 'home-secure', ruleKey: 'connector:home:set_lock', summary: 'Home: UNLOCK lock.front_door', payload: { connectorId: 'home' }, alwaysAllowOffered: false }));
+    const message = await messageFor(made, item);
+    expect((await decision).outcome).toBe('expired');
+    await ended(made, message, '**The time to answer is up. Nothing was done.**');
+  });
+
   it('a request that is withdrawn, or whose run stops, has its message say so and its buttons taken off', async () => {
     const made = await rig();
     const first = await ask(made, request(), 'ref-withdrawn');

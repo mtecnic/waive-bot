@@ -29,8 +29,9 @@ export type CallOutcome =
       /** Without Set-Cookie and without any header that repeated the credential. */
       headers: Record<string, string>;
       contentType: string;
-      /** Decoded, JSON pretty-printed, secrets masked. Empty for an answer without text. */
+      /** Decoded, secrets masked. Empty for an answer without text. */
       text: string;
+      /** `text` is JSON that was laid out to be read. */
       isJson: boolean;
       /** The answer was not text (a picture, a download). `text` is then empty. */
       binary: boolean;
@@ -74,6 +75,8 @@ export interface CallOptions {
   brokerFetch?: typeof fetch;
   /** For the one kind of answer that is larger and is cut down before anyone reads it. Left out: `MAX_RESPONSE_BYTES`. */
   maxBytes?: number;
+  /** The answer is read by the app and written out afresh, so its JSON is passed on as it came (see `readBody`). */
+  asItCame?: boolean;
   /** Tests: a resolver, a shorter wait. */
   fetchOptions?: Partial<Pick<SafeFetchOptions, 'lookup' | 'testHosts' | 'timeoutMs' | 'maxBytes'>>;
 }
@@ -91,13 +94,39 @@ function isTextType(contentType: string): boolean {
   return type === '' || type.startsWith('text/') || /(json|xml|javascript|csv|yaml|x-www-form-urlencoded)/.test(type);
 }
 
-/** The answer's text, with JSON laid out so a reader (and a line-based cut) can follow it. */
-export function readBody(body: Uint8Array, contentType: string, truncated: boolean): { text: string; isJson: boolean; binary: boolean } {
+/** Lists within lists beyond this are no service's data, and nobody reads them laid out. */
+const MAX_LAID_OUT_LEVELS = 64;
+
+/** Whether brackets stand within brackets more than `levels` deep. Those inside a text do not count. */
+function deeperThan(text: string, levels: number): boolean {
+  let depth = 0;
+  let quoted = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (quoted) {
+      if (char === '\\') i += 1;
+      else if (char === '"') quoted = false;
+    } else if (char === '"') quoted = true;
+    else if (char === '[' || char === '{') {
+      depth += 1;
+      if (depth > levels) return true;
+    } else if (char === ']' || char === '}') depth -= 1;
+  }
+  return false;
+}
+
+/**
+ * The answer's text, with JSON laid out so a reader (and a line-based cut) can follow it. Laying it out writes
+ * the indent of every level in front of every line, so an answer of lists within lists by the thousand grows to
+ * gigabytes on the way and holds up the whole agent host for minutes. Such an answer is left as it came, and so
+ * is one the app only reads itself (`asItCame`).
+ */
+export function readBody(body: Uint8Array, contentType: string, truncated: boolean, asItCame = false): { text: string; isJson: boolean; binary: boolean } {
   if (body.byteLength === 0) return { text: '', isJson: false, binary: false };
   if (!isTextType(contentType) || looksBinary(body)) return { text: '', isJson: false, binary: true };
   const text = new TextDecoder('utf-8').decode(body);
   // Half a JSON document does not parse; it is then shown as the text it is.
-  if (!truncated && (/json/i.test(contentType) || /^\s*[[{]/.test(text))) {
+  if (!asItCame && !truncated && (/json/i.test(contentType) || /^\s*[[{]/.test(text)) && !deeperThan(text, MAX_LAID_OUT_LEVELS)) {
     try {
       return { text: JSON.stringify(JSON.parse(text), null, 2), isJson: true, binary: false };
     } catch {
@@ -263,7 +292,7 @@ export async function executeCall(connector: HttpApiConnector, planned: PlannedR
 
       const headersOut = cleanHeaders(answer.headers, secrets);
       const respond = (redirect?: 'write-not-resent' | 'no-location'): CallOutcome => {
-        const read = readBody(answer.body, answer.contentType, answer.truncated);
+        const read = readBody(answer.body, answer.contentType, answer.truncated, options.asItCame);
         const wait = retryAfter(answer.headers);
         // The final address is shown without its query: that is where a key sent as a parameter sits.
         return {

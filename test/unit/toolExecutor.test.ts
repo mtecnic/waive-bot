@@ -544,6 +544,10 @@ describe('executor: policy and approval (P-162, P-181, P-183, P-231)', () => {
       [{ outcome: 'denied', by: 'user', reasonCode: 'no' }, 'denied', 'approvalDenied'],
       [{ outcome: 'denied', by: 'policy', reasonCode: 'locked' }, 'policy_refused', 'policyRefused'],
       [{ outcome: 'denied', by: 'policy', reasonCode: 'malformed-decision' }, 'policy_refused', 'approvalUnavailable'],
+      // Not the bot's settings: a lock asked for by a goal, and a connection that went while its request waited.
+      [{ outcome: 'denied', by: 'policy', reasonCode: 'home-secure-unattended' }, 'policy_refused', 'homeNeedsOwner'],
+      [{ outcome: 'denied', by: 'policy', reasonCode: 'connection-removed' }, 'policy_refused', 'connectionChanged'],
+      [{ outcome: 'denied', by: 'policy', reasonCode: 'connection-moved' }, 'policy_refused', 'connectionChanged'],
       [{ outcome: 'expired' }, 'skipped', 'approvalNoAnswer'],
       [{ outcome: 'cancelled' }, 'cancelled', 'cancelled'],
       [{ outcome: 'queued', approvalId: 'ap-9' }, 'skipped', 'approvalQueued'],
@@ -567,6 +571,13 @@ describe('executor: policy and approval (P-162, P-181, P-183, P-231)', () => {
       expect(refusalText(key)).toContain(NO_OTHER_WAY_NOTE);
       expect(refusalText(key)).toContain(LIST_IT_NOTE);
     }
+  });
+
+  it('says how short a request for a lock or a door waits, when nobody answered it', async () => {
+    const spec = writer({ approval: () => Promise.resolve({ kind: 'connector-call', action: 'home-secure', ruleKey: 'connector:home:set_lock', summary: 'UNLOCK lock.front_door', payload: { device: 'lock.front_door' }, reason: 'asked for', alwaysAllowOffered: false }) });
+    const r = await harness([spec], { decide: () => ({ outcome: 'expired' }) }).execute('writer', args);
+    expect(spec.run).not.toHaveBeenCalled();
+    expect(r.modelText).toBe(`${refusalText('approvalNoAnswer')}\nA request for a lock, a door, an alarm or a script waits five minutes at most.`);
   });
 
   it('passes on that nobody is watching, so the request is queued rather than waited for', async () => {

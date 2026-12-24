@@ -17,6 +17,7 @@ import { resolveSandboxPolicy } from './policy/sandboxPolicy';
 import { SignInRouteId } from '../shared/signin';
 import { AgentHostSupervisor } from './agentHostSupervisor';
 import { DiscordApprovalPosted } from '../shared/discordApprovals';
+import { forgetWithConnections } from './approvals/connectionGrants';
 import { DiscordApprovals } from './approvals/discordApprovals';
 import { ApprovalInbox } from './approvals/inbox';
 import { LearnedTrust } from './approvals/learned';
@@ -292,6 +293,8 @@ async function main(): Promise<void> {
   await approvals.load().catch((err: unknown) => {
     console.error('[approvals] could not read the inbox', err instanceof Error ? err.name : typeof err);
   });
+  // A removed connection, or one that points somewhere else now, takes what was allowed for it with it.
+  forgetWithConnections(store, approvals);
   const botSecrets = new BotSecrets(vault, { audit });
   // A deleted bot's saved logins go with it.
   botSecrets.attach(store);

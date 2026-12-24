@@ -1,4 +1,5 @@
 import type { HttpApiConnector, HttpOperation, HttpParameter } from './connectors';
+import { isMessagingSession, sessionKindOfId } from './sessions';
 import type { ShopPreset } from './shopPresets';
 import type { ActionClass } from './tools';
 
@@ -37,7 +38,7 @@ export const HOME_ASSISTANT: ShopPreset = {
   changesLabel: 'They may also work the devices',
   addressHint: 'http://homeassistant.local:8123',
   changesNote:
-    'Lights, music, fans and a robot vacuum: asked, until you say "Always" or set the bot to Trusted. Plugs, heating and scenes: asked, until you say "Always" for that very one. Locks, doors, garages, blinds, alarms and scripts: asked every single time, also at Full auto, and only while you are there. Turning an alarm off is not offered.',
+    'Lights, music, fans and a robot vacuum: asked, until you say "Always" or set the bot to Trusted. Plugs, heating and scenes: asked, until you say "Always" for that very one. Locks, doors, garages, blinds, alarms and scripts: asked every single time, also at Full auto, and only in a chat with you, where the question waits five minutes at most. A goal, a workflow, a helper or a scheduled task cannot use them. Turning an alarm off is not offered.',
   operations: [
     {
       name: 'list_devices',
@@ -144,6 +145,36 @@ export function homeActionClass(connector: Pick<HttpApiConnector, 'preset'>, ope
   return found === 'home-control' || found === 'home-switch' ? found : 'home-secure';
 }
 
+/**
+ * How long a request for a lock, a door, an alarm or a script waits for the owner at most, whatever they set
+ * for requests in general: a yes is for doing it now, and one given in the evening to what was asked at noon
+ * would open the door in the evening.
+ */
+export const HOME_SECURE_WAIT_MS = 5 * 60 * 1000;
+/** The same, in the words of the card and of what a bot is told. */
+export const HOME_SECURE_WAIT_WORDS = 'five minutes at most';
+
+/**
+ * Whether the owner may be asked about a lock, a door, an alarm or a script from this conversation at all:
+ * only from an ordinary chat in the app, or from a turn on a messaging platform that somebody is waiting at
+ * (that it is the owner's own direct messages is for the main process to confirm). A goal, a background task, a
+ * scheduled task, a workflow and a group conversation of several bots go on with nobody looking, whatever they
+ * say about themselves. A helper is refused too, also the helper of an ordinary chat: its conversation does not
+ * say whose helper it is, and the bot it works for can ask by itself. The agent host and the main process both
+ * judge by this one function, and the main process has the last word.
+ */
+export function homeSecureMayAsk(from: { sessionId?: string | undefined; unattended: boolean; delegated?: unknown }): boolean {
+  if (from.unattended || from.delegated !== undefined || from.sessionId === undefined) return false;
+  return isMessagingSession(from.sessionId) || sessionKindOfId(from.sessionId) === 'chat';
+}
+
+/** What a bot is told about when the owner is asked, for each kind of action on the home. It holds at every level the bot can be set to. */
+export const HOME_ASKED_WORDS: Readonly<Record<NonNullable<ReturnType<typeof homeActionClass>>, string>> = {
+  'home-control': 'This works something in the home. The user is asked first and sees the exact request, unless they allowed this kind of action for good or set this bot to a level that does it by itself.',
+  'home-switch': 'This works something in the home. The user is asked first and sees the exact request, unless they allowed it for good for this very device.',
+  'home-secure': `This works something in the home. The user is asked first, every time, sees the exact request and has ${HOME_SECURE_WAIT_WORDS} to answer. It is only possible in a chat with the user, not in a goal, a workflow, a helper's task or a task that runs by itself.`,
+};
+
 /** One device as Home Assistant writes its ids. A list of several, or "all", is not one. */
 export const HOME_DEVICE = /^[a-z0-9_]{1,64}\.[a-z0-9_]{1,190}$/;
 
@@ -180,10 +211,15 @@ const SERVICE_WORDS: Readonly<Record<string, string>> = {
   alarm_arm_night: 'Switch on the alarm (night)',
 };
 
-/** What a request to the home does, in the words of a card's title: "UNLOCK lock.front_door". Null when the address is not one of its services. */
+/**
+ * What a request to the home does, in the words of a card's title: "UNLOCK lock.front_door". Null when the
+ * address is not one of its services, and when the request holds anything the title would leave out: "UNLOCK
+ * lock.shed" over a request that also names the whole house would be read as the shed.
+ */
 export function homeActionWords(url: string, body: unknown): string | null {
   const [, kind, called] = /\/api\/services\/([a-z_]+)\/([a-z_]+)$/.exec(url) ?? [];
-  const device = typeof body === 'object' && body !== null ? (body as Record<string, unknown>)['entity_id'] : undefined;
+  if (typeof body !== 'object' || body === null || Object.keys(body).some((name) => name === 'action' || !HOME_VALUES.has(name))) return null;
+  const device = (body as Record<string, unknown>)['entity_id'];
   if (kind === undefined || called === undefined || typeof device !== 'string' || !HOME_DEVICE.test(device)) return null;
   const words = kind === 'scene' ? 'Set the scene' : kind === 'script' ? 'RUN the script' : SERVICE_WORDS[called];
   return words === undefined ? null : `${words} ${device}`;
@@ -198,15 +234,35 @@ export type HomeAddress = { ok: true; baseUrl: string; allowedHosts: string[] } 
  * made, from the address itself.
  */
 export function looksPrivate(entry: string): boolean {
+  // An IPv6 address stands in brackets, and its colons are not where a port begins.
+  const six = /^\[([0-9a-f:.]*)\]/i.exec(entry)?.[1]?.toLowerCase();
+  if (six !== undefined) return six === '::1' || (/^f[cd][0-9a-f]{2}:/.test(six) && !/^(?:fd00:ec2:|fd20:ce::254$)/.test(six));
   const host = (entry.split(':')[0] ?? '').toLowerCase();
   if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.lan') || host.endsWith('.internal') || host.endsWith('.home.arpa')) return true;
   const quad = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
   if (quad !== null) {
-    const [a, b] = [Number(quad[1]), Number(quad[2])];
+    const bytes = quad.slice(1).map(Number);
+    // In a private range, and never the owner's: where a rented server at Alibaba is told its own secrets.
+    if ([100, 100, 100, 200].every((byte, at) => bytes[at] === byte)) return false;
+    const [a = 0, b = 0] = bytes;
     return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
   }
   // A single word without a dot is a machine on the local network.
   return !host.includes('.');
+}
+
+/**
+ * Whether what a connection to a home sends stays on the owner's own computer or network, as far as its
+ * address says. An address that cannot be read does not say so, and neither does one behind a tunnel: that is
+ * an address on the network the tunnel ends in.
+ */
+export function homeStaysInside(connector: Pick<HttpApiConnector, 'baseUrl' | 'tunnel'>): boolean {
+  if (connector.tunnel !== undefined) return false;
+  try {
+    return looksPrivate(new URL(connector.baseUrl).hostname);
+  } catch {
+    return false;
+  }
 }
 
 /** The address of Home Assistant from what the owner typed: a page of it copied from the browser, a name, or an IP address. */

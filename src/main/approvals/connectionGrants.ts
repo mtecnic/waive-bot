@@ -1,0 +1,46 @@
+import type { ConnectorConfig } from '../../shared/connectors';
+import { dbTarget } from '../../shared/connectorTools';
+import type { Settings } from '../../shared/settings';
+import type { SettingsSource } from '../botSecrets';
+import type { ApprovalInbox } from './inbox';
+import { connectionOfRuleKey } from './rules';
+
+/**
+ * Takes back what the owner allowed for a connection when that connection is removed or its address changes.
+ *
+ * A permission names a connection by its id, and an id is free again the moment its connection is removed: the
+ * next one with the same name gets the same id. Without this, "Always" for the lights of one home would answer
+ * for whatever is set up under that name afterwards. It is done here, where every saved change of the settings
+ * passes, and not by the page that removes a connection: the page is only one of the ways a change comes about.
+ */
+
+/** Where a connection leads. A connection with another place is, for the owner's yes, another connection. */
+function placeOf(connector: ConnectorConfig): string {
+  // A shared folder is part of what each request shows, and adding one takes nothing away from the others.
+  if (connector.kind === 'files') return 'files';
+  // Behind a tunnel the same address is another machine when the tunnel ends somewhere else.
+  const tunnel = connector.tunnel === undefined ? '' : `${connector.tunnel.host.toLowerCase()}:${connector.tunnel.port}`;
+  return connector.kind === 'database' ? `database|${dbTarget(connector)}|${tunnel}` : `http-api|${connector.baseUrl}|${tunnel}`;
+}
+
+const placesOf = (settings: Settings): Map<string, string> => new Map(settings.connectors.map((connector) => [connector.id, placeOf(connector)]));
+
+/** Follows the settings from now on. Returns the way to stop. Call it once the inbox has read its files. */
+export function forgetWithConnections(store: SettingsSource, inbox: Pick<ApprovalInbox, 'forgetConnection' | 'grants' | 'list'>): () => void {
+  const forget = (id: string, why: 'connection-removed' | 'connection-moved'): void => {
+    inbox.forgetConnection(id, why).catch((err: unknown) => console.error('[approvals] could not withdraw the permissions of a connection', err instanceof Error ? err.name : typeof err));
+  };
+  let before = placesOf(store.get());
+  // What an earlier version left behind for a connection that is long gone.
+  const named = new Set([...inbox.grants(), ...inbox.list()].map((entry) => connectionOfRuleKey(entry.ruleKey)));
+  for (const id of named) if (id !== null && !before.has(id)) forget(id, 'connection-removed');
+  return store.onChange((settings) => {
+    const now = placesOf(settings);
+    for (const [id, place] of before) {
+      const next = now.get(id);
+      if (next === undefined) forget(id, 'connection-removed');
+      else if (next !== place) forget(id, 'connection-moved');
+    }
+    before = now;
+  });
+}

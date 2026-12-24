@@ -437,3 +437,13 @@ describe('what the app found in the repository of a Git command, in the message'
     expect(text(git(undefined))).not.toContain('Look before you allow this');
   });
 });
+
+describe('a lock or a door of the home', () => {
+  it('says how short the request waits, and offers neither "always" nor "for this task"', () => {
+    const lock = item({ kind: 'connector-call', action: 'home-secure', ruleKey: 'connector:home:set_lock', summary: 'Home: UNLOCK lock.front_door', payload: { connectorId: 'home' }, alwaysAllowOffered: false });
+    expect(text(lock).split('\n')).toContain('This waits five minutes at most, and then nothing is done.');
+    expect(answers(lock)).not.toContain('always');
+    expect(answers(lock)).not.toContain('task');
+    expect(text(item({ kind: 'connector-call', action: 'home-switch', ruleKey: 'connector:home:set_switch:switch.heater', summary: 'Home: Turn off switch.heater', payload: { connectorId: 'home' } }))).not.toContain('five minutes');
+  });
+});

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { homeHistory, homeStates, MAX_CHANGES, MAX_DEVICES } from '../../../src/agent-host/connectors/http/home';
+import { homeHistory, homeMessage, homeStates, MAX_CHANGES, MAX_DEVICES } from '../../../src/agent-host/connectors/http/home';
+import type { SafeFetchResult } from '../../../src/agent-host/web/fetch';
 import { checkDestination } from '../../../src/agent-host/web/ssrf';
 import { describeConnectorCall } from '../../../src/renderer/src/features/connectors/approvalText';
 import { grantWords } from '../../../src/shared/approvalCard';
@@ -116,6 +117,46 @@ describe('smart home: what each action may do unasked', () => {
     // The same connection without the mark is any web service, and counts.
     expect(reasons({ ...connector, preset: undefined })).toContain('changes things through your connection');
   });
+
+  it('a home at an address on the internet is a way out like any other connection, and its lights already at "Trusted"', () => {
+    const wayOut = (baseUrl: string, preset: string, over: Partial<HttpApiConnector> = {}, tools?: string[]): string[] => {
+      const entry = { ...connection(), baseUrl, ...over };
+      return assessTrifecta(Settings.parse({ connectors: [entry], bots: [{ id: 'assistant', name: 'Assistant', preset, tools: tools ?? connectorToolNames(entry) }] }), 'assistant').legs.outbound;
+    };
+    const counted = ['changes things through your connection "Home" without asking'];
+    const outside = ['https://home.example.com/api', 'https://8.8.8.8/api', 'https://[2606:4700::1]:8123/api', 'https://[fd00:ec2::254]/api', 'http://100.100.100.200/api'];
+    for (const address of outside) for (const preset of ['trusted', 'full']) expect(wayOut(address, preset), `${address} ${preset}`).toEqual(counted);
+    for (const address of ['http://homeassistant.local:8123/api', 'http://192.168.1.20:8123/api', 'https://[fd12:3456::9]:8123/api', 'https://[::1]:8123/api']) for (const preset of ['trusted', 'full']) expect(wayOut(address, preset), `${address} ${preset}`).toEqual([]);
+    // Below "Trusted" each light asks, so the owner sees every use; and a lock asks at "Trusted" too.
+    expect(wayOut(outside[0]!, 'auto')).toEqual([]);
+    expect(wayOut(outside[0]!, 'trusted', {}, ['home__set_lock', 'home__list_devices'])).toEqual([]);
+    // Behind a tunnel an address inside is one inside the network the tunnel ends in.
+    const tunnel = { host: 'gate.example.com', port: 22, username: 'ada', auth: 'key' as const, hostKeyFingerprint: `SHA256:${'A'.repeat(43)}` };
+    expect(wayOut('http://192.168.1.20:8123/api', 'full', { tunnel })).toEqual(counted);
+  });
+
+  it('a bot is told for each kind when the owner is asked, and nothing that is not so', () => {
+    const r = rig();
+    const told = new Map(r.registry.offered(r.offerCtx('assistant')).map((tool) => [tool.name, tool.description]));
+    for (const name of ['home__set_light', 'home__set_music', 'home__set_fan', 'home__set_vacuum']) expect(told.get(name), name).toContain('unless they allowed this kind of action for good or set this bot to a level that does it by itself');
+    for (const name of ['home__set_switch', 'home__set_temperature', 'home__activate_scene']) expect(told.get(name), name).toContain('unless they allowed it for good for this very device');
+    for (const name of ['home__set_lock', 'home__set_cover', 'home__arm_alarm', 'home__run_script']) expect(told.get(name), name).toContain('first, every time, sees the exact request and has five minutes at most to answer');
+    for (const [name, description] of told) if (!/set_lock|set_cover|arm_alarm|run_script/.test(name)) expect(description, name).not.toContain('every time');
+  });
+
+  it('a lock is not even asked for from a conversation the owner is not in, and the bot is told why', async () => {
+    for (const from of [{ sessionId: 'task-goal-1' }, { sessionId: 'sub-goal-1-2' }, { sessionId: 'routine-1' }, { sessionId: 'flow-1' }, { sessionId: 'group-1' }, { unattended: true }]) {
+      const r = rig();
+      const result = await r.execute('assistant', 'home__set_lock', { action: 'unlock', entity_id: 'lock.front_door' }, from);
+      expect([result.ok, r.requests.length, home.requests.length], JSON.stringify(from)).toEqual([false, 0, 0]);
+      expect(result.modelText).toContain('only worked from an ordinary chat in the app or from the user\'s own direct messages');
+    }
+    const r = rig();
+    expect((await r.execute('assistant', 'home__set_lock', { action: 'lock', entity_id: 'lock.front_door' }, { sessionId: 'discord-123' })).ok).toBe(true);
+    // A light may still be asked about there: that request can wait.
+    await r.execute('assistant', 'home__set_light', { action: 'turn_on', entity_id: 'light.kitchen' }, { sessionId: 'task-goal-1' });
+    expect(r.requests.map((entry) => entry.action)).toEqual(['home-secure', 'home-control']);
+  });
 });
 
 describe('smart home: what a bot is given', () => {
@@ -167,6 +208,58 @@ describe('smart home: what a bot is given', () => {
   it('anything else than devices is not passed on as if it were', () => {
     for (const text of ['<html>', '"text"', '[1]', '[{"state":"on"}]', '[{"entity_id":"light.hall"}]', '{"message":"API running."}']) expect(homeStates(text, {}, false), text).toBeNull();
     for (const text of ['{}', '[{}]', '[[{"state":"on"}]]']) expect(homeHistory(text), text).toBeNull();
+  });
+
+  it('the street address a phone reports is not passed on: not in a list, not for the one sensor, not from its past', () => {
+    const street = '12 Example Street, 1011 AB Sampletown';
+    const at = { last_changed: '2026-12-24T07:15:00Z' };
+    const sensor = { entity_id: 'sensor.phone_ada_geocoded_location', state: street, ...at, attributes: { friendly_name: 'Phone Ada Geocoded Location' } };
+    // The owner gave it another id: the parts of the address beside it still say what it is.
+    const renamed = { entity_id: 'sensor.where_ada_is', state: street, ...at, attributes: { friendly_name: 'Where Ada is', Thoroughfare: 'Example Street' } };
+    const light = { entity_id: 'light.hall', state: 'on', ...at, attributes: { friendly_name: 'Hall' } };
+    for (const text of [homeStates(JSON.stringify([light, sensor, renamed]), {}, false), homeStates(JSON.stringify(sensor), {}, false), homeStates(JSON.stringify([{ ...sensor, entity_id: `${sensor.entity_id}_2` }]), {}, true)]) {
+      expect(text).toContain('"state":"a street address, which is not passed on"');
+      expect(text).not.toContain('Example Street');
+    }
+    expect(homeStates(JSON.stringify([light, sensor]), {}, false)).toContain('"id":"light.hall","name":"Hall","state":"on"');
+    // Only the first record of a device names it.
+    const past = [sensor, { state: `${street} (2)`, ...at }];
+    for (const lists of [[past], [[light, { state: 'off', ...at }], past]]) {
+      const told = homeHistory(JSON.stringify(lists));
+      expect(told).toContain('a street address, which is not passed on');
+      expect(told).not.toContain('Example Street');
+    }
+    expect(homeHistory(JSON.stringify([[light, { state: 'off', ...at }], past]))).toMatch(/ {2}on\n.* {2}off\n/);
+  });
+
+  it('characters nobody can see are taken out of names, states and reasons', () => {
+    const hidden = ['\u0085', '\u202e', '\u200b', '\u2066', '\ufeff', '\u0007', '\u{e0041}'];
+    const spiked = (word: string): string => hidden.reduce((text, char) => `${text}${char}${word}`, word);
+    const attributes = { friendly_name: spiked('Hall'), media_title: spiked('Song'), unit_of_measurement: '\u202e%', source: spiked('Radio') };
+    const told = [
+      homeStates(JSON.stringify([{ entity_id: 'light.hall', state: spiked('on'), last_changed: '', attributes }]), {}, false),
+      homeHistory(JSON.stringify([[{ entity_id: 'light.hall', state: spiked('on'), last_changed: '', attributes }]])),
+      homeMessage(JSON.stringify({ message: spiked('Jammed') })),
+    ];
+    for (const text of told) {
+      expect(text).not.toBeNull();
+      expect(text?.replace(/\n/g, '')).not.toMatch(/[\p{Cc}\p{Cf}]/u);
+    }
+    // A line break of another kind parts two words, a mark without a width does not.
+    expect(homeStates(JSON.stringify([{ entity_id: 'light.hall', state: 'on', last_changed: '', attributes: { friendly_name: 'Front\u0085door la\u200bmp' } }]), {}, false)).toContain('"name":"Front door lamp"');
+  });
+
+  it('an answer of lists within lists by the thousand is refused at once, and does not hold up the app', async () => {
+    const deep = 3_000;
+    const text = `${'['.repeat(deep)}${'1,'.repeat(5_000_000)}1${']'.repeat(deep)}`;
+    const answer = { status: 200, headers: { 'content-type': 'application/json' }, contentType: 'application/json', body: new TextEncoder().encode(text), truncated: false, finalUrl: '' } as unknown as SafeFetchResult;
+    const connector = connection();
+    const r = createRig({ settings: { connectors: [connector], bots: [{ id: 'assistant', name: 'Assistant', tools: connectorToolNames(connector) }] }, credential: () => ({ bearer: TOKEN }), http: { fetch: () => Promise.resolve(answer) } });
+    const started = performance.now();
+    const told = await r.execute('assistant', 'home__list_devices');
+    // Laid out to be read it took a minute and more; the limit is far above what reading it takes on a slow computer.
+    expect(performance.now() - started).toBeLessThan(10_000);
+    expect([told.ok, told.modelText.includes('not with the data this service sends')]).toEqual([false, true]);
   });
 
   it('text a device carries stays on one line and inside the frame of outside text', () => {
@@ -247,7 +340,16 @@ describe('smart home: what the owner types', () => {
       ['http://h/api/services/lock/unlock', undefined],
       ['http://h/api/services/lock/open', { entity_id: 'lock.a' }],
       ['http://h/other/lock/unlock', { entity_id: 'lock.a' }],
+      // It names one device and reaches more, or does something the title would not say.
+      ['http://h/api/services/lock/unlock', { entity_id: 'lock.shed', area_id: 'whole_house' }],
+      ['http://h/api/services/lock/unlock', { entity_id: 'lock.shed', code: '1234' }],
+      ['http://h/api/services/lock/unlock', { entity_id: 'lock.shed', action: 'x' }],
     ] as const)
-      expect(homeActionWords(url, body), url).toBeNull();
+      expect(homeActionWords(url, body), JSON.stringify(body)).toBeNull();
+    expect(homeActionWords('http://h/api/services/light/turn_on', { entity_id: 'light.hall', brightness_pct: 40, color_name: 'orange' })).toBe('Turn on light.hall');
+    // Then the card's title says where it goes, and the whole request stands under it.
+    const card = describeConnectorCall({ connectorId: 'home', tool: 'home__x', method: 'POST', url: 'http://h/api/services/lock/unlock', headers: {}, body: { entity_id: 'lock.shed', area_id: 'whole_house' } });
+    expect(card?.title).toBe('Send new information to h');
+    expect(JSON.stringify(card)).toContain('whole_house');
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { payloadHash } from '../../src/main/approvals/hash';
-import { GATE_HELD_CLASSES, grantCovers, LEARNED_TRUST_REASONS, levelForMessaging, levelUnderGate, mustAlwaysAsk, PRESET_RULES, resolveRequest, resolveRule, ruleFor } from '../../src/main/approvals/rules';
+import { connectionOfRuleKey, GATE_HELD_CLASSES, grantCovers, LEARNED_TRUST_REASONS, levelForMessaging, levelUnderGate, mustAlwaysAsk, PRESET_RULES, resolveRequest, resolveRule, ruleFor } from '../../src/main/approvals/rules';
 import type { RuleOutcome } from '../../src/main/approvals/rules';
 import { ApprovalRequestInput } from '../../src/shared/approvals';
 import type { Grant, PermissionPreset } from '../../src/shared/approvals';
@@ -321,6 +321,23 @@ describe('mustAlwaysAsk (P-202)', () => {
 });
 
 describe('grants (P-229, P-234, X-38)', () => {
+  it('no permission of any kind answers for a lock, not even one for exactly this payload', () => {
+    for (const unattended of [false, true]) {
+      const lock = request({ kind: 'connector-call', action: 'home-secure', ruleKey: 'connector:home:set_lock', payload: { body: { entity_id: 'lock.front_door' } }, unattended });
+      const held = { ruleKey: lock.ruleKey, payloadHash: payloadHash(lock.payload) };
+      const grants = [grant({ ...held, scope: 'next-run', expiresAt: '2026-02-01T00:00:00.000Z' }), grant({ ...held, id: 'g2', scope: 'allow-for-task', taskId: 'task-1' }), grant({ id: 'g3', ruleKey: lock.ruleKey })];
+      for (const preset of ['ask', 'full'] as const) expect(resolve(lock, grants, preset)).toEqual({ outcome: 'ask', mustAsk: 'home-secure' });
+      // The same permission does answer for a plug.
+      const plug = request({ kind: 'connector-call', action: 'home-switch', ruleKey: 'connector:home:set_lock', payload: lock.payload, unattended });
+      expect(resolve(plug, grants)).toMatchObject({ outcome: 'allow', via: 'grant', grant: { scope: 'next-run' } });
+    }
+  });
+
+  it('a rule key names the connection it is for, whole, and no other key names one', () => {
+    expect(['connector:home:set_light', 'connector:home:set_switch:switch.heater', 'database:books', 'files:papers'].map(connectionOfRuleKey)).toEqual(['home', 'home', 'books', 'papers']);
+    expect(['connector:home', 'net:home', 'mcp:home/set_light', 'shell:connector:home:x', 'database:books:x'].map(connectionOfRuleKey)).toEqual([null, null, null, null, null]);
+  });
+
   it('grant A, attempt B: B still asks', () => {
     const always = grant({ ruleKey: 'tool:write_file' });
     expect(resolve(request(), [always])).toMatchObject({ outcome: 'allow', via: 'grant' });

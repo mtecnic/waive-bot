@@ -9,6 +9,7 @@ import type { BotDefinition } from '../../shared/bots';
 import type { PermissionPreset } from '../../shared/sandbox';
 import { levelAtLeast } from '../../shared/sandbox';
 import { OWNER_DM_WAIT_MS } from '../../shared/discordApprovals';
+import { HOME_SECURE_WAIT_MS, homeSecureMayAsk } from '../../shared/homeAssistant';
 import { isMessagingSession } from '../../shared/sessions';
 import type { Settings } from '../../shared/settings';
 import { stricterPreset } from '../../shared/goals';
@@ -21,7 +22,7 @@ import { payloadHash } from './hash';
 import type { LearnedNotice, LearnedRule, LearnProgress } from '../../shared/learnedTrust';
 import { patternKey } from './learnedGate';
 import type { Judged, LearnedGate, LearnPlace } from './learnedGate';
-import { GATE_HELD_CLASSES, grantCovers, HOME_CLASSES, LEARNED_TRUST_REASONS, levelUnderGate, mustAlwaysAsk, resolveRequest, ruleFor, runsOutsideContainer } from './rules';
+import { connectionOfRuleKey, GATE_HELD_CLASSES, grantCovers, HOME_CLASSES, LEARNED_TRUST_REASONS, levelUnderGate, mustAlwaysAsk, resolveRequest, ruleFor, runsOutsideContainer } from './rules';
 
 /**
  * The standing send rules (see sendRules.ts). Deterministic code in the main
@@ -319,6 +320,9 @@ export class ApprovalInbox {
       // explicit yes for that combination, nothing that reaches outside runs unasked, whatever its level:
       // - a request to reach an address, and an add-on tool marked as only looking, ask every time. The marked
       //   tool is judged like any other add-on tool, no standing "always" answers for either, and none is offered;
+      // - a light, music, a plug, a scene or the heating of the owner's home asks every time: an "always" they gave
+      //   does not answer and none is offered. The words of a stranger the bot has just read should not work the
+      //   house on a yes that was given for something else;
       // - everything else "Trusted" and "Full auto" would run that reaches outside is judged by the row of "Auto
       //   inside its folder" (levelUnderGate).
       // Decided here by code, on settings. The rule applies when it holds back the asker or any bot above it.
@@ -327,9 +331,12 @@ export class ApprovalInbox {
       const strictClass = asked.action === 'mcp-read' || asked.action === 'network';
       // What this level would run without asking, of the classes that reach outside.
       const widened = GATE_HELD_CLASSES.has(asked.action) && ruleFor(level, asked.action, messaging) === 'allow';
+      // A lock or a door is not among these: it asks every time as it is, whatever the rule says about the bot.
+      const homeClass = asked.action === 'home-control' || asked.action === 'home-switch';
       let gateHolds = false;
       let strictlyHeld = false;
-      if (strictClass || widened) {
+      let homeHeld = false;
+      if (strictClass || widened || homeClass) {
         const facts = this.deps.trifectaFacts?.() ?? {};
         const gates = [readGate(settingsAtLevel(settings, bot, own), bot.id, facts), ...holders.map((holder) => readGate(settings, holder.id, facts))];
         const accepted = [bot, ...holders].every((entry) => acceptsGateRisk(entry, level));
@@ -337,7 +344,8 @@ export class ApprovalInbox {
           const mcpHeld = gates.some((entry) => entry.mcpReadAsks);
           const networkHeld = gates.some((entry) => entry.networkAsks);
           strictlyHeld = (asked.action === 'mcp-read' && mcpHeld) || (asked.action === 'network' && networkHeld);
-          gateHolds = strictlyHeld || (widened && (asked.action === 'mcp-call' || asked.action === 'mcp-read' ? mcpHeld : networkHeld));
+          homeHeld = homeClass && networkHeld;
+          gateHolds = strictlyHeld || homeHeld || (widened && (asked.action === 'mcp-call' || asked.action === 'mcp-read' ? mcpHeld : networkHeld));
         }
       }
       const readRegated = strictlyHeld && asked.action === 'mcp-read';
@@ -347,7 +355,8 @@ export class ApprovalInbox {
       const request: ApprovalRequestInput = {
         ...asked,
         ...(readRegated ? { action: 'mcp-call' as const } : {}),
-        ...(strictlyHeld ? { alwaysAllowOffered: false } : {}),
+        // What does not offer "always" is not answered by one given earlier either (`grantCovers`).
+        ...(strictlyHeld || homeHeld ? { alwaysAllowOffered: false } : {}),
         ...(asked.facts !== undefined || gateHolds ? { facts: gateFacts } : {}),
       };
 
@@ -375,6 +384,7 @@ export class ApprovalInbox {
         messaging,
         // A strictly held request can be let through only by a yes to this exact payload.
         // The same for the owner's home when other people on a messaging platform ask: "always" was said to the bot, not to them.
+        // (Where the rule on risky combinations holds a home, a yes for this very action in this task still counts.)
         grants: strictlyHeld || (messaging && asked.unattended && HOME_CLASSES.has(asked.action)) ? this.grantList.filter((grant) => grant.scope === 'next-run') : holders.length > 0 ? this.grantList.filter(standing) : this.grantList,
         nowMs: now.getTime(),
       });
@@ -437,7 +447,9 @@ export class ApprovalInbox {
       // is the same rule held here, where the decision is made.
       if (request.unattended && runsOutsideContainer(request)) return this.refuse(request, hash, 'outside-container-unattended');
       // Nor is a lock, a door or a script of the owner's home: a yes given hours later would open it hours later.
-      if (request.unattended && request.action === 'home-secure') return this.refuse(request, hash, 'home-secure-unattended');
+      // Here it is not enough that the asker says somebody is there. A goal says so for as long as it runs, and so
+      // do its helpers, while the owner has long gone; so what counts is the kind of conversation (`homeSecureMayAsk`).
+      if (request.action === 'home-secure' && !homeSecureMayAsk(request)) return this.refuse(request, hash, 'home-secure-unattended');
 
       // Learned trust: a send, or a Git command outside the container, that the owner has allowed the same way
       // several times in a row and then chose to stop being asked about (learned.ts). Consulted here and nowhere
@@ -497,8 +509,10 @@ export class ApprovalInbox {
       }
       if (open.length >= MAX_OPEN_ITEMS) return this.refuse(request, hash, 'inbox-full');
 
-      // The owner's direct-message turn waits for a bounded time; then the turn goes on without an answer.
-      const lifetime = request.unattended ? QUEUED_LIFETIME_MS : messaging ? Math.min(this.expiryMs(), OWNER_DM_WAIT_MS) : this.expiryMs();
+      // The owner's direct-message turn waits for a bounded time; then the turn goes on without an answer. A lock or
+      // a door waits a few minutes and no longer, wherever it was asked: the owner may have left the chat since.
+      const patience = Math.min(this.expiryMs(), messaging ? OWNER_DM_WAIT_MS : Infinity, request.action === 'home-secure' ? HOME_SECURE_WAIT_MS : Infinity);
+      const lifetime = request.unattended ? QUEUED_LIFETIME_MS : patience;
       const item: ApprovalItem = {
         ...request,
         id: newId(),
@@ -720,6 +734,32 @@ export class ApprovalInbox {
       await this.deps.audit
         .append({ kind: 'grant', botId: grant.botId, status: 'revoked', resource: grant.ruleKey, detail: `grant ${grant.id} (${grant.scope})`, ...(grant.payloadHash !== undefined ? { payloadHash: grant.payloadHash } : {}) })
         .catch(logFault);
+    });
+  }
+
+  /**
+   * A connection is gone, or its address is another one now. What the owner allowed for it was meant for what
+   * stood behind it then: an id is used again as soon as it is free, so without this an "always" given to the
+   * old connection would answer for whatever is set up next under the same name. Every permission for it goes,
+   * whatever its scope, and a request that still waits is closed: nothing runs, and its asker is told why.
+   */
+  forgetConnection(connectionId: string, why: 'connection-removed' | 'connection-moved'): Promise<void> {
+    return this.enqueue(async () => {
+      const gone = this.grantList.filter((grant) => connectionOfRuleKey(grant.ruleKey) === connectionId);
+      if (gone.length > 0) {
+        this.grantList = this.grantList.filter((grant) => !gone.includes(grant));
+        await this.saveGrants();
+        for (const grant of gone) {
+          await this.deps.audit
+            .append({ kind: 'grant', botId: grant.botId, status: 'revoked', resource: grant.ruleKey, detail: `grant ${grant.id} (${grant.scope}); ${why}`, ...(grant.payloadHash !== undefined ? { payloadHash: grant.payloadHash } : {}) })
+            .catch(logFault);
+        }
+      }
+      for (const item of [...this.items.values()]) {
+        if (connectionOfRuleKey(item.ruleKey) !== connectionId) continue;
+        await this.record(item, 'cancelled', `approval ${item.id}; ${why}`);
+        await this.settle(item, denied(why));
+      }
     });
   }
 

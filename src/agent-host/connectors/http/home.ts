@@ -2,7 +2,8 @@
  * Writes out what Home Assistant says about the devices of a home, one line
  * each. Its own answer holds everything a device ever told it: where people
  * are to the metre, addresses with a key in them for every camera and cover
- * picture, and pages of settings. Only the parts named here are passed on.
+ * picture, and pages of settings. Only the parts named here are passed on, and
+ * of a sensor that says at which street address a phone is not even the state.
  */
 
 type Json = Record<string, unknown>;
@@ -64,7 +65,19 @@ const ON_MEANS: Readonly<Record<string, readonly [on: string, off: string]>> = {
   vibration: ['vibration', 'still'],
 };
 
-const cut = (value: string, max: number): string => value.replace(/\s+/g, ' ').trim().slice(0, max);
+/**
+ * One line of plain text. The name of a device is whatever somebody typed or the device itself reports, so
+ * characters nobody can see are taken out: those that break a line or steer a terminal become a space, those
+ * without a width or that turn the reading direction round are dropped.
+ */
+const cut = (value: string, max: number): string => value.replace(/\p{Cf}/gu, '').replace(/[\s\p{Cc}]+/gu, ' ').trim().slice(0, max);
+
+/**
+ * The phone app of Home Assistant gives every phone a sensor whose state is the street address the phone is at.
+ * The owner can rename it, so the parts of an address it carries beside the state are looked for as well.
+ */
+const isStreetAddress = (id: string, attributes: Json): boolean => /_geocoded_location(?:_\d+)?$/.test(id) || Object.keys(attributes).some((name) => /thoroughfare$/i.test(name));
+const ADDRESS_WITHHELD = 'a street address, which is not passed on';
 
 /** Home Assistant writes times for Greenwich. A bot repeats what it reads, so it is given the time on this computer's clock. */
 function when(value: unknown): string {
@@ -78,6 +91,7 @@ function when(value: unknown): string {
 
 /** The state in words: with its unit, and for a contact or sensor what its "on" stands for. */
 function stateWords(id: string, state: string, attributes: Json): string {
+  if (isStreetAddress(id, attributes)) return ADDRESS_WITHHELD;
   const means = id.startsWith('binary_sensor.') ? ON_MEANS[textOf(attributes['device_class'])] : undefined;
   if (means !== undefined && (state === 'on' || state === 'off')) return means[state === 'on' ? 0 : 1];
   const unit = textOf(attributes['unit_of_measurement']);
@@ -153,14 +167,20 @@ export function homeStates(text: string, args: Readonly<Record<string, unknown>>
 export function homeHistory(text: string): string | null {
   const answer = parse(text);
   if (!Array.isArray(answer) || !answer.every(Array.isArray)) return null;
-  const records = (answer as unknown[][]).flat();
+  const lists = answer as unknown[][];
+  const records = lists.flat();
   if (records.length === 0) return 'Home Assistant has nothing recorded for this device in that time. Either nothing was recorded, or no device has this id.';
   // Only the first record of a device says what it is; the ones after it give the state and the time.
-  const first = records.find((record) => isObject(record) && typeof record['entity_id'] === 'string');
-  if (!isObject(first)) return null;
-  const id = textOf(first['entity_id']);
-  const attributes = isObject(first['attributes']) ? first['attributes'] : {};
-  const changes = records.map((record) => (isObject(record) && typeof record['state'] === 'string' ? `${when(record['last_changed'] ?? record['last_updated'])}  ${stateWords(id, record['state'], attributes)}` : null)).filter((line) => line !== null);
+  const saysWhat = (list: unknown[]): Json | undefined => list.find((record): record is Json => isObject(record) && typeof record['entity_id'] === 'string');
+  const about = (record: Json): { id: string; attributes: Json } => ({ id: textOf(record['entity_id']), attributes: isObject(record['attributes']) ? record['attributes'] : {} });
+  const first = saysWhat(records);
+  if (first === undefined) return null;
+  const { id, attributes } = about(first);
+  const changes = lists.flatMap((list) => {
+    // Each list is one device, and is read as that one: an action added by hand can ask for several.
+    const own = about(saysWhat(list) ?? first);
+    return list.map((record) => (isObject(record) && typeof record['state'] === 'string' ? `${when(record['last_changed'] ?? record['last_updated'])}  ${stateWords(own.id, record['state'], own.attributes)}` : null)).filter((line) => line !== null);
+  });
   const left = changes.length - MAX_CHANGES;
   return [
     JSON.stringify({ id: cut(id, 255), name: cut(textOf(attributes['friendly_name']), 120) }),

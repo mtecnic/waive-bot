@@ -2,6 +2,7 @@ import type { BotDefinition } from './bots';
 import { DEFAULT_BOT_ID } from './bots';
 import { connectorsForBot, connectorToolName, DB_TOOL_EXECUTE, FILES_TOOL_APPEND, filesAllowAppend, operationAccess } from './connectorTools';
 import type { ConnectorConfig } from './connectors';
+import { homeActionClass, homeStaysInside } from './homeAssistant';
 import { mailAccessFor } from './mailAccess';
 import { mcpOfTool, mcpToolName } from './mcp';
 import type { McpServerConfig } from './mcp';
@@ -25,8 +26,9 @@ import type { Settings } from './settings';
  * A bot's level (shared/sandbox.ts) is part of what it is set up to hold: a
  * level that runs something without asking which reaches beyond this
  * computer makes that thing a way out the owner does not see each use of.
- * So "Trusted" counts web searches and every add-on tool on a server that
- * reaches the internet, and "Full auto" counts changes through a connection
+ * So "Trusted" counts web searches, every add-on tool on a server that
+ * reaches the internet, and the lights and music of a home that is not in
+ * the owner's own network, and "Full auto" counts changes through a connection
  * or a database, coding programs, steps in other apps and invitations as
  * well. The rule is then what holds those back (main/approvals/inbox.ts).
  */
@@ -143,9 +145,18 @@ function serverIsNetworked(server: McpServerConfig, facts: TrifectaFacts): { net
 function connectorWriteTools(connector: ConnectorConfig, tools: ReadonlySet<string>): string[] {
   if (connector.kind === 'database') return connector.allowWrites && tools.has(connectorToolName(connector.id, DB_TOOL_EXECUTE)) ? [DB_TOOL_EXECUTE] : [];
   if (connector.kind === 'files') return filesAllowAppend(connector) && tools.has(connectorToolName(connector.id, FILES_TOOL_APPEND)) ? [FILES_TOOL_APPEND] : [];
-  // A smart home sends nothing to anybody, and what could do harm there asks at every level (./homeAssistant).
-  if (connector.preset === 'home-assistant') return [];
+  // A smart home in the owner's own network sends nothing to anybody, and what could do harm there asks at every
+  // level (./homeAssistant). The mark alone does not say where the home is: at an address on the internet, the name
+  // of a colour or of a device is a way out like any other.
+  if (connector.preset === 'home-assistant' && homeStaysInside(connector)) return [];
   return connector.operations.filter((operation) => operationAccess(operation) === 'write' && tools.has(connectorToolName(connector.id, operation.name))).map((operation) => operation.name);
+}
+
+/** Whether this bot may work lights or music of a home that is not in the owner's own network: from "Trusted" on that runs without asking. */
+function worksHomeOutside(connector: ConnectorConfig, tools: ReadonlySet<string>): boolean {
+  if (connector.kind !== 'http-api' || connector.preset !== 'home-assistant') return false;
+  const unasked = new Set(connectorWriteTools(connector, tools));
+  return connector.operations.some((operation) => unasked.has(operation.name) && homeActionClass(connector, operation) === 'home-control');
 }
 
 /** The platforms on which this bot answers people AND may use tools for them. */
@@ -242,6 +253,11 @@ function ownSources(settings: Settings, bot: BotDefinition, facts: TrifectaFacts
     else if (unasked) add('outbound', `calls the add-on program "${server.label}" without asking, and nothing on this computer keeps that program off the internet`);
   }
   for (const platform of platforms) add('outbound', `answers people on ${platform} with tools`);
+  if (trusted) {
+    for (const connector of connectorsForBot(settings.connectors, bot.tools)) {
+      if (worksHomeOutside(connector, tools)) add('outbound', `changes things through your connection "${connector.name}" without asking`);
+    }
+  }
   if (full) {
     // "Full auto" runs these without asking, so each is a way out the owner no longer sees every use of.
     for (const connector of connectorsForBot(settings.connectors, bot.tools)) {

@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { AnyToolSpec } from '../../../src/agent-host/contracts';
 import { SECRET_MASK } from '../../../src/agent-host/connectors/framing';
+import { readBody } from '../../../src/agent-host/connectors/http/call';
 import { refusalText } from '../../../src/agent-host/tools/refusals';
 import { toToolParameters } from '../../../src/agent-host/tools/schema';
 import type { ConnectorCallPayload } from '../../../src/shared/connectors';
@@ -483,6 +484,25 @@ describe('C9, P-320: what a service returns is data', () => {
     expect(big.modelText.length).toBeLessThan(21_000);
     const picture = await r.execute('clerk', 'shop__picture', {});
     expect(picture.modelText).toContain('a file that is not text (8 bytes)');
+  });
+});
+
+describe('laying an answer out to be read', () => {
+  const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
+
+  it('JSON gets a line per value, and what the app reads itself stays as it came', () => {
+    expect(readBody(bytes('{"a":[1,"]["]}'), 'application/json', false)).toEqual({ text: '{\n  "a": [\n    1,\n    "]["\n  ]\n}', isJson: true, binary: false });
+    expect(readBody(bytes('{"a":[1]}'), 'application/json', false, true)).toEqual({ text: '{"a":[1]}', isJson: false, binary: false });
+    // Brackets inside a text are text, however many: this one is still laid out.
+    expect(readBody(bytes(JSON.stringify({ a: `\\"${'['.repeat(200)}` })), 'application/json', false).isJson).toBe(true);
+  });
+
+  it('an answer of lists within lists by the thousand is left as it came, from any service: laid out it would hold up the app for minutes', () => {
+    const deep = 3_000;
+    const text = `${'['.repeat(deep)}${'1,'.repeat(200_000)}1${']'.repeat(deep)}`;
+    const started = performance.now();
+    expect(readBody(bytes(text), 'application/json', false).text).toBe(text);
+    expect(performance.now() - started).toBeLessThan(1_500);
   });
 });
 

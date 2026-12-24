@@ -3,6 +3,7 @@ import { isDeferredKind } from '../../shared/approvals';
 import type { ApprovalItem } from '../../shared/approvals';
 import { DISCORD_CONTENT_MAX } from '../../shared/discordApprovals';
 import type { DiscordApprovalAnswer } from '../../shared/discordApprovals';
+import { HOME_SECURE_WAIT_WORDS } from '../../shared/homeAssistant';
 import { MailSendPayload } from '../../shared/mail';
 import { isMessagingSession, sessionKindOfId } from '../../shared/sessions';
 import { mustAlwaysAsk } from './rules';
@@ -394,6 +395,7 @@ export function discordApprovalMessage(item: ApprovalItem, options: { carrierNam
   if (where !== null) lines.push(where);
   lines.push(...target.lines);
   if (item.delegated !== undefined) lines.push(`This is work on the goal ${inline(item.delegated.goalTitle, 100).text}.`);
+  if (item.action === 'home-secure') lines.push(`This waits ${HOME_SECURE_WAIT_WORDS}, and then nothing is done.`);
   // What the main process's own look at the repository found, for a Git command outside the container: the
   // card's warning, in the card's words (shared/approvalCard.ts), and always among the warnings shown here. The
   // stored finding is a short code of the main process's own making. One that is not made of the plain
