@@ -7,10 +7,13 @@ import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import { BROKER_HANDLE_PREFIX } from '../../shared/broker';
 import type { BrokerErrorKind } from '../../shared/broker';
 import { ConnectorCredential } from '../../shared/connectors';
+import { davAddressBooks, davCalendars, davPartitionsUnder } from '../../shared/dav';
 import { looksPrivate } from '../../shared/homeAssistant';
 import type { BrokerFetchRequest, BrokerHead, HostTestOverrides, SecretResolveRequest } from '../../shared/ipc';
 import { IntegrationId } from '../../shared/ipc';
 import { MailboxCredential } from '../../shared/mail';
+import type { MailboxConfig, MailUse } from '../../shared/mail';
+import { isDavUse } from '../../shared/mailAccess';
 import { providerLocation } from '../../shared/settings';
 import type { Settings } from '../../shared/settings';
 import { isLoopbackHost, sameEndpoint } from '../../shared/url';
@@ -47,16 +50,39 @@ export interface BrokerDestination {
   sign?: 'aws-sigv4';
   /** With `sign`: the region and service the signature is made for. Read from the address when absent. */
   aws?: { region: string; service: string };
-  /** Origins among `origins` that may only be read from (GET and HEAD): a listing host, where the same key could also change things. */
+  /** Origins among `origins` that may only be read from (see `READING`): a listing host, where the same key could also change things. */
   readOnlyOrigins?: string[];
+  /**
+   * Besides `origins`: hosts under this domain, over https on the usual port. Only for a provider that hands each
+   * account to one of many hosts of its own (iCloud), and then only with the password for that provider.
+   */
+  hostsUnder?: string;
+  /** Set where this handle may only be used to read, wherever it goes. */
+  readOnly?: boolean;
   /**
    * Set where plain http is only all right because the other end is this computer or a machine on the owner's own
    * network: whatever a name turns out to mean at the moment of the request, the secret goes nowhere else.
    */
   ownNetwork?: boolean;
+  /**
+   * Set for a calendar or contacts server. The same password often opens far more there (files, on many servers), so
+   * the host and port are not enough: this says which places on it, and what may be done in them.
+   */
+  dav?: DavReach;
   /** A short name for the log and the audit line, e.g. "provider openai". Never the secret. */
   label: string;
 }
+
+/** How far a handle for a calendar or contacts server reaches. */
+export type DavReach =
+  /** While the owner sets it up: asking what is there, wherever that is on the server. Nothing can be fetched or changed. */
+  | 'looking'
+  /** Afterwards: the calendars or the address books the owner chose, and no other place. */
+  | {
+      /** The one kind of search that asks about the place it is sent to. Others can name places of their own. */
+      search: 'calendar-query' | 'addressbook-query';
+      collections: { href: string; writable: boolean }[];
+    };
 
 /** Where the answer to one brokered request goes: back to the host that asked, in order. */
 export interface BrokerSink {
@@ -129,6 +155,8 @@ export interface CredentialBroker {
    * the Discord gateway's own connection).
    */
   rawReleaseAllowed(request: SecretResolveRequest, settings: Settings): boolean;
+  /** Forgets one handle before its time: what it was made for is over. */
+  revoke(handle: string): void;
   /** Forgets every handle. Called whenever the host process changes: a handle never outlives the process it was given to. */
   revokeAll(): void;
   stats(): BrokerStats;
@@ -182,6 +210,7 @@ export type RawScope =
   | 'connector-database'
   | 'connector-unknown'
   | 'mailbox-password'
+  | 'mailbox-dav'
   | 'mailbox-oauth'
   | 'mailbox-unknown'
   | 'integration-discord'
@@ -205,7 +234,8 @@ export function rawScopeOf(request: SecretResolveRequest, settings: Settings): R
     case 'mailbox': {
       const mailbox = settings.mail.mailboxes.find((entry) => entry.id === request.mailboxId);
       if (mailbox === undefined) return 'mailbox-unknown';
-      return mailbox.provider === 'imap' ? 'mailbox-password' : 'mailbox-oauth';
+      if (mailbox.provider !== 'imap') return 'mailbox-oauth';
+      return isDavUse(request.use) ? 'mailbox-dav' : 'mailbox-password';
     }
     case 'integration': {
       const id = IntegrationId.safeParse(request.key);
@@ -247,15 +277,94 @@ const KIND_OF_SCOPE: Readonly<Partial<Record<RawScope, BrokeredKind>>> = {
  * the websocket needs the token itself). An OAuth mailbox's access token is
  * still released too: it can be brokered (`wrap` makes the handle), but the
  * mail code has not been moved over, so closing it would stop mail.
+ *
+ * Never, and without a switch: the password for a mailbox's calendar and
+ * contacts. It is used in https requests only, and was asked for as a handle
+ * from the first version on.
  */
 export function rawReleasePolicy(request: SecretResolveRequest, settings: Settings): boolean {
-  return KIND_OF_SCOPE[rawScopeOf(request, settings)] === undefined;
+  const scope = rawScopeOf(request, settings);
+  return scope !== 'mailbox-dav' && KIND_OF_SCOPE[scope] === undefined;
+}
+
+/** The methods that change nothing: the two of the web, and the two that calendar and contacts servers are read with. */
+const READING: ReadonlySet<BrokerFetchRequest['method']> = new Set(['GET', 'HEAD', 'PROPFIND', 'REPORT']);
+
+function isUnder(target: URL, domain: string | undefined): boolean {
+  return domain !== undefined && target.protocol === 'https:' && target.port === '' && target.hostname.toLowerCase().endsWith(`.${domain}`);
+}
+
+/**
+ * Where a password may be sent while the owner sets up a calendar or
+ * contacts: the address they entered, and for iCloud's own address the hosts
+ * under icloud.com. The same rule as the host's own (`davMayGo`), held here
+ * as well, so a server's answer that names another place gets nothing even if
+ * the host were to follow it. Null for an address that is not https.
+ */
+export function davCheckDestination(address: string, label: string): BrokerDestination | null {
+  const origin = originOf(address);
+  if (origin === null || !origin.startsWith('https://')) return null;
+  const under = davPartitionsUnder(address);
+  return { origins: [origin], ...(under !== null ? { hostsUnder: under } : {}), readOnly: true, dav: 'looking', label };
+}
+
+/**
+ * Where it may be sent once that is done: into the calendars the owner chose,
+ * or into the address books, never both with one handle. Only a calendar the
+ * server lets this sign-in change can be written to. Null where none is chosen.
+ */
+export function davDestination(mailbox: MailboxConfig, use: MailUse): BrokerDestination | null {
+  const contacts = use === 'contacts-read';
+  const chosen = contacts ? davAddressBooks(mailbox) : davCalendars(mailbox);
+  if (chosen.length === 0) return null;
+  const writing = use === 'calendar-write';
+  return {
+    origins: compact(chosen.map((entry) => originOf(entry.href))),
+    readOnly: !writing,
+    dav: { search: contacts ? 'addressbook-query' : 'calendar-query', collections: chosen.map((entry) => ({ href: entry.href, writable: writing && entry.readOnly !== true })) },
+    label: `${contacts ? 'contacts' : 'calendar'} of mailbox ${mailbox.id}`,
+  };
+}
+
+/** The kind of search a request asks for, when it is written the one way the app writes it: no other declaration, comment or definition in front that a server could read differently. */
+function searchIn(body: Uint8Array | undefined): string | null {
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(body);
+  } catch {
+    return null;
+  }
+  return /^<\?xml version="1\.0" encoding="utf-8"\?>\s*<(?:[A-Za-z][A-Za-z0-9]*:)?([a-z-]+)[\s>]/.exec(text)?.[1] ?? null;
+}
+
+/**
+ * Whether a request stays within what a handle for a calendar or contacts
+ * server is good for. Judged on the address as it will be sent, after "."
+ * and ".." have been worked out in whichever way they were written. What a
+ * server might still read as another folder (a slash or backslash in code)
+ * is refused, and so is a query, which some servers take instructions in.
+ */
+function davAllows(reach: DavReach, method: BrokerFetchRequest['method'], target: URL, body: Uint8Array | undefined): boolean {
+  if (reach === 'looking') return method === 'PROPFIND';
+  if (target.search !== '' || /%(?:2f|5c|00)/i.test(target.pathname)) return false;
+  return reach.collections.some((collection) => {
+    const at = new URL(collection.href);
+    if (at.origin !== target.origin || !target.pathname.startsWith(at.pathname)) return false;
+    const name = target.pathname.slice(at.pathname.length);
+    if (name === '') return method === 'PROPFIND' || (method === 'REPORT' && searchIn(body) === reach.search);
+    // One entry, directly in it. "..;" is ".." to some servers.
+    if (!at.pathname.endsWith('/') || name.includes('/') || /^\.\.?(?:;|$)/.test(name)) return false;
+    return method === 'GET' || method === 'HEAD' || method === 'PROPFIND' || (collection.writable && (method === 'PUT' || method === 'DELETE'));
+  });
 }
 
 interface Handle {
   secret: string;
   origins: ReadonlySet<string>;
   readOnly: ReadonlySet<string>;
+  hostsUnder?: string;
+  readOnlyEverywhere: boolean;
+  dav?: DavReach;
   sign?: 'aws-sigv4';
   aws?: { region: string; service: string };
   ownNetwork: boolean;
@@ -280,6 +389,11 @@ function base64Text(encoded: string): string | null {
 const BASIC = /^Basic\s+(\S+)\s*$/i;
 /** Headers this process sets itself, or that describe one connection and not the request. */
 const NOT_FORWARDED = new Set(['host', 'content-length', 'connection', 'transfer-encoding', 'keep-alive', 'upgrade', 'te', 'trailer', 'proxy-authorization', 'proxy-connection', 'expect', 'accept-encoding']);
+
+/** Some servers take these for the method instead of the one in the request, so with a key that is good for reading they would change things. */
+const OTHER_METHOD = new Set(['x-http-method-override', 'x-http-method', 'x-method-override']);
+/** All that a calendar or contacts server is told besides the address. Others can name another method, or even another address (x-original-url). */
+const DAV_HEADERS = new Set(['accept', 'authorization', 'content-type', 'depth', 'if-match', 'if-none-match', 'schedule-reply', 'user-agent']);
 
 /**
  * Replaces every secret in a stream of bytes, also one that is cut in two by
@@ -457,6 +571,9 @@ export function createCredentialBroker(deps: CredentialBrokerDeps): CredentialBr
       readOnly: new Set(compact((destination.readOnlyOrigins ?? []).map((origin) => originOf(origin)))),
       ...(destination.sign !== undefined ? { sign: destination.sign } : {}),
       ...(destination.aws !== undefined ? { aws: destination.aws } : {}),
+      ...(destination.hostsUnder !== undefined ? { hostsUnder: destination.hostsUnder.toLowerCase() } : {}),
+      readOnlyEverywhere: destination.readOnly === true,
+      ...(destination.dav !== undefined ? { dav: destination.dav } : {}),
       ownNetwork: destination.ownNetwork === true,
       label: destination.label.slice(0, 120),
       expiresAt: deps.now().getTime() + HANDLE_TTL_MS,
@@ -551,7 +668,13 @@ export function createCredentialBroker(deps: CredentialBrokerDeps): CredentialBr
     if (request.scope === 'mailbox') {
       const mailbox = settings.mail.mailboxes.find((entry) => entry.id === request.mailboxId);
       const parsed = MailboxCredential.safeParse(safeJson(value));
-      // A password is for IMAP and SMTP, which are not http: nothing to carry it in.
+      if (mailbox !== undefined && mailbox.provider === 'imap' && isDavUse(request.use)) {
+        const destination = davDestination(mailbox, request.use);
+        if (destination === null || !parsed.success || parsed.data.kind !== 'password') return null;
+        const out: MailboxCredential = { kind: 'password', username: parsed.data.username, password: mint(parsed.data.password, destination) };
+        return JSON.stringify(out);
+      }
+      // The mail's own password is for IMAP and SMTP, which are not http: nothing to carry it in.
       if (mailbox === undefined || mailbox.provider === 'imap' || !parsed.success || parsed.data.kind !== 'oauth') return null;
       const stands = deps.hostOverrides.mailApiBases;
       const extra = mailbox.provider === 'gmail' ? [originOf(stands?.gmail), originOf(stands?.googleCalendar)] : [originOf(stands?.graph)];
@@ -591,13 +714,18 @@ export function createCredentialBroker(deps: CredentialBrokerDeps): CredentialBr
     prune();
 
     const used = new Map<string, Handle>();
-    const check = (text: string): void => {
+    const check = (text: string, header?: string): void => {
       for (const found of text.match(HANDLE_IN_TEXT) ?? []) {
         const entry = handles.get(found);
         // Unknown, expired or revoked: all the same from here, and all refused.
         if (entry === undefined) throw new Refusal('refused-destination', REFUSED_DESTINATION, 'a handle that is not valid (expired, revoked or made up)');
-        if (!entry.origins.has(origin)) throw new Refusal('refused-destination', REFUSED_DESTINATION, entry.label);
-        if (entry.readOnly.has(origin) && request.method !== 'GET' && request.method !== 'HEAD') throw new Refusal('refused-destination', REFUSED_DESTINATION, `${entry.label} (read-only address)`);
+        if (!entry.origins.has(origin) && !isUnder(target, entry.hostsUnder)) throw new Refusal('refused-destination', REFUSED_DESTINATION, entry.label);
+        if ((entry.readOnlyEverywhere || entry.readOnly.has(origin)) && !READING.has(request.method)) throw new Refusal('refused-destination', REFUSED_DESTINATION, `${entry.label} (read-only address)`);
+        if (entry.dav !== undefined) {
+          // In the address it would become the name of a file others can see.
+          if (header !== 'authorization') throw new Refusal('refused-destination', REFUSED_DESTINATION, `${entry.label} (not in a sign-in)`);
+          if (!davAllows(entry.dav, request.method, target, request.body)) throw new Refusal('refused-destination', REFUSED_DESTINATION, `${entry.label} (another place on the same server)`);
+        }
         used.set(found, entry);
       }
     };
@@ -623,12 +751,12 @@ export function createCredentialBroker(deps: CredentialBrokerDeps): CredentialBr
     for (const [name, value] of Object.entries(request.headers)) {
       // eslint-disable-next-line no-control-regex -- a line break in a header would start another header
       if (/[\u0000\r\n]/.test(value) || !/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(name)) throw new Refusal('refused-destination', BAD_ADDRESS);
-      check(value);
+      check(value, name.toLowerCase());
       // "Basic" carries the user name and password in base64: a handle is looked for inside it.
       const basic = name.toLowerCase() === 'authorization' ? BASIC.exec(value)?.[1] : undefined;
       const inner = basic !== undefined ? base64Text(basic) : null;
       if (inner !== null) {
-        check(inner);
+        check(inner, 'authorization');
         decodedBasic.set(name, inner);
       }
     }
@@ -645,9 +773,11 @@ export function createCredentialBroker(deps: CredentialBrokerDeps): CredentialBr
       return out;
     };
     const headers: Record<string, string> = {};
+    const reading = [...used.values()].some((entry) => entry.readOnlyEverywhere || entry.readOnly.has(origin));
+    const toDav = [...used.values()].some((entry) => entry.dav !== undefined);
     for (const [name, value] of Object.entries(request.headers)) {
       const lower = name.toLowerCase();
-      if (NOT_FORWARDED.has(lower)) continue;
+      if (NOT_FORWARDED.has(lower) || (reading && OTHER_METHOD.has(lower)) || (toDav && !DAV_HEADERS.has(lower))) continue;
       const inner = decodedBasic.get(name);
       let next: string;
       if (inner !== undefined && (inner.match(HANDLE_IN_TEXT) ?? []).length > 0) {
@@ -921,9 +1051,12 @@ export function createCredentialBroker(deps: CredentialBrokerDeps): CredentialBr
     rawReleaseAllowed(request, settings) {
       const scope = rawScopeOf(request, settings);
       const kind = KIND_OF_SCOPE[scope];
-      const allowed = kind === undefined || !enforced(kind);
+      const allowed = scope !== 'mailbox-dav' && (kind === undefined || !enforced(kind));
       if (allowed) rawReleases[scope] = (rawReleases[scope] ?? 0) + 1;
       return allowed;
+    },
+    revoke(handle) {
+      handles.delete(handle);
     },
     revokeAll() {
       handles.clear();

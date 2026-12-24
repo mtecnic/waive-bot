@@ -1,3 +1,4 @@
+import { davPartitionsUnder } from './dav';
 import { DISCORD_ORIGIN } from './discord';
 import { SLACK_ORIGIN, TELEGRAM_ORIGIN } from './gateway';
 import { OAUTH_ENDPOINTS } from './oauth';
@@ -70,6 +71,11 @@ export function egressDestinations(settings: Settings): EgressDestination[] {
       if (mailbox.imap !== undefined) {
         add(mailbox.imap.host.toLowerCase(), `${why} (receiving)`);
         add(mailbox.imap.smtpHost.toLowerCase(), `${why} (sending)`);
+      }
+      for (const [url, what] of [[mailbox.dav?.calendarUrl, 'calendar'], [mailbox.dav?.contactsUrl, 'contacts']] as const) {
+        // The provider's other hosts are named only in its answers, so they are described and not listed by name.
+        const partitions = url === undefined ? null : davPartitionsUnder(url);
+        addUrl(url, `${why} (${what}${partitions === null ? '' : `; the provider also names hosts of its own ending in .${partitions}`})`);
       }
       continue;
     }

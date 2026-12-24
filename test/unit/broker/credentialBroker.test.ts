@@ -152,6 +152,20 @@ describe('where each kind of secret may go is worked out in main, from settings 
 });
 
 describe('a brokered request', () => {
+  it('with a key that is good for reading carries no header that asks for another method', async () => {
+    const world = makeBroker();
+    const send = async (destination: { origins: string[]; readOnly?: boolean; readOnlyOrigins?: string[] }): Promise<string[]> => {
+      const handle = world.broker.mint('reading-key-canary', { ...destination, label: 'x' });
+      const answer = await ask(world.broker, { url: `${up.origin}/list`, headers: { authorization: `Bearer ${handle}`, 'X-HTTP-Method-Override': 'DELETE', 'x-http-method': 'DELETE', 'X-Method-Override': 'DELETE', 'x-kept': 'yes' } });
+      expect(answer.head).toMatchObject({ ok: true });
+      return Object.keys(up.seen.at(-1)?.headers ?? {}).filter((name) => name.startsWith('x-')).sort();
+    };
+    expect(await send({ origins: [up.origin], readOnly: true })).toEqual(['x-kept']);
+    expect(await send({ origins: [up.origin], readOnlyOrigins: [up.origin] })).toEqual(['x-kept']);
+    // Where the key may change things anyway, the request goes as it was made.
+    expect(await send({ origins: [up.origin] })).toHaveLength(4);
+  });
+
   it('is refused without a handle: this is not a way to reach the network in general', async () => {
     const world = makeBroker();
     const before = up.seen.length;

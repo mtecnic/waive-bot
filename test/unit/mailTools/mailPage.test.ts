@@ -139,7 +139,7 @@ describe('E4 / E6: who can do what', () => {
   it('has a tab for each part of the page and a box for each thing a bot may do', () => {
     expect([...MAIL_TABS]).toEqual(['mailboxes', 'messages', 'drafts', 'access', 'rules']);
     expect(TAB_COPY.access).toBe('Who can do what');
-    expect([...GRANT_FLAGS]).toEqual(['read', 'draft', 'organise', 'send', 'calendar']);
+    expect([...GRANT_FLAGS]).toEqual(['read', 'draft', 'organise', 'send', 'calendar', 'contacts']);
     for (const flag of GRANT_FLAGS) expect(FLAG_COPY[flag].help.length).toBeGreaterThan(20);
     // Every tool the table can switch on is a tool the app really has.
     for (const tool of Object.values(TOOLS_FOR).flat()) expect(BUILTIN_TOOL_NAMES).toContain(tool);

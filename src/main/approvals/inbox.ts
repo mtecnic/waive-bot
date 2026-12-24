@@ -746,8 +746,17 @@ export class ApprovalInbox {
    * whatever its scope, and a request that still waits is closed: nothing runs, and its asker is told why.
    */
   forgetConnection(connectionId: string, why: 'connection-removed' | 'connection-moved'): Promise<void> {
+    return this.forgetWhere((ruleKey) => connectionOfRuleKey(ruleKey) === connectionId, why);
+  }
+
+  /** The same for a calendar the owner no longer lets bots use: the next one they choose starts with nothing allowed. */
+  forgetCalendars(gone: (ruleKey: string) => boolean): Promise<void> {
+    return this.forgetWhere(gone, 'calendar-removed');
+  }
+
+  private forgetWhere(meant: (ruleKey: string) => boolean, why: 'connection-removed' | 'connection-moved' | 'calendar-removed'): Promise<void> {
     return this.enqueue(async () => {
-      const gone = this.grantList.filter((grant) => connectionOfRuleKey(grant.ruleKey) === connectionId);
+      const gone = this.grantList.filter((grant) => meant(grant.ruleKey));
       if (gone.length > 0) {
         this.grantList = this.grantList.filter((grant) => !gone.includes(grant));
         await this.saveGrants();
@@ -758,7 +767,7 @@ export class ApprovalInbox {
         }
       }
       for (const item of [...this.items.values()]) {
-        if (connectionOfRuleKey(item.ruleKey) !== connectionId) continue;
+        if (!meant(item.ruleKey)) continue;
         await this.record(item, 'cancelled', `approval ${item.id}; ${why}`);
         await this.settle(item, denied(why));
       }
