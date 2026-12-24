@@ -697,6 +697,8 @@ export interface Run {
   setStep(n: number): void;
   /** Idempotent. Releases the worker slot. */
   end(): void;
+  /** Resolves when the run has ended. */
+  done: Promise<void>;
 }
 
 /**

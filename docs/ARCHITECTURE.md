@@ -2537,7 +2537,7 @@ Results that come back within four seconds of each other are read in one turn; t
 
 **Stop** is honoured from the moment the run is registered. A turn that is stopped before it has read anything leaves the results in the inbox and nothing in the conversation; when it was the owner's Stop, and not their message or the closing app, `state.last` is written as `stopped`, so that rule 3 holds for what comes back later.
 
-**Deleting the conversation** (`deleting`): the self-started turn is aborted and waited for, and so is a line that is being written there; a look that was under way finds the conversation gone.
+**Deleting the conversation** (`deleting`): the self-started turn is aborted and waited for, and so is a line that is being written there; a look that was under way finds the conversation gone. `removeSession` in `index.ts` does the same for everything else that works there: the turns the owner started, one that still waited for its place included, and a background task, a scheduled run or an answer on a messaging platform. It takes its place in the conversation's queue at once, so the files go when the last of them has ended, and a message sent after that begins a new conversation.
 
 **Once.** The results are marked `started` on disk before the turn begins. If that cannot be saved, no turn is started. If the app ends in between, the results are still in the inbox and wait for the owner. Results that were `due` when the app closed are looked at twenty seconds after the next start, by the same rules; after "Pause all bots" they are looked at when the owner resumes.
 
@@ -2571,7 +2571,6 @@ Results that come back within four seconds of each other are read in one turn; t
 - Every model in these tests is a script. How sensibly a real model goes on after a result, how often it hands out more work and what that costs is not known.
 - The bounds and the switch are held by the agent host, like the budget meter. The main process judges every action of such a turn as it does any other, but does not count the turns.
 - Five, ten an hour and the waits are design values, not measurements. A bot that hands out more than five jobs whose results come back far apart stops after five of them, although nothing is wrong: the rest wait for the owner.
-- Deleting a conversation while a turn the owner started is still running in it neither stops nor waits for that turn, as before this was built: its answer is then written into a new conversation of the same id. Only what the app does there by itself is ended first.
 - Whether a run has somebody present (`unattended`) is the agent host's word to the main process, as is the level chosen in a conversation.
 - After "Allow next time" for something such a turn left on the Approvals page, nothing starts by itself. The bot tries again when the owner writes in that conversation, or in the next self-started turn there if another job comes back; the grant (`next-run`) is for the exact payload, once, and does not ask which of the two it is. The card and the message on Discord say so. (A mail or a calendar entry that was left is carried out when it is allowed, as before.)
 - The host learns that the owner is typing from the page. A message pasted and sent at once is covered by the other rule: the owner's message stops the turn.
