@@ -284,13 +284,10 @@ export class ResultDelivery {
       this.state.choices = [...this.state.choices.filter((other) => other.routineId !== routine.id), choice];
       const line = standing ? undefined : this.record({ botId: routine.botId, status: 'result-sending-on', detail: `routine ${routine.id}` });
       if (!(await this.persist())) {
-        // Taken back as if it had never been. If an earlier choice stood, or a write that came right after this one
-        // got through and has said "on", the log is told that it ended.
-        const unsaid = line !== undefined && this.lines.includes(line);
+        // Taken back before any later write can hold it: a new one as if it had never been, an earlier one ends.
         this.lines = this.lines.filter((other) => other !== line);
-        if (before !== undefined || !unsaid) this.end(choice, 'not-saved');
+        if (before !== undefined) this.end(choice, 'not-saved');
         this.state.choices = this.state.choices.filter((other) => other !== choice);
-        await this.persist();
         throw new Error(NOT_SAVED);
       }
       return this.withChoice(saved);

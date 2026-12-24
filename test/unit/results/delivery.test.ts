@@ -1261,6 +1261,22 @@ describe('what the owner takes back while a message is already on its way', () =
     expect(rows(made).slice(1)).toEqual([]);
   });
 
+  it('the host answers at once when Discord makes it wait, for the conversation and for the message, however long', async () => {
+    for (const [request, seconds, waitMs] of [
+      [ASKS_FOR_DM, 15, 15_000],
+      [POSTS, 15, 15_000],
+      // Nonsense from the service does not turn "not posted" into "nobody knows".
+      [POSTS, 1e300, DAY],
+    ] as const) {
+      const fresh = await rig();
+      fresh.mock.rateLimitNext(request, seconds);
+      const began = Date.now();
+      expect(await fresh.discord.postResult({ ownerUserId: OWNER, content: 'x' })).toEqual({ ok: false, why: 'later', waitMs });
+      expect(Date.now() - began).toBeLessThan(5000);
+      expect(fresh.mock.messages).toEqual([]);
+    }
+  });
+
   it('the host looks at its own settings as well, whatever it is handed', async () => {
     const made = await rig();
     expect(await made.discord.postResult({ ownerUserId: OTHER, content: 'x' })).toEqual({ ok: false, why: 'later' });
