@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { version } from '../../package.json';
 import { Settings } from '../../src/shared/settings';
 import { closeCurrent, launch, onClose } from './harness';
 import { recordExternalLinks } from './helpers';
@@ -33,14 +34,15 @@ test('a newer version: nobody is asked until the owner switches it on, then a ba
   const opened = await recordExternalLinks(app);
   await page.getByTestId('open-settings').click();
   await expect(page.getByTestId('updates-check')).not.toBeChecked();
-  await expect(page.getByTestId('updates-state')).toHaveText(/^You have version \d+\.\d+\.\d+\.$/);
+  await expect(page.getByTestId('updates-state')).toHaveText(`You have version ${version}.`);
   await expect(page.getByTestId('updates-look')).toHaveCount(0);
   // The page cannot make the app ask while the switch is off.
   await page.evaluate('window.waivebot.updates.look()');
   expect(site.asked).toEqual([]);
   await expect(page.getByTestId('settings-egress')).not.toContainText('github.com');
 
-  await page.getByTestId('updates-check').check();
+  await page.getByTestId('updates-check').click();
+  await expect(page.getByTestId('updates-check')).toBeChecked();
   await expect(page.getByTestId('updates-state')).toContainText('No version has been published yet');
   await expect(page.getByTestId('settings-egress')).toContainText('github.com');
   expect(site.asked).toHaveLength(1);
@@ -52,11 +54,15 @@ test('a newer version: nobody is asked until the owner switches it on, then a ba
   await page.getByTestId('updates-look').click();
   await expect(page.getByTestId('update-notice')).toContainText('waivebot 99.1.0 is out.');
   await expect(page.getByTestId('updates-state')).toContainText('Version 99.1.0 is out');
+  // The bar is part of the window behind the Settings panel.
+  await page.getByTestId('close-settings').click();
+  await expect(page.getByTestId('update-notice')).toContainText(`You have ${version}.`);
   await page.getByTestId('update-open').click();
   await expect.poll(opened).toEqual(['https://github.com/mtecnic/waive-bot/releases/tag/v99.1.0']);
 
   await page.getByTestId('update-not-now').click();
   await expect(page.getByTestId('update-notice')).toHaveCount(0);
+  await page.getByTestId('open-settings').click();
   await page.getByTestId('updates-look').click();
   await expect.poll(() => site.asked.length).toBe(3);
   await expect(page.getByTestId('updates-look')).toBeEnabled();
@@ -65,7 +71,8 @@ test('a newer version: nobody is asked until the owner switches it on, then a ba
   await page.getByTestId('updates-look').click();
   await expect(page.getByTestId('update-notice')).toContainText('waivebot 99.2.0 is out.');
 
-  await page.getByTestId('updates-check').uncheck();
+  await page.getByTestId('updates-check').click();
+  await expect(page.getByTestId('updates-check')).not.toBeChecked();
   await expect(page.getByTestId('update-notice')).toHaveCount(0);
   await expect(page.getByTestId('updates-state')).toHaveText(/^You have version \d+\.\d+\.\d+\.$/);
   const saved = Settings.parse(await page.evaluate('window.waivebot.settings.get()'));

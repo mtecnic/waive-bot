@@ -1272,3 +1272,5 @@ After the review these changed as well. `trifecta.test.ts`: the calendar gives t
 **Not proven.** No version has been published, so the app has never seen a real one. The real address was asked by hand on 2026-12-24 and gave the answer the app reads as "none published yet".
 
 **Tests.** `test/unit/updates/` and `test/e2e/updates.spec.ts`, against a stand-in. **Existing tests changed:** `test/e2e/helpers.ts` lists the four new calls of the page, and `testOverrides.test.ts` knows the new test switch.
+
+**Runs on 2026-12-24,** on one Linux machine: both type checks, lint and `npm run build` clean; 10,012 unit tests passed, 75 skipped, 2 marked to do; `npm run evals` 11 passed; end to end `updates` and `contract`, 20 passed, and before the last correction `background` and `onboarding` too. The rest of the end-to-end suite was not run.

@@ -36,6 +36,7 @@ import { createCredentialBroker } from './broker/credentialBroker';
 import { createBackgroundService } from './background/service';
 import type { BackgroundService } from './background/service';
 import { createVersionNotice } from './updates/versionNotice';
+import { version as OWN_VERSION } from '../../package.json';
 import { createHostTap } from './hostTap';
 import { createDavSetup } from './mail/davSetup';
 import { BrowserService } from './browser/browserService';
@@ -568,7 +569,8 @@ async function main(): Promise<void> {
   // Asks nobody until the owner switched it on.
   const versionNotice = createVersionNotice({
     settings: () => store.get(),
-    current: app.getVersion(),
+    // Not app.getVersion(): started from its built file, as from source, that names Electron's version.
+    current: OWN_VERSION,
     fetch: (url, init) => fetch(url, init),
     openExternal: (url) => shell.openExternal(url),
     onChanged: (status) => tellWindow(IPC.updatesChanged, status),
