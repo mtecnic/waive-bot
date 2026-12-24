@@ -442,10 +442,17 @@ export function looksLikeRemoteName(word: string): boolean {
 }
 
 /**
- * A remote address reduced to "scheme://host/path", or null when it is not one a learned rule may go to. Only
- * https and ssh are taken: no plain http, no git://, no folder or file on this computer, no bundle, and no
- * address that names a helper program (`ext::…`, `anything::…`). The scheme is part of the result: a rule
- * learned over https is not a rule for ssh, which signs in with other keys and reads other settings.
+ * A remote address reduced to "https://host/path" or "ssh://user@host/path", or null when it is not one a
+ * learned rule may go to. Only https and ssh are taken: no plain http, no git://, no folder or file on this
+ * computer, no bundle, and no address that names a helper program (`ext::…`, `anything::…`). The scheme is part
+ * of the result: a rule learned over https is not a rule for ssh, which signs in with other keys and reads
+ * other settings.
+ *
+ * Over ssh the user is part of the place, not only of the sign-in: a path without a leading slash
+ * (`user@host:shop`) lies in that user's home folder on the other computer, and two users have two. So the user
+ * is kept as written, an address that leaves them out is not taken (who it is would then be decided by settings
+ * nothing here has read), and a path from the home folder ("ssh://user@host/~/shop", which is how Git writes the
+ * short form out) is another place than the same path from the top of the disk.
  *
  * An address is refused before it is taken apart if it holds anything two programs could read differently: a
  * question mark, a hash sign, a backslash, a blank, a control character, or a percent sign. (Git and the
@@ -458,18 +465,22 @@ export function normaliseRemoteUrl(raw: string): string | null {
   // eslint-disable-next-line no-control-regex
   if (url === '' || url.length > 2048 || /[\s\u0000-\u001f\u007f-\u009f?#\\%]/.test(url) || url.includes('::')) return null;
   const clean = (scheme: 'https' | 'ssh', authority: string, path: string): string | null => {
-    // At most one "user@" (ssh also "user:password@" never; https may carry a name), and nothing else odd.
+    // At most one "user@", and nothing else odd. Over https a password may stand there; ssh has no such thing.
     const at = authority.lastIndexOf('@');
     const user = at < 0 ? '' : authority.slice(0, at);
     const host = authority.slice(at + 1).toLowerCase();
-    if (user !== '' && !/^[A-Za-z0-9._~+-]{1,64}(:[A-Za-z0-9._~+-]{0,256})?$/.test(user)) return null;
+    if (scheme === 'https' && user !== '' && !/^[A-Za-z0-9._~+-]{1,64}(:[A-Za-z0-9._~+-]{0,256})?$/.test(user)) return null;
+    if (scheme === 'ssh' && !/^[A-Za-z0-9._~+][A-Za-z0-9._~+-]{0,63}$/.test(user)) return null;
     if (!/^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:\d{1,5})?$/.test(host)) return null;
-    let rest = path.replace(/^\/+/, '').replace(/\/+$/, '');
-    if (rest.toLowerCase().endsWith('.git')) rest = rest.slice(0, -4);
-    rest = rest.replace(/\/+$/, '');
+    // Two slashes in front are a path of their own ("//~/shop" is not "~/shop").
+    if (path.startsWith('//')) return null;
+    let rest = path.replace(/^\//, '').replace(/\/+$/, '');
+    // Over https the services take "shop" and "shop.git" as one place. Over ssh the path is one on a disk, where
+    // the two can be two repositories, so it stays as written.
+    if (scheme === 'https') rest = rest.replace(/([^/])\.git$/, '$1');
     if (rest === '' || rest.split('/').some((piece) => piece === '' || piece === '.' || piece === '..')) return null;
     if (!/^[A-Za-z0-9._~/+@-]+$/.test(rest)) return null;
-    return `${scheme}://${host}/${rest}`;
+    return scheme === 'ssh' ? `ssh://${user}@${host}/${rest}` : `https://${host}/${rest}`;
   };
   const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/(.*)$/.exec(url);
   if (scheme !== null) {
@@ -482,7 +493,13 @@ export function normaliseRemoteUrl(raw: string): string | null {
   }
   // The short form of ssh: [user@]host:path. A single letter before the colon is a Windows drive, not a host.
   const short = /^((?:[A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9.-]+):(?!\/\/)(.+)$/.exec(url);
-  if (short !== null && !url.startsWith('/') && !url.startsWith('.') && !/^[A-Za-z]:[\\/]/.test(url)) return clean('ssh', short[1] as string, short[2] as string);
+  if (short !== null && !url.startsWith('/') && !url.startsWith('.') && !/^[A-Za-z]:[\\/]/.test(url)) {
+    // Without a slash or a `~` in front, the path starts in the home folder of the user on the other computer.
+    const path = short[2] as string;
+    // Git drops the first letter of a path whose second is a `~`, whatever the first one is ("x~ada/shop" goes to "~ada/shop").
+    if (/^[^/]~/.test(path)) return null;
+    return clean('ssh', short[1] as string, /^[/~]/.test(path) ? path : `~/${path}`);
+  }
   return null;
 }
 
@@ -741,8 +758,8 @@ const HOME_SETTINGS: ReadonlySet<string> = new Set(['user.name', 'user.email']);
 /**
  * What stands in the way in a configuration file: one short name per setting that is not on the list for its
  * place, or whose value is not one known to be harmless. An empty list means every setting in it is on the
- * list. `place`: the repository's own files (`config`, `config.worktree`), or the files Git reads in the
- * private home folder commands are given, which may say who a commit is by and nothing else.
+ * list. `place`: the repository's own `config`, or the files Git reads in the private home folder commands are
+ * given, which may say who a commit is by and nothing else.
  */
 export function gitConfigProblems(entries: readonly GitConfigEntry[], place: 'repository' | 'home'): string[] {
   const found = new Set<string>();
@@ -919,16 +936,6 @@ export function gitConfigValues(entries: readonly GitConfigEntry[], section: str
 }
 
 /**
- * The remote a fetch goes to when it names none: the checked-out branch's remote, and `origin` when nothing is
- * set. `branch` is the checked-out branch, or null on a detached head.
- */
-export function defaultRemoteName(entries: readonly GitConfigEntry[], branch: string | null): string {
-  const values = branch !== null ? gitConfigValues(entries, 'branch', branch, 'remote') : [];
-  const tracked = values[values.length - 1];
-  return tracked !== undefined && tracked !== '' ? tracked : 'origin';
-}
-
-/**
  * The one address a named remote is fetched from, or null when there is none or more than one (a rule is for
  * one address).
  */
@@ -937,8 +944,26 @@ export function remoteAddress(entries: readonly GitConfigEntry[], name: string):
   return urls.length === 1 ? (urls[0] as string) : null;
 }
 
-/** The branch a HEAD file names, or null for a detached head or a file that says anything else. */
-export function branchOfHead(head: string): string | null {
-  const match = /^ref: refs\/heads\/([^\s]+)\s*$/.exec(head);
-  return match === null ? null : (match[1] as string);
+/**
+ * The one address a fetch that names no remote can go to; null when there could be more than one, or none. Git
+ * takes the remote of the branch that is checked out, else `origin`. Which branch that is stands in `.git/HEAD`
+ * and in the file that names, and Git reads both more freely than any second reader would (a blank more or less,
+ * one name that points at another, letters that are not text): where the two read them differently, the address
+ * looked at is not the one used. So neither file is read here. `origin` and every remote any branch follows must
+ * be the same address; then it does not matter which one Git takes. A project with two of them asks unless the
+ * command names one ("git fetch origin").
+ */
+export function unnamedRemoteAddress(entries: readonly GitConfigEntry[]): string | null {
+  const followed = entries.filter((entry) => entry.section === 'branch' && entry.subsection !== undefined && entry.key === 'remote').map((entry) => entry.value ?? '');
+  const addresses: string[] = [];
+  for (const name of new Set(['origin', ...followed])) {
+    // A branch may also follow an address written out. The name of a remote is held to the same letters as on the command line.
+    const address = isRemoteName(name) ? remoteAddress(entries, name) : name;
+    if (address === null) return null;
+    addresses.push(address);
+  }
+  const first = addresses[0] as string;
+  if (addresses.every((address) => address === first)) return first;
+  const known = normaliseRemoteUrl(first);
+  return known !== null && addresses.every((address) => normaliseRemoteUrl(address) === known) ? first : null;
 }
