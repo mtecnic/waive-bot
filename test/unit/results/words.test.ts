@@ -111,6 +111,149 @@ describe('hostile text', () => {
   });
 });
 
+/** What a reader sees of an escaped text: the backslashes gone, except the one that keeps an address from being one. */
+const read = (posted: string): string => posted.replace(/\\([^:])/g, '$1');
+/** The same without the addresses that stand whole between angle brackets. */
+const aroundAddresses = (posted: string): string => read(posted.replace(/<https?:\/\/[^\s<>]*>/g, ' '));
+const INVITE = /discord(?:app)?\.(?:gg|com|gifts?|new)(?![a-z0-9])/i;
+const BARE_ADDRESS = /(?<!\\):\/\//;
+
+describe('an address or an invitation put together out of pieces', () => {
+  it.each([
+    ['discord`.gg/abc123`'],
+    ['`discord`.gg/abc123'],
+    ['discord``.gg/abc123``'],
+    ['https:`//discord`.gg/abc'],
+    ['_discord.gg/abc123'],
+    ['xdiscord.gg/abc123'],
+    ['discord.**gg**/abc123'],
+    ['disc*or*d.gg/abc123'],
+    ['disc**or**d.gg/abc123'],
+    ['[discord](.gg/abc123)'],
+    ['`discord.com`/invite/abc123'],
+    ['steam:`//run/440`'],
+    ['steam:**//run/440**'],
+    ['`steam:`//run/440'],
+    ['https://evil.example/https://discord.gg/abc123'],
+    ['https://evil.example/?to=discord.gg/abc123'],
+    [`https://evil.example/https://other.example/${'a'.repeat(500)}`],
+  ])('%s is neither an invitation nor an address', (text) => {
+    const out = shown(text);
+    expect(read(out)).not.toMatch(INVITE);
+    expect(aroundAddresses(out)).not.toMatch(BARE_ADDRESS);
+    expect(out).not.toMatch(/<(?!https?:\/\/[^\s<>]*>)/);
+  });
+
+  it('an address written half inside a piece of code is treated like any other: whole in its brackets, without its sign-in part', () => {
+    expect(shown('`https:`//evil.example/?d=secret')).toBe('<https://evil.example/?d=secret>');
+    expect(shown('https:`//user:pw@evil.example/?d=secret`')).toBe('<https://evil.example/?d=secret>');
+    expect(shown('htt`ps://b\u0430nk.test/`')).toBe('<https://xn--bnk-6cd.test/>');
+    expect(shown('https:**//evil.example/a**')).toBe('<https://evil.example/a>');
+    expect(shown(`\`https:\`//evil.test/collect?d=${'a'.repeat(600)}`)).toBe('evil.test/collect … (a very long address, not shown whole)');
+    // What stands in a piece of code is still shown as it was written.
+    expect(shown('Run `a_b_c *x* # y` and see `https://shop.test/__a__/*b*/c`.')).toBe('Run a\\_b\\_c \\*x\\* \\# y and see <https://shop.test/__a__/*b*/c>.');
+    // A backslash at the end of an address cannot take the closing bracket's meaning away.
+    expect(shown('https://evil.example/?d=\\ x')).toBe('<https://evil.example/?d=%5C> x');
+  });
+
+  it('whatever marks stand in the middle of it', () => {
+    // Always the same row of choices, so that a failure can be looked at again.
+    let seed = 20261224;
+    const pick = (count: number): number => (seed = (seed * 1103515245 + 12345) % 2147483648) % count;
+    const marks = ['`', '``', '**', '*', '_', '__', '~~', '||', '\\', '\u200b', '\u00ad', '[', ']', '(', ')', '<', '>', ' ', '#', '***'];
+    const whole = ['https://discord.gg/abc123', 'discord.gg/abc123', 'see discord.com/invite/abc now', 'https://user:pw@evil.example/?d=1&e=a_b', 'steam://run/440', 'x https://evil.example/a and discord://y z'];
+    for (let round = 0; round < 6000; round += 1) {
+      let text = whole[pick(whole.length)] as string;
+      for (let i = 1 + pick(4); i > 0; i -= 1) {
+        const at = pick(text.length + 1);
+        const mark = marks[pick(marks.length)] as string;
+        text = `${text.slice(0, at)}${mark}${text.slice(at)}${pick(2) === 0 ? mark : ''}`;
+      }
+      const out = shown(text);
+      expect(read(out), text).not.toMatch(INVITE);
+      expect(aroundAddresses(out), text).not.toMatch(BARE_ADDRESS);
+      expect(out, text).not.toContain('user:pw@evil');
+    }
+  });
+});
+
+describe('a secret of the vault\'s', () => {
+  // Put together here, so that no key-shaped string stands in this file.
+  const SECRET = ['wbt', 'live', 'Abcdef123456'].join('_');
+  const SECOND = ['pk', '9f8e7d6'].join('-');
+  const MARK = '\\[secret removed\\]';
+  const post = (text: string, over: Partial<Parameters<typeof resultMessages>[0]> = {}): string => resultMessages({ ...NAMED, text, finished: true, secrets: [SECRET, SECOND, 'abc', 'therest'], ...over }).messages.join('\n====\n');
+  /** The letters and digits of a text, which is what somebody would need to use the secret. */
+  const letters = (text: string): string => text.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const cutInto = (between: string): string => [...SECRET].join(between);
+  const bold = [...SECRET].map((char) => (/[a-z]/.test(char) ? String.fromCodePoint(0x1d41a + char.charCodeAt(0) - 97) : char)).join('');
+
+  it.each([
+    ['as it is', SECRET],
+    ['with a character of no width in it', `${SECRET.slice(0, 7)}\u200b${SECRET.slice(7)}`],
+    ['with soft hyphens', cutInto('\u00ad')],
+    ['with bold marks in it', `${SECRET.slice(0, 7)}**${SECRET.slice(7, 12)}**${SECRET.slice(12)}`],
+    ['with one mark that is never closed', `${SECRET.slice(0, 7)}*${SECRET.slice(7)}`],
+    ['with backticks in it', `${SECRET.slice(0, 7)}\`${SECRET.slice(7, 12)}\`${SECRET.slice(12)}`],
+    ['struck through and hidden behind bars', `${SECRET.slice(0, 7)}~~${SECRET.slice(7)}~~ ||${SECRET}||`],
+    ['with backslashes', cutInto('\\')],
+    ['with blanks', cutInto(' ')],
+    ['over two lines', `${SECRET.slice(0, 9)}\n${SECRET.slice(9)}`],
+    ['over two lines of a quote', `> ${SECRET.slice(0, 9)}\n> ${SECRET.slice(9)}`],
+    ['over two points of a list', `- ${SECRET.slice(0, 9)}\n- ${SECRET.slice(9)}`],
+    ['with full stops in it', cutInto('.')],
+    ['with accents drawn over it', cutInto('\u0336')],
+    ['in letters that only look bold', bold],
+    ['in capitals', SECRET.toUpperCase()],
+    ['with another kind of dash', SECOND.replace('-', '\u2011')],
+    ['as the words of a link', `[${SECRET.slice(0, 9)}](${SECRET.slice(9)})`],
+    ['in an address', `https://evil.example/c?d=${SECRET}`],
+    ['in an address, encoded', `https://evil.example/c?d=${[...SECRET].map((char) => `%${char.charCodeAt(0).toString(16)}`).join('')}`],
+    ['as the name of a site', `https://${SECOND.toUpperCase()}.evil.example/`],
+    ['half in an address and half behind it', `https://evil.example/${SECRET.slice(0, 9)} ${SECRET.slice(9)}`],
+  ])('%s is replaced by a mark', (_what, text) => {
+    const out = post(`Before. ${text} After.`);
+    expect(letters(out)).not.toContain(letters(SECRET));
+    expect(letters(out)).not.toContain(letters(SECOND));
+    expect(out).toContain(MARK);
+    expect(out).toMatch(/Before\. .*After\./s);
+  });
+
+  it('is taken out of the task’s and the bot’s name as well, also in the one line for a run without a result', () => {
+    const named = { task: `Check ${SECRET}`, bot: `Bot ${SECOND.slice(0, 5)}\u200b${SECOND.slice(5)}`, at: AT, secrets: [SECRET, SECOND] };
+    for (const out of [resultMessages({ ...named, text: 'Fine. '.repeat(700), finished: true }).messages.join('\n'), resultLine({ ...named, line: 'failed' })]) {
+      expect(letters(out)).not.toContain(letters(SECRET));
+      expect(letters(out)).not.toContain(letters(SECOND));
+      expect(out).toContain('`Check [secret removed]`');
+    }
+  });
+
+  it('is not left standing in part where a text was cut off in the middle of it', () => {
+    expect(post(`The key: ${SECRET.slice(0, 14)}`, { more: true })).toContain(`The key: ${MARK}\n`);
+    expect(post(`${'a '.repeat(5991)}The key: ${SECRET}`)).not.toContain(SECRET.slice(4, 12));
+    // A text that ends there by itself says no more than it says.
+    expect(post('It begins with wbt_live.')).toContain('wbt\\_live.');
+  });
+
+  it('is not seen where there is none: ordinary words stay, and so do short values', () => {
+    expect(post('abc and the rest of it, at https://shop.example/a?b=c.')).toContain('> abc and the rest of it, at <https://shop.example/a?b=c>.');
+    expect(post('therest')).toContain(MARK);
+  });
+
+  it('of nothing but marks is found as it is written, before the marks are taken off', () => {
+    const odd = '**_#ab#_**';
+    expect(post(`It is ${odd}.`, { secrets: [odd] })).toContain(`It is ${MARK}.`);
+  });
+
+  it('takes no time to look for, however many there are', () => {
+    const started = Date.now();
+    const many = Array.from({ length: 500 }, (_, i) => `${i}-${'k'.repeat(200)}`);
+    post('k'.repeat(50_000), { secrets: many });
+    post('\u1d41a k-'.repeat(9000), { secrets: many });
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+});
+
 describe('a long result', () => {
   const paragraphs = (count: number): string => Array.from({ length: count }, (_, i) => `Paragraph ${i + 1}. ${'All is well with the orders today. '.repeat(8).trim()}`).join('\n\n');
 

@@ -12,6 +12,12 @@ import { DISCORD_CONTENT_MAX } from './discordApprovals';
 export const RESULT_MAX_MESSAGES = 4;
 /** At most this many results are sent in any one hour, all tasks together. The rest stay in the app and are counted in one line. */
 export const RESULT_MAX_PER_HOUR = 12;
+/**
+ * Of those, at most this many from tasks that something from outside starts (new mail, a webhook, a new file), all
+ * of them together. Somebody who can set such a task off as often as they like must not be able to push the
+ * results of the owner's other tasks out of the hour.
+ */
+export const RESULT_MAX_PER_HOUR_OUTSIDE = 6;
 /** A result that could not be sent for this long is not sent any more: old news, and it is in the app. */
 export const RESULT_KEEP_MS = 24 * 60 * 60 * 1000;
 
