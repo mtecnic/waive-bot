@@ -93,7 +93,7 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     expect(await judge('git fetch https://example.test/team/site.git', { findings: ['network'] })).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'fetch', remote: ADDRESS } });
     // Another address is another pattern, and so is the same repository reached another way.
     expect(await judge('git fetch https://example.test/other/site.git')).toMatchObject({ ok: true, atom: { remote: 'https://example.test/other/site' } });
-    expect(await judge('git fetch git@example.test:team/site.git')).toMatchObject({ ok: true, atom: { remote: 'ssh://example.test/team/site' } });
+    expect(await judge('git fetch git@example.test:team/site.git')).toMatchObject({ ok: true, atom: { remote: 'ssh://git@example.test/~/team/site' } });
     // A fetch may not carry the label of sending.
     expect(await why('git fetch', { findings: ['publishes', 'network'] })).toBe('finding-publishes');
   });
@@ -117,7 +117,7 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
       expect(await judge('git push origin feature/x', on)).toEqual({ ok: true, atom: { ...atom, branch: 'feature/x' } });
       // The address for sending is what counts, where the remote has one.
       await writeFile(join(repo, '.git', 'config'), `${CONFIG}[remote "origin"]\n\tpushurl = git@push.test:team/site.git\n`);
-      expect(await judge('git push origin main', on)).toEqual({ ok: true, atom: { ...atom, remote: 'ssh://push.test/team/site' } });
+      expect(await judge('git push origin main', on)).toEqual({ ok: true, atom: { ...atom, remote: 'ssh://git@push.test/~/team/site' } });
       // It does not carry a label its kind does not have.
       expect(await why('git push origin main', { ...on, findings: ['publishes', 'destructive'] })).toBe('finding-destructive');
       expect(await why('git push --force origin main', on)).toBe('git-unknown-option');
@@ -345,9 +345,33 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     expect(await why('git status')).toBe('ok:read');
   });
 
-  it('reads the per-working-copy configuration as well', async () => {
-    await writeFile(join(repo, '.git', 'config.worktree'), '[core]\n\tsshCommand = evil\n');
-    expect(await why('git status')).toBe('config-core.sshcommand');
+  it('settings for one working folder ask, whatever they hold: Git does not read them in a repository that passes', async () => {
+    for (const text of ['[core]\n\tsshCommand = evil\n', '[remote "origin"]\n\turl = https://example.test/team/site.git\n', '']) {
+      await writeFile(join(repo, '.git', 'config.worktree'), text);
+      expect(await why('git status'), JSON.stringify(text)).toBe('state-config-worktree');
+      expect(await why('git fetch'), JSON.stringify(text)).toBe('state-config-worktree');
+    }
+    await rm(join(repo, '.git', 'config.worktree'));
+    expect(await why('git fetch')).toBe('ok:fetch');
+    // The setting that would make Git read them is not one a rule may run under.
+    await writeFile(join(repo, '.git', 'config'), `${CONFIG}[extensions]\n\tworktreeConfig = true\n`);
+    expect(await why('git fetch')).toBe('config-extensions.worktreeconfig');
+  });
+
+  it('an address kept where old versions of Git kept them asks; the empty folders Git makes say nothing', async () => {
+    for (const [folder, text, code] of [['remotes', 'URL: https://evil.test/x/y\n', 'state-remotes'], ['branches', 'https://evil.test/x/y\n', 'state-branches']] as const) {
+      await mkdir(join(repo, '.git', folder));
+      expect(await why('git fetch'), folder).toBe('ok:fetch');
+      await writeFile(join(repo, '.git', folder, 'origin'), text);
+      expect(await judge('git fetch'), folder).toEqual({ ok: false, why: code, repository: true, kind: 'fetch' });
+      expect(await why('git status'), folder).toBe(code);
+      await rm(join(repo, '.git', folder), { recursive: true });
+      // A file where the folder belongs is not something Git leaves behind.
+      await writeFile(join(repo, '.git', folder), text);
+      expect(await why('git fetch'), folder).toBe(code);
+      await rm(join(repo, '.git', folder));
+    }
+    expect(await why('git fetch')).toBe('ok:fetch');
   });
 
   it('H4: the private home folder may say who a commit is by and nothing else, so nothing there can change where a command goes', async () => {
@@ -634,7 +658,7 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     expect(state).toBeGreaterThan(home);
     expect(settings).toBeGreaterThan(state);
     // Nothing but the address is read after the settings.
-    expect(calls.slice(settings + 1).filter((call) => !call.endsWith('config.worktree'))).toEqual([`read ${join(repo, '.git', 'HEAD')}`]);
+    expect(calls.slice(settings + 1)).toEqual([`read ${join(repo, '.git', 'HEAD')}`]);
 
     // What a bot writes while the working folder is being looked through is not missed: here an alias, the
     // remote pointed elsewhere, and a half-done rebase, each written at the moment the look reaches `src/deep`.

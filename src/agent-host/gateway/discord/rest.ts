@@ -275,11 +275,12 @@ export class DiscordRest {
 
   /**
    * A message with a row of buttons under it (or none). Used only for the owner's approval messages, whose text
-   * the main process wrote; mentions are switched off as for every message.
+   * the main process wrote; mentions are switched off as for every message. It goes now or not at all, as a result does.
    */
   async createMessageWithButtons(channelId: string, content: string, buttons: readonly OutgoingButton[]): Promise<DiscordMessageRef> {
     return this.request<DiscordMessageRef>('POST', `/channels/${id(channelId)}/messages`, {
       body: { ...messageBody({ content }), components: componentsBody(buttons) },
+      wait: false,
     });
   }
 

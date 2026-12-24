@@ -114,7 +114,7 @@ import {
   VoiceTranscribeReq,
 } from '../shared/ipc';
 import { ENGINE_LABELS } from '../shared/engines';
-import { ReminderIdReq, ReminderLaterReq, RemindersToDiscordReq } from '../shared/reminders';
+import { ReminderIdReq, ReminderLaterReq, RemindersToOwnerReq } from '../shared/reminders';
 import { emptyFrictionReport } from '../shared/friction';
 import type { ReviewAvailability } from '../shared/review';
 import type { VoiceStatus } from '../shared/voice';
@@ -139,7 +139,7 @@ import type { AgentHostSupervisor } from './agentHostSupervisor';
 import type { ApprovalInbox } from './approvals/inbox';
 import type { LearnedTrust } from './approvals/learned';
 import type { DueReminders } from './reminders/due';
-import type { ResultDelivery } from './results/delivery';
+import type { OwnerResults } from './results/places';
 import type { AuditLog } from './audit/auditLog';
 import type { BotSecrets } from './botSecrets';
 import type { BrowserService } from './browser/browserService';
@@ -175,8 +175,8 @@ export interface IpcDeps {
   approvals: ApprovalInbox;
   /** The learned rules (approvals/learned.ts): read and taken back from the page, never made by it. */
   learned: Pick<LearnedTrust, 'rules' | 'revoke'>;
-  /** Where the results of scheduled tasks are sent (results/delivery.ts): the owner's choice comes in with a save and is kept there. */
-  results: Pick<ResultDelivery, 'list' | 'save' | 'removed' | 'remindersToDiscord' | 'setRemindersToDiscord'>;
+  /** Where the results of scheduled tasks are sent (results/places.ts): the owner's choices come in with a save and are kept there. */
+  results: Pick<OwnerResults, 'list' | 'save' | 'removed' | 'reminders' | 'setReminders'>;
   /** The reminders that came due and wait in the window's bar. */
   reminders: Pick<DueReminders, 'list' | 'done' | 'later'>;
   audit: AuditLog;
@@ -201,7 +201,7 @@ export interface IpcDeps {
   /** Things found out while starting that the owner should be told once, beside the settings store's own. */
   startupNotices?(): Promise<string[]>;
   /** Running without a window: what this computer offers, and a page a click outside the window asked for. */
-  background?: { status(): BackgroundStatus; takePendingPage(): BackgroundPage | null };
+  background?: { statusNow(): Promise<BackgroundStatus>; takePendingPage(): BackgroundPage | null };
   /** What the system said about the quick-entry shortcut the last time it was registered; undefined when it is active or off. */
   quickEntryProblem?(): string | undefined;
   /**
@@ -521,7 +521,7 @@ export function registerIpc(deps: IpcDeps): () => void {
       // A different bot starts with nobody approved and nowhere to answer: what the owner allowed was allowed for the bot they had then.
       const otherBot = m.botUserId !== undefined && check.botUserId !== undefined && m.botUserId !== check.botUserId;
       return {
-        ...(otherBot ? { senders: [], allowTools: false, ownerUserId: undefined, ...(platform === 'telegram' ? { chats: [] } : { channels: [] }) } : {}),
+        ...(otherBot ? { senders: [], allowTools: false, ownerUserId: undefined, ...(platform === 'telegram' ? { chats: [], approvalsInDm: false } : { channels: [] }) } : {}),
         enabled: true,
         botUserId: check.botUserId ?? m.botUserId,
         botName: check.botName?.slice(0, 100) ?? m.botName,
@@ -547,7 +547,7 @@ export function registerIpc(deps: IpcDeps): () => void {
         senders: [],
         // Who the owner is there is forgotten with everyone else.
         ownerUserId: undefined,
-        ...(platform === 'telegram' ? { chats: [] } : { channels: [], teamId: undefined, teamName: undefined }),
+        ...(platform === 'telegram' ? { chats: [], approvalsInDm: false } : { channels: [], teamId: undefined, teamName: undefined }),
       }));
     } else {
       await updateMessaging(platform, () => ({ enabled: false }));
@@ -604,7 +604,7 @@ export function registerIpc(deps: IpcDeps): () => void {
     return result.canceled ? null : (result.filePaths[0] ?? null);
   };
   handle(IPC.appPickFolder, (payload, event) => pickFolder(PickFolderReq.parse(payload).purpose, event));
-  handle(IPC.backgroundStatus, (): BackgroundStatus => deps.background?.status() ?? { trayAvailable: false, keepRunning: false, closeAction: 'quit', startWithSystem: { available: false }, notificationsSupported: false });
+  handle(IPC.backgroundStatus, async (): Promise<BackgroundStatus> => (await deps.background?.statusNow()) ?? { trayAvailable: false, keepRunning: false, closeAction: 'quit', startWithSystem: { available: false }, wake: { available: false }, notificationsSupported: false });
   handle(IPC.backgroundPendingPage, () => deps.background?.takePendingPage() ?? null);
   handle(IPC.appStartupNotices, async () => {
     let found: string[] = [];
@@ -704,8 +704,10 @@ export function registerIpc(deps: IpcDeps): () => void {
     const { id, minutes } = ReminderLaterReq.parse(payload);
     return deps.reminders.later(id, minutes);
   });
-  handle(IPC.remindersToDiscord, () => results.remindersToDiscord());
-  handle(IPC.remindersSetToDiscord, (payload) => results.setRemindersToDiscord(RemindersToDiscordReq.parse(payload).on));
+  handle(IPC.remindersToDiscord, () => results.reminders('discord-dm'));
+  handle(IPC.remindersSetToDiscord, (payload) => results.setReminders('discord-dm', RemindersToOwnerReq.parse(payload).on));
+  handle(IPC.remindersToTelegram, () => results.reminders('telegram-dm'));
+  handle(IPC.remindersSetToTelegram, (payload) => results.setReminders('telegram-dm', RemindersToOwnerReq.parse(payload).on));
 
   handle(IPC.usageSummary, () => supervisor.rpc({ method: 'usage.summary' }));
   handle(IPC.runsList, () => supervisor.rpc({ method: 'runs.list' }));

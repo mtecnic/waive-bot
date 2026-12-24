@@ -243,7 +243,18 @@ const STATE_THAT_ASKS: readonly string[] = [
   // Repositories inside this one, and other working folders of it: each runs under files nothing here has read.
   'modules',
   'worktrees',
+  // Settings for one working folder. Git reads this file only where the repository's own settings switch it on,
+  // and those that do ask anyway: here it says something that Git does not see, so nothing in it may be taken
+  // for the address a command goes to.
+  'config.worktree',
+  // Where old versions of Git kept the addresses of other repositories. Git still looks there for a name, or for
+  // the short form of an ssh address, that the settings do not have, and goes to the address in the file.
+  'remotes',
+  'branches',
 ];
+
+/** Of these, the folders that Git makes itself and leaves behind empty. An empty one says nothing. */
+const EMPTY_SAYS_NOTHING: ReadonlySet<string> = new Set(['modules', 'worktrees', 'remotes', 'branches']);
 
 /** Whether a folder is laid out as a repository itself (what `.git` holds, without being called `.git`). */
 async function looksLikeRepository(fs: GitCheckFs, dir: string): Promise<boolean> {
@@ -310,8 +321,9 @@ async function walkWorkingFolder(fs: GitCheckFs, top: string): Promise<string | 
  *    (recorded in the index), and the whole working folder (another `.git`, attributes files, any link);
  * 5. last, immediately before the answer, what a rule most depends on: the private home folder commands are
  *    given (its Git settings files may say who a commit is by and nothing else; no attributes file; nothing
- *    under `.ssh`), what in `.git` points Git at another folder or holds a half-done step, and `config` and
- *    `config.worktree`, which may hold only settings on the list;
+ *    under `.ssh`), what in `.git` points Git at another folder or another address or holds a half-done step
+ *    (a `config.worktree` and anything in `remotes` or `branches` among it), and `config`, which may hold only
+ *    settings on the list;
  * 6. for a command that fetches: the one address it comes from, which must be https or ssh. For a push, where
  *    the owner switched on that one can be learned: the one address it goes to, that the branch it names is a
  *    branch here and nothing that stands for another, and that no setting sends it to another branch or sends
@@ -526,8 +538,7 @@ async function inspectPlaceInner(
     for (const name of STATE_THAT_ASKS) {
       const kind = await fs.kind(join(gitDir, name));
       if (kind === null) continue;
-      // An empty folder of the two that Git makes and leaves behind says nothing.
-      if ((name === 'modules' || name === 'worktrees') && kind === 'dir' && (await fs.entries(join(gitDir, name))).length === 0) continue;
+      if (EMPTY_SAYS_NOTHING.has(name) && kind === 'dir' && (await fs.entries(join(gitDir, name))).length === 0) continue;
       return repo(`state-${name.replace(/[^A-Za-z]+/g, '-').toLowerCase()}`);
     }
   } catch {
@@ -535,7 +546,6 @@ async function inspectPlaceInner(
   }
 
   // 4. The settings, last of all.
-  const entries: GitConfigEntry[] = [];
   const main = await fs.read(join(gitDir, 'config')).then(
     (text) => text,
     () => undefined,
@@ -544,10 +554,7 @@ async function inspectPlaceInner(
   if (main === undefined || main === null) return repo('config-unreadable');
   const parsedMain = parseGitConfig(main);
   if (!parsedMain.ok) return repo('config-unreadable');
-  entries.push(...parsedMain.entries);
-  const worktree = await configOf(fs, join(gitDir, 'config.worktree'));
-  if (worktree === null) return repo('config-unreadable');
-  entries.push(...worktree);
+  const { entries } = parsedMain;
   const problems = gitConfigProblems(entries, 'repository');
   if (problems.length > 0) return repo(`config-${problems[0] as string}`);
   return { top, gitDir, entries };

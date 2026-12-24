@@ -136,7 +136,7 @@ describe('learned trust: messages and Git patterns', () => {
 
   it('M6: how the other computer is reached is part of the address, so a rule learned over https does not cover ssh', () => {
     const https: LearnedAtom = { type: 'git', repo: '/work/site', kind: 'fetch', remote: 'https://example.test/team/site' };
-    const ssh: LearnedAtom = { type: 'git', repo: '/work/site', kind: 'fetch', remote: 'ssh://example.test/team/site' };
+    const ssh: LearnedAtom = { type: 'git', repo: '/work/site', kind: 'fetch', remote: 'ssh://git@example.test/team/site' };
     expect(atomCovers(https, ssh)).toBe(false);
     expect(atomCovers(ssh, https)).toBe(false);
     expect(atomKey(https)).not.toBe(atomKey(ssh));
@@ -170,7 +170,7 @@ describe('learned trust: the words on the card', () => {
     expect(describeAtoms([mail('@supplier.test', { attachments: true })], { botName: 'Ada' })).toBe('replies from Ada to anyone at supplier.test in existing threads, with or without attachments from the bot’s own folder');
     expect(describeAtoms([{ type: 'git', repo: '/home/me/work/site', kind: 'read' }], names)).toBe('Git commands that only look (status, log, diff and the like) from Ada in the folder “site”');
     expect(describeAtoms([{ type: 'git', repo: 'C:\\work\\site', kind: 'fetch', remote: 'https://example.test/team/site' }], names)).toBe('Git commands that fetch from another computer (fetch, pull) from Ada in the folder “site”, from https://example.test/team/site only');
-    expect(describeAtoms([{ type: 'git', repo: '/work/site', kind: 'fetch', remote: 'ssh://example.test/team/site' }], names)).toContain('in the folder “site”, from ssh://example.test/team/site only');
+    expect(describeAtoms([{ type: 'git', repo: '/work/site', kind: 'fetch', remote: 'ssh://git@example.test/team/site' }], names)).toContain('in the folder “site”, from ssh://git@example.test/team/site only');
     expect(describeAtoms([{ type: 'git', repo: '/work/site', kind: 'local' }], names)).toContain('without throwing anything away');
     expect(describeAtoms([], names)).toBe('');
   });

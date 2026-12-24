@@ -23,6 +23,7 @@ import type {
 } from '../contracts';
 import type { LoopProfile } from '../profile';
 import { stoppedByAppClosing } from '../runs/runRegistry';
+import { takenInBy } from '../runs/turnState';
 import { coerceArgs } from './argShape';
 import type { ConcurrencyGate, RateLimiter } from './guardrails';
 import { configuredFor } from './offer';
@@ -300,19 +301,6 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
       }
     }
   };
-  const takenInBy = (ctx: ToolRunContext): { other: boolean; mailFrom: string[] } => {
-    let seen: { other: boolean; mailFrom: string[] } | undefined;
-    try {
-      seen = ctx.turnState.get().takenIn;
-    } catch {
-      seen = undefined;
-    }
-    // No record: not known, which is "it has". A run that something from outside started, or whose task
-    // another bot wrote, has read a stranger's words before its first tool call.
-    if (seen === undefined) return { other: true, mailFrom: [] };
-    return { other: seen.other || ctx.outsideInput === true, mailFrom: [...seen.mailFrom].sort() };
-  };
-
   const secretsFor = (ctx: ToolRunContext): string[] => {
     let list = secretsByRun.get(ctx);
     if (list === undefined) {

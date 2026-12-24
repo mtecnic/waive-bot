@@ -195,21 +195,25 @@ export function withOwner(settings: Settings, platform: GatewayPlatform, userId:
     const { ownerUserId: _dropped, ...rest } = current;
     return (userId !== undefined ? { ...rest, ownerUserId: userId } : rest) as T;
   };
-  // On Discord the mark also decides who is sent requests to answer. That was switched on for one account: marking
+  // On Discord and Telegram the mark also decides who is sent requests to answer. That was switched on for one account: marking
   // another, or nobody, switches it off, so it is never carried over to somebody the owner did not choose it for.
   if (platform === 'discord') return withIntegration(settings, 'discord', (d) => (d.ownerUserId === userId ? d : { ...set(d), approvalsInDm: false }));
-  if (platform === 'telegram') return withIntegration(settings, 'telegram', set);
+  if (platform === 'telegram') return withIntegration(settings, 'telegram', (t) => (t.ownerUserId === userId ? t : { ...set(t), approvalsInDm: false }));
   return withIntegration(settings, 'slack', set);
 }
 
-/** Whether "Send approval requests from all my bots to my Discord DMs" is on for Discord. */
-export function approvalsInDmOf(settings: Settings): boolean {
-  return settings.integrations.discord.approvalsInDm;
+/** The services on which the owner can be sent requests to answer. Each has a switch of its own. */
+export type AnswerPlatform = 'discord' | 'telegram';
+
+/** Whether "Send approval requests from all my bots to my Discord DMs", or the same for Telegram, is on. */
+export function approvalsInDmOf(settings: Settings, platform: AnswerPlatform = 'discord'): boolean {
+  return settings.integrations[platform].approvalsInDm;
 }
 
-/** Switches "Send approval requests from all my bots to my Discord DMs". It can only be switched on while somebody on the approved list is marked as the owner. */
-export function withApprovalsInDm(settings: Settings, on: boolean): Settings {
-  if (on && ownerOf(settings, 'discord') === undefined) return settings;
+/** Switches it. It can only be switched on while somebody on the approved list there is marked as the owner. */
+export function withApprovalsInDm(settings: Settings, on: boolean, platform: AnswerPlatform = 'discord'): Settings {
+  if (on && ownerOf(settings, platform) === undefined) return settings;
+  if (platform === 'telegram') return withIntegration(settings, 'telegram', (t) => (t.approvalsInDm === on ? t : { ...t, approvalsInDm: on }));
   return withIntegration(settings, 'discord', (d) => (d.approvalsInDm === on ? d : { ...d, approvalsInDm: on }));
 }
 

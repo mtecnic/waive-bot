@@ -416,6 +416,7 @@ describe('learned trust: the file', () => {
     ['a kind of thing this version does not know', { type: 'everything' }],
     ['the Git kind "network", which covered fetching and sending alike', { type: 'git', repo: '/work/site', kind: 'network', remote: 'example.test/team/site' }],
     ['an address without how it is reached', { type: 'git', repo: '/work/site', kind: 'fetch', remote: 'example.test/team/site' }],
+    ['an ssh address without its user', { type: 'git', repo: '/work/site', kind: 'fetch', remote: 'ssh://example.test/team/site' }],
     ['a fetch rule for no address', { type: 'git', repo: '/work/site', kind: 'fetch' }],
     ['a rule for looking that names an address', { type: 'git', repo: '/work/site', kind: 'read', remote: 'https://example.test/team/site' }],
     ['a mail address that is not plain printable characters', { type: 'mail', mailboxId: 'shop', to: 'd\u0430na@supplier.test', reply: true, attachments: false }],
@@ -440,6 +441,17 @@ describe('learned trust: the file', () => {
     expect(stored.streaks).toHaveLength(1);
     expect(audit.map((line) => line.status)).toEqual(['learned-rule-removed']);
     expect(audit[0]?.detail).toContain('3 learned rules or counts of a kind this version does not have');
+  });
+
+  it('an ssh address with its user, and an https address, are rules this version makes: both stay', async () => {
+    const at = new Date(now - DAY).toISOString();
+    const rule = (id: string, remote: string): unknown => ({ id, botId: 'assistant', atom: { type: 'git', repo: '/work/site', kind: 'fetch', remote }, createdAt: at, how: 'offered', answers: [at], uses: 0 });
+    await writeFile(join(dir, 'learned.json'), JSON.stringify({ version: 2, rules: [rule('lr-1', 'ssh://git@example.test/~/site'), rule('lr-2', 'https://example.test/team/site')], streaks: [] }));
+    const store = open();
+    await store.load();
+    await store.settled();
+    expect(store.rules().map((entry) => entry.id)).toEqual(['lr-1', 'lr-2']);
+    expect(audit).toEqual([]);
   });
 
   it('N9: a file from before the Git kinds were settled loses every Git rule and Git count, once; what was learned for mail stays', async () => {

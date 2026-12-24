@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readdir, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { z } from 'zod';
+import { clip } from '../../shared/plainText';
 import { DueReminder } from '../../shared/reminders';
 import { MAX_REMINDER_CHARS, reminderName, Routine } from '../../shared/routines';
 import type { RoutineRun } from '../../shared/routines';
@@ -88,7 +89,7 @@ export class DueReminders {
 
   /** A scheduled run ended. Only a reminder that came due is of interest here. */
   onRunFinished(run: RoutineRun): void {
-    const text = (run.summary ?? '').trim().slice(0, MAX_REMINDER_CHARS);
+    const text = clip((run.summary ?? '').trim(), MAX_REMINDER_CHARS);
     if (run.reminder === undefined || run.status !== 'success' || text === '') return;
     const entry: DueReminder = { id: run.id, routineId: run.routineId, text, by: run.reminder.by, botId: run.reminder.botId, dueAt: run.scheduledFor, late: run.lateByMs !== undefined };
     void this.inOrder(async () => {

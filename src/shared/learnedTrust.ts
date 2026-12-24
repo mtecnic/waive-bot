@@ -69,7 +69,7 @@ export const LearnedAtom = z.discriminatedUnion('type', [
     /** The repository folder as it really is on disk. */
     repo: z.string().min(1).max(4096),
     kind: z.enum(['read', 'local', 'fetch', 'push']),
-    /** For `fetch`: the one address it comes from, as "https://host/path" or "ssh://host/path". For `push`: the one it goes to. */
+    /** For `fetch`: the one address it comes from, as "https://host/path" or "ssh://user@host/path". For `push`: the one it goes to. */
     remote: z.string().min(1).max(2048).optional(),
     /** For `push`: the one branch, here and there. */
     branch: z.string().min(1).max(200).optional(),

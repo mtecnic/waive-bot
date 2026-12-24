@@ -5,6 +5,8 @@ import { TelegramToken } from '../../../shared/gateway';
 import type { GatewayTokenCheck } from '../../../shared/gateway';
 import type { GatewayAdapter, GatewayAdapterContext, GatewayInbound, GatewayTarget } from '../types';
 import { TelegramApi, TelegramError } from './api';
+import { createOwnerDm, relayPress } from './ownerDm';
+import type { Connection, OwnerDm, OwnerDmOptions } from './ownerDm';
 import { writeFileAtomic } from '../../fsRetry';
 
 /**
@@ -28,6 +30,9 @@ import { writeFileAtomic } from '../../fsRetry';
  * The token sits in the request path (telegram/api.ts), so nothing here logs
  * an address, and what was read is remembered as a number only
  * (`state.json`: the next update to ask for).
+ *
+ * What the app itself sends to the owner's private chat, and the buttons
+ * they press there, is in telegram/ownerDm.ts.
  */
 
 export const TELEGRAM_MESSAGE_LIMIT = 4096;
@@ -89,16 +94,16 @@ async function writeOffset(file: string, offset: number): Promise<void> {
   await writeFileAtomic(file, JSON.stringify({ offset }), { mode: 0o600 });
 }
 
-interface Run {
-  ctx: GatewayAdapterContext;
-  api: TelegramApi;
+interface Run extends Connection {
   abort: AbortController;
   botUserId: string;
   botUsername: string;
 }
 
-export function createTelegramAdapter(): GatewayAdapter {
+export function createTelegramAdapter(options: OwnerDmOptions = {}): GatewayAdapter & OwnerDm {
   let run: Run | null = null;
+  /** Pressed buttons are asked for only where somebody hears of them. */
+  const wanted = options.onApprovalPress !== undefined ? ['message', 'callback_query'] : ['message'];
   /** Groups the bot was addressed in, so the owner can pick them in the app. Names are shown, never used to decide. */
   const chats = new Map<string, string>();
 
@@ -184,21 +189,20 @@ export function createTelegramAdapter(): GatewayAdapter {
     const firstBackoff = ctx.pollMs ?? BACKOFF_FIRST_MS;
     let offset = await readOffset(ctx.stateFile);
     let backoff = firstBackoff;
-    let online = true;
-
     while (run === active && !active.abort.signal.aborted) {
       let updates: unknown;
       try {
-        updates = await api.call('getUpdates', { offset, timeout: timeoutS, allowed_updates: ['message'] }, { timeoutMs: (timeoutS + 10) * 1000 });
+        updates = await api.call('getUpdates', { offset, timeout: timeoutS, allowed_updates: wanted }, { timeoutMs: (timeoutS + 10) * 1000 });
       } catch (err) {
         if (run !== active || active.abort.signal.aborted) return;
         if (err instanceof TelegramError && (err.kind === 'auth' || err.kind === 'conflict')) {
           // The token was revoked, or the bot is being run from somewhere else: trying again cannot help.
+          active.online = false;
           ctx.onState({ state: 'error', error: describe(err) });
           return;
         }
-        if (online) {
-          online = false;
+        if (active.online) {
+          active.online = false;
           ctx.onState({ state: 'connecting' });
         }
         ctx.log(`telegram could not ask for new messages (${err instanceof TelegramError ? err.kind : 'unknown'})`);
@@ -210,8 +214,8 @@ export function createTelegramAdapter(): GatewayAdapter {
       }
       if (run !== active) return;
       backoff = firstBackoff;
-      if (!online) {
-        online = true;
+      if (!active.online) {
+        active.online = true;
         ctx.onState({ state: 'online' });
       }
 
@@ -226,6 +230,12 @@ export function createTelegramAdapter(): GatewayAdapter {
       }
       for (const update of list) {
         if (run !== active) return;
+        const pressed = asRecord(update.callback_query);
+        if (pressed !== null) {
+          // Not waited for: what the main process does with an answer must not keep the next message from being read.
+          void relayPress(active, pressed, options, () => run === active);
+          continue;
+        }
         try {
           const inbound = inboundOf(active, update);
           if (inbound !== null) ctx.onInbound(inbound);
@@ -250,6 +260,7 @@ export function createTelegramAdapter(): GatewayAdapter {
   }
 
   return {
+    ...createOwnerDm(options, () => run),
     platform: 'telegram',
     label: 'Telegram',
     limits: { maxMessageChars: TELEGRAM_MESSAGE_LIMIT, minEditIntervalMs: EDIT_INTERVAL_MS, supportsEdit: true, typingRepeatMs: TYPING_REPEAT_MS },
@@ -281,7 +292,7 @@ export function createTelegramAdapter(): GatewayAdapter {
         return;
       }
       const abort = new AbortController();
-      const mine: Run = { ctx, api: apiFor(token, ctx, abort.signal), abort, botUserId: '', botUsername: '' };
+      const mine: Run = { ctx, api: apiFor(token, ctx, abort.signal), abort, online: false, botUserId: '', botUsername: '' };
       run = mine;
       try {
         const who = await whoAmI(mine.api);
@@ -292,6 +303,7 @@ export function createTelegramAdapter(): GatewayAdapter {
         }
         mine.botUserId = who.botUserId;
         mine.botUsername = (who.username ?? '').replace(/[^A-Za-z0-9_]/g, '');
+        mine.online = true;
         ctx.onState({ state: 'online', botUserId: who.botUserId, ...(who.botName !== undefined ? { botName: who.botName } : {}) });
       } catch (err) {
         if (run !== mine) return;

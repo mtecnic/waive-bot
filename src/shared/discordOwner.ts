@@ -4,7 +4,7 @@ import type { DiscordSettings } from './settings';
  * Who the owner is on Discord, for everything the app sends to them there: requests to answer
  * (main/approvals/discordApprovals.ts) and results of scheduled tasks (main/results/delivery.ts). One place, so
  * the two cannot come to disagree about it. The main process decides with it; the page uses it to say what is
- * missing.
+ * missing. telegramOwner.ts answers the same for Telegram, and ownerPlaces.ts names the two side by side.
  */
 export interface DiscordOwner {
   /** The account marked "This is me". */

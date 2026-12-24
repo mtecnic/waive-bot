@@ -333,10 +333,10 @@ describe('ApprovalInbox', () => {
         // Everything else a goal asks about is still waited for, a plug among it.
         void inbox.request(act('home-switch', { sessionId: 'task-goal-1' }), 'plug');
         expect((await waiting(inbox, 1))[0]?.state).toBe('pending');
-        for (const sessionId of ['chat-1', '3f0c1a', 'discord-123']) {
+        for (const sessionId of ['chat-1', '3f0c1a', 'discord-123', 'telegram-123']) {
           void inbox.request(act('home-secure', { sessionId, runId: `run-${sessionId}` }), sessionId);
         }
-        expect((await waiting(inbox, 4)).filter((item) => item.action === 'home-secure').map((item) => item.state)).toEqual(['pending', 'pending', 'pending']);
+        expect((await waiting(inbox, 5)).filter((item) => item.action === 'home-secure').map((item) => item.state)).toEqual(['pending', 'pending', 'pending', 'pending']);
       });
 
       it('a lock waits five minutes at most, whatever the owner set, in a chat and in their own messages; other requests keep the setting', async () => {

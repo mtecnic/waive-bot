@@ -476,14 +476,15 @@ export class LearnedTrust {
 
 /**
  * Whether a stored pattern is still one this build would make. A Git rule for fetching names its address with
- * the scheme ("https://host/path"), and one for a push also its branch; a rule for looking or changing names
- * neither.
+ * the scheme, and over ssh with the user ("https://host/path", "ssh://user@host/path"), and one for a push also
+ * its branch; a rule for looking or changing names neither. An ssh address without its user is from a version
+ * that did not tell two users on one computer apart: the rule is dropped, and what it covered asks again.
  */
 function stillAPattern(atom: LearnedAtom): boolean {
   // A mail rule names an address in plain printable characters (or "@domain").
   if (atom.type === 'mail') return /^[\x21-\x7e]+$/.test(atom.to);
   if (atom.type !== 'git') return true;
-  const addressed = atom.remote !== undefined && /^(https|ssh):\/\//.test(atom.remote);
+  const addressed = atom.remote !== undefined && /^(https:\/\/|ssh:\/\/[^/@]+@)/.test(atom.remote);
   if (atom.kind === 'push') return addressed && atom.branch !== undefined && isPlainBranchName(atom.branch);
   return (atom.kind === 'fetch' ? addressed : atom.remote === undefined) && atom.branch === undefined;
 }

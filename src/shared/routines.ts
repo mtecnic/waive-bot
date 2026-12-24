@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { BotId, ID_PATTERN, OpaqueId } from './ids';
-import { withoutHidden } from './plainText';
+import { clip, withoutHidden } from './plainText';
 
 /** What a mail trigger looks at. Every field given must match; all are compared by code, never by a model. */
 export const MailTriggerMatch = z.object({
@@ -102,9 +102,10 @@ export const RUN_SUMMARY_CHARS = 4000;
 
 /**
  * A place outside the app a run's result can also be sent to. 'discord-dm': the owner's own direct messages on
- * Discord. A new place is a new name here and needs no change to what is stored.
+ * Discord; 'telegram-dm': their own private chat with the bot on Telegram (shared/ownerPlaces.ts). A new place is a
+ * new name here and needs no change to what is stored.
  */
-export const ResultPlace = z.enum(['discord-dm']);
+export const ResultPlace = z.enum(['discord-dm', 'telegram-dm']);
 export type ResultPlace = z.infer<typeof ResultPlace>;
 
 /** A name this version does not know (written by a newer one) is dropped, so the task itself still loads and runs. */
@@ -160,6 +161,20 @@ export const Routine = z.object({
    * stores or says about it counts for nothing.
    */
   alsoSendTo: ResultPlaces.optional(),
+  /**
+   * Whether a sleeping computer is woken for it (Windows only, main/background/waker.ts). Set on the page's form
+   * alone: the tools a bot schedules with have no field for it and only ever make new tasks. It means nothing for
+   * a task that has no time of its own, and the scheduler leaves it out there.
+   */
+  wakeComputer: z.boolean().optional(),
+  /**
+   * A bot made this task in a conversation that had read words other people wrote, so its prompt may be theirs.
+   * Every run then starts as one that has read such words (learned trust, `ToolRunContext.outsideInput`): without
+   * it a bot could leave that behind by scheduling the same thing for a minute later. Set by the tool a bot
+   * schedules with, from what the app recorded and not from anything the model says. It stays for as long as the
+   * task is there, whoever saves it again and whatever they send; it can only make a request ask.
+   */
+  othersWords: z.boolean().optional(),
 });
 export type Routine = z.infer<typeof Routine>;
 
@@ -181,7 +196,7 @@ export function reminderText(text: string): string {
 /** The name of a reminder in the list of tasks: the start of its words, on one line. */
 export function reminderName(text: string): string {
   const line = text.trim().replace(/\s+/g, ' ');
-  return line.length <= 80 ? line : `${line.slice(0, 79).trimEnd()}…`;
+  return line.length <= 80 ? line : `${clip(line, 79).trimEnd()}…`;
 }
 
 /** A task's catch-up rule with the defaults filled in. A reminder is told however late, after any time away: that it was forgotten is just what must not happen. */
@@ -263,6 +278,8 @@ export interface SchedulerStatus {
   reason?: string;
   /** ISO 8601. */
   nextRunAt?: string;
+  /** The same, among the tasks the computer is to be woken for (`Routine.wakeComputer`). */
+  nextWakeAt?: string;
   onlyWhileOpen: true;
 }
 

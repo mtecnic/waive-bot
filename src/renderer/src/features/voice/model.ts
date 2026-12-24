@@ -18,7 +18,19 @@ export interface Form {
   pushToTalkKey: string;
   quickEnabled: boolean;
   quickAccelerator: string;
+  /** The name of the computer's voice, empty for its usual one. */
+  computerVoice: string;
+  rate: number;
+  readReplies: boolean;
 }
+
+/** How fast the computer's voice reads. */
+export const RATES: readonly { value: number; label: string }[] = [
+  { value: 0.8, label: 'Slowly' },
+  { value: 1, label: 'Normally' },
+  { value: 1.25, label: 'Quickly' },
+  { value: 1.5, label: 'Very quickly' },
+];
 
 export function formOf(settings: Settings): Form {
   const half = (kind: VoiceKind): HalfForm => ({
@@ -34,6 +46,9 @@ export function formOf(settings: Settings): Form {
     pushToTalkKey: settings.voice.pushToTalkKey,
     quickEnabled: settings.voice.quickEntry.enabled,
     quickAccelerator: settings.voice.quickEntry.accelerator,
+    computerVoice: settings.voice.computerVoice.voice ?? '',
+    rate: settings.voice.computerVoice.rate,
+    readReplies: settings.voice.readReplies,
   };
 }
 
@@ -51,6 +66,8 @@ export function voiceFromForm(form: Form): { ok: true; voice: Settings['voice'] 
     tts: half(form.tts),
     pushToTalkKey: form.pushToTalkKey.trim(),
     quickEntry: { enabled: form.quickEnabled, accelerator: form.quickAccelerator.trim() },
+    computerVoice: { ...(form.computerVoice !== '' ? { voice: form.computerVoice } : {}), rate: form.rate },
+    readReplies: form.readReplies,
   });
   if (parsed.success) return { ok: true, voice: parsed.data };
   const where = parsed.error.issues[0]?.path.join('.') ?? '';
@@ -65,28 +82,28 @@ export function voiceFromForm(form: Form): { ok: true; voice: Settings['voice'] 
 }
 
 /**
- * What is said after a save. Voice switched on with no address saved changes
- * nothing the owner can see (no talk button, no Read aloud), so "Saved."
- * alone would leave them looking for a button that is not coming.
- */
-/**
  * What is said after a save. A shortcut the system refused is the first thing to say (S11): "Saved." alone would
  * be untrue in effect, and until this the owner only heard of it at the next start.
  */
-export function afterSaveNote(voice: Settings['voice'], status: { quickEntryProblem?: string } | null): { text: string; error: boolean } {
+export function afterSaveNote(voice: Settings['voice'], status: { quickEntryProblem?: string } | null, computerSpeaks: boolean): { text: string; error: boolean } {
   const problem = voice.quickEntry.enabled ? status?.quickEntryProblem : undefined;
   if (problem !== undefined && problem.trim() !== '') return { text: `Saved, but the shortcut is not active. ${problem}`, error: true };
-  return { text: savedNote(voice), error: false };
+  return { text: savedNote(voice, computerSpeaks), error: false };
 }
 
-export function savedNote(voice: Settings['voice']): string {
+/**
+ * Voice switched on with nothing set up changes nothing the owner can see (no talk button, no Read aloud), so
+ * "Saved." alone would leave them looking for a button that is not coming. `computerSpeaks`: this computer has a
+ * voice of its own, and Read aloud needs no address.
+ */
+export function savedNote(voice: Settings['voice'], computerSpeaks: boolean): string {
   if (!voice.enabled) return 'Saved.';
   const talk = voice.stt.baseUrl !== undefined;
-  const read = voice.tts.baseUrl !== undefined;
+  const read = computerSpeaks || voice.tts.baseUrl !== undefined;
   if (!talk && !read) {
     return 'Saved. Voice is on, but nothing changes in the chat yet: the talk button only appears once you enter the address of a speech-to-text service above, and Read aloud once you enter the address of a text-to-speech service.';
   }
-  if (!talk) return 'Saved. Voice is on, but the talk button only appears once you enter the address of a speech-to-text service above.';
+  if (!talk) return 'Saved. Read aloud is now under each reply, but the talk button only appears once you enter the address of a speech-to-text service above.';
   if (!read) return 'Saved. The talk button is now in the chat. Read aloud only appears once you enter the address of a text-to-speech service above.';
   return 'Saved. The talk button and Read aloud are now in the chat.';
 }

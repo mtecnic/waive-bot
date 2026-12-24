@@ -571,17 +571,18 @@ export function createPlatformRunner(adapter: GatewayAdapter, deps: PlatformDeps
     // and does not start it afresh.
     let timeLeft = TURN_TIMEOUT_MS;
     let countingSince = clock.now();
-    // The owner's own direct messages, with answering requests from there switched on (Discord only): a request
-    // of this turn that needs a yes is waited on. Decided from the settings and the envelope of the message.
+    // The owner's own direct messages, with answering requests from there switched on (Discord and Telegram): a
+    // request of this turn that needs a yes is waited on. Decided from the settings and the envelope of the message.
+    const place = platform === 'slack' ? null : cfg.integrations[platform];
     const ownerPresent =
-      platform === 'discord' &&
-      cfg.integrations.discord.approvalsInDm &&
+      place !== null &&
+      place.approvalsInDm &&
       withTools &&
       direct &&
       job.inbound.shared !== true &&
       current.state === 'online' &&
-      cfg.integrations.discord.ownerUserId !== undefined &&
-      job.inbound.sender.id === cfg.integrations.discord.ownerUserId &&
+      place.ownerUserId !== undefined &&
+      job.inbound.sender.id === place.ownerUserId &&
       approvedPeople(cfg, platform).includes(job.inbound.sender.id);
     /** Calls of this turn that wait for the owner's answer. While one does, the turn's own time limit stands still. */
     const waitingCalls = new Set<string>();

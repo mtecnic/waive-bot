@@ -120,6 +120,34 @@ describe('routine form: "Send me the result"', () => {
     expect(on).toContain('Until then nothing of this task is sent.');
     expect(on).toContain('routines-banner warn');
   });
+
+  it('has a tick of its own for Telegram, with its own name, account and what is missing there', async () => {
+    const telegram = { on: false, onChange: () => undefined, problem: null, ownerName: 'Sam on Telegram' };
+    const off = await field({ telegram });
+    expect(radio(off, 'routine-send-app')).toContain('checked');
+    for (const place of ['discord', 'telegram']) expect(radio(off, `routine-send-${place}`)).not.toMatch(/checked|disabled/);
+    expect(off).toContain('goes through Telegram, and Telegram keeps it');
+    expect(off).toContain('It goes to Sam on Telegram, the account you marked “This is me”, and to nobody else.');
+    // One, the other or both: each says how it stands by itself.
+    const both = await field({ toDiscord: true, telegram: { ...telegram, on: true } });
+    expect(radio(both, 'routine-send-app')).not.toContain('checked');
+    for (const place of ['discord', 'telegram']) expect(radio(both, `routine-send-${place}`)).toContain('checked');
+    const only = await field({ telegram: { ...telegram, on: true } });
+    expect(radio(only, 'routine-send-app')).not.toContain('checked');
+    expect(radio(only, 'routine-send-discord')).not.toContain('checked');
+    const missing = await field({ telegram: { ...telegram, on: true, problem: 'no-owner' } });
+    expect(missing).toContain('waivebot does not know which Telegram account is yours');
+    expect(missing).toContain('Until then nothing of this task is sent to Telegram.');
+    expect(missing).toContain('data-testid="routine-send-telegram-needs"');
+    expect(missing).not.toContain('data-testid="routine-send-needs"');
+    expect(radio(await field({ telegram: { ...telegram, problem: 'not-connected' } }), 'routine-send-telegram')).toContain('disabled');
+  });
+
+  it('is said on the line of the task in the list', async () => {
+    const { SEND_RESULT_COPY } = (await import(join(FEATURES, 'routines/SendResultField.tsx'))) as { SEND_RESULT_COPY: { inList(names: string[]): string } };
+    expect(SEND_RESULT_COPY.inList(['Discord'])).toBe('result also sent to your Discord');
+    expect(SEND_RESULT_COPY.inList(['Discord', 'Telegram'])).toBe('result also sent to your Discord and your Telegram');
+  });
 });
 
 describe('the form offers both choices', () => {
