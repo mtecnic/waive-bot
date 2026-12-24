@@ -39,6 +39,8 @@ export type CallOutcome =
       finalUrl: string;
       /** Set when the answer is a redirect that was not followed, with why. */
       redirect?: 'write-not-resent' | 'no-location';
+      /** An answer that arrived but holds nothing the action can take its parts from; set by the handler, for actions that name their parts. */
+      unusable?: 'too-large' | 'not-data';
       retryAfterSeconds?: number;
       durationMs: number;
     }

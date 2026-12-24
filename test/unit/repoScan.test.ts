@@ -123,6 +123,8 @@ const DOCUMENTED_HOSTS: ReadonlySet<string> = new Set([
   'slack.com',
   'api.search.brave.com',
   'api.tavily.com',
+  // The one ready-made shop connection with a fixed address; contacted only once the owner entered a key (src/shared/shopPresets.ts).
+  'api.stripe.com',
   // The project's own page, named in the user-agent Discord asks every bot to send. Nothing is fetched from it.
   'github.com',
   // Not a host of its own: the first label of "autoconfig.<the domain of the owner's own mail address>", where a

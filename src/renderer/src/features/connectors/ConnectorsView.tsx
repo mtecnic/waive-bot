@@ -1,6 +1,8 @@
 import { useState } from 'react';
-import type { ConnectorConfig, DatabaseConnector } from '../../../../shared/connectors';
+import type { ConnectorConfig, DatabaseConnector, HttpApiConnector } from '../../../../shared/connectors';
 import type { Settings } from '../../../../shared/settings';
+import { SHOP_PRESETS, shopPreset } from '../../../../shared/shopPresets';
+import type { ShopPresetId } from '../../../../shared/shopPresets';
 import { DatabaseConnectorEditor } from '../databases/DatabaseConnectorEditor';
 import { DatabaseTools } from '../databases/DatabaseTools';
 import { EmptyHint } from '../../shell/EmptyHint';
@@ -8,10 +10,11 @@ import { useAppStore } from '../../state/appStore';
 import { BotGrants } from './BotGrants';
 import { SheetsSection } from '../sheets/SheetsSection';
 import { HttpConnectorEditor } from './HttpConnectorEditor';
+import { PresetConnectorEditor } from './PresetConnectorEditor';
 import { botsUsing, removeConnector, saveConnector, uniqueConnectorId } from './model';
 import './connectors.css';
 
-type Open = { kind: 'none' } | { kind: 'choose' } | { kind: 'new-api' } | { kind: 'new-database' } | { kind: 'connector'; id: string };
+type Open = { kind: 'none' } | { kind: 'choose' } | { kind: 'new-api' } | { kind: 'new-database' } | { kind: 'new-preset'; preset: ShopPresetId } | { kind: 'connector'; id: string; all?: boolean };
 
 const ENGINE_WORDS: Record<DatabaseConnector['engine'], string> = { sqlite: 'SQLite file', postgresql: 'PostgreSQL', mysql: 'MySQL or MariaDB', mssql: 'SQL Server' };
 
@@ -21,7 +24,7 @@ function hintFor(connector: ConnectorConfig, bots: number): string {
       ? `Database (${ENGINE_WORDS[connector.engine]})`
       : connector.kind === 'files'
         ? `Shared ${connector.folders.length === 1 ? 'folder' : 'folders'}`
-        : `Web service, ${connector.operations.length} ${connector.operations.length === 1 ? 'action' : 'actions'}`;
+        : `${connector.preset !== undefined ? shopPreset(connector.preset).name : 'Web service'}, ${connector.operations.length} ${connector.operations.length === 1 ? 'action' : 'actions'}`;
   const who = bots === 0 ? 'no bot uses it yet' : bots === 1 ? 'used by 1 bot' : `used by ${bots} bots`;
   return `${what}; ${connector.enabled ? who : 'switched off'}`;
 }
@@ -185,8 +188,14 @@ export function ConnectorsPage({ settings, saveSettings }: PageProps) {
           {open.kind === 'choose' && (
             <div className="connector-editor" data-testid="connector-choose">
               <h3>What do you want to connect?</h3>
+              {SHOP_PRESETS.map((preset) => (
+                <button key={preset.id} type="button" className="connector-choice" data-testid={`connector-add-${preset.id}`} onClick={() => show({ kind: 'new-preset', preset: preset.id })}>
+                  <strong>{preset.name}</strong>
+                  <span className="muted">{preset.about}</span>
+                </button>
+              ))}
               <button type="button" className="connector-choice" data-testid="connector-add-api" onClick={() => show({ kind: 'new-api' })}>
-                <strong>A web service (API)</strong>
+                <strong>Another web service (API)</strong>
                 <span className="muted">An online tool or a program on your network that other software can talk to: a shop, a booking system, an accounting package.</span>
               </button>
               <button type="button" className="connector-choice" data-testid="connector-add-database" onClick={() => show({ kind: 'new-database' })}>
@@ -207,7 +216,21 @@ export function ConnectorsPage({ settings, saveSettings }: PageProps) {
               <DatabaseConnectorEditor key={formKey} onSave={(database) => void addDatabase(database)} onCancel={() => show({ kind: 'none' })} />
             </div>
           )}
-          {current?.kind === 'http-api' && <HttpConnectorEditor key={formKey} settings={settings} saveSettings={saveSettings} saved={current} onSaved={() => undefined} onClose={() => show({ kind: 'none' })} />}
+          {(open.kind === 'new-preset' || (current?.kind === 'http-api' && current.preset !== undefined && open.kind === 'connector' && open.all !== true)) && (
+            <PresetConnectorEditor
+              key={formKey}
+              preset={shopPreset(open.kind === 'new-preset' ? open.preset : ((current as HttpApiConnector).preset as ShopPresetId))}
+              settings={settings}
+              saveSettings={saveSettings}
+              {...(current?.kind === 'http-api' ? { saved: current } : {})}
+              onSaved={(id) => setOpen({ kind: 'connector', id })}
+              onAllSettings={() => {
+                if (current !== undefined) show({ kind: 'connector', id: current.id, all: true });
+              }}
+              onClose={() => show({ kind: 'none' })}
+            />
+          )}
+          {current?.kind === 'http-api' && (current.preset === undefined || (open.kind === 'connector' && open.all === true)) && <HttpConnectorEditor key={formKey} settings={settings} saveSettings={saveSettings} saved={current} onSaved={() => undefined} onClose={() => show({ kind: 'none' })} />}
           {current?.kind === 'database' && <DatabasePage key={formKey} settings={settings} saveSettings={saveSettings} connector={current} onClose={() => show({ kind: 'none' })} />}
           {problem !== null && (
             <p className="connector-error" role="alert">

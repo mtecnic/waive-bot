@@ -60,7 +60,8 @@ Every line below is built. What kind of test stands behind it, and on which mach
 
 ### Your data
 
-- A web service is connected from its OpenAPI description or a form, and can reach only the addresses listed for it.
+- WooCommerce and Stripe are connected with an address and a key: bots look up orders, stock, customers, payments and payouts, and in WooCommerce may ask to change an order's state, a stock figure or a price if you allow it.
+- Any other web service is connected from its OpenAPI description or a form, and can reach only the addresses listed for it.
 - SQLite, PostgreSQL, MySQL, MariaDB and SQL Server databases are read-only unless you switch changes on.
 - A database on an office server can be reached through an SSH server, with the host key pinned.
 - A database whose certificate cannot be checked can be trusted by its fingerprint.
@@ -151,7 +152,7 @@ Taken from the README, which gives the reason for each under [What is not built,
 - Answering a request from Telegram or Slack; only Discord has the buttons.
 - WhatsApp, Teams, Signal, and email as a chat channel.
 - Google Sheets.
-- Ready-made connectors for shop or accounting tools, and an add-on catalogue.
+- Ready-made connections for Shopify and accounting tools, and an add-on catalogue.
 - Windows sign-in and Microsoft Entra ID sign-in for SQL Server.
 - A list of allowed sites for a bot's commands: inside a container a command has the whole internet or none.
 - The newest MCP revisions, and MCP resources and prompts.
