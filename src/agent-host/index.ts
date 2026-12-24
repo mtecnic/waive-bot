@@ -143,7 +143,7 @@ import { createTraceRecorder } from './traces/recorder';
 import { createSearchService } from './web/search/index';
 import { createTurnStateStore } from './runs/turnState';
 import { detectTools } from './sandbox/interpreters';
-import { commandLineUsesGit, GIT_CHECK_REFUSED, gitNeedsOutside } from './tools/builtin/gitRoute';
+import { botWritableRoots, commandLineUsesGit, GIT_CHECK_REFUSED, gitNeedsOutside } from './tools/builtin/gitRoute';
 import { containProgram, createCommandRunner, createHostProbe, createHostWindowsContainer, RUNNER_TEXTS } from './sandbox/runner';
 import { containerOwners, setWindowsContainer, windowsContainer } from './sandbox/winContainer';
 import { createScheduler } from './scheduler/engine';
@@ -168,6 +168,7 @@ import { createTrash } from './tools/builtin/trash';
 import { setWatchDir, watchPageTool } from './tools/builtin/watchPage';
 import { setWebArchiveDir, webFetchTool } from './tools/builtin/webFetch';
 import { createToolExecutor } from './tools/executor';
+import { createFolderTurns } from './tools/folderTurns';
 import { createConcurrencyGate, createRateLimiter } from './tools/guardrails';
 import { createToolRegistry } from './tools/registry';
 import { SESSION_PREFIX, sessionKindOf, TranscriptStore } from './transcriptStore';
@@ -1010,6 +1011,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       now,
       log,
     });
+    // Who is at work in which folders, for the tools of every bot and for the checks of workflows alike.
+    const folderTurns = createFolderTurns();
     const skills = createSkillService({
       list: (botId) => link.skillsList(botId),
       read: (botId, name, file) => link.skillsRead(botId, name, file),
@@ -1297,7 +1300,13 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         if (decision.outcome === 'queued') return { ok: false, waiting: true, message: 'The check command is waiting for your OK in Approvals.' };
         if (decision.outcome !== 'approved') return { ok: false, message: 'The check command was not allowed.' };
         if (!(await services.approvals.redeem(decision.token, payload).catch(() => false))) return { ok: false, message: 'The approval for the check command could not be used.' };
-        return { ok: true, result: await runner.run(request, policy, signal) };
+        // Stopped while it waited: the command is then not started either, and says so itself.
+        const leave = await folderTurns.writing({ botId, folders: botWritableRoots(policy) }, signal).catch(() => undefined);
+        try {
+          return { ok: true, result: await runner.run(request, policy, signal) };
+        } finally {
+          leave?.();
+        }
       },
       audit: (entry) => note('flow', entry),
       onChanged: () => {
@@ -1388,6 +1397,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       registry,
       rateLimiter: createRateLimiter(() => Date.now()),
       gate: createConcurrencyGate(STANDARD_PROFILE.toolSlots),
+      folders: folderTurns,
       spill,
       profile: STANDARD_PROFILE,
       log,

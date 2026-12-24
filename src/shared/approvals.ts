@@ -101,6 +101,12 @@ export const ApprovalRequestInput = z.object({
        */
       outsideContainer: z.boolean().optional(),
       /**
+       * For such a command: nothing else of any bot's was at work in its folders when it asked, as the agent host's
+       * tool executor keeps count of it (tools/folderTurns.ts). Read only by learned trust, and only to make a
+       * request ask; left out, the request is treated as if something was.
+       */
+      folderQuiet: z.boolean().optional(),
+      /**
        * Set by the main process, never by the asker: the request would have run without asking at this bot's
        * level, and is put to the owner only because the rule on risky combinations holds the bot back (SEC5).
        * The card says so. Whatever the asker sent here is dropped.

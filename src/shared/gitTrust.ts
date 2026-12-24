@@ -19,7 +19,7 @@
  *
  * - `read`: only looks.
  * - `local`: changes the repository on this computer in ways that throw nothing away.
- * - `fetch`: brings something from one address (fetch, ls-remote).
+ * - `fetch`: brings something from one address (fetch, pull, ls-remote).
  *
  * Never one of these, and so asked about every time: a command that discards work (reset, clean, checkout,
  * restore, rebase, rm, deleting a branch or a stash), and `push`. A push sends what is in the repository off
@@ -254,8 +254,7 @@ const STASH_SHOW: OptionSpec = { flags: ['--patch', '--name-only', '--name-statu
 
 /**
  * Subcommands that fetch from one other computer. Not here: every option that names a program on either side,
- * more than one remote (`--all`, `--multiple`), anything about submodules, `pull` (it fetches, which can take as long as
- * the other side likes, and then a second Git reads the repository's settings again, which nobody has looked at), `clone` (it
+ * more than one remote (`--all`, `--multiple`), a rebase after a pull, anything about submodules, `clone` (it
  * makes a repository nothing here could look at first), and `push`, which is never learned.
  */
 const NETWORK_SPECS: Readonly<Record<string, { kind: 'fetch'; spec: OptionSpec }>> = {
@@ -268,6 +267,19 @@ const NETWORK_SPECS: Readonly<Record<string, { kind: 'fetch'; spec: OptionSpec }
       ],
       values: ['--depth', '--deepen', '--shallow-since', '--shallow-exclude', '--jobs'],
       short: 'qvptnka46',
+      shortValues: 'j',
+    },
+  },
+  pull: {
+    kind: 'fetch',
+    spec: {
+      flags: [
+        '--quiet', '--verbose', '--progress', '--no-progress', '--prune', '--tags', '--no-tags', '--unshallow', '--update-shallow', '--keep', '--ipv4', '--ipv6', '--no-recurse-submodules', '--ff', '--no-ff',
+        '--ff-only', '--commit', '--no-commit', '--no-edit', '--squash', '--no-squash', '--stat', '--no-stat', '--no-verify', '--no-rebase', '--signoff', '--no-signoff', '--no-verify-signatures',
+        '--allow-unrelated-histories', '--no-log', '--no-autostash',
+      ],
+      values: ['--depth', '--deepen', '--shallow-since', '--shallow-exclude', '--jobs'],
+      short: 'qvptkn46',
       shortValues: 'j',
     },
   },
@@ -385,7 +397,6 @@ export function classifyGitArgs(args: readonly string[]): GitVerdict {
     return { learnable: true, kind: network.kind, sub: first, dirs, remote: remote ?? null };
   }
   if (first === 'push') return no('sends');
-  if (first === 'pull') return no('fetches-and-merges');
   return no(DISCARDING.has(first) ? 'discards-work' : first === 'clone' ? 'makes-a-repository' : first === 'config' ? 'changes-configuration' : 'unknown-subcommand');
 }
 

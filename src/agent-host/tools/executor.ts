@@ -25,6 +25,9 @@ import type { LoopProfile } from '../profile';
 import { stoppedByAppClosing } from '../runs/runRegistry';
 import { takenInBy } from '../runs/turnState';
 import { coerceArgs } from './argShape';
+import { botWritableRoots } from './builtin/gitRoute';
+import { createFolderTurns } from './folderTurns';
+import type { FolderTurns, FolderUser } from './folderTurns';
 import type { ConcurrencyGate, RateLimiter } from './guardrails';
 import { configuredFor } from './offer';
 import { shouldSpill } from '../context/spillStore';
@@ -36,9 +39,13 @@ export interface ToolExecutorOptions {
   registry: ToolRegistry;
   rateLimiter: RateLimiter;
   gate: ConcurrencyGate;
+  /** Who is at work in which folders. One for the whole host: conversations and bots can share a folder. */
+  folders?: FolderTurns;
   spill: SpillStore;
   profile: LoopProfile;
   log: Log;
+  /** How long a Git command waits for the folder to itself: before the owner would be asked, and once its turn has come. Changed in tests. */
+  folderWaits?: { asking: number; starting: number };
   /** How long a tool is given to return after it was told to stop, before the executor stops waiting for it. */
   settleGraceMs?: number;
 }
@@ -82,6 +89,14 @@ const DENIED_BECAUSE: ReadonlyMap<string, readonly [key: RefusalKey, summary: st
  */
 function callLabel(call: PendingCall): { callId: string } | Record<string, never> {
   return call.id !== '' && call.id.length <= MAX_CALL_ID_CHARS ? { callId: call.id } : {};
+}
+
+const FOLDER_WAITS = { asking: 3000, starting: 10_000 } as const;
+
+/** The folders a call may write in, or null where the policy does not say: that counts as everywhere. */
+function foldersOf(policy: ToolRunContext['policy']): string[] | null {
+  const { workspaceRoot, writablePaths, scratchDir } = policy as Partial<ToolRunContext['policy']>;
+  return workspaceRoot === undefined || writablePaths === undefined || scratchDir === undefined ? null : botWritableRoots({ workspaceRoot, writablePaths, scratchDir });
 }
 
 const PREVIEW_CHARS = 600;
@@ -254,6 +269,8 @@ function withoutOutside(meta: NonNullable<ToolOutput['meta']>): NonNullable<Tool
 
 export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
   const { registry, rateLimiter, gate, spill, profile, log } = options;
+  const folders = options.folders ?? createFolderTurns();
+  const folderWaits = options.folderWaits ?? FOLDER_WAITS;
   const graceMs = options.settleGraceMs ?? 2000;
   /** Secret values each run was handed, so they are replaced in everything this executor returns for that run. */
   const secretsByRun = new WeakMap<ToolRunContext, string[]>();
@@ -539,6 +556,8 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
       return refused('noPolicy', 'policy_refused', 'Not run: this run has no permission settings');
     }
 
+    const user: FolderUser = { botId: ctx.botId, folders: foldersOf(policy) };
+
     // 5. Outward content policy: only what leaves the machine is looked at.
     const outward = checkOutward(spec, args, secrets);
     if (!outward.ok) {
@@ -596,6 +615,19 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
         facts.action = descriptor.action;
         facts.resource = scrubSecrets(descriptor.ruleKey, secrets).slice(0, 2048);
         facts.payloadHash = askedHash;
+        // A command that would run outside the container goes by a rule only when nothing else is at work in its
+        // folders. A call that is just ending is waited for; anything longer, and the owner is asked.
+        let folderQuiet = false;
+        if (descriptor.facts?.outsideContainer === true) {
+          try {
+            const free = await folders.alone(user, folderWaits.asking, ctx.signal);
+            free?.();
+            folderQuiet = free !== null;
+          } catch {
+            facts.gate = 'stopped';
+            return refused('cancelled', 'cancelled', 'Stopped');
+          }
+        }
         const summary = oneLine(descriptor.summary, 2000) || spec.name;
         const shownSummary = scrubSecrets(summary, secrets);
         const input: ApprovalRequestInput = {
@@ -614,7 +646,7 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
           unattended: ctx.unattended,
           alwaysAllowOffered: descriptor.alwaysAllowOffered,
           // For something that is sent, the main process is also told what this conversation has taken in from outside so far.
-          ...(descriptor.action === 'send' ? { facts: { ...descriptor.facts, untrusted: takenInBy(ctx) } } : descriptor.facts !== undefined ? { facts: descriptor.facts } : {}),
+          ...(descriptor.action === 'send' ? { facts: { ...descriptor.facts, untrusted: takenInBy(ctx) } } : descriptor.facts !== undefined ? { facts: { ...descriptor.facts, ...(descriptor.facts.outsideContainer === true ? { folderQuiet } : {}) } } : {}),
           // The loop puts the chat's own permission mode here when the user changed it for this chat.
           ...(policy.preset !== ctx.bot.preset ? { chatPreset: policy.preset } : {}),
         };
@@ -700,6 +732,27 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
       }
     }
 
+    // And the folders. A call that changes something may start only while no command has them for itself. A Git
+    // command that a learned rule answered is the one that gets them for itself: nobody sees it, it runs outside
+    // the container, and what the main process finds in the repository when the approval goes back to it (below) has to
+    // stay as it is until the command has ended.
+    let leave: (() => void) | undefined;
+    try {
+      if (allowed?.via === 'rule' && allowed.repository !== undefined) {
+        const held = await folders.alone(user, folderWaits.starting, ctx.signal);
+        if (held === null) {
+          release?.();
+          facts.gate = 'folder-busy';
+          return refused('folderBusy', 'policy_refused', 'Not run: something else is at work in this folder');
+        }
+        leave = held;
+      } else if (spec.effect === 'write' && spec.category !== 'fleet') leave = await folders.writing(user, ctx.signal);
+    } catch {
+      release?.();
+      facts.gate = 'stopped';
+      return refused('cancelled', 'cancelled', 'Stopped');
+    }
+
     // 9. Run. First the approval goes back to the process that gave it, with the payload about to be acted
     //    on: main accepts each approval once and only for that payload, so a decision that was reused or an
     //    action that differs from what was approved stops here, whatever this process believes.
@@ -710,11 +763,13 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
         () => false,
       );
       if (!accepted) {
+        leave?.();
         release?.();
         facts.gate = 'approval-mismatch';
         return refused('approvalMismatch', 'policy_refused', 'Not done: the approval could not be used');
       }
       if (ctx.signal.aborted) {
+        leave?.();
         release?.();
         facts.gate = 'stopped';
         return refused('cancelled', 'cancelled', 'Stopped');
@@ -724,17 +779,22 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
     let bounded: Awaited<ReturnType<typeof runBounded<ToolOutput>>>;
     try {
       bounded = await runBounded<ToolOutput>(
-        (signal) =>
-          spec.run(args, {
-            ...ctx,
-            allowed,
-            services: { ...ctx.services, approvals: approvalsDuring(call, ctx) },
-            signal,
-            noteSecret: (value: string) => {
-              if (value.length >= 4 && !secrets.includes(value)) secrets.push(value);
-              ctx.noteSecret(value);
-            },
-          }),
+        (signal) => {
+          const work = (async () =>
+            spec.run(args, {
+              ...ctx,
+              allowed,
+              services: { ...ctx.services, approvals: approvalsDuring(call, ctx) },
+              signal,
+              noteSecret: (value: string) => {
+                if (value.length >= 4 && !secrets.includes(value)) secrets.push(value);
+                ctx.noteSecret(value);
+              },
+            }))();
+          // The folders are free when the tool has really ended, also where it is no longer waited for.
+          if (leave !== undefined) void work.then(leave, leave);
+          return work;
+        },
         spec.timeoutMs,
         ctx.signal,
         graceMs,

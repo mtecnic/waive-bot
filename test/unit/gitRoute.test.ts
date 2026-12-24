@@ -753,8 +753,9 @@ describe('the settings that travel in the environment', { timeout: 90_000 }, () 
     const noHooks = join(base, 'ceiling', 'no-hooks');
     mkdirSync(noHooks);
     mkdirSync(join(policy.scratchDir, 'home'), { recursive: true });
-    // As in the test below: a hosted Windows runner's folders can belong to somebody else in Git's eyes.
-    if (ON_WINDOWS) writeFileSync(join(policy.scratchDir, 'home', '.gitconfig'), '[safe]\n\tdirectory = *\n');
+    // As in the test below: a hosted Windows runner's folders can belong to somebody else in Git's eyes. And Git for
+    // Windows is installed with line ends being changed, which it announces on the error output of an `add`.
+    if (ON_WINDOWS) writeFileSync(join(policy.scratchDir, 'home', '.gitconfig'), '[safe]\n\tdirectory = *\n[core]\n\tautocrlf = false\n');
     const top = realpathSync.native(policy.workspaceRoot);
     const inner = join(top, 'shop');
     mkdirSync(join(inner, 'src'), { recursive: true });

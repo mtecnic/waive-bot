@@ -434,7 +434,7 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
       expect(connections.length).toBeGreaterThan(0);
 
       expect(await asks(`git ls-remote '${address}'`)).toBe('address-not-https-or-ssh');
-      expect(await asks(`git fetch '${address}' main`)).toBe('address-not-https-or-ssh');
+      expect(await asks(`git pull '${address}' main`)).toBe('address-not-https-or-ssh');
       // A push is never a rule's to answer, wherever it goes.
       expect(await asks(`git push '${address}' main`)).toBe('git-sends');
       await writeFile(join(repo, '.git', 'config'), `${await readFile(join(repo, '.git', 'config'), 'utf8')}[remote "origin"]\n\turl = ${address}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`);
@@ -509,6 +509,7 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
       { option: 'blame -L', args: ['blame', '-L', '--porcelain', 'f.txt'], control: { args: ['blame', '--porcelain', 'f.txt'], shows: /^author /m }, took: (run) => (expect(run.code).not.toBe(0), expect(run.out).not.toMatch(/^author /m)) },
       // A number of jobs: "--dry-run" is none. Git stops before it would talk to anybody.
       { option: 'fetch -j', args: ['fetch', '-j', '--dry-run'], took: (run) => (expect(run.code).not.toBe(0), expect(run.out).toMatch(/`j'|`jobs'/)) },
+      { option: 'pull -j', args: ['pull', '-j', '--dry-run'], took: (run) => (expect(run.code).not.toBe(0), expect(run.out).toMatch(/`j'|`jobs'/)) },
       { option: 'branch -u', args: ['branch', '-u', '--quiet'], took: (run) => (expect(run.code).not.toBe(0), expect(run.out).toContain("'--quiet'")) },
       { option: 'switch -c', args: ['switch', '-c', '--detach'], took: (run) => (expect(run.code).not.toBe(0), expect(run.out).toContain("'--detach'")) },
       { option: 'cherry-pick -m', args: ['cherry-pick', '-m', '--no-commit', 'other'], took: (run) => (expect(run.code).not.toBe(0), expect(run.out).toMatch(/`m'|`mainline'|mainline/)) },

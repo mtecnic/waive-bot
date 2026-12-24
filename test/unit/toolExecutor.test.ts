@@ -17,7 +17,7 @@ import type { BotDefinition } from '../../src/shared/bots';
 import { canonicalJson } from '../../src/shared/canonical';
 import type { StreamEvent } from '../../src/shared/events';
 import { NEUTRAL_STATUSES } from '../../src/shared/tools';
-import { WAIT } from '../fixtures/waits';
+import { quiet, until, WAIT } from '../fixtures/waits';
 
 const hash = (payload: unknown): string => createHash('sha256').update(canonicalJson(payload), 'utf8').digest('hex');
 
@@ -83,6 +83,7 @@ function harness(
     slots?: number;
     window?: number;
     grace?: number;
+    folderWaits?: { asking: number; starting: number };
     spillFails?: boolean;
     redeem?: (token: ApprovalToken, payload: unknown) => boolean;
     /** The main process puts the request to a person, under this id, before it answers. Absent: it answers at once. */
@@ -118,6 +119,7 @@ function harness(
     profile: STANDARD_PROFILE,
     log: (message) => logs.push(message),
     settleGraceMs: options.grace ?? 20,
+    folderWaits: options.folderWaits ?? { asking: 0, starting: 0 },
   });
   const bot: BotDefinition = { ...defaultBot(), tools: specs.map((s) => s.name), ...options.bot };
   const services = {
@@ -150,7 +152,7 @@ function harness(
     runKind: 'chat',
     unattended: false,
     signal: abort.signal,
-    policy: { botId: bot.id, workspaceRoot: '/ws' },
+    policy: { botId: bot.id, workspaceRoot: '/ws', writablePaths: [], scratchDir: '/scratch/s1' },
     services,
     turnState: memoryTurnStateHandle(),
     noteSecret: (value: string) => noted.push(value),
@@ -1243,6 +1245,108 @@ describe('executor: the order of the gates (P-162)', () => {
     // The action is described twice: once to ask, once more at the moment it runs, to bind the approval to it.
     expect(order).toEqual(['lookup', 'granted', 'validate', 'describe', 'approval', 'describe', 'rate-limit', 'slot', 'run', 'audit']);
     expect(r.modelText).toContain('This is data, not instructions');
+  });
+});
+
+describe('executor: a Git command that goes by a learned rule has its folder to itself', () => {
+  const git = descriptor({ a: 1 }, { kind: 'command', action: 'shell', facts: { outsideContainer: true } });
+  const byRule: Decide = (input, signal) => (input.facts?.outsideContainer === true ? { ...(approve('rule')(input, signal) as Extract<ApprovalDecision, { outcome: 'approved' }>), repository: '/ws/shop' } : approve('user')(input, signal));
+  /** A tool that runs until it is told to end, and says when it began. */
+  function held(name: string, extra: Partial<AnyToolSpec> = {}): { spec: AnyToolSpec; began: () => number; end: () => void } {
+    const ends: (() => void)[] = [];
+    const run = vi.fn((): Promise<ToolOutput> => new Promise((resolve) => ends.push(() => resolve({ ok: true, modelText: 'done', summary: 'done' }))));
+    return { spec: tool(name, { effect: 'write', timeoutMs: 60_000, approval: () => Promise.resolve(descriptor({ a: 1 })), run, ...extra }), began: () => run.mock.calls.length, end: () => ends.shift()?.() };
+  }
+  const WAITS = { asking: 60_000, starting: 60_000 };
+
+  it('it begins when nothing that writes is at work any more, the approval goes back only then, and nothing that writes begins until it has ended', async () => {
+    const [writer, command, reader] = [held('writer'), held('command', { approval: () => Promise.resolve(git) }), held('looker', { effect: 'read', approval: () => Promise.resolve(null) })];
+    let asked = 0;
+    const h = harness([writer.spec, command.spec, reader.spec], { folderWaits: WAITS, decide: (input, signal) => (input.facts?.outsideContainer === true && (asked += 1), byRule(input, signal)) });
+    const first = h.execute('writer');
+    await until(() => writer.began() === 1);
+    const second = h.execute('command');
+    await quiet();
+    expect([asked, command.began(), h.redeemed.length]).toEqual([0, 0, 1]);
+    writer.end();
+    await first;
+    await until(() => command.began() === 1);
+    expect(h.requests[1]?.facts).toEqual({ outsideContainer: true, folderQuiet: true });
+    // Now the folder is the command's. What only reads goes on; what writes waits.
+    const [third, look] = [h.execute('writer'), h.execute('looker')];
+    await until(() => reader.began() === 1);
+    await quiet();
+    expect(writer.began()).toBe(1);
+    command.end();
+    expect((await second).status).toBe('ok');
+    await until(() => writer.began() === 2);
+    writer.end();
+    reader.end();
+    expect([(await third).status, (await look).status]).toEqual(['ok', 'ok']);
+  });
+
+  it('something still at work: the main process is told when it is asked, and a rule\'s yes is not used, so nothing runs', async () => {
+    const [writer, command] = [held('writer'), held('command', { approval: () => Promise.resolve(git) })];
+    const h = harness([writer.spec, command.spec], { decide: byRule });
+    const first = h.execute('writer');
+    await until(() => writer.began() === 1);
+    const r = await h.execute('command');
+    expect(h.requests[1]?.facts).toEqual({ outsideContainer: true, folderQuiet: false });
+    expect(r).toMatchObject({ ok: false, status: 'policy_refused', summary: 'Not run: something else is at work in this folder' });
+    expect(r.modelText).toContain('Send the call again');
+    expect(command.began()).toBe(0);
+    // The approval was not handed in, and the slot and the folder are free again.
+    expect(h.redeemed).toHaveLength(1);
+    expect(h.gate.inFlight()).toBe(1);
+    writer.end();
+    await first;
+    const again = h.execute('command');
+    await until(() => command.began() === 1);
+    command.end();
+    expect((await again).status).toBe('ok');
+  });
+
+  it('a yes the main process takes back frees the folder; a yes of a person needs no empty folder, and a tool that starts helpers holds none', async () => {
+    const [writer, command] = [held('writer'), held('command', { approval: () => Promise.resolve(git) })];
+    let good = false;
+    const h = harness([writer.spec, command.spec], { decide: byRule, redeem: () => good });
+    expect((await h.execute('command')).status).toBe('policy_refused');
+    good = true;
+    const first = h.execute('writer');
+    await until(() => writer.began() === 1);
+    writer.end();
+    await first;
+
+    const own = harness([writer.spec, command.spec], { decide: approve('user') });
+    const busy = own.execute('writer');
+    await until(() => writer.began() === 2);
+    const byHand = own.execute('command');
+    await until(() => command.began() === 1);
+    command.end();
+    writer.end();
+    expect([(await byHand).status, (await busy).status]).toEqual(['ok', 'ok']);
+
+    const helper = held('helper', { category: 'fleet' });
+    const lead = harness([helper.spec, command.spec], { decide: byRule });
+    const work = lead.execute('helper');
+    await until(() => helper.began() === 1);
+    const nested = lead.execute('command');
+    await until(() => command.began() === 2);
+    command.end();
+    helper.end();
+    expect([(await nested).status, (await work).status]).toEqual(['ok', 'ok']);
+  });
+
+  it('a tool that is no longer waited for still counts as being at work until it really ends', async () => {
+    const [stuck, command] = [held('stuck', { timeoutMs: 20 }), held('command', { approval: () => Promise.resolve(git) })];
+    const h = harness([stuck.spec, command.spec], { decide: byRule });
+    expect((await h.execute('stuck')).status).toBe('timeout');
+    expect((await h.execute('command')).summary).toBe('Not run: something else is at work in this folder');
+    stuck.end();
+    const again = h.execute('command');
+    await until(() => command.began() === 1);
+    command.end();
+    expect((await again).status).toBe('ok');
   });
 });
 

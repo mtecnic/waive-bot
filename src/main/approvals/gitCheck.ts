@@ -23,9 +23,10 @@ import type { SandboxPolicy } from '../../shared/sandbox';
  * "unknown" into "fine".
  *
  * This runs at the moment the main process decides, immediately before it would answer without asking, and once
- * more if the command then had to wait for its turn (`redeem`, inbox.ts). What is left is the time from there until
- * the shell and Git have started. What is found here is also held to when the command runs: the answer names the
- * repository that was looked at, and Git is told to use that one (`gitHardeningConfigEnv`, sandbox/hostProgram.ts).
+ * more when the command is about to start and has its folder to itself (`redeem`, inbox.ts; agent-host/tools/
+ * folderTurns.ts): nothing of a bot's writes there from then on until the command has ended. What is found here
+ * is also held to when the command runs: the answer names the repository that was looked at, and Git is told to
+ * use that one (`gitHardeningConfigEnv`, sandbox/hostProgram.ts).
  */
 
 /** The file calls this needs. Swapped in tests. */
