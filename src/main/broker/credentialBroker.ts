@@ -424,8 +424,11 @@ export function mayGoInTheClear(host: string, address: string, ownNetwork: boole
   return !ownNetwork && !looksPrivate(host.includes(':') ? `[${host}]` : host) && !isBlockedAddress(address);
 }
 
-/** A machine on the owner's network that answers for its own name also gives the address it has on its own cable. */
-const ON_ONE_CABLE = /^fe[89ab][0-9a-f]:/i;
+/**
+ * What a machine on the owner's network gives for its name besides its address there: the one it has on its own
+ * cable (link-local, IPv6), and often a public one (IPv6 again).
+ */
+const besideItsOwn = (address: string): boolean => /^fe[89ab][0-9a-f]:/i.test(address) || !isBlockedAddress(address);
 
 const noConnection = (code: string): string => `The connection failed${code === '' ? '' : ` (${code})`}.`;
 
@@ -712,9 +715,9 @@ export function createCredentialBroker(deps: CredentialBrokerDeps): CredentialBr
     const host = bareHost(prepared.url);
     const literal = parseIpLiteral(host) !== null;
     let found = literal ? [host] : (await (deps.lookup ?? ((name) => dnsLookup(name, { all: true, verbatim: true })))(host)).map((entry) => entry.address);
-    // That one reaches nobody beyond the cable, and it says nothing about the others.
-    if (found.some((address) => isLocalNetworkAddress(address))) found = found.filter((address) => !ON_ONE_CABLE.test(address));
-    // Every address, not only the first: who controls the name decides which of them comes first next time.
+    // Not used, so nothing is sent there, and they say nothing against the others.
+    if (found.some((address) => isLocalNetworkAddress(address))) found = found.filter((address) => !besideItsOwn(address));
+    // Every address that is left, not only the first: the connection may go to any of them.
     const elsewhere = found.find((address) => !mayGoInTheClear(host, address, prepared.ownNetwork));
     if (elsewhere !== undefined) throw new Refusal('refused-destination', LEADS_ELSEWHERE, `${prepared.labels.join(', ')}; without encryption, and the address leads to ${elsewhere}`);
     if (found.length === 0) throw Object.assign(new Error('no address'), { code: 'ENOTFOUND' });

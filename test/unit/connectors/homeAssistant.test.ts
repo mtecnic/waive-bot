@@ -327,6 +327,10 @@ describe('smart home: what the owner types', () => {
     const url = new URL('http://homeassistant.local:8123/api/states');
     expect(await checkDestination(url, { lookup, anyPort: true, allowPrivate: true })).toMatchObject({ ok: true, address: '192.168.1.20', private: true });
     expect(await checkDestination(url, { lookup, anyPort: true })).toEqual({ ok: false, reason: 'private-address' });
+    // With a public one as well, which most homes with IPv6 have: over plain http only the private one is used.
+    const both = () => Promise.resolve([{ address: '2606:4700::1', family: 6 as const }, { address: '192.168.1.20', family: 4 as const }]);
+    expect(await checkDestination(url, { lookup: both, anyPort: true, allowPrivate: true })).toMatchObject({ ok: true, address: '192.168.1.20', private: true });
+    expect(await checkDestination(new URL('https://homeassistant.local:8123/'), { lookup: both, anyPort: true, allowPrivate: true })).toMatchObject({ ok: true, family: 6 });
     const only = () => Promise.resolve([{ address: 'fe80::1', family: 6 as const }]);
     expect(await checkDestination(url, { lookup: only, anyPort: true, allowPrivate: true })).toEqual({ ok: false, reason: 'private-address' });
     const metadata = () => Promise.resolve([{ address: '169.254.169.254', family: 4 as const }, { address: '192.168.1.20', family: 4 as const }]);

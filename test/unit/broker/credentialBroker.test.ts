@@ -461,12 +461,15 @@ describe('plain http and where a name leads at that moment', () => {
 
   it('one wrong address among several refuses them all, whichever comes first', async () => {
     const before = up.seen.length;
-    for (const answer of [['127.0.0.1', PUBLIC], [PUBLIC, '127.0.0.1'], ['127.0.0.1', '169.254.169.254'], ['127.0.0.1', '100.100.100.200'], ['127.0.0.1', 'fd00:ec2::254'], ['fe80::1'], ['224.0.0.1']]) {
+    for (const answer of [[PUBLIC], ['127.0.0.1', '169.254.169.254'], ['127.0.0.1', '100.100.100.200'], ['127.0.0.1', 'fd00:ec2::254'], ['fe80::1'], ['224.0.0.1']]) {
       expect((await home(`http://homeassistant.local:${up.port}/api`, [answer]).get()).head, answer.join()).toMatchObject({ ok: false, error: 'refused-destination' });
     }
     expect(up.seen).toHaveLength(before);
-    // The address a machine has on its own cable says nothing about the others, and is not used.
-    expect((await home(`http://homeassistant.local:${up.port}/api`, [['fe80::1', '127.0.0.1']]).get()).head).toMatchObject({ ok: true });
+    // A machine at home also gives the address it has on its own cable, and often a public one. They say nothing
+    // against the others, and nothing is sent to them: with only its own address taken away, nobody is reached.
+    expect((await home(`http://homeassistant.local:${up.port}/api`, [['fe80::1', '2606:4700::1', PUBLIC, '127.0.0.1']]).get()).head).toMatchObject({ ok: true });
+    expect(up.seen).toHaveLength(before + 1);
+    expect((await home(`http://homeassistant.local:${up.port}/api`, [['fe80::1', PUBLIC]]).get()).head).toMatchObject({ ok: false, error: 'refused-destination' });
     // An address written as numbers is judged as it stands: a connection over plain http is for the owner's own network.
     const literal = home(`http://${PUBLIC}/api`, []);
     expect((await literal.get()).head).toMatchObject({ ok: false, error: 'refused-destination' });
