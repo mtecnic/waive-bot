@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PAUSED_LIMIT } from '../../../src/agent-host/budgets/meter';
 import { appMenuTemplate, DEVELOPER_ROLES, isDeveloperShortcut, rolesIn } from '../../../src/main/background/appMenu';
@@ -10,6 +12,7 @@ import { readTestOverrides } from '../../../src/main/testOverrides';
 import { backgroundCopy, closeHint } from '../../../src/renderer/src/features/background/copy';
 import { describeEntry } from '../../../src/renderer/src/features/activity/describe';
 import { BACKGROUND_TEXTS, BackgroundSettings, keepRunningWanted } from '../../../src/shared/background';
+import { DISCORD_OWNER_NEEDS } from '../../../src/shared/discordOwner';
 import { Settings, SETTINGS_VERSION } from '../../../src/shared/settings';
 
 describe('the settings for running without a window', () => {
@@ -356,6 +359,29 @@ describe('the Activity page', () => {
     expect(missed('routine daily; missed 1; newest 2026-10-06T09:00:00.000Z')).toBe('The task “Morning check” missed a scheduled time while waivebot was not running.');
     expect(missed('routine daily; missed 3; newest 2026-10-06T09:00:00.000Z; catch-up-off')).toBe('The task “Morning check” missed 3 scheduled times while waivebot was not running. It is set not to run late.');
     expect(missed('routine daily; missed 20+; newest 2026-10-06T09:00:00.000Z; too-late')).toBe('The task “Morning check” missed more than 20 scheduled times while waivebot was not running. By the time waivebot was running again it was too late to run it.');
+  });
+
+  it('says what became of a result that was to go to the owner\'s Discord, and why, without a word of it', () => {
+    const say = (status: string, detail: string): string => describeEntry({ kind: 'schedule', action: 'send-result', status, detail }, 'Assistant', names);
+    expect(say('result-sent', 'routine daily; 812 characters in 1 message')).toBe('The result of the task “Morning check” was sent to your Discord direct messages (812 characters).');
+    expect(say('result-sent', 'routine gone; 9000 characters in 4 messages; cut')).toBe('The result of a scheduled task of Assistant was sent to your Discord direct messages (9000 characters in 4 messages). It was too long to send all of it.');
+    expect(say('result-sending-on', 'routine daily')).toBe('You chose to have the result of the task “Morning check” sent to your Discord direct messages.');
+    expect(say('result-sending-off', 'routine daily; switched-off')).toBe('The result of the task “Morning check” is no longer sent to your Discord.');
+    expect(say('result-sending-off', 'routine daily; task-changed')).toBe('The result of the task “Morning check” is no longer sent to your Discord. The task was changed by something other than your own form. To have it sent again, choose it again on the task’s form.');
+    expect(say('result-not-sent', 'routine daily; may-not-have-arrived; 1 of 3 messages were sent')).toBe('The result of the task “Morning check” was not sent to your Discord in full: 1 of 3 messages were. It is not known whether Discord got it, and it is not sent twice. You can read it here in the app.');
+    // What may have arrived is not called "not sent", nor "sent".
+    expect(say('result-maybe-sent', 'routine daily; may-not-have-arrived')).toBe('The result of the task “Morning check” may not have arrived in your Discord direct messages. Discord did not say whether it got it, and it is not sent twice. You can read it here in the app.');
+    expect(say('result-maybe-sent', 'routine daily; may-not-have-arrived; 1 of 3 messages were sent')).toBe('The result of the task “Morning check” may not have arrived in your Discord direct messages in full: 1 of 3 messages did. Discord did not say whether it got the next one, and it is not sent twice. You can read it here in the app.');
+    expect(say('result-count-sent', '20 held back')).toBe('A line saying that 20 results were held back was sent to your Discord direct messages.');
+    expect(say('result-count-sent', '1 held back')).toBe('A line saying that one result was held back was sent to your Discord direct messages.');
+    expect(say('result-count-maybe-sent', '2 held back')).toBe('A line saying that 2 results were held back may not have arrived in your Discord direct messages. It is not sent twice.');
+    // Every reason the main process can give has words of its own, read from its source so that a new one is not forgotten.
+    const reasons = /^type Reason = (.*);$/m.exec(readFileSync(join(__dirname, '..', '..', '..', 'src', 'main', 'results', 'delivery.ts'), 'utf8'))?.[1] ?? '';
+    const names_ = [...Object.keys(DISCORD_OWNER_NEEDS), ...[...reasons.matchAll(/'([a-z-]+)'/g)].map((found) => found[1] as string)];
+    expect(names_.length).toBeGreaterThan(8);
+    const said = names_.map((reason) => say('result-not-sent', `routine daily; ${reason}`));
+    expect(new Set(said).size).toBe(names_.length);
+    for (const line of said) expect(line).toMatch(/was not sent to your Discord\. [A-Z].+\. You can read it here in the app\.$/);
   });
 
   it('tells the owner\'s own pause apart from a limit that was reached', () => {

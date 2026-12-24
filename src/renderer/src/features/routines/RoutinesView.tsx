@@ -5,7 +5,9 @@ import type { RunnerCapabilities } from '../../../../shared/sandbox';
 import { EmptyHint } from '../../shell/EmptyHint';
 import { useAppStore } from '../../state/appStore';
 import { watchRunnerStatus } from '../../state/runnerStatus';
+import { discordOwnerProblem } from '../../../../shared/discordOwner';
 import { grantFor } from '../../../../shared/mailAccess';
+import { ownerOf } from '../gateway/model';
 import { withGrant } from '../mailboxes/mailboxCopy';
 import { updateMailbox } from '../mailboxes/settingsActions';
 import { WebhookFields } from '../webhooks/WebhookFields';
@@ -13,6 +15,7 @@ import { WEBHOOK_COPY } from '../webhooks/webhookCopy';
 import { useRoutineDraft } from './draftStore';
 import { FolderFields } from './FolderFields';
 import { MailFields, senderCheckOf } from './MailFields';
+import { SEND_RESULT_COPY, SendResultField } from './SendResultField';
 import { describeTrigger, EMPTY_FOLDER_WHEN, EMPTY_MAIL_WHEN, EMPTY_WHEN, fromTrigger, isTimed, MIN_PROMPT_CHARS, needsAttention, plainError, QUIET_REPLY, runLabelWithWaiting, toTrigger, WEEKDAYS } from './schedule';
 import type { MailWhen, WhenForm, WhenKind } from './schedule';
 import './routines.css';
@@ -60,6 +63,7 @@ export function RoutinesView() {
   const mailboxes = useAppStore((s) => s.settings?.mail.mailboxes);
   const connectors = useAppStore((s) => s.settings?.connectors);
   const webhooksOn = useAppStore((s) => s.settings?.webhooks.enabled === true);
+  const settings = useAppStore((s) => s.settings);
   const approvals = useAppStore((s) => s.approvals);
   const setView = useAppStore((s) => s.setView);
   const timezone = useMemo(localTimezone, []);
@@ -150,7 +154,7 @@ export function RoutinesView() {
     const botId = botOf(routine.botId) === undefined ? (bots?.[0]?.id ?? routine.botId) : routine.botId;
     const perHour = routine.rateCap.perMs === 3_600_000 ? routine.rateCap.maxRuns : DEFAULT_MAX_RUNS;
     const policy = catchUpPolicy(routine);
-    setDraft({ id: routine.id, saveId: routine.id, name: routine.name, prompt: routine.prompt, botId, heartbeat: routine.heartbeat, when: fromTrigger(routine.trigger), maxRunsPerHour: perHour, catchUp: policy.enabled, catchUpHours: Math.max(1, Math.round(policy.maxLateMs / 3_600_000)) });
+    setDraft({ id: routine.id, saveId: routine.id, name: routine.name, prompt: routine.prompt, botId, heartbeat: routine.heartbeat, when: fromTrigger(routine.trigger), maxRunsPerHour: perHour, catchUp: policy.enabled, catchUpHours: Math.max(1, Math.round(policy.maxLateMs / 3_600_000)), toDiscord: routine.alsoSendTo?.includes('discord-dm') === true });
   };
 
   const patchWhen = (patch: Partial<WhenForm>): void => setDraft((current) => (current === null ? current : { ...current, when: { ...current.when, ...patch } }));
@@ -228,6 +232,8 @@ export function RoutinesView() {
         heartbeat: draft.heartbeat,
         // Only a task with a time can miss one.
         ...(byMail ? {} : { catchUp: { enabled: draft.catchUp ?? true, maxLateMinutes: catchUpMinutes(draft.catchUpHours) } }),
+        // The main process keeps this one and refuses it when it cannot be done.
+        ...(draft.toDiscord === true ? { alsoSendTo: ['discord-dm'] } : {}),
       };
       const saved = await window.waivebot.routines.save(routine);
       if (!alive.current) return;
@@ -378,6 +384,7 @@ export function RoutinesView() {
                     {describeTrigger(routine.trigger, timezone, mailboxName, foldersName)}
                     {bot !== undefined ? ` · ${bot}` : ''}
                     {routine.heartbeat ? ' · quiet when there is nothing to report' : ''}
+                    {routine.alsoSendTo?.includes('discord-dm') === true ? <span data-testid="routine-sends">{` · ${SEND_RESULT_COPY.inList}`}</span> : null}
                   </span>
                   {bot === undefined && (
                     <span className="routine-orphan" data-testid="routine-orphan">
@@ -587,6 +594,13 @@ export function RoutinesView() {
             <input type="checkbox" data-testid="routine-heartbeat" checked={draft.heartbeat} onChange={(event) => setDraft({ ...draft, heartbeat: event.target.checked })} />
             Only tell me when there is something to report
           </label>
+          <SendResultField
+            toDiscord={draft.toDiscord === true}
+            onChange={(toDiscord) => setDraft({ ...draft, toDiscord })}
+            problem={settings === null ? 'not-connected' : discordOwnerProblem(settings.integrations.discord)}
+            ownerName={settings === null ? undefined : ownerOf(settings, 'discord')?.name}
+            onOpenMessaging={() => setView('gateway')}
+          />
           <div className="routine-editor-actions">
             <button type="submit" className="primary" data-testid="routine-save" disabled={busy}>
               Save

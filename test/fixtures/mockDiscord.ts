@@ -140,6 +140,16 @@ export interface BotMessage {
   sentButtons?: MockButton[];
   /** True for a follow-up only the person who pressed can see. */
   ephemeral?: boolean;
+  /** The message flags it was posted with (resources/message.mdx, Message Flags); 4 asks for no link previews. Absent when none were given. */
+  flags?: number;
+}
+
+/** SUPPRESS_EMBEDS, SUPPRESS_NOTIFICATIONS, IS_VOICE_MESSAGE and IS_COMPONENTS_V2: the only flags the real service takes when a message is made. */
+const FLAGS_WHEN_MADE = (1 << 2) | (1 << 12) | (1 << 13) | (1 << 15);
+
+/** The links in a text the real service would fetch to draw a preview: those not between angle brackets. */
+function previewed(content: string): string[] {
+  return [...content.matchAll(/(<)?(https?:\/\/[^\s<>]+)(>)?/gi)].flatMap((found) => (found[1] !== undefined && found[3] !== undefined ? [] : [found[2] as string]));
 }
 
 /** One button of a message (components/reference.mdx, Button). */
@@ -235,6 +245,8 @@ export class MockDiscord {
   /** Every REST request, oldest first. */
   readonly requests: RecordedDiscordRequest[] = [];
   readonly messages: BotMessage[] = [];
+  /** Addresses the service fetched by itself to draw a preview, as the real one does for a link in a message that does not ask it not to. */
+  readonly fetchedForPreview: string[] = [];
   readonly typing: string[] = [];
   readonly interactionCallbacks: InteractionCallback[] = [];
   readonly registeredCommands: unknown[] = [];
@@ -747,9 +759,11 @@ export class MockDiscord {
       p1 !== undefined
     ) {
       if (tooLong()) return reply(400, invalidForm);
-      const b = body as { message_reference?: { message_id?: string }; allowed_mentions?: unknown; components?: unknown };
+      const b = body as { message_reference?: { message_id?: string }; allowed_mentions?: unknown; components?: unknown; flags?: unknown };
       const buttons = readButtons(b.components);
       if (buttons === null) return reply(400, invalidForm);
+      if (b.flags !== undefined && (typeof b.flags !== 'number' || (b.flags & ~FLAGS_WHEN_MADE) !== 0)) return reply(400, invalidForm);
+      if (((b.flags ?? 0) & 4) === 0) this.fetchedForPreview.push(...previewed(content()));
       const message: BotMessage = {
         id: this.newId(),
         channelId: p1,
@@ -762,6 +776,7 @@ export class MockDiscord {
         ...(b.message_reference?.message_id !== undefined
           ? { replyTo: b.message_reference.message_id }
           : {}),
+        ...(b.flags !== undefined ? { flags: b.flags } : {}),
       };
       this.messages.push(message);
       return reply(

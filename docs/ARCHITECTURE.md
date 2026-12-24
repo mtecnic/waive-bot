@@ -312,6 +312,11 @@ src/main/         + background/ (service.ts: the Electron wiring; closeBehaviour
 src/agent-host/   + scheduler/catchUp.ts
 src/renderer/src/ + features/background/ (the "When the window is closed" section of Settings),
                     shell/PausedNotice.tsx
+
+Results of scheduled tasks on Discord (section 17) added:
+src/shared/       + discordOwner.ts (who the owner is there, also for section 16), discordResults.ts
+src/main/         + results/ (delivery.ts: the choice, the decision and the queue; words.ts: the messages; secrets.ts: no secret in them)
+src/renderer/src/ + features/routines/SendResultField.tsx
 ```
 
 ### 1.4 IPC surface
@@ -453,6 +458,7 @@ Policy lives in the main process so that the process that reads model output can
 | The desktop service, its policy and the driver seam (phase 3) | `desktop/` | Send one command for one bot (`desktop.command`). Main judges it, verifies and uses up the approval, and answers with numbered controls. No driver exists in a build. |
 | Sign-in routes and their tokens (phase 3) | `oauth/signInRoutes.ts`, `oauth/mcpAuth.ts`, `oauth/discovery.ts`, `oauth/guardedFetch.ts` | Nothing directly. A sign-in is started from the page. The host gets a token only as a broker handle for the one address it belongs to (`isSignInToken` in `agentHostSupervisor.ts`); main renews it. |
 | The relay client, paired devices, licence and plan limits (phase 3) | `relay/` | Nothing. Main may ask the host for a mailbox look (`mail.syncNow`) or hand a relayed webhook to the webhook listener's own checks; no relay message reaches approvals. |
+| Which tasks' results go to the owner's direct messages on Discord, what waits to be sent and what was sent (section 17) | `results/delivery.ts`, `results/words.ts` | Say that a run ended and what the bot answered, say what the task looks like now, and post one message main wrote to the account main names. The host is never told which tasks have the choice, and drops it from a task it is given. |
 | The risky-combination rule (phase 3, SEC5) | `src/shared/trifecta.ts`, read in `policy/sandboxPolicy.ts`, `approvals/inbox.ts`, `approvals/sendRules.ts` | Nothing: it is computed from settings. The host applies the same rule to messaging turns (`runGatewayTurn`). |
 | The microphone switch and the quick-entry key (phase 3) | `mediaPermission.ts`, `quickEntry.ts` | Nothing. |
 | Test overrides | `testOverrides.ts`, `hostTap.ts` | Receive them at start. A packaged build reads none. |
@@ -535,6 +541,7 @@ Everything is under the profile folder and written owner-only where the platform
 | `mail/cache.sqlite`, `mail/outbox.sqlite` | host | The local copy of each mailbox within its retention window with its search index, not encrypted at rest; drafts, what happened to them, and the per-mailbox send count of the day |
 | `watch/watch.json` | host | Pages being watched and what each said at the last look |
 | `approvals/send-counts.json` | main | Messages let through per send rule today |
+| `results/state.json` | main | Which tasks' results the owner also wants on Discord, for which account, with a hash of each task as they saved it; results waiting to be sent, with their text, for a day at most (longer only while the app is closed: they go at the next start); the ids of runs dealt with; when the last hour's were sent (section 17) |
 | `approvals/learned.json` | main | Learned trust: how often in a row each pattern was allowed, and the learned rules |
 | `scan-cache.json` | host | Model servers found by the last network look |
 
@@ -1772,6 +1779,7 @@ export interface DiscordStatus {
 - **In-memory history and pairing requests.** Lost on restart.
 - **Activity log.** Tool calls of a gateway turn and pairing decisions are in the activity log since phases 1b and 2; a words-only reply leaves its usage line and no log line of its own.
 - **Buttons.** Since 2026-12-16 the adapter also hears pressed buttons (interaction type 3), for the owner's approval messages only; see section 16. It posts such a message only into a direct-message conversation.
+- **Results.** Since 2026-12-24 the adapter also posts the results of scheduled tasks into the owner's direct messages when the main process tells it to; see section 17.
 - **Success paths in main** (`connect`, `disconnect`, `approvePairing`) depend on the mock Discord server for coverage; the contract tests exercise only their refusal paths.
 - **A later option:** a shared waivebot bot through the Pro relay would remove the developer-portal step, at the price of Discord traffic passing through a waivebot service. Not designed here.
 
@@ -2388,3 +2396,73 @@ Learned trust was narrowed after two reviews (section 15) while this was built. 
 
 Tests: `learnedTrust/inbox.test.ts` ("learned trust and an answer from the owner's direct messages on Discord": the real rules, store and Git check with answers given with origin `discord`), `discordWords.test.ts` ("what the app found in the repository of a Git command, in the message").
 
+## 17. Results of scheduled tasks in the owner's direct messages (as built, 2026-12-24)
+
+A task's result can also go to the owner's direct messages on Discord, when they chose that for the task. The main process keeps the choice, decides on each result and writes every message; the agent host posts a finished text to an account it is told. SECURITY.md ("Results of scheduled tasks in your own direct messages") says what that means for the owner; this section says how it is built.
+
+### 17.1 Parts
+
+| Part | File | What it does |
+|---|---|---|
+| The choice | `src/shared/routines.ts` | `Routine.alsoSendTo`, a list of places (`ResultPlace`, today only `discord-dm`). Left out or empty means the app only, so a task saved before it existed loads unchanged. A name this version does not know is dropped and the task still loads. Another place is another name here and another entry under `places` in the file below. |
+| Who the owner is | `src/shared/discordOwner.ts` | `discordOwner` (the marked account, only while approved, with a key made of the account, the application and the bot user), `discordOwnerProblem` (`not-connected`, `no-owner`) and the words for both. Used by `DiscordApprovals.target`, by the delivery and by the form. |
+| The contract | `src/shared/discordResults.ts` | The limits (four messages, twelve results an hour and six of them from outside, a day of waiting) and the zod shapes of `discord.resultPost` and its answer. |
+| The decision | `src/main/results/delivery.ts` | `ResultDelivery`: the choices, the comparison with the task, which runs are sent, the queue on disk, the hourly limit, the pause, the activity log. |
+| The words | `src/main/results/words.ts` | The heading and the fixed lines, the quoting and cutting of the bot's text, links, hidden characters, and `wholeAnswer`. Uses `withoutHidden` and `plainName` of `approvals/discordWords.ts`. |
+| No secrets | `src/main/results/secrets.ts` | `withoutSecrets`: finds the vault's released values in a text however they are broken up, and puts `[secret removed]` in their place. |
+| The host's end | `src/agent-host/gateway/discord/rest.ts`, `adapter.ts` | `createResultMessage` posts with `flags: 4` (SUPPRESS_EMBEDS) and `allowed_mentions: { parse: [] }` and is never repeated by itself, nor held until a rate limit is over; `postResult` opens the direct messages of the account, looks at pause and owner (`mayPostResult`) and at `withdrawResult` right before the post, and says what became of it. |
+| The scheduler | `src/agent-host/scheduler/engine.ts` | `validate` drops `alsoSendTo` from every task it is asked to save, whoever asks. The event that says a run ended has `answered: true` when `summary` is the bot's own words (`scheduler/outcome.ts`), and not when it is the app's report or an error. |
+| The page | `features/routines/SendResultField.tsx`, `RoutinesView.tsx`, `features/activity/describe.ts` | The two choices with what is missing, a note on the task's line, and the sentences on the Activity page. |
+
+### 17.2 The choice
+
+`routines.save` from the page goes through `ResultDelivery.save`, which takes `alsoSendTo` off, passes the task to the host, and keeps the choice with the owner's key and `markOf(task)`: the canonical hash of the bot, the name, the instructions, `heartbeat` and the trigger, taken from the page's form. The host's reply has to have the same hash, and the owner's key must not have changed while the host was asked, not even there and back; otherwise there is no choice. If something is missing on Discord, or the file cannot be written, the save is refused in words and the choice is not on. Switching off is refused in the same way until it is written, and the write is tried again every minute, so that a restart does not bring the choice back.
+
+With the choice goes `since`: when it was made, or when the owner last changed the hash. A run that began before that worked from another text and is recorded as `earlier-run`. `routines.list` goes through `ResultDelivery.list`, which discards whatever the host says about the choice and puts its own in.
+
+The task is compared with its mark in three places: when the host reports that its tasks changed (`onRoutinesChanged`), when the page asks for the list, and when a run has ended. Any difference ends the choice (`task-changed`). The first of the three is what catches a task that is changed for one run and then changed back. Switching a task off and on, and its limits, are not part of the mark. Saves, lists and finished runs are handled one after another, so a run is never compared with a task that is half saved.
+
+A change of settings that gives the owner another key ends every choice (`owner-changed`). Disconnecting Discord does not: the choices stay, results that finish meanwhile are recorded as not sent, and what waited goes on waiting.
+
+### 17.3 One result
+
+1. The host reports `routines.runFinished`. A quiet check-in that found nothing is not reported at all.
+2. The run's status decides: `success` and `partial` send the answer (nothing if a success has no text); `error`, `over-budget`, `missed` and `stale` (cut off by a crash) send one fixed line; `interrupted` and `rate-limited` send nothing.
+3. The run's id goes into `handled`. The task is read from the host and compared; the owner is looked up.
+4. The answer is `run.summary` when that is shorter than the row holds (`RUN_SUMMARY_CHARS`, 4,000). Otherwise main reads the run's conversation (`sessions.read`) and takes the last answer that begins with the summary. If that fails, the summary is sent and marked as cut.
+   Without `answered` on the event the text counts as empty: a `partial` run then sends the fixed line, a `success` nothing.
+5. The messages are written, with the values the vault has released replaced, and the entry is put on disk in `waiting`.
+6. The sender takes the oldest entry while the bots are not paused and the bot is online. It writes `posting: true` to disk, looks once more at the pause, the choice and the owner, and calls `discord.resultPost`. The host opens the conversation, looks at the pause and the owner in its own copy of the settings, and posts; there is no wait between that look and the post.
+7. `{ ok: true }` moves on to the next message. `later` (certainly not posted: offline, a rate limit, no conversation opened, paused or called off meanwhile) keeps the entry and tries again when Discord's limit is over (`waitMs`), else after a minute, or when the bot comes online; each try starts at step 6. `refused` gives it up. `unknown` (an error or no answer after the post was sent, or the host went away) gives it up as `result-maybe-sent`.
+
+**What is taken back while a message is on its way.** Switching off, deleting the task, or a mark that moves marks the entry as ended and sends `discord.resultWithdraw`. Nothing is logged yet: the host's answer says whether the row is `result-sent`, `result-maybe-sent` or `result-not-sent`. Parts of a long result that have not gone are not sent.
+
+**Why it is never sent twice.** An entry leaves `waiting` when its last message is posted, and `posting` is on disk before each post. An entry found with `posting` set at start is given up, because it may have arrived. A run reported again is in `handled` (the newest 500). So a crash at any point loses at most the message under way and the rest of that result.
+
+**The limits.** `sentAt` holds the times of the last hour's results, those that may have arrived included, and outlives a restart. Over twelve, the oldest entries of which nothing has been posted are given up as `held-back` and counted; an hour after the first of them one line gives the number, if any task still has the choice. Of the twelve, tasks that something from outside starts (`isEventTrigger`) get six, all of them together. It is one share and not one per task, so that several such tasks do not add up to the whole hour. At most fifty entries wait; the oldest from outside goes first.
+
+**The clock.** A time in the file that has not come yet (the clock was set back) is taken for now, so no limit and no wait lasts until the clock is there again. A look again is asked for at most an hour ahead and at least a second. Texts a day old are taken out before anything else in each pass, also while paused or offline.
+
+**The pause.** Nothing is posted, also not between two messages of one result. Entries stay and are sent on Resume, if they are less than a day old. A run ended by the pause itself is `over-budget` for the scheduler and gets a line of its own.
+
+### 17.4 What crosses, and what does not
+
+- **Main to host (`HostRpcCall`):** `discord.resultPost { message: { ownerUserId, content } }`, answered `{ ok: true }` or `{ ok: false, why: 'later' | 'refused' | 'unknown', waitMs? }`. The shape is strict: a channel, a button or an attachment is refused. Its time limit is 60 s, for two requests of at most 15 s each. `discord.resultWithdraw` has no content: the message under way is not wanted any more.
+- **The page** has no call for it. The bridge has no new member: the choice is a field of the task.
+- **The activity log:** kind `schedule`, action `send-result`, status `result-sent`, `result-not-sent`, `result-maybe-sent`, `result-sending-on`, `result-sending-off`, and for the line with the number held back `result-count-sent` or `result-count-maybe-sent`; the detail has the task's id, a length or a reason, or that number. A row is written after the file that says the same.
+- **Files:** `<userData>/results/state.json`, written whole and atomically. One that cannot be read is put aside, with everything but ids, times and structure taken out, and nobody has the choice. What a crash left of a write is deleted at the next start.
+
+### 17.5 Tests
+
+Unit: `test/unit/results/delivery.test.ts` (the delivery with the real scheduler, the real scheduling tool, the real Discord integration and the stand-in service), `test/unit/results/words.test.ts` (the text alone), and additions to `agentHost.test.ts`, `hostSupervisor.test.ts`, `schedulerEngine.test.ts`, `discordRest.test.ts`, `discordMock.test.ts`, `routinesUi/form.test.ts` and `background/background.test.ts`. End to end: `test/e2e/resultsToYou.spec.ts`. The stand-in (`test/fixtures/mockDiscord.ts`) now keeps a message's flags, refuses flags Discord does not take at creation, and records which links it would have fetched for a preview.
+
+### 17.6 Limits and unverified points
+
+- Never run against the real Discord. Two documented ways are used to keep a preview away (the message flag, and `<…>` round each address that can be pressed). The documentation speaks of the preview that is shown; that the address is then not opened either is not said outright there.
+- The host's word is taken for the answer and whose words it is, for when the run began, for the task as it is now, and for the post.
+- `result-maybe-sent` is recorded also when the message did arrive.
+- A post that has begun cannot be taken back: what the owner does in that moment stops the rest, not this message.
+- Secrets are recognised only among `Vault.releasedValues` (saved or handed out since the app started, the newest 500), from six characters on, and not when they are encoded, reversed or spelled out, or have other letters or digits between their parts. Signs and blanks in the middle are seen through only from 12 letters and digits on, or from 8 when the secret has both.
+- After the clock was set back, a run already going at that moment can be recorded as `earlier-run`. The other way round, a run that began before the owner's last change can count as begun after it, and its result is sent.
+- A host that ends while a run is going reports that run as `stale` at its next start, and the owner then gets that line.
+- Telegram and Slack are not built.

@@ -1,5 +1,6 @@
 import type { DiscordStatus, DiscordTokenCheck } from '../../../shared/discord';
 import type { DiscordApprovalEdit, DiscordApprovalPost, DiscordApprovalPosted, DiscordApprovalPress, DiscordApprovalVerdict } from '../../../shared/discordApprovals';
+import type { DiscordResultPost, DiscordResultPosted } from '../../../shared/discordResults';
 import type { ChatMessage, StreamEvent } from '../../../shared/events';
 import type { ModelRef, Settings } from '../../../shared/settings';
 import type { GatewayCoreDeps } from '../types';
@@ -93,4 +94,11 @@ export interface DiscordIntegration {
    */
   postApproval(message: DiscordApprovalPost): Promise<DiscordApprovalPosted>;
   editApproval(edit: DiscordApprovalEdit): Promise<boolean>;
+  /**
+   * Posts one message of a scheduled task's result into the direct-message conversation with one account
+   * (shared/discordResults.ts). Like the two above, only the main process calls it, with text it wrote.
+   */
+  postResult(message: DiscordResultPost): Promise<DiscordResultPosted>;
+  /** The message `postResult` is busy with is not wanted any more: it is not posted if that has not begun. */
+  withdrawResult(): void;
 }

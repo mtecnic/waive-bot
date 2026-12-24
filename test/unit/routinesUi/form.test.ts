@@ -84,6 +84,44 @@ describe('routine form: "When a new file arrives in a shared folder"', () => {
   });
 });
 
+describe('routine form: "Send me the result"', () => {
+  const field = async (over: Props = {}): Promise<string> => {
+    const SendResultField = await component('routines/SendResultField.tsx', 'SendResultField');
+    return renderToStaticMarkup(createElement(SendResultField, { toDiscord: false, onChange: () => undefined, problem: null, ownerName: 'Sam', onOpenMessaging: () => undefined, ...over }));
+  };
+  const radio = (markup: string, id: string): string => new RegExp(`<input[^>]*data-testid="${id}"[^>]*>`).exec(markup)?.[0] ?? '';
+
+  it('is "in the app only" until the owner says otherwise, and says next to the choice that Discord keeps the text', async () => {
+    const markup = await field();
+    expect(radio(markup, 'routine-send-app')).toContain('checked');
+    expect(radio(markup, 'routine-send-discord')).not.toContain('checked');
+    expect(radio(markup, 'routine-send-discord')).not.toContain('disabled');
+    expect(markup).toContain('goes through Discord, and Discord keeps it');
+    expect(markup).toContain('It goes to Sam, the account you marked “This is me”, and to nobody else.');
+    expect(markup).not.toContain('routine-send-needs');
+  });
+
+  it.each([
+    ['not-connected', 'Discord is not connected'],
+    ['no-owner', 'press “This is me”'],
+  ])('cannot be switched on while something is missing (%s), and says what and where', async (problem, words) => {
+    const markup = await field({ problem });
+    expect(radio(markup, 'routine-send-discord')).toContain('disabled');
+    expect(radio(markup, 'routine-send-app')).not.toContain('disabled');
+    expect(markup).toContain(words);
+    expect(markup).toContain('data-testid="routine-send-open-messaging"');
+    expect(markup).not.toContain('Until then nothing');
+    // Nothing is wrong yet, so it is not dressed as a warning.
+    expect(markup).not.toContain('routines-banner');
+    // One that is on already is shown as it is and can be switched off.
+    const on = await field({ problem, toDiscord: true });
+    expect(radio(on, 'routine-send-discord')).toContain('checked');
+    expect(radio(on, 'routine-send-discord')).not.toContain('disabled');
+    expect(on).toContain('Until then nothing of this task is sent.');
+    expect(on).toContain('routines-banner warn');
+  });
+});
+
 describe('the form offers both choices', () => {
   it('has the two options with their test ids, in the owner’s words', async () => {
     const { readFile } = await import('node:fs/promises');

@@ -232,6 +232,15 @@
   font-weight: 600;
 }
 
+.routine-send-needs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+.routine-send-needs p {
+  margin: 0;
+}
 .routine-mail-trusted {
   display: flex;
   flex-direction: column;

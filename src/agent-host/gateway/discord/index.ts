@@ -1,5 +1,6 @@
 import { discordOff } from '../../../shared/discord';
 import type { DiscordStatus, DiscordTokenCheck } from '../../../shared/discord';
+import { discordOwner } from '../../../shared/discordOwner';
 import type { GatewayStatus } from '../../../shared/gateway';
 import type { Settings } from '../../../shared/settings';
 import type { GatewayClock } from '../core/clock';
@@ -42,7 +43,12 @@ export function createDiscordIntegrationWithTimers(deps: DiscordIntegrationDeps,
   const fetchImpl: typeof fetch = deps.fetch ?? ((input, init) => fetch(input, init));
   const resolveIdentifyToken = deps.resolveIdentifyToken?.bind(deps);
   const onApprovalPress = deps.onApprovalPress?.bind(deps);
-  const adapter = createDiscordAdapter({ random: clock.random, ...(resolveIdentifyToken !== undefined ? { identifyToken: resolveIdentifyToken } : {}), ...(onApprovalPress !== undefined ? { onApprovalPress } : {}) });
+  /** The main process has decided that a result goes to this account; this is the same look once more, at the settings as they are now. */
+  const mayPostResult = (ownerUserId: string): boolean => {
+    const { background, integrations } = deps.getSettings();
+    return !background.paused && integrations.discord.enabled && discordOwner(integrations.discord)?.userId === ownerUserId;
+  };
+  const adapter = createDiscordAdapter({ random: clock.random, mayPostResult, ...(resolveIdentifyToken !== undefined ? { identifyToken: resolveIdentifyToken } : {}), ...(onApprovalPress !== undefined ? { onApprovalPress } : {}) });
   const tools = deps.gateway;
 
   let current: DiscordStatus = discordOff();
@@ -111,5 +117,7 @@ export function createDiscordIntegrationWithTimers(deps: DiscordIntegrationDeps,
     onSettingsChanged: (settings: Settings) => runner.onSettingsChanged(settings),
     postApproval: (message) => adapter.postApproval(message),
     editApproval: (edit) => adapter.editApproval(edit),
+    postResult: (message) => adapter.postResult(message),
+    withdrawResult: () => adapter.withdrawResult(),
   };
 }

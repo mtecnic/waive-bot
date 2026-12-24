@@ -253,3 +253,22 @@ describe('mock buttons', () => {
     expect((await call('PATCH', `/channels/${CHANNEL}/messages/${posted.id}`, {})).status).toBe(400);
   });
 });
+
+describe('mock message flags', () => {
+  it('keeps the flags, refuses one that cannot be set when a message is made, and fetches a link for its preview unless told not to', async () => {
+    const mock = await startMockDiscord();
+    try {
+      const post = (body: unknown): Promise<Response> =>
+        fetch(`${mock.apiBase}/channels/500000000000000001/messages`, { method: 'POST', headers: { Authorization: `Bot ${MOCK_DISCORD_TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      expect((await post({ content: 'see https://a.test/one' })).status).toBe(200);
+      expect((await post({ content: 'see <https://a.test/two>' })).status).toBe(200);
+      expect((await post({ content: 'see https://a.test/three', flags: 4 })).status).toBe(200);
+      // 64 (ephemeral) belongs to answers to a press, not to an ordinary message.
+      expect((await post({ content: 'no', flags: 64 })).status).toBe(400);
+      expect(mock.messages.map((message) => message.flags)).toEqual([undefined, undefined, 4]);
+      expect(mock.fetchedForPreview).toEqual(['https://a.test/one']);
+    } finally {
+      await mock.stop();
+    }
+  });
+});

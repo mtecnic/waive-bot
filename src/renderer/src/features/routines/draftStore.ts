@@ -21,6 +21,8 @@ export interface Draft {
   catchUp?: boolean;
   /** ...unless it would be more than this many hours late. Unset means a day. */
   catchUpHours?: number;
+  /** "Send me the result": also to the owner's direct messages on Discord. Unset means in the app only. */
+  toDiscord?: boolean;
 }
 
 type DraftUpdate = Draft | null | ((current: Draft | null) => Draft | null);
