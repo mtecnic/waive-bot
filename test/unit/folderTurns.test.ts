@@ -76,6 +76,9 @@ describe('who is at work in which folders', () => {
       [user('a', '/shop'), user('b', '/shop/..x')],
       [{ botId: 'a', folders: null }, user('b', '/shop')],
       [user('a', 'C:\\Users\\Test\\Shop'), user('b', 'c:\\users\\test\\shop\\src')],
+      [user('a', '\\drive\\less\\x'), user('b', '/drive/less')],
+      [user('a', '/drive/less'), user('b', '\\drive\\less\\x')],
+      [user('a', '\\\\pc\\share\\x'), user('b', '\\\\PC\\share')],
     ];
     for (const [first, second] of same) {
       const t = turns();

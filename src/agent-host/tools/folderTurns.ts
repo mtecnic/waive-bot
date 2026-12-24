@@ -42,8 +42,11 @@ interface Entry {
   alone: boolean;
 }
 
+/** Also a path without a drive (`\shop`): no path of another system begins with a backslash. */
+const WINDOWS_PATH = /^(?:[a-z]:[\\/]|\\|\/\/)/i;
+
 function within(parent: string, child: string): boolean {
-  const windows = /^[a-z]:[\\/]/i.test(parent) || /^[\\/]{2}/.test(parent);
+  const windows = WINDOWS_PATH.test(parent) || WINDOWS_PATH.test(child);
   const paths = windows ? win32 : posix;
   const rel = windows ? paths.relative(parent.toLowerCase(), child.toLowerCase()) : paths.relative(parent, child);
   // `..x` is a name like any other; only `..` as a whole step leads out.
