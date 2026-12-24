@@ -111,6 +111,7 @@ export const DEFAULT_BOT_TOOLS: readonly BuiltinToolName[] = [
   'memory_search',
   'remember',
   'daily_note',
+  'remind_me',
 ];
 
 /** The bot every profile has. It can be edited but not removed. */

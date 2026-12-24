@@ -1,0 +1,48 @@
+.reminder-bar {
+  flex-shrink: 0;
+  max-height: 40vh;
+  overflow-y: auto;
+  padding: var(--space-3) var(--space-5);
+  border-top: 2px solid var(--accent);
+  background: var(--surface);
+  box-shadow: var(--shadow-up);
+}
+
+.reminder-bar ul {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.reminder-bar li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+}
+
+.reminder-what {
+  flex: 1;
+  min-width: 240px;
+}
+
+.reminder-what p {
+  margin: 2px 0 0;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.reminder-actions {
+  display: flex;
+  flex: none;
+  gap: var(--space-2);
+}
+
+.reminder-error {
+  margin: var(--space-2) 0 0;
+  color: var(--danger);
+}

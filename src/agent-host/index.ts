@@ -150,6 +150,7 @@ import { deleteFileTool, listFilesTool, readFileTool, searchFilesTool, writeFile
 import { dailyNoteTool, memorySearchTool, rememberTool } from './tools/builtin/memory';
 import { notesTool } from './tools/builtin/notes';
 import { readDocumentTool } from './tools/builtin/readDocument';
+import { remindTool } from './tools/builtin/remind';
 import { scheduleTool } from './tools/builtin/schedule';
 import { runCommandTool } from './tools/builtin/shell';
 import { todoTool } from './tools/builtin/todo';
@@ -230,6 +231,7 @@ const BUILTIN_TOOLS: AnyToolSpec[] = [
   dailyNoteTool,
   delegateTool,
   scheduleTool,
+  remindTool,
   readDocumentTool,
   watchPageTool,
   // Phase 2. Each is a placeholder that is never offered until its builder replaces it.

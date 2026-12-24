@@ -165,6 +165,9 @@ function Credentials({ bot, saved, settings }: { bot: BotDefinition; saved: bool
   );
 }
 
+/** Whether a scheduled task stops when this bot is deleted. A reminder it set does not: no bot is needed to show it. */
+const needsBot = (routine: Routine, botId: string): boolean => routine.botId === botId && routine.remind === undefined;
+
 /**
  * The bots: who they are, what each one is for and what it may do. A bot is
  * a description (a role, a model, a list of permissions), saved with the
@@ -366,7 +369,7 @@ export function BotsView() {
       // to give them to another bot. Left on, each would fail at every run.
       let switchedOff = 0;
       try {
-        const tasks = (await window.waivebot.routines.list()).filter((routine) => routine.botId === deletedId && routine.enabled);
+        const tasks = (await window.waivebot.routines.list()).filter((routine) => needsBot(routine, deletedId) && routine.enabled);
         for (const routine of tasks) {
           await window.waivebot.routines.save({ ...routine, enabled: false });
           switchedOff += 1;
@@ -391,7 +394,7 @@ export function BotsView() {
     setBotTasks(null);
     const id = draft.id;
     window.waivebot.routines.list().then(
-      (list) => setBotTasks(list.filter((routine) => routine.botId === id)),
+      (list) => setBotTasks(list.filter((routine) => needsBot(routine, id))),
       () => setBotTasks(null),
     );
   };

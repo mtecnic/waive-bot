@@ -102,7 +102,7 @@ export function sessionStateBlock(bot: BotDefinition, ctx: SessionStateContext):
   }
 
   if (ctx.runKind === 'subagent' || ctx.runKind === 'gateway') {
-    lines.push('- Routines: OFF. You cannot set up work that runs later.');
+    lines.push(`- Routines: OFF. You cannot set up work that runs later${ctx.runKind === 'gateway' && has('remind_me') ? ', only reminders for the user' : ''}.`);
   } else {
     lines.push(has('schedule_task') ? '- Routines: ON. You can set up work that runs later.' : '- Routines: OFF.');
   }

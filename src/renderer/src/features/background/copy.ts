@@ -14,6 +14,7 @@ export const backgroundCopy = {
   notifyLegend: 'Notify me when',
   notify: {
     approvals: 'a request is waiting for my answer',
+    reminders: 'a reminder is due',
     tasks: 'a scheduled or background task has finished, has not finished, or was missed',
     safety: 'a bot was stopped by a safety rule',
   } satisfies Record<NotificationKind, string>,

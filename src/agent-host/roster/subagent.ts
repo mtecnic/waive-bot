@@ -45,7 +45,7 @@ export const LOCAL_SUBAGENT = { timeoutFactor: 3, atOnce: 1 } as const;
 export const READ_ONLY_TOOLS: readonly string[] = ['read_file', 'list_files', 'search_files', 'web_fetch', 'memory_search', 'manage_todos', 'notes'];
 
 /** A helper never sets up work that runs later with nobody watching. */
-const NEVER_FOR_HELPERS: readonly string[] = ['schedule_task'];
+const NEVER_FOR_HELPERS: readonly string[] = ['schedule_task', 'remind_me'];
 
 /** Exits after which the helper's reply is its complete answer. */
 const FINISHED: ReadonlySet<TurnExitReason> = new Set(['completed', 'completed_finalized']);

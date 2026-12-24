@@ -1051,3 +1051,22 @@ A scheduled task's result stayed on the PC: in the app, and as a notification th
 **Tests.** Unit: `test/unit/results/delivery.test.ts` (81 tests: the delivery with the real scheduler, scheduling tool and Discord integration against the stand-in service), `test/unit/results/words.test.ts` (62 tests of the text alone), and additions to `agentHost.test.ts`, `hostSupervisor.test.ts`, `schedulerEngine.test.ts`, `discordRest.test.ts`, `discordMock.test.ts`, `routinesUi/form.test.ts` and `background/background.test.ts`. End to end: `resultsToYou.spec.ts`, two tests (the owner switches it on in the form and the result arrives, while a task a bot made with the same wish in its call sends nothing; a result that ended offline waits through a restart and is sent once). The stand-in (`test/fixtures/mockDiscord.ts`) gained the message flags and a record of the links it would have opened for a preview. No test from before this feature was changed in what it expects, skipped or removed. After the review two of the feature's own tests expect another row in the log: a message that may have arrived was recorded as not sent, and now has a status of its own.
 
 **Runs on 2026-12-24, before the review**, on the build machine (a Linux container, as root), without the database test servers: `npm run typecheck` clean; `npx eslint .` clean; `npm run build` clean; `npm test` 378 files (377 passed, 1 skipped), 9,209 tests passed, 72 skipped, 2 marked to do; `xvfb-run -a npm run test:e2e -- --trace off` 274 passed and 13 skipped (the twelve that regenerate the pictures and the one that needs a Windows notification area). **After the review**, on the same machine: both type checks and `npx eslint src test` clean; `npm run build` clean; the unit suite in two halves, 378 files (377 passed, 1 skipped), 9,296 tests passed, 72 skipped, 2 marked to do; end to end only `resultsToYou.spec.ts`, 2 passed. The rest of the end-to-end suite was not run again. None of it ran on Windows, and none of it met the real Discord.
+
+## Reminders (2026-12-24)
+
+"Remind me at 5 to call Ada" needed a scheduled task that ran a bot and a model to say one sentence, and the sentence stayed on the PC. A reminder is now a sentence with a time: no model is asked, the app shows it on every page until it is dealt with, and it can also go to the owner's own direct messages on Discord.
+
+- *Set* in a chat (tool `remind_me`: at a time, in so many minutes, or repeating) or on the Scheduled tasks page ("New reminder").
+- *Shown* in a bar with "Done" and "Remind me again", also after a restart; a notification says only that one is due.
+- *On Discord* by one switch for all reminders, off by default, in the owner's hands alone, under the same rules as results.
+- *Whose words* is said wherever a bot wrote them.
+- *When the app was closed or paused* it comes afterwards, however long that was, marked as late, once.
+- *A bot cannot crowd out the owner:* where there is room for so many, in the bar, in the hour on Discord or in the queue, those a bot wrote go first.
+
+**After the security review (2026-12-24).** It found no way for a bot to gain a right, and eight faults, all fixed: a told reminder with a new time stayed off; "tomorrow at 9" was counted from when the bar was drawn; a new time made a bot's words the owner's; a bot's reminders could push out the owner's in the bar and on Discord; reminders and results shared one queue; the request did not say that the words may go to Discord; the documents said that no group chat can set one; deleting a bot switched its reminders off.
+
+**Requirement whose status changed:** none has a line for reminders; they serve the wish to use the app for daily living.
+
+**Left out.** A bot cannot list, change or cancel reminders. No reminder on a phone without Discord. No sound.
+
+**Tests.** `test/unit/reminders.test.ts`, the part "reminders" of `test/unit/results/delivery.test.ts`, additions to `words.test.ts`, `background/*.test.ts`, `settings.test.ts` and `toolDescriptions.test.ts`, and `test/e2e/reminders.spec.ts` (three tests, against the stand-in for Discord). **Never tried against the real Discord, on Windows or with a real model.**
