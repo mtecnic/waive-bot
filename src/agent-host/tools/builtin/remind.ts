@@ -1,19 +1,21 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { MAX_REMINDER_CHARS, reminderName, Routine } from '../../../shared/routines';
+import { MAX_REMINDER_CHARS, reminderName, reminderText, Routine } from '../../../shared/routines';
 import type { RoutineTrigger } from '../../../shared/routines';
 import type { ApprovalDescriptor, ToolOutput, ToolRunContext, ToolSpec } from '../../contracts';
 import { CronError, formatInZone, isValidTimezone, localTimezone, nextRun, parseCron } from '../../scheduler/cron';
+import type { CronSpec } from '../../scheduler/cron';
 import { statusLine } from '../guardrails';
 import { REFUSAL_PREFIX, RETRY_NOTE, RefusedBeforeAsking, refusalText } from '../refusals';
 
 /** Waiting reminders of all bots together. More than this is a bot in a loop, not a person with a lot to do. */
 export const MAX_WAITING_REMINDERS = 200;
-/** A reminder that repeats faster than this is noise, and the scheduler's own limit per hour would drop some of it. */
+/** A reminder of a bot's that repeats faster than this is noise. The owner may set one for every minute if they like. */
 const MIN_REPEAT_MS = 15 * 60_000;
 const MAX_MINUTES = 366 * 24 * 60;
 /**
- * A chat in the app, and the owner's own direct messages on a messaging platform. A turn there counts as attended
+ * A chat in the app (a group chat too, where a member may answer what another bot wrote), and the owner's own direct
+ * messages on a messaging platform. A turn there counts as attended
  * only where the owner said that they answer requests there; everybody else's stays unattended and gets nothing.
  */
 const WITH_THE_USER: ReadonlySet<string> = new Set(['chat', 'gateway']);
@@ -31,6 +33,25 @@ const Args = z.object({
 });
 type Args = z.infer<typeof Args>;
 
+const DAY_MINUTES = 24 * 60;
+/**
+ * Whether two times of one schedule can be closer together than `MIN_REPEAT_MS`: within a day for every time there
+ * is, and across midnight and between days for the next few. Only looking at the next few would let one through that
+ * is an hour apart in the morning and five minutes apart in the evening.
+ */
+function tooOften(spec: CronSpec, first: Date, timezone: string): boolean {
+  const times = spec.hours.flatMap((hour) => spec.minutes.map((minute) => hour * 60 + minute)).sort((a, b) => a - b);
+  if (times.some((time, index) => index > 0 && (time - (times[index - 1] ?? 0)) * 60_000 < MIN_REPEAT_MS)) return true;
+  // What is left is the last time of one day and the first of the next, where both days are meant.
+  if ((DAY_MINUTES + (times[0] ?? 0) - (times.at(-1) ?? 0)) * 60_000 >= MIN_REPEAT_MS) return false;
+  for (let here: Date | null = first, looked = 0; here !== null && looked < times.length * 8; looked += 1) {
+    const after = nextRun(spec, here, timezone);
+    if (after !== null && after.getTime() - here.getTime() < MIN_REPEAT_MS) return true;
+    here = after;
+  }
+  return false;
+}
+
 type When = { at: string } | { inMinutes: number } | { cron: string; timezone: string };
 
 /** What the user approves. "In 20 minutes" stays that: it counts from their yes, not from when the bot asked. */
@@ -43,6 +64,7 @@ export interface RemindPayload {
 
 export const REMIND_REFUSALS = {
   oneTime: `${REFUSAL_PREFIX}No reminder was set: give exactly one of "at", "in_minutes" and "cron". ${RETRY_NOTE}`,
+  noWords: `${REFUSAL_PREFIX}No reminder was set: there is nothing to read in "text". ${RETRY_NOTE}`,
   badTime: `${REFUSAL_PREFIX}No reminder was set: the date and time could not be read. ${RETRY_NOTE} Write it like "2026-03-14T17:00".`,
   inThePast: `${REFUSAL_PREFIX}No reminder was set: that time has already passed.`,
   tooFar: `${REFUSAL_PREFIX}No reminder was set: that is more than a year away. ${RETRY_NOTE} Check the year.`,
@@ -66,7 +88,10 @@ function prepare(args: Args, ctx: ToolRunContext): Prepared {
   }
   if (!available) return refused(refusalText('schedulerUnavailable'), 'policy_refused', 'No reminder: scheduling is not available');
 
-  const ready = (when: When, next: Date): Prepared => ({ ok: true, payload: { tool: 'remind_me', botId: ctx.botId, text: args.text, when }, next });
+  // As it will be kept: the owner says yes to the very words they will be shown.
+  const text = reminderText(args.text);
+  if (text === '') return refused(REMIND_REFUSALS.noWords, 'invalid_args', 'No reminder: it had no words');
+  const ready = (when: When, next: Date): Prepared => ({ ok: true, payload: { tool: 'remind_me', botId: ctx.botId, text, when }, next });
   const now = ctx.services.now();
   const at = args.at !== undefined && args.at !== '' ? args.at : undefined;
   const cron = args.cron !== undefined && args.cron !== '' ? args.cron : undefined;
@@ -88,12 +113,7 @@ function prepare(args: Args, ctx: ToolRunContext): Prepared {
     const spec = parseCron(cron as string);
     const first = nextRun(spec, now, timezone);
     if (first === null) throw new CronError('That schedule never comes round (for example the 30th of February).');
-    // Each of the next few, not only the first two: "0,5 9 * * *" is a day apart at one place and five minutes at the next.
-    for (let here: Date | null = first, looked = 0; here !== null && looked < 12; looked += 1) {
-      const after = nextRun(spec, here, timezone);
-      if (after !== null && after.getTime() - here.getTime() < MIN_REPEAT_MS) return refused(REMIND_REFUSALS.tooOften, 'invalid_args', 'No reminder: it would come too often');
-      here = after;
-    }
+    if (tooOften(spec, first, timezone)) return refused(REMIND_REFUSALS.tooOften, 'invalid_args', 'No reminder: it would come too often');
     return ready({ cron: cron as string, timezone }, first);
   } catch (err) {
     const why = err instanceof CronError ? err.message : 'The schedule could not be read.';
@@ -136,7 +156,7 @@ export const remindTool: ToolSpec<Args> = {
       ruleKey: 'tool:remind_me',
       summary: `Remind you ${words(prepared.payload, prepared.next)}: ${reminderName(prepared.payload.text)}`,
       payload: prepared.payload,
-      reason: 'The bot wants to set a reminder for you. When the time comes the app shows you these words and does nothing else. Reminders come only while the app is open; one that came due while it was closed is shown when it is back.',
+      reason: 'The bot wants to set a reminder for you. When the time comes the app shows you these words and does nothing else. If you send your reminders to Discord, the words go there too. Reminders come only while the app is open; one that came due while it was closed is shown when it is back.',
       alwaysAllowOffered: true,
     });
   },

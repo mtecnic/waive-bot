@@ -2,11 +2,10 @@ import { readdir, readFile, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { z } from 'zod';
 import type { AuditInput } from '../../shared/audit';
-import { REMINDER_MAX_PER_HOUR, RESULT_KEEP_MS, RESULT_MAX_PER_HOUR, RESULT_MAX_PER_HOUR_OUTSIDE } from '../../shared/discordResults';
+import { REMINDER_MAX_PER_HOUR, REMINDER_MAX_PER_HOUR_BOT, RESULT_KEEP_MS, RESULT_MAX_PER_HOUR, RESULT_MAX_PER_HOUR_OUTSIDE } from '../../shared/discordResults';
 import type { DiscordResultPosted } from '../../shared/discordResults';
 import { OWNER_PLACES } from '../../shared/ownerPlaces';
 import type { OwnerPlace, OwnerProblem, PlaceOwner } from '../../shared/ownerPlaces';
-import { REMINDER_LATE_MS } from '../../shared/reminders';
 import type { RemindersToOwner } from '../../shared/reminders';
 import { isEventTrigger, ResultPlace, Routine, RUN_SUMMARY_CHARS } from '../../shared/routines';
 import type { RoutineRun } from '../../shared/routines';
@@ -106,7 +105,7 @@ const HOUR_MS = 60 * 60 * 1000;
 const RETRY_MS = 60 * 1000;
 /** How many runs are remembered as dealt with. The agent host reports a run once; this is for the case that it does not. */
 const MAX_HANDLED = 500;
-/** Results waiting at one time (the bot was offline for a long time). Beyond this they count as held back. */
+/** Results waiting at one time (the bot was offline for a long time), and as many reminders apart from them. Beyond this they count as held back. */
 const MAX_WAITING = 50;
 /** The shortest time a look again is asked for. */
 const MIN_WAKE_MS = 1000;
@@ -142,6 +141,8 @@ const Waiting = z.object({
   cut: z.boolean(),
   /** From a task that something from outside starts (`isEventTrigger`): those share a smaller part of the hour. */
   outside: z.boolean(),
+  /** A reminder in a bot's words: those share a smaller part of the hour as well. */
+  byBot: z.boolean().optional(),
 });
 type Waiting = z.infer<typeof Waiting>;
 
@@ -153,7 +154,7 @@ const State = z.object({
   waiting: z.array(Waiting),
   handled: z.array(z.string()),
   /** When each result of the last hour was sent, or may have been, epoch milliseconds. Kept, so a restart does not start the count afresh. */
-  sentAt: z.array(z.object({ at: z.number(), outside: z.boolean(), reminder: z.boolean().optional() })),
+  sentAt: z.array(z.object({ at: z.number(), outside: z.boolean(), reminder: z.boolean().optional(), byBot: z.boolean().optional() })),
   heldBack: z.object({ count: z.number().int().min(1), since: z.number(), key: z.string(), outside: z.boolean(), reminders: z.boolean().optional() }).nullable(),
 });
 type State = z.infer<typeof State>;
@@ -473,12 +474,12 @@ export class ResultDelivery {
       by,
       bot: settings.bots.find((bot) => bot.id === botId)?.name ?? 'a bot',
       at: Number.isFinite(due) ? due : this.now(),
-      late: (run.lateByMs ?? 0) >= REMINDER_LATE_MS,
+      late: run.lateByMs !== undefined,
       secrets: this.deps.secrets(),
     }, this.place.style);
-    if (problem !== null) this.notSent({ runId: run.id, routineId: run.routineId, why: problem, botId, reminder: true });
-    if (problem === null && written !== null) {
-      const entry: Waiting = { id: run.id, kind: 'reminder', routineId: run.routineId, botId, key: choice.key, at: this.now(), messages: [written.message], sent: 0, posting: false, characters: written.characters, cut: false, outside: false };
+    if (problem !== null || written === null) this.notSent({ runId: run.id, routineId: run.routineId, why: problem ?? 'nothing-to-show', botId, reminder: true });
+    else {
+      const entry: Waiting = { id: run.id, kind: 'reminder', routineId: run.routineId, botId, key: choice.key, at: this.now(), messages: [written.message], sent: 0, posting: false, characters: written.characters, cut: false, outside: false, ...(by === 'bot' ? { byBot: true } : {}) };
       // Before the results that wait, after the reminders before it, and never between two messages of one result.
       const results = this.state.waiting.findIndex((other) => other.kind !== 'reminder' && other.sent === 0 && !other.posting);
       this.state.waiting.splice(results === -1 ? this.state.waiting.length : results, 0, entry);
@@ -488,11 +489,16 @@ export class ResultDelivery {
     this.kick();
   }
 
-  /** Beyond `MAX_WAITING` one has to go: from outside first, so that those cannot push out what the owner's other tasks have to say, and a reminder last. */
+  /**
+   * Beyond `MAX_WAITING` one has to go: from outside first, so that those cannot push out what the owner's other
+   * tasks have to say, and of the reminders first one that a bot wrote. Reminders and results never make room for
+   * each other.
+   */
   private makeRoom(newest: Waiting): void {
-    if (this.state.waiting.length <= MAX_WAITING) return;
-    const unsent = this.unsent();
-    this.holdBack(unsent.find((other) => other.outside) ?? unsent.find((other) => other.kind !== 'reminder') ?? unsent[0] ?? newest);
+    const same = (other: Waiting): boolean => (other.kind === 'reminder') === (newest.kind === 'reminder');
+    if (this.state.waiting.filter(same).length <= MAX_WAITING) return;
+    const unsent = this.unsent().filter(same);
+    this.holdBack(unsent.find((other) => other.outside || other.byBot === true) ?? unsent[0] ?? newest);
   }
 
   private async finished(run: RoutineRun): Promise<void> {
@@ -727,10 +733,13 @@ export class ResultDelivery {
     return this.state.waiting.filter((entry) => entry.kind !== 'count' && entry.sent === 0 && !entry.posting);
   }
 
-  /** The oldest result there is no more room for in this hour, those from outside first by their own smaller share. */
+  /** The oldest one there is no more room for in this hour: those from outside, and those a bot wrote, first by their own smaller share. */
   private tooMany(): Waiting | undefined {
     const reminders = this.unsent().filter((entry) => entry.kind === 'reminder');
-    if (reminders.length > REMINDER_MAX_PER_HOUR - this.state.sentAt.filter((sent) => sent.reminder === true).length) return reminders[0];
+    const told = this.state.sentAt.filter((sent) => sent.reminder === true);
+    const byBot = reminders.filter((entry) => entry.byBot === true);
+    if (byBot.length > REMINDER_MAX_PER_HOUR_BOT - told.filter((sent) => sent.byBot === true).length) return byBot[0];
+    if (reminders.length > REMINDER_MAX_PER_HOUR - told.length) return byBot[0] ?? reminders[0];
     const results = this.unsent().filter((entry) => entry.kind !== 'reminder');
     const outside = results.filter((entry) => entry.outside);
     if (outside.length > RESULT_MAX_PER_HOUR_OUTSIDE - this.state.sentAt.filter((sent) => sent.outside).length) return outside[0];
@@ -739,7 +748,7 @@ export class ResultDelivery {
 
   /** Counts a result for the hour's limit when its first message has gone, or may have. */
   private countSent(entry: Waiting): void {
-    if (entry.sent === 0 && entry.kind !== 'count') this.state.sentAt.push({ at: this.now(), outside: entry.outside, ...(entry.kind === 'reminder' ? { reminder: true } : {}) });
+    if (entry.sent === 0 && entry.kind !== 'count') this.state.sentAt.push({ at: this.now(), outside: entry.outside, ...(entry.kind === 'reminder' ? { reminder: true } : {}), ...(entry.byBot === true ? { byBot: true } : {}) });
   }
 
   /**

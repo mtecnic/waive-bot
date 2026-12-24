@@ -15,7 +15,7 @@ import { ResultDelivery, withoutTexts } from '../../../src/main/results/delivery
 import type { AuditInput } from '../../../src/shared/audit';
 import { defaultBot } from '../../../src/shared/bots';
 import { DISCORD_OWNER_NEEDS } from '../../../src/shared/discordOwner';
-import { REMINDER_MAX_PER_HOUR, RESULT_KEEP_MS, RESULT_MAX_PER_HOUR, RESULT_MAX_PER_HOUR_OUTSIDE } from '../../../src/shared/discordResults';
+import { REMINDER_MAX_PER_HOUR, REMINDER_MAX_PER_HOUR_BOT, RESULT_KEEP_MS, RESULT_MAX_PER_HOUR, RESULT_MAX_PER_HOUR_OUTSIDE } from '../../../src/shared/discordResults';
 import type { DiscordResultPost, DiscordResultPosted } from '../../../src/shared/discordResults';
 import { Routine, RUN_SUMMARY_CHARS } from '../../../src/shared/routines';
 import type { RoutineRun } from '../../../src/shared/routines';
@@ -1407,12 +1407,47 @@ describe('reminders', () => {
     await made.results.setReminders(true);
     for (let i = 0; i < RESULT_MAX_PER_HOUR + 1; i += 1) await made.run({ summary: `Result ${i}` });
     expect(sent(made)).toHaveLength(RESULT_MAX_PER_HOUR);
-    await remind(made, 'r', 'Again.');
-    for (let i = 0; i < REMINDER_MAX_PER_HOUR + 2; i += 1) await made.report({ routineId: 'r', summary: `Reminder ${i}`, reminder: { by: 'bot', botId: 'assistant' } });
+    for (let i = 0; i < REMINDER_MAX_PER_HOUR + 2; i += 1) await made.report({ routineId: 'r', summary: `Reminder ${i}`, reminder: { by: 'owner', botId: 'assistant' } });
     expect(sent(made).filter((content) => content.startsWith('**Reminder**'))).toHaveLength(REMINDER_MAX_PER_HOUR);
     clock += HOUR;
     await wake(made);
     expect(sent(made).at(-1)).toBe('3 more messages were held back, reminders among them: there were too many in one hour. Open waivebot to read them.');
+  });
+
+  it('those a bot wrote keep none of the owner’s back: not in the hour, and not while they wait', async () => {
+    const made = await rig();
+    await made.results.setReminders(true);
+    const by = (who: 'bot' | 'owner') => ({ reminder: { by: who, botId: 'assistant' } });
+    for (let i = 0; i < REMINDER_MAX_PER_HOUR; i += 1) await made.report({ routineId: 'r', summary: `Bot ${i}`, ...by('bot') });
+    expect(sent(made)).toHaveLength(REMINDER_MAX_PER_HOUR_BOT);
+    await made.report({ routineId: 'mine', summary: 'Mine.', ...by('owner') });
+    expect(sent(made).at(-1)).toContain('> Mine.');
+
+    await made.discord.stop();
+    clock += 2 * HOUR;
+    await made.report({ routineId: 'mine', summary: 'Mine, first of all.', ...by('owner') });
+    for (let i = 0; i < 60; i += 1) await made.report({ routineId: 'r', summary: `Waiting ${i}`, ...by('bot') });
+    const waiting = ((await stateOf(made)).waiting as { kind: string; messages: string[] }[]).filter((entry) => entry.kind === 'reminder');
+    expect(waiting).toHaveLength(50);
+    expect(waiting[0]?.messages[0]).toContain('> Mine, first of all.');
+  });
+
+  it('push no result out while the connection is gone, nor the other way round', async () => {
+    const made = await rig({ offline: true });
+    await made.save();
+    await made.results.setReminders(true);
+    for (let i = 0; i < 40; i += 1) await made.run({ summary: `Result ${i}` });
+    for (let i = 0; i < 40; i += 1) await made.report({ routineId: 'r', summary: `Reminder ${i}`, reminder: { by: 'owner', botId: 'assistant' } });
+    expect((await stateOf(made)).waiting).toHaveLength(80);
+    expect(rows(made).filter((row) => row.includes('held-back'))).toEqual([]);
+  });
+
+  it('one there is nothing of to see is not sent, and the log says so', async () => {
+    const made = await rig();
+    await made.results.setReminders(true);
+    await made.report({ routineId: 'r', summary: '\u200b', reminder: { by: 'bot', botId: 'assistant' } });
+    expect(sent(made)).toEqual([]);
+    expect(rows(made).at(-1)).toBe('result-not-sent: reminder r; nothing-to-show');
   });
 
   it('are not switched on by a choice that could not be saved', async () => {

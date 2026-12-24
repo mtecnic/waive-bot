@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { BotId, ID_PATTERN, OpaqueId } from './ids';
+import { withoutHidden } from './plainText';
 
 /** What a mail trigger looks at. Every field given must match; all are compared by code, never by a model. */
 export const MailTriggerMatch = z.object({
@@ -163,15 +164,30 @@ export const Routine = z.object({
 });
 export type Routine = z.infer<typeof Routine>;
 
+/** A reminder is shown on this many lines at most; what is below them follows on the last one. */
+const MAX_REMINDER_LINES = 8;
+
+/**
+ * The words of a reminder as they are kept, shown and sent: nothing hidden in them, no empty lines, and not so many
+ * lines that whose words they are, or the buttons, would be pushed out of sight. Empty when there is nothing to see.
+ */
+export function reminderText(text: string): string {
+  const lines = withoutHidden(text)
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '');
+  return [...lines.slice(0, MAX_REMINDER_LINES - 1), lines.slice(MAX_REMINDER_LINES - 1).join(' ')].filter((line) => line !== '').join('\n');
+}
+
 /** The name of a reminder in the list of tasks: the start of its words, on one line. */
 export function reminderName(text: string): string {
   const line = text.trim().replace(/\s+/g, ' ');
   return line.length <= 80 ? line : `${line.slice(0, 79).trimEnd()}…`;
 }
 
-/** A task's catch-up rule with the defaults filled in. A reminder is told however late: that it was forgotten is just what must not happen. */
+/** A task's catch-up rule with the defaults filled in. A reminder is told however late, after any time away: that it was forgotten is just what must not happen. */
 export function catchUpPolicy(routine: Pick<Routine, 'catchUp' | 'remind'>): { enabled: boolean; maxLateMs: number } {
-  if (routine.remind !== undefined) return { enabled: true, maxLateMs: MAX_CATCH_UP_LATE_MINUTES * 60_000 };
+  if (routine.remind !== undefined) return { enabled: true, maxLateMs: Number.POSITIVE_INFINITY };
   return { enabled: routine.catchUp?.enabled ?? true, maxLateMs: (routine.catchUp?.maxLateMinutes ?? DEFAULT_CATCH_UP_LATE_MINUTES) * 60_000 };
 }
 

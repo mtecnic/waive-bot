@@ -1,9 +1,10 @@
 import { RESULT_MAX_MESSAGES, RESULT_MAX_PER_HOUR, RESULT_MAX_PER_HOUR_OUTSIDE } from '../../shared/discordResults';
+import { withoutHidden } from '../../shared/plainText';
 import { MAX_REMINDER_CHARS } from '../../shared/routines';
 import type { SessionItem } from '../../shared/sessions';
 import { DISCORD_STYLE } from '../approvals/discordWords';
 import type { DmStyle } from '../approvals/dmStyle';
-import { inline, withoutHidden } from '../approvals/requestWords';
+import { inline } from '../approvals/requestWords';
 import { ADDRESS_END, ADDRESS_START, withoutMarkedSecrets, withoutSecrets } from './secrets';
 
 /**
@@ -23,7 +24,7 @@ import { ADDRESS_END, ADDRESS_START, withoutMarkedSecrets, withoutSecrets } from
  *   asks for no preview;
  * - an address of the service's own is shown with a gap and cannot be pressed: Discord draws a card with a "Join"
  *   button for an invitation, Telegram opens one inside the app, and a result has nothing to join;
- * - hidden characters and those that turn the reading direction round are taken out (requestWords.ts);
+ * - hidden characters and those that turn the reading direction round are taken out (shared/plainText.ts);
  * - a secret of the vault's is replaced by a mark, in the text and in the names (secrets.ts).
  *
  * The order matters, because taking something off joins what stood on both sides of it. First every line is made
@@ -292,6 +293,7 @@ export function reminderMessage(input: Omit<ResultWords, 'task'> & { text: strin
     input.by === 'bot' ? `Set by your bot ${botName(style, { ...input, task: '' })}, in its own words:` : 'You wrote:',
     '',
   ].join('\n');
+  // Always all of it: `MAX_REMINDER_CHARS` characters fit into one message however many of them need marks or lines of their own.
   const { parts } = layOut(style, lines, style.maxChars - head.length, 1);
   return parts[0] === undefined ? null : { message: `${head}${parts[0]}`, characters: clean.length };
 }

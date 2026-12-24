@@ -1060,10 +1060,13 @@ A scheduled task's result stayed on the PC: in the app, and as a notification th
 - *Shown* in a bar with "Done" and "Remind me again", also after a restart; a notification says only that one is due.
 - *On Discord* by one switch for all reminders, off by default, in the owner's hands alone, under the same rules as results.
 - *Whose words* is said wherever a bot wrote them.
-- *When the app was closed or paused* it comes afterwards, marked as late, once.
+- *When the app was closed or paused* it comes afterwards, however long that was, marked as late, once.
+- *A bot cannot crowd out the owner:* where there is room for so many, in the bar, in the hour on Discord or in the queue, those a bot wrote go first.
+
+**After the security review (2026-12-24).** It found no way for a bot to gain a right, and eight faults, all fixed: a told reminder with a new time stayed off; "tomorrow at 9" was counted from when the bar was drawn; a new time made a bot's words the owner's; a bot's reminders could push out the owner's in the bar and on Discord; reminders and results shared one queue; the request did not say that the words may go to Discord; the documents said that no group chat can set one; deleting a bot switched its reminders off.
 
 **Requirement whose status changed:** none has a line for reminders; they serve the wish to use the app for daily living.
 
 **Left out.** A bot cannot list, change or cancel reminders. No reminder on a phone without Discord. No sound.
 
-**Tests.** `test/unit/reminders.test.ts`, the part "reminders" of `test/unit/results/delivery.test.ts`, additions to `words.test.ts`, `background/*.test.ts`, `settings.test.ts` and `toolDescriptions.test.ts`, and `test/e2e/reminders.spec.ts` (two tests, against the stand-in for Discord). **Never tried against the real Discord, on Windows or with a real model.**
+**Tests.** `test/unit/reminders.test.ts`, the part "reminders" of `test/unit/results/delivery.test.ts`, additions to `words.test.ts`, `background/*.test.ts`, `settings.test.ts` and `toolDescriptions.test.ts`, and `test/e2e/reminders.spec.ts` (three tests, against the stand-in for Discord). **Never tried against the real Discord, on Windows or with a real model.**

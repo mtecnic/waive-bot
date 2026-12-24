@@ -1,5 +1,5 @@
 import type { AuditInput } from '../../shared/audit';
-import { catchUpPolicy, isEventTrigger, MAX_REMINDER_CHARS, Routine, RoutineEvent } from '../../shared/routines';
+import { catchUpPolicy, isEventTrigger, MAX_REMINDER_CHARS, reminderText, Routine, RoutineEvent } from '../../shared/routines';
 import type { FireResult, RoutineRun, RoutineRunStatus, RunNowResult, SchedulerStatus } from '../../shared/routines';
 import type { Timers } from '../../providers/types';
 import type { SchedulerApi } from '../contracts';
@@ -68,6 +68,10 @@ const MAX_RUNNING = 3;
 const REMINDERS_PER_TICK = 20;
 /** A reminder that was for one time leaves the list this long after it was told. */
 export const REMINDER_KEEP_MS = 30 * 24 * 3_600_000;
+/** How often it is looked at which of them are that old, besides at every start. */
+const REMINDER_TIDY_MS = 3_600_000;
+/** Rows kept of each reminder: when it was last told. A task's rows are its results and are all kept. */
+export const REMINDER_ROWS = 50;
 const DEFAULT_GLOBAL_CAP = { maxRuns: 30, perMs: 3_600_000 };
 /** How much of the previous run's report the next run is shown. */
 const PREVIOUS_SUMMARY_CHARS = 1000;
@@ -89,6 +93,8 @@ export const SCHEDULER_TEXTS = {
   failed: 'The run failed.',
   reminderTooLong: `A reminder can have at most ${MAX_REMINDER_CHARS} characters.`,
   reminderNeedsTime: 'A reminder needs a time.',
+  reminderEmpty: 'Write what the reminder is about.',
+  reminderToldAlready: 'This reminder has been shown at its time. To be reminded again, press Edit and choose a new time.',
   eventsWaiting: 'This task has started as often as its limit allows for now. New mail that matches is waiting and will be handled when the limit allows.',
   eventsWaitingGlobal: 'Scheduled tasks together have started as often as allowed for now. New mail that matches this task is waiting and will be handled when the limit allows.',
   eventsTurnedAway: `More than ${EVENT_QUEUE_MAX} messages are already waiting for this task, so newer ones are not being added. Raise the task's limit or narrow what it matches.`,
@@ -203,6 +209,9 @@ export function createScheduler(options: SchedulerOptions): SchedulerApi {
     }
   };
 
+  /** What the owner is told of a run: of a reminder also whose words they are. */
+  const told = (run: RoutineRun, routine: Routine): RoutineRun => (routine.remind !== undefined ? { ...run, reminder: { by: routine.remind, botId: routine.botId } } : run);
+
   const emitChanged = (): void => {
     try {
       options.notify({ type: 'changed' });
@@ -293,11 +302,44 @@ export function createScheduler(options: SchedulerOptions): SchedulerApi {
     if (plan !== null) applyPlan(routine, plan, now);
   };
 
+  /**
+   * After a crash, a reminder. Telling one does nothing but show a sentence, so what is not known to have been told
+   * is told now: better twice than never.
+   */
+  const repairReminder = (routine: Routine, nextRunAt: string | null, latest: RoutineRun | undefined, now: Date): void => {
+    if (store === null) return;
+    if (latest?.status === 'stale') store.markNotified(latest.id);
+    // Written down as told, and the app ended before it was.
+    else if (latest?.status === 'success' && !latest.notified) emitFinished(told(latest, routine), routine);
+    if (!routine.enabled || nextRunAt !== null) return;
+    if (latest?.status === 'stale') store.upsert(routine, latest.scheduledFor);
+    else if (routine.trigger.kind === 'cron') store.upsert(routine, nextTimeFor(routine, now));
+    else if (latest !== undefined) store.upsert({ ...routine, enabled: false }, null);
+  };
+
+  let tidiedAt = Number.NEGATIVE_INFINITY;
+  /** A one-time reminder that was told at its time leaves the list a month later: otherwise the list would fill with every reminder there ever was. */
+  const tidyReminders = (now: Date): void => {
+    if (store === null || Math.abs(now.getTime() - tidiedAt) < REMINDER_TIDY_MS) return;
+    tidiedAt = now.getTime();
+    for (const { routine, nextRunAt } of store.list()) {
+      if (routine.remind === undefined || routine.trigger.kind !== 'once' || routine.enabled || nextRunAt !== null) continue;
+      const due = Date.parse(routine.trigger.at);
+      // At its time, not by "Show now": one that was only looked at is still ahead, or was switched off by the owner.
+      const run = store.history(routine.id, REMINDER_ROWS).find((row) => row.status === 'success' && Date.parse(row.scheduledFor) === due);
+      if (run !== undefined && now.getTime() - Date.parse(run.finishedAt ?? run.scheduledFor) > REMINDER_KEEP_MS) store.remove(routine.id);
+    }
+  };
+
   /** After a crash: runs left 'running' were marked stale; their routines get a next time, once. */
   const repair = (now: Date): void => {
     if (store === null) return;
     for (const { routine, nextRunAt } of store.list()) {
       const latest = store.history(routine.id, 1)[0];
+      if (routine.remind !== undefined) {
+        repairReminder(routine, nextRunAt, latest, now);
+        continue;
+      }
       if (latest?.status === 'stale' && !latest.notified) emitFinished({ ...latest, summary: latest.summary ?? SCHEDULER_TEXTS.staleAfterCrash }, routine);
       if (!routine.enabled || nextRunAt !== null) continue;
       if (routine.trigger.kind === 'cron') {
@@ -325,8 +367,9 @@ export function createScheduler(options: SchedulerOptions): SchedulerApi {
       const finished = store.finishRun(run.id, { status, finishedAt: nowIso(), ...(summary !== undefined ? { summary } : {}), ...(sessionId !== undefined ? { sessionId } : {}), ...after() });
       // Null: already recorded (as interrupted at shutdown). The first record stands and is not announced twice.
       if (finished === null) return;
+      if (routine.remind !== undefined) store.pruneRuns(routine.id, REMINDER_ROWS);
       if (quiet) store.markNotified(finished.id);
-      else emitFinished({ ...finished, ...(answered ? { answered } : {}), ...(routine.remind !== undefined ? { reminder: { by: routine.remind, botId: routine.botId } } : {}) }, routine);
+      else emitFinished(told({ ...finished, ...(answered ? { answered } : {}) }, routine), routine);
     };
 
     // Said in the activity log, so "why did this run at eleven?" has an answer there: when it was due.
@@ -334,12 +377,14 @@ export function createScheduler(options: SchedulerOptions): SchedulerApi {
       auditLine({ kind: 'schedule', botId: routine.botId, runId: run.id, action: 'catch-up', status: 'ran-late', detail: `routine ${routine.id}; due ${run.scheduledFor}; late ${Math.round(run.lateByMs / 60_000)} min` });
     }
     try {
+      // A reminder asks no model, so no limit on what runs in an hour is for it: it takes nothing from the tasks,
+      // they cannot hold it up, and one the owner set for every five minutes comes every five minutes.
+      if (routine.remind !== undefined) return finish('success', routine.prompt, undefined, false);
       // A run started by an event had its slots counted with its claim, in one transaction.
       if (!manual && event === undefined) {
         const slots = store.takeRunSlots(
           [
-            // A reminder asks no model, so it takes nothing from what the tasks may do in an hour, and they cannot hold it up.
-            ...(routine.remind !== undefined ? [] : [{ key: '*', max: globalCap.maxRuns, perMs: globalCap.perMs }]),
+            { key: '*', max: globalCap.maxRuns, perMs: globalCap.perMs },
             { key: `routine:${routine.id}`, max: routine.rateCap.maxRuns, perMs: routine.rateCap.perMs },
           ],
           nowIso(),
@@ -349,7 +394,6 @@ export function createScheduler(options: SchedulerOptions): SchedulerApi {
           return;
         }
       }
-      if (routine.remind !== undefined) return finish('success', routine.prompt, undefined, false);
       // A run a message started is told nothing about earlier runs: what one message made a run say must not reach the next message's run.
       const previous = event !== undefined ? undefined : store.history(routine.id, 20).find((row) => row.id !== run.id && row.summary !== undefined && ['success', 'partial', 'error', 'over-budget'].includes(row.status));
       const prompt = composeRunPrompt(routine, run, previous);
@@ -451,6 +495,7 @@ export function createScheduler(options: SchedulerOptions): SchedulerApi {
       if (!options.enabled()) return;
       const now = options.now();
       for (const stored of store.list()) catchUp(stored, now);
+      tidyReminders(now);
       // Runs that are being made up start one per look, never together: after a weekend away the tasks that
       // came due meanwhile follow each other half a minute apart instead of all asking the model at once.
       for (const claim of store.claimDue(now.toISOString(), REMINDERS_PER_TICK, 'reminders')) track(execute(claim, false));
@@ -481,7 +526,10 @@ export function createScheduler(options: SchedulerOptions): SchedulerApi {
   const validate = (input: Routine): Routine => {
     // Where a result also goes is the owner's choice and is kept by the main process (main/results/delivery.ts).
     // Dropped here whoever asks, so that nothing in this process, a bot's scheduling tool included, holds or sets it.
-    const { alsoSendTo: _ownersChoice, ...routine } = Routine.parse(input);
+    const { alsoSendTo: _ownersChoice, ...parsed } = Routine.parse(input);
+    const words = parsed.remind === undefined ? parsed.prompt : reminderText(parsed.prompt);
+    if (words === '') throw new CronError(SCHEDULER_TEXTS.reminderEmpty);
+    const routine: Routine = { ...parsed, prompt: words };
     if (routine.trigger.kind === 'cron') {
       if (!isValidTimezone(routine.trigger.timezone)) throw new CronError('That time zone is not known. Use a name like "Europe/Berlin" or "America/New_York".');
       parseCron(routine.trigger.expression);
@@ -504,12 +552,7 @@ export function createScheduler(options: SchedulerOptions): SchedulerApi {
         store.markStaleOnStart(now.toISOString());
         store.pruneEventClaims(now.toISOString());
         repair(now);
-        // Told and done: without this the list would fill with every reminder there ever was.
-        for (const { routine, nextRunAt } of store.list()) {
-          if (routine.remind === undefined || routine.trigger.kind !== 'once' || routine.enabled || nextRunAt !== null) continue;
-          const told = Date.parse(store.history(routine.id, 1)[0]?.finishedAt ?? '');
-          if (now.getTime() - told > REMINDER_KEEP_MS) store.remove(routine.id);
-        }
+        tidyReminders(now);
       } catch {
         // A store that fails here fails again on the first tick, where it is contained the same way.
       }
@@ -642,6 +685,8 @@ export function createScheduler(options: SchedulerOptions): SchedulerApi {
           const trigger = routine.trigger;
           const at = new Date(trigger.at).toISOString();
           const fired = existing !== undefined && existing.routine.trigger.kind === 'once' && existing.routine.trigger.at === trigger.at && existing.nextRunAt === null && store.history(routine.id, 1).length > 0;
+          // Switched on again, it would stand in the list as if it were still to come.
+          if (fired && routine.remind !== undefined) return Promise.reject(new CronError(SCHEDULER_TEXTS.reminderToldAlready));
           // A one-shot that has already had its turn does not run again because it was saved again.
           next = fired ? null : at;
         }

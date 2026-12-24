@@ -392,7 +392,7 @@ State: Works (tested here)
 
 - **How you see it.** A bar at the bottom of every page shows the words until you press "Done" or choose when to be reminded again (in 10 minutes, in an hour, in 3 hours, tomorrow at 9). It is still there after a restart. With the window closed a notification says that a reminder is due, without its words.
 - **On your phone.** With "Also send my reminders to my Discord direct messages" on (Scheduled tasks page, off by default), each one is sent to the account you marked "This is me" as well. This is one switch for all reminders. The words then go through Discord, which keeps them.
-- **Whose words they are.** The bar and the message say when a bot wrote a reminder. A bot asks before it sets one, unless its level or your "Always allow" covers it.
+- **Whose words they are.** The bar and the message say when a bot wrote a reminder, also after you gave it a new time. Deleting the bot does not switch its reminders off. A bot asks before it sets one, unless its level or your "Always allow" covers it.
 - **Once or repeating.** At a time, in so many minutes, or every day, week or month. A bot can have one repeat every 15 minutes at the most, and 200 can wait at once.
 - **An existing bot does not have this tool by itself.** Tick "Set reminders for you" on the bot's page. New bots have it.
 

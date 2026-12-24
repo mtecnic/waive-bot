@@ -2,7 +2,8 @@ import type { ApprovalItem } from '../../shared/approvals';
 import { TELEGRAM_CONTENT_MAX } from '../../shared/telegramDm';
 import type { TelegramText } from '../../shared/telegramDm';
 import type { DmStyle } from './dmStyle';
-import { approvalMessage, plainName, withoutHidden } from './requestWords';
+import { withoutHidden } from '../../shared/plainText';
+import { approvalMessage, plainName } from './requestWords';
 import type { ApprovalMessage } from './requestWords';
 
 /**

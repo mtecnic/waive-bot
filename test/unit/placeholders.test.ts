@@ -71,8 +71,8 @@ describe('real: small pieces (fleet, providers and tools builders)', () => {
       expect(refusalText(key as keyof typeof REFUSALS)).toContain(refusal.text);
     }
     expect(new Set(BUILTIN_TOOL_NAMES).size).toBe(BUILTIN_TOOL_NAMES.length);
-    // 36 through phase 2, the seven of phase 3 (test/unit/placeholders3.test.ts), and the lead bot's tool for handing out the tasks of a goal.
-    expect(BUILTIN_TOOL_NAMES).toHaveLength(45);
+    // 36 through phase 2, the seven of phase 3 (test/unit/placeholders3.test.ts), and the lead bot's tool for handing out the tasks of a goal, and reminders.
+    expect(BUILTIN_TOOL_NAMES).toHaveLength(46);
   });
 });
 
