@@ -156,7 +156,7 @@ export const remindTool: ToolSpec<Args> = {
       ruleKey: 'tool:remind_me',
       summary: `Remind you ${words(prepared.payload, prepared.next)}: ${reminderName(prepared.payload.text)}`,
       payload: prepared.payload,
-      reason: 'The bot wants to set a reminder for you. When the time comes the app shows you these words and does nothing else. If you send your reminders to Discord, the words go there too. Reminders come only while the app is open; one that came due while it was closed is shown when it is back.',
+      reason: 'The bot wants to set a reminder for you. When the time comes the app shows you these words and does nothing else. If you send your reminders to Discord or Telegram, the words go there too. Reminders come only while the app is open; one that came due while it was closed is shown when it is back.',
       alwaysAllowOffered: true,
     });
   },

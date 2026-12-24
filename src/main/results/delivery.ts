@@ -68,7 +68,7 @@ export interface DeliveryPlace {
   /** How a message is written there. */
   style: DmStyle;
   /** What the activity log says when the service did not take a message. */
-  refused: 'refused-by-discord' | 'refused-by-telegram';
+  refused: Extract<Reason, `refused-by-${string}`>;
   /** Said with every line of the activity log. Discord's lines are as they always were and say nothing. */
   logged?: ResultPlace;
 }
@@ -162,7 +162,7 @@ type State = z.infer<typeof State>;
 const EMPTY: State = { version: 1, choices: [], reminders: null, waiting: [], handled: [], sentAt: [], heldBack: null };
 
 /** Why something was certainly not sent, as the activity log has it. Fixed words; the page says them in full (activity/describe.ts). */
-type Reason = OwnerProblem | 'owner-changed' | 'task-unknown' | 'task-changed' | 'earlier-run' | 'too-old' | 'held-back' | DeliveryPlace['refused'] | 'switched-off' | 'not-saved' | 'nothing-to-show';
+type Reason = OwnerProblem | 'owner-changed' | 'task-unknown' | 'task-changed' | 'earlier-run' | 'too-old' | 'held-back' | 'refused-by-discord' | 'refused-by-telegram' | 'switched-off' | 'not-saved' | 'nothing-to-show';
 
 /** What the owner's choice is for: what the task does and says it is. Not when it is switched on, or its limits. */
 function markOf(routine: Routine): string {

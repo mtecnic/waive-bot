@@ -350,7 +350,7 @@ describe('remind_me', () => {
     const args = parse({ text: 'Call\u200b Ada.\n\n\n\u202eToday.', in_minutes: 5 });
     const descriptor = await remindTool.approval?.(args, ctx);
     expect(descriptor?.payload).toMatchObject({ text: 'Call Ada.\nToday.' });
-    expect(descriptor?.reason).toContain('If you send your reminders to Discord, the words go there too.');
+    expect(descriptor?.reason).toContain('If you send your reminders to Discord or Telegram, the words go there too.');
     await remindTool.run(args, ctx);
     expect(saved[0]?.prompt).toBe('Call Ada.\nToday.');
     expect((await refusal({ text: '\u200b\u2060', in_minutes: 5 })).modelText).toBe(REMIND_REFUSALS.noWords);
