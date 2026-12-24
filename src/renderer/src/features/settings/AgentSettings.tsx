@@ -372,10 +372,10 @@ export function SafetySettings({ settings, focus }: { settings: Settings; focus:
       <p className="muted">{settingsCopy.gitLearningIntro}</p>
       {(
         [
-          ['gitPush', 'learning-git-push', settingsCopy.gitPushLabel, settingsCopy.gitPushHint],
-          ['gitAlone', 'learning-git-alone', settingsCopy.gitAloneLabel, settingsCopy.gitAloneHint],
+          ['gitPush', 'learning-git-push', settingsCopy.gitPushLabel, settingsCopy.gitPushHint, settingsCopy.gitPushWarning],
+          ['gitAlone', 'learning-git-alone', settingsCopy.gitAloneLabel, settingsCopy.gitAloneHint, null],
         ] as const
-      ).map(([key, testId, label, hint]) => (
+      ).map(([key, testId, label, hint, warning]) => (
         <div key={key}>
           <label className="settings-check">
             <input
@@ -388,6 +388,7 @@ export function SafetySettings({ settings, focus }: { settings: Settings; focus:
             <span>{label}</span>
           </label>
           <p className="muted">{hint}</p>
+          {warning !== null && <p data-testid={`${testId}-warning`}>{warning}</p>}
         </div>
       ))}
       <h4>{settingsCopy.commandsTitle}</h4>

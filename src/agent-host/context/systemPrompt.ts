@@ -28,7 +28,7 @@ export interface SystemPromptInput {
   model?: { name: string; endpoint?: string };
   /** The network rule main holds for this bot. Falls back to the bot's own setting. */
   network?: NetworkPolicy;
-  /** What the owner switched on for learned Git rules: that a push can be one, and that they answer with nobody present. Absent: neither. */
+  /** Where the owner's answers are counted for this bot (learned trust): whether a push can be learned, and whether Git rules answer with nobody present. Absent: nothing is learned. */
   gitByRule?: { push: boolean; alone: boolean };
   /** The shell commands run in, as the command runner found it. */
   shell?: 'powershell' | 'cmd' | 'sh' | 'none';
@@ -93,12 +93,18 @@ export const NUL_CLOSED_LINE =
 const GIT_ALONE_OFF = 'Git cannot be used at all in scheduled or unattended work here: such a command is refused, so plan that work without git.';
 const GIT_ALONE_ON =
   'In scheduled or unattended work a Git command runs only where the user has already stopped being asked for that kind of command in that folder; any other is refused at once, so do not send it again and say in your reply which command it was.';
+const GIT_TOGETHER = 'but each one waits for the user, so use few of them and put what belongs together in one command line; the whole line then runs outside the container.';
+/** Where the owner's answers are counted, a line with one Git command on it is the only kind that can ever stop asking. */
+const GIT_APART =
+  'but each one waits for the user until they have stopped being asked for that kind of command in that folder. That only ever counts for a line that is one Git command and nothing else, so use few of them and send each as a command line of its own, not joined with ";" or "&&".';
 const GIT_PUSH_LINE = 'When you push, write out the remote and the one branch ("git push origin main"), and send nothing else in that command line: only such a push can ever run without the user being asked.';
 
-/** The same line, for an owner who switched on in Settings that learned Git rules may answer for more (shared/learnedTrust.ts). */
+/** The same line, for a bot whose owner's answers are counted (shared/learnedTrust.ts), and what they switched on besides in Settings. */
 export function nulClosedLine(git: { push: boolean; alone: boolean } | undefined): string {
-  const line = git?.alone === true ? NUL_CLOSED_LINE.replace(GIT_ALONE_OFF, GIT_ALONE_ON) : NUL_CLOSED_LINE;
-  return git?.push === true ? `${line} ${GIT_PUSH_LINE}` : line;
+  if (git === undefined) return NUL_CLOSED_LINE;
+  const apart = NUL_CLOSED_LINE.replace(GIT_TOGETHER, GIT_APART);
+  const line = git.alone ? apart.replace(GIT_ALONE_OFF, GIT_ALONE_ON) : apart;
+  return git.push ? `${line} ${GIT_PUSH_LINE}` : line;
 }
 
 /**

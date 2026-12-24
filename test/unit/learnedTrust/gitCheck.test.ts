@@ -1,11 +1,11 @@
 import { rmdirSync, symlinkSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { classifyCommand } from '../../../src/agent-host/tools/builtin/shellClassifier';
 import { judgeGitRequest, REAL_GIT_FS } from '../../../src/main/approvals/gitCheck';
-import type { GitJudgement } from '../../../src/main/approvals/gitCheck';
+import type { GitCheckFs, GitJudgement } from '../../../src/main/approvals/gitCheck';
 import { repositoryConcernLabel } from '../../../src/shared/approvalCard';
 import type { ShellFinding } from '../../../src/shared/tools';
 import { NO_SYMLINKS, removeTempDirAsync, WINDOWS } from '../../fixtures/platform';
@@ -49,7 +49,7 @@ afterEach(async () => {
 
 const policy = () => ({ workspaceRoot: work, writablePaths: [], scratchDir: scratch, deniedPaths: [join(base, 'denied')], readOnlyPaths: [], readablePaths: [] });
 
-function judge(command: string, over: { cwd?: string; stdin?: string | null; findings?: ShellFinding[]; outside?: boolean; tool?: string; push?: boolean } = {}): Promise<GitJudgement> {
+function judge(command: string, over: { cwd?: string; stdin?: string | null; findings?: ShellFinding[]; outside?: boolean; tool?: string; push?: boolean; fs?: GitCheckFs } = {}): Promise<GitJudgement> {
   return judgeGitRequest({
     request: {
       payload: { tool: over.tool ?? 'run_command', shell: 'sh', command, cwd: over.cwd ?? repo, stdin: over.stdin ?? null, timeoutMs: 120000, network: { mode: 'off' }, ...(over.outside === false ? {} : { outsideContainer: true }) },
@@ -57,6 +57,7 @@ function judge(command: string, over: { cwd?: string; stdin?: string | null; fin
     },
     policy: policy(),
     ...(over.push !== undefined ? { push: over.push } : {}),
+    ...(over.fs !== undefined ? { fs: over.fs } : {}),
   });
 }
 const why = async (command: string, over: Parameters<typeof judge>[1] = {}): Promise<string> => {
@@ -132,7 +133,86 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
       await writeFile(join(repo, '.git', 'packed-refs'), `${COMMIT.trim()} refs/heads/packed\n${COMMIT.trim()} refs/heads/release\n${COMMIT.trim()} refs/tags/v1\n`);
       expect(await why('git push origin packed', on)).toBe('ok:push');
       expect(await why('git push origin release', on)).toBe('push-not-a-branch-here');
+      await writeFile(branchFile('release'), `${'0'.repeat(39)}\n`);
+      expect(await why('git push origin release', on)).toBe('push-not-a-branch-here');
       expect(await why('git push origin v1', on)).toBe('push-not-a-branch-here');
+    });
+
+    it('asks when anything else in the repository has the name of the branch: a tag, another computer\'s branch, a file beside them, loose or packed', async () => {
+      const refs = join(repo, '.git', 'refs');
+      const packed = join(repo, '.git', 'packed-refs');
+      const problem = { ok: false, why: 'push-name-not-one-branch', repository: true, kind: 'push' };
+      for (const name of ['tags/main', 'main', 'remotes/main', 'remotes/main/HEAD', 'tags/Main', 'TAGS/main']) {
+        const file = join(refs, ...name.split('/'));
+        await mkdir(dirname(file), { recursive: true });
+        await writeFile(file, 'ref: refs/heads/production\n');
+        expect(await judge('git push origin main', on), name).toEqual(problem);
+        await rm(file);
+        if (name.startsWith('remotes/main/')) await rm(dirname(file), { recursive: true });
+        if (name.startsWith('TAGS/')) await rm(dirname(file), { recursive: true });
+        expect(await why('git push origin main', on), `${name} gone`).toBe('ok:push');
+        await writeFile(packed, `# pack-refs with: peeled fully-peeled sorted \n${COMMIT.trim()} refs/${name}\n`);
+        expect(await judge('git push origin main', on), `${name}, packed`).toEqual(problem);
+        await rm(packed);
+      }
+      // What only starts or ends alike is another name, and an ordinary clone has a branch of the other computer.
+      await mkdir(join(refs, 'tags'), { recursive: true });
+      await mkdir(join(refs, 'remotes', 'origin'), { recursive: true });
+      await writeFile(join(refs, 'tags', 'main-1'), COMMIT);
+      await writeFile(join(refs, 'remotes', 'origin', 'main'), COMMIT);
+      await writeFile(join(refs, 'remotes', 'origin', 'HEAD'), 'ref: refs/remotes/origin/main\n');
+      await writeFile(packed, `${COMMIT.trim()} refs/tags/old/main\n${COMMIT.trim()} refs/heads/main\n`);
+      expect(await why('git push origin main', on)).toBe('ok:push');
+      expect(repositoryConcernLabel('push-name-not-one-branch')).toMatch(/can land on another branch/);
+    });
+
+    it('compares the name with the names as they are on disk: where upper and lower case are the same file, `Main` is not the branch `main`', async () => {
+      /** The real files as Windows hands them out: a name opens the file of that name in any spelling; a listing gives it as it is written. */
+      const spelled = async (path: string): Promise<string> => {
+        if (!path.startsWith(`${repo}${sep}`)) return path;
+        let at = repo;
+        for (const part of path.slice(repo.length + 1).split(sep)) {
+          const names = await readdir(at).catch(() => [] as string[]);
+          at = join(at, names.includes(part) ? part : (names.find((name) => name.toLowerCase() === part.toLowerCase()) ?? part));
+        }
+        return at;
+      };
+      const folding: GitCheckFs = {
+        realpath: (path) => REAL_GIT_FS.realpath(path),
+        kind: async (path) => REAL_GIT_FS.kind(await spelled(path)),
+        read: async (path) => REAL_GIT_FS.read(await spelled(path)),
+        bytes: async (path) => REAL_GIT_FS.bytes(await spelled(path)),
+        entries: async (path) => REAL_GIT_FS.entries(await spelled(path)),
+      };
+      const folded = { ...on, fs: folding };
+      expect(await why('git push origin main', folded)).toBe('ok:push');
+      expect(await why('git push origin MAIN', folded)).toBe('push-name-not-one-branch');
+      await rename(branchFile('main'), branchFile('Main'));
+      // The stand-in does open the file by the other spelling; the check does not go by that.
+      expect(await folding.read(branchFile('main'))).toBe(COMMIT);
+      expect(await why('git push origin main', folded)).toBe('push-name-not-one-branch');
+      expect(await why('git push origin Main', folded)).toBe('ok:push');
+      // The same for a folder on the way to the name.
+      await mkdir(branchFile('Feature'), { recursive: true });
+      await writeFile(branchFile('Feature/x'), COMMIT);
+      expect(await why('git push origin feature/x', folded)).toBe('push-name-not-one-branch');
+      expect(await why('git push origin Feature/x', folded)).toBe('ok:push');
+    });
+
+    it('names that Git reads in another way first are no branch a push rule can be for', async () => {
+      for (const name of ['HEAD', 'head', 'FETCH_HEAD', 'ORIG_HEAD', 'merge_head', 'refs', 'refs/heads/main', 'Refs/tags/v1']) {
+        expect(await judge(`git push origin ${name}`, on), name).toEqual({ ok: false, why: 'git-push-not-one-plain-branch', push: true });
+      }
+      await writeFile(branchFile('ahead'), COMMIT);
+      expect(await why('git push origin ahead', on)).toBe('ok:push');
+    });
+
+    it('says of a push no rule could answer that it is a push, so a no to it counts as a no to sending; with the switch off it says nothing', async () => {
+      for (const command of ['git push', 'git push origin', 'git push --force origin main', 'git push -f', 'git push --tags origin main', 'git push origin main release', 'git push origin main:release', 'git push --delete origin main']) {
+        expect(await judge(command, on), command).toMatchObject({ ok: false, push: true });
+        expect(await judge(command, { ...on, push: false }), command).not.toHaveProperty('push');
+      }
+      expect(await judge('git reset --hard', on)).not.toHaveProperty('push');
     });
 
     it('asks when a setting sends the branch to another one, sends tags along, or names more than one address, and the card can say why', async () => {
@@ -169,9 +249,13 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
       return result.ownWords;
     };
     await writeFile(join(repo, '.git', 'refs', 'heads', 'main'), `${'a'.repeat(40)}\n`);
-    for (const command of ['git status', 'git status -sb', 'git add -A', 'git add src', 'git commit -m "a message"', 'git commit -am "a message"', 'git diff', 'git diff --cached --stat', 'git -C src status']) expect(await own(command), command).toBe(true);
+    for (const command of ['git status', 'git status -sb', 'git add -A', 'git add src', 'git commit -m "a message"', 'git commit -am "a message"', 'git commit -aqm "a message"', 'git commit --message=words src', 'git diff', 'git diff --stat', 'git diff -U5 --name-only', 'git -C src status', 'git status --porcelain=v2 -uno']) expect(await own(command), command).toBe(true);
     // What people wrote into the history, a comparison with it, a commit's message used again, and whatever comes over the network.
-    for (const command of ['git log', 'git show', 'git diff origin/main', 'git diff --cached main', 'git diff -- src', 'git diff -S x', 'git blame a.txt', 'git branch', 'git tag', 'git stash list', 'git stash', 'git switch main', 'git merge feature', 'git commit -C feature', 'git commit --reuse-message=feature', 'git commit -aC feature', 'git rev-parse HEAD']) {
+    for (const command of ['git log', 'git show', 'git diff origin/main', 'git diff --cached main', 'git diff -- src', 'git diff -S x', 'git blame a.txt', 'git branch', 'git tag', 'git stash list', 'git stash', 'git switch main', 'git merge feature', 'git commit -C feature', 'git commit --reuse-message=feature', 'git commit -aC feature', 'git rev-parse HEAD',
+      // Against the commit that is checked out: a bot can write which one that is.
+      'git diff --cached', 'git diff --staged --stat', 'git diff --merge-base main', 'git status -v', 'git status -sv', 'git status --verbose', 'git commit -v -m x', 'git commit --dry-run -m x', 'git commit --verbose -m x',
+      // A name or a message out of the history.
+      'git commit --author=Dana -m x', 'git commit', 'git commit -a', 'git commit --allow-empty-message', 'git commit -- -m']) {
       expect(await own(command), command).toBeUndefined();
     }
     for (const command of ['git fetch', 'git pull', 'git push origin main']) expect(await own(command, command.includes('push') ? ['publishes', 'network'] : ['network']), command).toBeUndefined();

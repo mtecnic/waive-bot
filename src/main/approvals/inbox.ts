@@ -20,7 +20,7 @@ import type { AuditLog } from '../audit/auditLog';
 import { quarantineFile, readFileIfExists, writeFileAtomic } from '../settingsStore';
 import { payloadHash } from './hash';
 import type { LearnedNotice, LearnedRule, LearnProgress } from '../../shared/learnedTrust';
-import { patternKey } from './learnedGate';
+import { isPush, ownClickOnly, patternKey } from './learnedGate';
 import type { Judged, LearnedGate, LearnPlace } from './learnedGate';
 import { connectionOfRuleKey, GATE_HELD_CLASSES, grantCovers, HOME_CLASSES, LEARNED_TRUST_REASONS, levelUnderGate, mustAlwaysAsk, resolveRequest, ruleFor, runsOutsideContainer } from './rules';
 
@@ -855,7 +855,8 @@ export class ApprovalInbox {
         // on a messaging platform, and not a Git command of a kind that is never learned (`couldHaveMatched`).
         if (found !== null) await gate.store.noteDenied(item.botId, found.judged.atoms);
         if (shown !== undefined && (found === null || patternKey(shown) !== patternKey(found.judged.atoms))) await gate.store.noteDenied(item.botId, shown);
-        if (found === null && this.learnable(item)) {
+        // A no to one push is a no to sending from that folder: whatever branch, address or form it had.
+        if ((found === null || isPush(inspected)) && this.learnable(item)) {
           const matches = gate.couldHaveMatched(asked, inspected);
           if (matches !== null) await gate.store.forget(item.botId, matches);
         }
@@ -874,7 +875,7 @@ export class ApprovalInbox {
         }
         if (made.length === 0) {
           const count = await gate.store.noteAllowed(botId, judged.atoms);
-          if (count >= needed && place.level === 'full') {
+          if (count >= needed && place.level === 'full' && !judged.atoms.some(ownClickOnly)) {
             made = await gate.store.create(botId, judged.atoms, 'full-auto');
             if (made.length > 0) {
               try {

@@ -20,8 +20,10 @@
  * - `read`: only looks.
  * - `local`: changes the repository on this computer in ways that throw nothing away.
  * - `fetch`: brings something from one address (fetch, pull, ls-remote).
- * - `push`: sends one named branch to the branch of the same name at one address, and only ever adds to it. A
- *   kind only where the owner switched it on in Settings (`learning.gitPush`, off unless they do): a push sends
+ * - `push`: sends one named branch to the branch of the same name at one address, without asking Git to
+ *   overwrite what is there. Whether it only adds is worked out by Git from the repository's own files, which
+ *   the bot can write: a tampered repository can make a plain push overwrite that branch unless the server
+ *   protects it. A kind only where the owner switched it on in Settings (`learning.gitPush`, off unless they do): a push sends
  *   what is in the repository off this computer under the owner's stored sign-in, and nothing here can say what
  *   it carries. Switched off, a push is asked about every time.
  *
@@ -49,7 +51,8 @@ export type GitVerdict =
       /** What the command prints is Git's own words and what lies in the folder; see `printsOwnWords`. Left out: not known to be. */
       ownWords?: true;
     }
-  | { learnable: false; why: string };
+  /** `push`: where a push can be learned, it is one all the same, only not one a rule could answer. A no to it is a no to sending. */
+  | { learnable: false; why: string; push?: true };
 
 const no = (why: string): GitVerdict => ({ learnable: false, why });
 
@@ -295,7 +298,7 @@ const NETWORK_SPECS: Readonly<Record<string, { kind: 'fetch'; spec: OptionSpec }
 };
 
 /**
- * A push that adds to one branch. Not here: everything that forces (`--force`, `--force-with-lease`), deletes
+ * A push of one branch that asks for nothing to be overwritten. Not here: everything that forces (`--force`, `--force-with-lease`), deletes
  * (`--delete`, `--prune`), sends more than the one branch (`--all`, `--branches`, `--mirror`, `--tags`,
  * `--follow-tags`), goes elsewhere (`--repo`), names a program on the other side (`--receive-pack`, `--exec`) or
  * hands words to it (`--push-option`), signs, or reaches into submodules.
@@ -314,8 +317,10 @@ const PLAIN_REF = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 /**
  * A branch name a push rule can be for: a plain name in which no part is empty, starts with a dot, ends with a
  * dot or with ".lock". Git allows no such branch, and as a path under `.git/refs/heads` it could lead elsewhere.
+ * Nor a name Git reads in another way first: one that starts with "refs/" (a full name), and "HEAD" and its like.
  */
 export function isPlainBranchName(name: string): boolean {
+  if (/^refs(\/|$)/i.test(name) || /^([a-z_]*_)?head$/i.test(name)) return false;
   return PLAIN_REF.test(name) && name.split('/').every((part) => part !== '' && !part.startsWith('.') && !part.endsWith('.') && !part.includes('..') && !part.toLowerCase().endsWith('.lock'));
 }
 
@@ -353,19 +358,45 @@ function onlyListing(args: readonly string[], flags: ReadonlySet<string>, valueF
 }
 
 /**
- * Whether a command prints nothing but Git's own words, the names of files and branches, and lines of files as
+ * The commands whose output is nothing but Git's own words, the names of files and branches, and lines of files as
  * they lie in the folder, which a bot reads with its file tools without that counting as other people's words.
- * Four commands and no more. A log, a commit shown, a merge, a tag or a branch listing prints what people wrote
- * into the history; a difference against a named commit prints from it; and `commit -C` repeats a commit's message.
- *
- * It holds only where nothing the repository names can run and print as well, so it is worth something only
- * together with the look at the repository (main/approvals/gitCheck.ts).
+ * Four commands, each with the options that keep it so; any other option, and the output counts. A log, a commit
+ * shown, a merge, a tag or a branch listing prints what people wrote into the history. So does a comparison with a
+ * commit: named (`diff main`), or the one checked out (`diff --cached`, and what `-v` adds to `status` and
+ * `commit`), because a bot can write which one that is. `commit --author=<words>` prints a name from the history,
+ * and `commit -C` or a commit without a message of its own (`.git/SQUASH_MSG`) a message.
+ */
+const OWN_WORDS: Readonly<Record<string, OptionSpec>> = {
+  status: {
+    flags: ['--short', '--branch', '--long', '--show-stash', '--ahead-behind', '--no-ahead-behind', '--renames', '--no-renames', '--no-column', '--null'],
+    optional: ['--porcelain', '--untracked-files', '--ignored', '--column'],
+    short: 'sbz',
+    shortGlued: { u: /^(no|normal|all)?$/ },
+  },
+  add: LOCAL_SPECS['add'] as OptionSpec,
+  commit: {
+    flags: ['--all', '--allow-empty', '--signoff', '--no-signoff', '--no-verify', '--quiet', '--only', '--include', '--no-gpg-sign', '--no-status'],
+    values: ['--message', '--date'],
+    short: 'asnqoi',
+    shortValues: 'm',
+  },
+  diff: { ...DIFF_FORMAT, optional: [...(DIFF_FORMAT.optional ?? []), '--relative'], flags: [...(DIFF_FORMAT.flags ?? []), '--exit-code', '--quiet'], shortValues: '' },
+};
+
+/**
+ * Whether a command is one of those. It holds only where nothing the repository names can run and print as well,
+ * so it is worth something only together with the look at the repository (main/approvals/gitCheck.ts).
  */
 function printsOwnWords(sub: string, rest: readonly string[]): boolean {
-  if (sub === 'status' || sub === 'add') return true;
-  if (sub === 'commit') return !rest.some((arg) => arg.startsWith('--reuse-message') || /^-[^-]*C/.test(arg));
-  if (sub === 'diff') return rest.every((arg) => arg.startsWith('-') && arg !== '--' && !/^-[^-]*[SG]/.test(arg));
-  return false;
+  if (!Object.hasOwn(OWN_WORDS, sub)) return false;
+  const read = readOptions(OWN_WORDS[sub] as OptionSpec, rest);
+  if (!read.ok) return false;
+  if (sub === 'diff') return read.words.length === 0 && !rest.includes('--');
+  if (sub === 'commit') {
+    const end = rest.indexOf('--');
+    return (end < 0 ? rest : rest.slice(0, end)).some((arg) => arg.startsWith('--message=') || /^-[asnqoi]*m/.test(arg));
+  }
+  return true;
 }
 
 /**
@@ -446,15 +477,16 @@ export function classifyGitArgs(args: readonly string[], options: { push?: boole
   }
   if (first === 'push') {
     if (options.push !== true) return no('sends');
+    const asks = (why: string): GitVerdict => ({ learnable: false, why, push: true });
     const parsed = readOptions(PUSH_SPEC, rest);
-    if (!parsed.ok) return no(parsed.why);
+    if (!parsed.ok) return asks(parsed.why);
     const [remote, branch, ...more] = parsed.words;
     // Both have to be written out. Without them Git works out where a push goes and what it carries from the
     // repository's settings and from the computer's, which nothing here reads; and "HEAD" is whatever is checked
     // out by the time the command runs.
-    if (remote === undefined || remote === '' || branch === undefined) return no('push-names-no-branch');
-    if (more.length > 0) return no('push-sends-more-than-one');
-    if (branch === 'HEAD' || !isPlainBranchName(branch)) return no('push-not-one-plain-branch');
+    if (remote === undefined || remote === '' || branch === undefined) return asks('push-names-no-branch');
+    if (more.length > 0) return asks('push-sends-more-than-one');
+    if (!isPlainBranchName(branch)) return asks('push-not-one-plain-branch');
     return { learnable: true, kind: 'push', sub: 'push', dirs, remote, branch };
   }
   return no(DISCARDING.has(first) ? 'discards-work' : first === 'clone' ? 'makes-a-repository' : first === 'config' ? 'changes-configuration' : 'unknown-subcommand');
@@ -1050,6 +1082,12 @@ export function branchFileIsCommit(text: string): boolean {
 export function packedRefsHave(text: string, branch: string): boolean {
   const wanted = ` refs/heads/${branch}`;
   return text.split('\n').some((line) => line.endsWith(wanted) && branchFileIsCommit(line.slice(0, -wanted.length)));
+}
+
+/** Whether a `packed-refs` file lists this name at all, upper and lower case not told apart. `name` is what follows "refs/". */
+export function packedRefsName(text: string, name: string): boolean {
+  const wanted = ` refs/${name}`.toLowerCase();
+  return text.toLowerCase().split('\n').some((line) => line.trimEnd().endsWith(wanted));
 }
 
 /** The branch a HEAD file names, or null for a detached head or a file that says anything else. */

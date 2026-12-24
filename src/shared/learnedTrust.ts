@@ -278,7 +278,7 @@ const GIT_KIND_WORDS: Readonly<Record<GitKind, string>> = {
   read: 'Git commands that only look (status, log, diff and the like)',
   local: 'Git commands that change the repository on this PC without throwing anything away (add, commit, switch, merge and the like)',
   fetch: 'Git commands that fetch from another computer (fetch, pull)',
-  push: 'sending with Git (push), only ever adding to what is there',
+  push: 'sending with Git (push)',
 };
 
 function folderName(path: string): string {
@@ -330,6 +330,15 @@ export function describeProgress(progress: Pick<LearnProgress, 'count' | 'needed
   const then = progress.automatic === true ? 'the app stops asking for this by itself and tells you' : 'you can stop being asked';
   if (progress.count === 0) return `If you allow this ${times(progress.needed)} in a row, ${then}.`;
   return `Allowed ${times(progress.count)} in a row; ${after} ${then}.`;
+}
+
+/**
+ * What the owner should know before they stop being asked about something, where there is more to know than what it
+ * covers. Null for everything but a push: whether a push only adds is worked out from files the bot can write.
+ */
+export function learnWarning(atoms: readonly LearnedAtom[]): string | null {
+  if (!atoms.some((atom) => atom.type === 'git' && atom.kind === 'push')) return null;
+  return 'The app cannot say what a push carries. And a bot that was tricked could overwrite that branch there, not only add to it, unless the server protects the branch.';
 }
 
 /** Why a request asks although a rule covers it, in the app's own fixed words. */

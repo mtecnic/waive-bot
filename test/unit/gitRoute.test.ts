@@ -620,7 +620,15 @@ describe('what is said about it', () => {
     const push = buildSystemPrompt({ ...input, capabilities: WINDOWS_NUL_CLOSED, gitByRule: { push: true, alone: false } });
     expect(push).toMatch(/Git cannot be used at all in scheduled or unattended work/);
     expect(push).toMatch(/write out the remote and the one branch \("git push origin main"\)/);
-    expect(buildSystemPrompt({ ...input, capabilities: WINDOWS_NUL_CLOSED, gitByRule: { push: false, alone: false } })).toContain(NUL_CLOSED_LINE);
+    // Several Git commands in one line are one question for the owner, and never a line a rule can answer. Which of
+    // the two a bot is told depends on whether answers are counted for it.
+    expect(NUL_CLOSED_LINE).toMatch(/put what belongs together in one command line/);
+    for (const gitByRule of [{ push: false, alone: false }, { push: true, alone: true }]) {
+      const counted = buildSystemPrompt({ ...input, capabilities: WINDOWS_NUL_CLOSED, gitByRule });
+      expect(counted).not.toMatch(/put what belongs together/);
+      expect(counted).toMatch(/That only ever counts for a line that is one Git command and nothing else, so use few of them and send each as a command line of its own/);
+      expect(counted).toMatch(/Start git by its plain name/);
+    }
     expect(buildSystemPrompt({ ...input, capabilities: WINDOWS, gitByRule: { push: true, alone: true } })).not.toMatch(/git push origin main/);
   });
 });
@@ -732,6 +740,8 @@ describe('the settings that travel in the environment', { timeout: 90_000 }, () 
       ['protocol.ext.allow', 'never'],
       ['init.templateDir', dir],
       ['core.attributesFile', `${dir}/attributes`],
+      // What came before a commit is worked out from the commits, not from a file a bot can write.
+      ['core.commitGraph', 'false'],
     ];
     const expected: Record<string, string> = { GIT_CONFIG_COUNT: String(settings.length) };
     settings.forEach(([key, value], index) => {
@@ -747,6 +757,7 @@ describe('the settings that travel in the environment', { timeout: 90_000 }, () 
       GIT_SEQUENCE_EDITOR: ':',
       GIT_ASKPASS: 'echo',
       GIT_LFS_SKIP_SMUDGE: '1',
+      GIT_NO_REPLACE_OBJECTS: '1',
       // Empty on purpose: "no program for git:// addresses". Nothing depends on Windows handing it on.
       GIT_PROXY_COMMAND: '',
     });

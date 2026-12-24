@@ -641,8 +641,9 @@ test('Settings: the two switches for Git are off, say what they give up, are kep
   const alone = page.getByTestId('learning-git-alone');
   await expect(push).not.toBeChecked();
   await expect(alone).not.toBeChecked();
-  await expect(page.getByTestId('settings-panel')).toContainText('the app cannot say what is in a push');
-  await expect(page.getByTestId('settings-panel')).toContainText('is refused there, not kept waiting');
+  await expect(page.getByTestId('settings-panel')).toContainText('only after your own click on “Allow and stop asking for this”, also at Full auto');
+  await expect(page.getByTestId('learning-git-push-warning')).toContainText('a bot that was tricked could overwrite that one branch there, not only add to it, unless the server protects the branch');
+  await expect(page.getByTestId('settings-panel')).toContainText('a Git command you are still being asked about is refused, not kept waiting');
   // Each shows what is saved, so it changes a moment after the click.
   await push.click();
   await expect(push).toBeChecked();

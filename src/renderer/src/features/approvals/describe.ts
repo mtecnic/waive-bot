@@ -1,7 +1,7 @@
 import { isDeferredKind } from '../../../../shared/approvals';
 import type { ApprovalItem, Grant } from '../../../../shared/approvals';
 import { HOME_SECURE_WAIT_WORDS } from '../../../../shared/homeAssistant';
-import { describeAtoms, describeProgress } from '../../../../shared/learnedTrust';
+import { describeAtoms, describeProgress, learnWarning } from '../../../../shared/learnedTrust';
 import type { RunnerCapabilities } from '../../../../shared/sandbox';
 import { kindOfSessionId } from '../chat/sessionKinds';
 import { APPROVAL_DESCRIBERS } from './describers';
@@ -18,15 +18,17 @@ import { GRANT_ALWAYS_WORDS, grantWords } from '../../../../shared/approvalCard'
  * "Allow and stop asking for this" would stop asking for, and `domains` the wider choice where there is one.
  * The words are the app's own; the addresses, the folder and the bot's name are data and are shown as text.
  */
-export function learnWords(item: Pick<ApprovalItem, 'learn' | 'botName' | 'state'>, context: DescribeContext = {}): { progress: string; offer: string | null; domains: string | null } | null {
+export function learnWords(item: Pick<ApprovalItem, 'learn' | 'botName' | 'state'>, context: DescribeContext = {}): { progress: string; offer: string | null; domains: string | null; warning?: string } | null {
   const learn = item.learn;
   if (learn === undefined || (item.state !== 'pending' && item.state !== 'queued')) return null;
   if (!learn.offered && learn.count < 1) return null;
+  const warning = learn.offered ? learnWarning(learn.atoms) : null;
   const names = { botName: item.botName, ...(context.mailboxAddress !== undefined ? { mailboxAddress: context.mailboxAddress } : {}) };
   return {
     progress: describeProgress(learn),
     offer: learn.offered ? describeAtoms(learn.atoms, names) : null,
     domains: learn.offered && learn.domains !== undefined && learn.domains.length > 0 ? learn.domains.join(', ') : null,
+    ...(warning !== null ? { warning } : {}),
   };
 }
 

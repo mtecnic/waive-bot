@@ -443,7 +443,7 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
     expect(await landed('pointer', '')).toEqual(['refs/heads/other']);
     expect(await checked('pointer', '')).toMatchObject({ ok: false, why: 'push-not-a-branch-here' });
 
-    // And it only adds: a branch over there that has moved on is not overwritten.
+    // And where nobody tampered with the repository it only adds: a branch over there that has moved on is not overwritten.
     const ahead = join(base, 'ahead.git');
     expect(git(base, ['clone', '-q', '--bare', repo, ahead], setup).code).toBe(0);
     const other = join(base, 'ahead-work');
@@ -455,6 +455,86 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
     const refused = git(repo, ['push', 'origin', 'main']);
     expect(refused.code).not.toBe(0);
     expect(git(ahead, ['log', '-1', '--format=%s', 'main'], { ...setup, GIT_DIR: ahead }).out.trim()).toBe('theirs');
+  });
+
+  it('a push stays refused where a file in the repository says the other side\'s commits came before ours: a replaced commit, and a summary of the commits', async () => {
+    const setup = routeEnv({ GIT_CONFIG_COUNT: '0' });
+    const config = join(repo, '.git', 'config');
+    const clean = await readFile(config, 'utf8');
+    const target = join(base, 'keeps.git');
+    const main = join(repo, '.git', 'refs', 'heads', 'main');
+    const first = (await readFile(main, 'utf8')).trim();
+    const tree = git(repo, ['write-tree'], setup).out.trim();
+    const commit = (text: string, ...parents: string[]): string => {
+      const made = git(repo, ['commit-tree', tree, ...parents.flatMap((parent) => ['-p', parent]), '-m', text], setup);
+      expect(made.code, made.out).toBe(0);
+      return made.out.trim();
+    };
+    /** Starts over with the first commits on the other side, puts `tip` on our `main`, and pushes with these variables. */
+    const pushed = async (tip: string, env: Record<string, string>): Promise<{ code: number; there: string }> => {
+      await rm(target, { recursive: true, force: true });
+      expect(git(base, ['init', '-q', '--bare', target], setup).code).toBe(0);
+      await writeFile(config, `${clean}[remote "origin"]\n\turl = file://${target}\n`);
+      expect(git(repo, ['push', '-q', 'origin', `${first}:refs/heads/main`], setup).code).toBe(0);
+      await writeFile(main, `${tip}\n`);
+      const { code } = git(repo, ['push', 'origin', 'main'], env);
+      return { code, there: git(target, ['log', '-1', '--format=%s', 'main'], { ...setup, GIT_DIR: target }).out.trim() };
+    };
+
+    // A commit with no past, and beside it one that says the other side's commit is its parent, named as its replacement.
+    const alone = commit('nothing before it');
+    expect(await pushed(alone, routeEnv())).toMatchObject({ code: 1, there: 'two' });
+    const lie = commit('nothing before it', first);
+    await mkdir(join(repo, '.git', 'refs', 'replace'), { recursive: true });
+    await writeFile(join(repo, '.git', 'refs', 'replace', alone), `${lie}\n`);
+    expect(await pushed(alone, routeEnvWith(() => true, ['GIT_NO_REPLACE_OBJECTS'])), 'without the variable the other side is overwritten').toMatchObject({ code: 0, there: 'nothing before it' });
+    expect(await pushed(alone, routeEnv())).toMatchObject({ code: 1, there: 'two' });
+    await rm(join(repo, '.git', 'refs', 'replace'), { recursive: true });
+
+    // The file in which Git keeps what came before each commit, rewritten to say the same.
+    const root = commit('a new beginning');
+    const tip = commit('on top of it', root);
+    execFileSync('git', ['commit-graph', 'write', '--stdin-commits'], { cwd: repo, env: setup as NodeJS.ProcessEnv, input: `${first}\n${root}\n${tip}\n`, stdio: ['pipe', 'pipe', 'pipe'], timeout: 20_000 });
+    const file = join(repo, '.git', 'objects', 'info', 'commit-graph');
+    const graph = await readFile(file);
+    const chunks: Record<string, number> = {};
+    for (let i = 0; i < (graph[6] as number); i += 1) chunks[graph.toString('latin1', 8 + i * 12, 12 + i * 12)] = Number(graph.readBigUInt64BE(12 + i * 12));
+    const places: Record<string, number> = {};
+    const names = chunks['OIDL'] as number;
+    for (let i = 0; i < graph.readUInt32BE((chunks['OIDF'] as number) + 255 * 4); i += 1) places[graph.toString('hex', names + i * 20, names + i * 20 + 20)] = i;
+    const row = (name: string): number => (chunks['CDAT'] as number) + (places[name] as number) * 36;
+    const generation = (name: string, value: number): void => {
+      graph.writeUInt32BE(((graph.readUInt32BE(row(name) + 28) & 3) | (value << 2)) >>> 0, row(name) + 28);
+      if (chunks['GDA2'] !== undefined) graph.writeUInt32BE(value * 100, chunks['GDA2'] + (places[name] as number) * 4);
+    };
+    graph.writeUInt32BE(places[first] as number, row(root) + 20);
+    generation(first, 2);
+    generation(root, 3);
+    generation(tip, 4);
+    await chmod(file, 0o644);
+    await writeFile(file, graph);
+    expect(await pushed(tip, routeEnvWith((key) => key !== 'core.commitGraph')), 'without the setting the other side is overwritten').toMatchObject({ code: 0, there: 'on top of it' });
+    expect(await pushed(tip, routeEnv())).toMatchObject({ code: 1, there: 'two' });
+  });
+
+  it('a push lands on the branch another name points at when the file of the branch is spelled otherwise, and the check asks', async () => {
+    const setup = routeEnv({ GIT_CONFIG_COUNT: '0' });
+    const config = join(repo, '.git', 'config');
+    const clean = await readFile(config, 'utf8');
+    const target = join(base, 'spelled.git');
+    expect(git(base, ['init', '-q', '--bare', target], setup).code).toBe(0);
+    git(repo, ['branch', 'production'], setup);
+    // What a bot can do on Windows, where `main` still opens the file: Git goes by the listing and finds only the tag.
+    git(repo, ['branch', '-m', 'main', 'Main'], setup);
+    await mkdir(join(repo, '.git', 'refs', 'tags'), { recursive: true });
+    await writeFile(join(repo, '.git', 'refs', 'tags', 'main'), 'ref: refs/heads/production\n');
+    await writeFile(config, `${clean}[remote "origin"]\n\turl = file://${target}\n`);
+    const run = git(repo, ['push', 'origin', 'main']);
+    expect(run.code, run.out).toBe(0);
+    expect(git(target, ['for-each-ref', '--format=%(refname)'], { ...setup, GIT_DIR: target }).out.trim()).toBe('refs/heads/production');
+    await writeFile(config, `${clean}[remote "origin"]\n\turl = https://example.test/team/site.git\n`);
+    const request = { payload: { tool: 'run_command', shell: 'sh', command: 'git push origin main', cwd: repo, stdin: null, outsideContainer: true } };
+    expect(await judgeGitRequest({ request, policy: policy(), push: true })).toMatchObject({ ok: false, why: 'push-name-not-one-branch' });
   });
 
   it('N1: `--unified` and `--abbrev` do not take the next word, so what follows them is an option of its own', async () => {
@@ -613,6 +693,7 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
     expect(pinned.map(([key]) => key)).toEqual([
       'core.hooksPath', 'core.fsmonitor', 'core.pager', 'safe.bareRepository', 'diff.ignoreSubmodules', 'submodule.recurse', 'core.sshCommand', 'gpg.program', 'gpg.ssh.program', 'gpg.x509.program',
       'commit.gpgSign', 'tag.gpgSign', 'push.gpgSign', 'log.showSignature', 'merge.verifySignatures', 'protocol.ext.allow', 'init.templateDir', 'core.attributesFile',
+      'core.commitGraph',
     ]);
     // The repository and the home folder each say something else for every one of them.
     const setup = routeEnv({ GIT_CONFIG_COUNT: '0' });

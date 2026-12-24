@@ -76,9 +76,18 @@ export interface Judged {
    * the pattern.
    */
   held: NonNullable<LearnProgress['held']> | null;
-  /** For Git: what the command prints is nothing anybody else wrote (gitCheck.ts). */
+  /**
+   * For Git: what the command prints is nothing anybody else wrote (gitCheck.ts). Said only where the owner
+   * switched on that a push can be learned, which is what it is for: without it no push could follow a commit.
+   */
   ownWords?: true;
 }
+
+/** Whether a rule for this is only ever made by the owner's own click, never by the app itself at Full auto: sending with Git. */
+export const ownClickOnly = (atom: LearnedAtom): boolean => atom.type === 'git' && atom.kind === 'push';
+
+/** Whether what was looked at is a push, one a rule could answer or not. */
+export const isPush = (inspected: GitJudgement | undefined): boolean => inspected !== undefined && (inspected.ok ? inspected.atom.kind === 'push' : inspected.kind === 'push' || inspected.push === true);
 
 /** One name for a whole pattern: two requests are the same pattern exactly when these are equal. */
 export function patternKey(atoms: readonly LearnedAtom[]): string {
@@ -128,7 +137,7 @@ export class LearnedGate {
     }
     if (request.kind === 'command' && runsOutsideContainer(request)) {
       // Only a command a rule could have answered, had the repository been in order.
-      if (inspected === undefined || !(inspected.ok || inspected.kind !== undefined)) return null;
+      if (inspected === undefined || !(inspected.ok || inspected.kind !== undefined || inspected.push === true)) return null;
       const cwd = (request.payload as { cwd?: unknown } | null)?.cwd;
       if (typeof cwd !== 'string' || cwd === '') return null;
       const start = resolve(cwd);
@@ -136,7 +145,7 @@ export class LearnedGate {
         const rel = relative(parent, child);
         return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
       };
-      const push = (inspected.ok ? inspected.atom.kind : inspected.kind) === 'push';
+      const push = isPush(inspected);
       return (atom) => atom.type === 'git' && (!push || atom.kind === 'push') && (within(atom.repo, start) || within(start, atom.repo));
     }
     return null;
@@ -248,7 +257,7 @@ export class LearnedGate {
     // "At the app" is the agent host's word as far as `unattended` goes: a chat the owner started stays attended
     // after they closed the window to the notification area or walked away with it minimised. What the main
     // process can see is its own window. Not shown: the command asks, as it would without a rule.
-    return { atoms: [judged.atom], held: alone || this.ownerAtWindow() ? null : 'window-away', ...(judged.ownWords === true ? { ownWords: true as const } : {}) };
+    return { atoms: [judged.atom], held: alone || this.ownerAtWindow() ? null : 'window-away', ...(judged.ownWords === true && this.learning().gitPush ? { ownWords: true as const } : {}) };
   }
 
   /** The main process's own look at whether its window is shown. Anything but a clear yes is a no. */
@@ -303,7 +312,7 @@ export class LearnedGate {
       needed,
       offered,
       ...(domains.length > 0 ? { domains } : {}),
-      ...(place.level === 'full' ? { automatic: true } : {}),
+      ...(place.level === 'full' && !judged.atoms.some(ownClickOnly) ? { automatic: true } : {}),
       // Covered, and asking all the same: the card says why.
       ...(open.length === 0 && judged.held !== null ? { held: judged.held } : {}),
     };

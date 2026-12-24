@@ -228,6 +228,11 @@ export function ApprovalLearn({ item, busy, onDecide }: ButtonsProps) {
         </span>
         . One “Don’t allow” for it, or “Take back” on the Approvals page, makes the bot ask again.
       </p>
+      {learn.warning !== undefined && (
+        <p className="approval-learn-warning" data-testid="approval-learn-warning">
+          <strong>Before you choose that:</strong> {learn.warning}
+        </p>
+      )}
       <div className="approval-learn-answers">
         <button type="button" data-testid="approval-allow-learn" aria-describedby={whatId} disabled={busy} onClick={() => onDecide({ decision: 'allow', scope: 'allow-once', learn: 'exact' })}>
           Allow and stop asking for this

@@ -1235,6 +1235,62 @@ describe('a Git push by learned rule, where the owner switched that on', () => {
     expect(store.rules()).toMatchObject([{ atom: { kind: 'read' } }]);
   });
 
+  it('a no to any push from the folder takes every push rule of it, also for another branch, and also where the push was not one a rule could answer', async () => {
+    on();
+    const both = async (): Promise<void> => {
+      await learn(() => push());
+      await learn(() => push('git push origin release'));
+      expect(store.rules().filter((rule) => rule.atom.type === 'git' && rule.atom.kind === 'push')).toHaveLength(2);
+    };
+    await learn(() => git('git status'));
+    for (const command of ['git push --force origin main', 'git push origin main:release', 'git push', 'git push https://example.test/other/site.git main']) {
+      await both();
+      await answer(push(command), DENY);
+      expect(store.rules(), command).toMatchObject([{ atom: { kind: 'read' } }]);
+    }
+    await both();
+    await answer(push('git push origin main', { other: true, mailFrom: [] }), DENY);
+    expect(store.rules()).toMatchObject([{ atom: { kind: 'read' } }]);
+    // A no to something else leaves them, and so does a yes to such a push.
+    await both();
+    await answer(git('git reset --hard'), DENY);
+    await answer(push('git push --force origin main'), ALLOW);
+    expect(store.rules()).toHaveLength(3);
+  });
+
+  it('is only ever made by the owner\'s own click: at Full auto the app makes the other rules by itself, but offers this one', async () => {
+    on({}, 'full');
+    for (let i = 0; i < 4; i += 1) {
+      const { item } = await answer(push(), ALLOW);
+      expect(item.learn, String(i)).toMatchObject({ count: i, offered: i >= 3 });
+      expect(item.learn).not.toHaveProperty('automatic');
+    }
+    expect(store.rules()).toEqual([]);
+    expect(notices).toEqual([]);
+    expect(await goesByRule(push())).toBe(false);
+    for (let i = 0; i < 3; i += 1) await answer(git('git status'), ALLOW);
+    expect(store.rules()).toMatchObject([{ atom: { kind: 'read' }, how: 'full-auto' }]);
+    await answer(push(), LEARN);
+    expect(store.rules()).toMatchObject([{ atom: { kind: 'read' } }, { atom: RULE(), how: 'offered' }]);
+    expect(await goesByRule(push())).toBe(true);
+  });
+
+  it('with nobody there it needs both switches and a conversation that has read nothing: not a workflow\'s, and not that of a task a bot set up after reading', async () => {
+    const alone = { unattended: true, sessionId: 'routine-nightly-1' };
+    const clean = { other: false, mailFrom: [] };
+    const denied = { decision: { outcome: 'denied', by: 'policy', reasonCode: 'outside-container-unattended' } };
+    on();
+    await learn(() => push());
+    expect(await ask(push('git push origin main', clean, alone))).toMatchObject(denied);
+    on({ gitAlone: true });
+    expect(await goesByRule(push('git push origin main', clean, alone))).toBe(true);
+    for (const read of [{ other: true, mailFrom: [] }, { other: false, mailFrom: ['dana@supplier.test'] }, null]) expect(await ask(push('git push origin main', read, alone)), JSON.stringify(read)).toMatchObject(denied);
+    expect(await ask(push('git push origin release', clean, alone))).toMatchObject(denied);
+    expect(inbox.list()).toEqual([]);
+    // None of these refusals was the owner's no.
+    expect(await goesByRule(push())).toBe(true);
+  });
+
   it('switched off again, no push rule answers from that moment, and what was learned is forgotten once settings are gone through', async () => {
     on();
     await learn(() => push());
@@ -1287,6 +1343,11 @@ describe('Git while the owner is away, where they switched that on', () => {
     await learn(() => git('git status'));
     setSettings({ learning: { gitAlone: true } });
     windowShown = () => false;
+    // Said only where a push can be learned, which is what it is for; without that switch a conversation counts as before.
+    const without = await ask(git('git status'));
+    expect(without).toMatchObject({ decision: { outcome: 'approved', via: 'rule' } });
+    expect((without as { decision: object }).decision).not.toHaveProperty('ownWords');
+    setSettings({ learning: { gitAlone: true, gitPush: true } });
     expect(await ask(git('git status'))).toMatchObject({ decision: { outcome: 'approved', via: 'rule', ownWords: true } });
     const log = await ask(git('git log'));
     expect(log).toMatchObject({ decision: { outcome: 'approved', via: 'rule' } });

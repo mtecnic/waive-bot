@@ -13,6 +13,7 @@ import {
   LEARN_MIN_COUNT,
   LearnedAtom,
   LearningSettings,
+  learnWarning,
   mailAtoms,
   mailDomainOf,
   messageAtom,
@@ -128,7 +129,10 @@ describe('learned trust: messages and Git patterns', () => {
     for (const one of all) for (const other of all) expect(atomCovers(one, other), `${atomKey(one)} / ${atomKey(other)}`).toBe(one === other);
     expect(new Set(all.map(atomKey)).size).toBe(all.length);
     // What the owner reads before they choose it names every part of it.
-    expect(describeAtoms([push], { botName: 'Ada' })).toBe('sending with Git (push), only ever adding to what is there, by Ada, of the branch “main” in the folder “site”, to https://example.test/team/site only');
+    expect(describeAtoms([push], { botName: 'Ada' })).toBe('sending with Git (push), by Ada, of the branch “main” in the folder “site”, to https://example.test/team/site only');
+    // And beside it, what the list of parts cannot say. Only a push has such a thing.
+    expect(learnWarning([push])).toMatch(/a bot that was tricked could overwrite that branch there, not only add to it, unless the server protects the branch/);
+    expect(learnWarning([read, local, fetch])).toBeNull();
     // The kind "network" an earlier build had is not a pattern.
     expect(LearnedAtom.safeParse({ type: 'git', repo: '/w', kind: 'network', remote: 'https://h/p' }).success).toBe(false);
     for (const kind of ['read', 'local', 'fetch']) expect(LearnedAtom.safeParse({ type: 'git', repo: '/w', kind }).success, kind).toBe(true);

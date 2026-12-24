@@ -16,6 +16,7 @@ import {
   looksLikeRemoteName,
   normaliseRemoteUrl,
   packedRefsHave,
+  packedRefsName,
   parseGitConfig,
   pathForms,
   pushAddress,
@@ -130,9 +131,9 @@ export type GitJudgement =
    * attribute, a hook, a state), which the card of an ordinary request may warn about. `concern`: the command
    * is Git but not one a rule could answer, and this is what a look at the repository it starts in found all
    * the same; for the card only. `kind`: the command itself is one a rule could answer (it is the place, the
-   * repository or the address that stands in the way).
+   * repository or the address that stands in the way). `push`: it is a push, whatever else is wrong with it.
    */
-  | { ok: false; why: string; repository?: true; concern?: string; kind?: GitKind };
+  | { ok: false; why: string; repository?: true; concern?: string; kind?: GitKind; push?: true };
 
 type Asks = Extract<GitJudgement, { ok: false }>;
 const no = (why: string): Asks => ({ ok: false, why });
@@ -170,7 +171,7 @@ export interface GitCheckInput {
 }
 
 /** The Git part of a command line that is one Git command and nothing else, with its words; or the reason there is none. */
-async function onlyGitPart(input: GitCheckInput, command: { command: string; cwd: string; shell: 'sh' | 'powershell' }, fs: GitCheckFs): Promise<{ part: CommandPart; args: string[]; verdict: Extract<GitVerdict, { learnable: true }> } | { why: string; git?: true }> {
+async function onlyGitPart(input: GitCheckInput, command: { command: string; cwd: string; shell: 'sh' | 'powershell' }, fs: GitCheckFs): Promise<{ part: CommandPart; args: string[]; verdict: Extract<GitVerdict, { learnable: true }> } | { why: string; git?: true; push?: true }> {
   const { policy } = input;
   let classification: CommandClassification;
   try {
@@ -198,7 +199,7 @@ async function onlyGitPart(input: GitCheckInput, command: { command: string; cwd
   if (!git) return { why: 'not-git' };
   if (part.args === undefined) return { why: 'words-not-certain', git: true };
   const verdict = classifyGitArgs(part.args, { push: input.push === true });
-  if (!verdict.learnable) return { why: `git-${verdict.why}`, git: true };
+  if (!verdict.learnable) return { why: `git-${verdict.why}`, git: true, ...(verdict.push === true ? { push: true as const } : {}) };
   // The labels as the main process reads them now, and as the agent host read them when it asked: both must be
   // ones this kind of command always carries. Any other label is something this one command does differently.
   const allowed = GIT_KIND_FINDINGS[verdict.kind];
@@ -326,8 +327,8 @@ async function walkWorkingFolder(fs: GitCheckFs, top: string): Promise<string | 
  *    settings on the list;
  * 6. for a command that fetches: the one address it comes from, which must be https or ssh. For a push, where
  *    the owner switched on that one can be learned: the one address it goes to, that the branch it names is a
- *    branch here and nothing that stands for another, and that no setting sends it to another branch or sends
- *    more along.
+ *    branch here, spelled exactly so and the only thing of that name, and nothing that stands for another, and
+ *    that no setting sends it to another branch or sends more along.
  */
 export async function judgeGitRequest(input: GitCheckInput): Promise<GitJudgement> {
   const fs = input.fs ?? REAL_GIT_FS;
@@ -335,12 +336,13 @@ export async function judgeGitRequest(input: GitCheckInput): Promise<GitJudgemen
   if (command === null) return no('not-a-git-command');
   const read = await onlyGitPart(input, command, fs);
   if ('why' in read) {
-    if (read.git !== true) return no(read.why);
+    const answer: Asks = { ok: false, why: read.why, ...(read.push === true ? { push: true as const } : {}) };
+    if (read.git !== true) return answer;
     // Git, but not a command a rule could answer. The owner is asked; what the repository it starts in holds is
     // looked at all the same, so the card can say so. Nothing is opened unless the folder is, as text, the bot's.
-    if (elsewhere(command.cwd) || !insideOf(resolve(input.policy.workspaceRoot), resolve(command.cwd))) return no(read.why);
+    if (elsewhere(command.cwd) || !insideOf(resolve(input.policy.workspaceRoot), resolve(command.cwd))) return answer;
     const place = await inspectPlace(fs, input.policy, command.cwd, []);
-    return 'found' in place && place.found.repository === true ? { ok: false, why: read.why, concern: place.found.why } : no(read.why);
+    return 'found' in place && place.found.repository === true ? { ...answer, concern: place.found.why } : answer;
   }
   const { verdict, args } = read;
   // From here on the command itself is one a rule could answer; whatever stands in the way is the place.
@@ -373,9 +375,8 @@ export async function judgeGitRequest(input: GitCheckInput): Promise<GitJudgemen
     const problem = pushConfigProblem(entries, branch);
     if (problem !== null) return asks(repo(problem));
     try {
-      const file = await fs.read(join(gitDir, 'refs', 'heads', ...branch.split('/')));
-      const packed = file === null ? await fs.read(join(gitDir, 'packed-refs')) : null;
-      if (file !== null ? !branchFileIsCommit(file) : packed === null || !packedRefsHave(packed, branch)) return asks(no('push-not-a-branch-here'));
+      const problem = await branchProblem(fs, gitDir, branch);
+      if (problem !== null) return asks(problem);
     } catch {
       return asks(repo('repository-unreadable'));
     }
@@ -407,6 +408,49 @@ export async function judgeGitRequest(input: GitCheckInput): Promise<GitJudgemen
   const remote = normaliseRemoteUrl(address);
   if (remote === null) return asks(no('address-not-https-or-ssh'));
   return { ok: true, atom: { type: 'git', repo: top, kind: verdict.kind, remote } };
+}
+
+/**
+ * Every file or link under `.git/refs` with this name, upper and lower case not told apart, as it is spelled on
+ * disk. Read from the folder listings and never by opening the name: on Windows `refs/heads/main` opens a file
+ * called `Main`, which to Git is another branch, or no branch of the name `main` at all. A link in place of a
+ * folder on the way is listed as far as it goes.
+ */
+async function refsSpelled(fs: GitCheckFs, gitDir: string, name: string): Promise<{ name: string; kind: string }[]> {
+  const found: { name: string; kind: string }[] = [];
+  let folders = [''];
+  const parts = name.split('/');
+  for (const [index, part] of parts.entries()) {
+    const next: string[] = [];
+    for (const folder of folders) {
+      for (const entry of await fs.entries(join(gitDir, 'refs', folder))) {
+        if (entry.name.toLowerCase() !== part.toLowerCase()) continue;
+        const path = folder === '' ? entry.name : `${folder}/${entry.name}`;
+        if (entry.kind === 'dir') next.push(path);
+        else if (entry.kind === 'link' || index === parts.length - 1) found.push({ name: path, kind: entry.kind });
+      }
+    }
+    folders = next;
+  }
+  return found;
+}
+
+/**
+ * What stands between the branch a push names and the branch Git would send to; null when nothing does. Git looks
+ * the word up among everything it calls a ref: a branch, a tag, another computer's branch. It then sends to the
+ * name of what it found, and where that is only a pointer, to the name it points at.
+ */
+async function branchProblem(fs: GitCheckFs, gitDir: string, branch: string): Promise<Asks | null> {
+  const packed = (await fs.read(join(gitDir, 'packed-refs'))) ?? '';
+  const spelled = await refsSpelled(fs, gitDir, `heads/${branch}`);
+  if (spelled.some((ref) => ref.name !== `heads/${branch}` || ref.kind !== 'file')) return repo('push-name-not-one-branch');
+  if (spelled.length > 0) {
+    if (!branchFileIsCommit((await fs.read(join(gitDir, 'refs', 'heads', ...branch.split('/')))) ?? '')) return no('push-not-a-branch-here');
+  } else if (!packedRefsHave(packed, branch)) return no('push-not-a-branch-here');
+  for (const other of [branch, `tags/${branch}`, `remotes/${branch}`, `remotes/${branch}/HEAD`]) {
+    if (packedRefsName(packed, other) || (await refsSpelled(fs, gitDir, other)).length > 0) return repo('push-name-not-one-branch');
+  }
+  return null;
 }
 
 /**
