@@ -861,7 +861,7 @@ describe.skipIf(WINDOWS)('learned trust for Git outside the container', () => {
     expect(await goesByRule(git('git fetch', {}, ['network']))).toBe(false);
     // M6: the same host and path over ssh is another address.
     await writeFile(join(repo, '.git', 'config'), GIT_CONFIG.replace('https://example.test/team/site.git', 'ssh://git@example.test/team/site.git'));
-    expect(await ask(git('git fetch', {}, ['network']))).toMatchObject({ asked: { learn: { count: 0, atoms: [{ remote: 'ssh://git@example.test/team/site' }] } } });
+    expect(await ask(git('git fetch', {}, ['network']))).toMatchObject({ asked: { learn: { count: 0, atoms: [{ remote: 'ssh://git@example.test/team/site.git' }] } } });
     await writeFile(join(repo, '.git', 'config'), GIT_CONFIG.replace('https://example.test/team/site.git', 'ext::sh -c evil'));
     expect(await goesByRule(git('git fetch', {}, ['network']))).toBe(false);
     // H5: an address that only reads like the known one is no address at all here.

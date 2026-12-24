@@ -569,8 +569,9 @@ export function normaliseRemoteUrl(raw: string): string | null {
     // Two slashes in front are a path of their own ("//~/shop" is not "~/shop").
     if (path.startsWith('//')) return null;
     let rest = path.replace(/^\//, '').replace(/\/+$/, '');
-    if (rest.toLowerCase().endsWith('.git')) rest = rest.slice(0, -4);
-    rest = rest.replace(/\/+$/, '');
+    // Over https the services take "shop" and "shop.git" as one place. Over ssh the path is one on a disk, where
+    // the two can be two repositories, so it stays as written.
+    if (scheme === 'https') rest = rest.replace(/([^/])\.git$/, '$1');
     if (rest === '' || rest.split('/').some((piece) => piece === '' || piece === '.' || piece === '..')) return null;
     if (!/^[A-Za-z0-9._~/+@-]+$/.test(rest)) return null;
     return scheme === 'ssh' ? `ssh://${user}@${host}/${rest}` : `https://${host}/${rest}`;
@@ -589,6 +590,8 @@ export function normaliseRemoteUrl(raw: string): string | null {
   if (short !== null && !url.startsWith('/') && !url.startsWith('.') && !/^[A-Za-z]:[\\/]/.test(url)) {
     // Without a slash or a `~` in front, the path starts in the home folder of the user on the other computer.
     const path = short[2] as string;
+    // Git drops the first letter of a path whose second is a `~`, whatever the first one is ("x~ada/shop" goes to "~ada/shop").
+    if (/^[^/]~/.test(path)) return null;
     return clean('ssh', short[1] as string, /^[/~]/.test(path) ? path : `~/${path}`);
   }
   return null;
@@ -1027,16 +1030,6 @@ export function gitConfigValues(entries: readonly GitConfigEntry[], section: str
 }
 
 /**
- * The remote a fetch goes to when it names none: the checked-out branch's remote, and `origin` when nothing is
- * set. `branch` is the checked-out branch, or null on a detached head.
- */
-export function defaultRemoteName(entries: readonly GitConfigEntry[], branch: string | null): string {
-  const values = branch !== null ? gitConfigValues(entries, 'branch', branch, 'remote') : [];
-  const tracked = values[values.length - 1];
-  return tracked !== undefined && tracked !== '' ? tracked : 'origin';
-}
-
-/**
  * The one address a named remote is fetched from, or null when there is none or more than one (a rule is for
  * one address).
  */
@@ -1090,8 +1083,26 @@ export function packedRefsName(text: string, name: string): boolean {
   return text.toLowerCase().split('\n').some((line) => line.trimEnd().endsWith(wanted));
 }
 
-/** The branch a HEAD file names, or null for a detached head or a file that says anything else. */
-export function branchOfHead(head: string): string | null {
-  const match = /^ref: refs\/heads\/([^\s]+)\s*$/.exec(head);
-  return match === null ? null : (match[1] as string);
+/**
+ * The one address a fetch that names no remote can go to; null when there could be more than one, or none. Git
+ * takes the remote of the branch that is checked out, else `origin`. Which branch that is stands in `.git/HEAD`
+ * and in the file that names, and Git reads both more freely than any second reader would (a blank more or less,
+ * one name that points at another, letters that are not text): where the two read them differently, the address
+ * looked at is not the one used. So neither file is read here. `origin` and every remote any branch follows must
+ * be the same address; then it does not matter which one Git takes. A project with two of them asks unless the
+ * command names one ("git fetch origin").
+ */
+export function unnamedRemoteAddress(entries: readonly GitConfigEntry[]): string | null {
+  const followed = entries.filter((entry) => entry.section === 'branch' && entry.subsection !== undefined && entry.key === 'remote').map((entry) => entry.value ?? '');
+  const addresses: string[] = [];
+  for (const name of new Set(['origin', ...followed])) {
+    // A branch may also follow an address written out. The name of a remote is held to the same letters as on the command line.
+    const address = isRemoteName(name) ? remoteAddress(entries, name) : name;
+    if (address === null) return null;
+    addresses.push(address);
+  }
+  const first = addresses[0] as string;
+  if (addresses.every((address) => address === first)) return first;
+  const known = normaliseRemoteUrl(first);
+  return known !== null && addresses.every((address) => normaliseRemoteUrl(address) === known) ? first : null;
 }

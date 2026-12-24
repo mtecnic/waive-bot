@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { branchFileIsCommit, branchOfHead, classifyGitArgs, defaultRemoteName, GIT_KIND_FINDINGS, GIT_KINDS, GIT_OPTION_TABLES, looksLikeRemoteName, normaliseRemoteUrl, packedRefsHave, parseGitConfig, pathForms, pushAddress, remoteAddress } from '../../../src/shared/gitTrust';
+import { branchFileIsCommit, classifyGitArgs, GIT_KIND_FINDINGS, GIT_KINDS, GIT_OPTION_TABLES, looksLikeRemoteName, normaliseRemoteUrl, packedRefsHave, parseGitConfig, pathForms, pushAddress, remoteAddress, unnamedRemoteAddress } from '../../../src/shared/gitTrust';
 import type { GitConfigEntry, GitVerdict } from '../../../src/shared/gitTrust';
 
 const words = (line: string): string[] => line.split(' ').filter((word) => word !== '');
@@ -532,8 +532,8 @@ describe('remote addresses', () => {
     for (const url of ['https://example.test/team/site.git', 'https://example.test/team/site', 'https://EXAMPLE.test/team/site/', 'https://user@example.test/team/site.git', 'https://user:token@example.test/team/site.git']) {
       expect(normaliseRemoteUrl(url), url).toBe('https://example.test/team/site');
     }
-    for (const url of ['ssh://git@example.test/team/site.git', 'ssh://git@EXAMPLE.test/team/site/', 'git@example.test:/team/site']) expect(normaliseRemoteUrl(url), url).toBe('ssh://git@example.test/team/site');
-    expect(normaliseRemoteUrl('ssh://git@example.test:2222/team/site.git')).toBe('ssh://git@example.test:2222/team/site');
+    for (const url of ['ssh://git@example.test/team/site', 'ssh://git@EXAMPLE.test/team/site/', 'git@example.test:/team/site']) expect(normaliseRemoteUrl(url), url).toBe('ssh://git@example.test/team/site');
+    expect(normaliseRemoteUrl('ssh://git@example.test:2222/team/site.git')).toBe('ssh://git@example.test:2222/team/site.git');
     expect(normaliseRemoteUrl('https://example.test/Team/site')).toBe('https://example.test/Team/site');
   });
 
@@ -553,12 +553,24 @@ describe('remote addresses', () => {
 
   it('over ssh a path from the home folder of the user is another place than the same path from the top of the disk', () => {
     // The short form without a slash starts in the home folder; Git writes that out as "/~/" in the long form.
-    for (const url of ['git@box.test:shop.git', 'git@box.test:~/shop', 'git@box.test:/~/shop', 'ssh://git@box.test/~/shop.git']) expect(normaliseRemoteUrl(url), url).toBe('ssh://git@box.test/~/shop');
+    for (const url of ['git@box.test:shop', 'git@box.test:~/shop', 'git@box.test:/~/shop', 'ssh://git@box.test/~/shop']) expect(normaliseRemoteUrl(url), url).toBe('ssh://git@box.test/~/shop');
     for (const url of ['git@box.test:/shop', 'ssh://git@box.test/shop']) expect(normaliseRemoteUrl(url), url).toBe('ssh://git@box.test/shop');
     // The home folder of somebody else on that computer.
     for (const url of ['git@box.test:~ada/shop', 'ssh://git@box.test/~ada/shop']) expect(normaliseRemoteUrl(url), url).toBe('ssh://git@box.test/~ada/shop');
+    // Git takes the first letter away where the second is a `~`, so these go to other places than they say.
+    for (const url of ['git@box.test:x~ada/shop', 'git@box.test:x~/shop', 'git@box.test:~~/shop']) expect(normaliseRemoteUrl(url), url).toBeNull();
+    expect(normaliseRemoteUrl('git@box.test:xy~z/shop')).toBe('ssh://git@box.test/~/xy~z/shop');
     // "//~/shop" is a folder called "~" at the top of the disk, and not the home folder.
     for (const url of ['ssh://git@box.test//~/shop', 'ssh://git@box.test//shop', 'https://box.test//shop']) expect(normaliseRemoteUrl(url), url).toBeNull();
+  });
+
+  it('over ssh "shop" and "shop.git" can be two folders, so they are two places; over https they are one', () => {
+    expect(normaliseRemoteUrl('git@box.test:shop.git')).toBe('ssh://git@box.test/~/shop.git');
+    expect(normaliseRemoteUrl('ssh://git@box.test/shop/.git')).toBe('ssh://git@box.test/shop/.git');
+    // Only the ending the services themselves leave out, and never a whole folder name.
+    expect(normaliseRemoteUrl('https://box.test/shop.GIT')).toBe('https://box.test/shop.GIT');
+    expect(normaliseRemoteUrl('https://box.test/shop/.git')).toBe('https://box.test/shop/.git');
+    expect(normaliseRemoteUrl('https://box.test/.git')).toBe('https://box.test/.git');
   });
 
   it('H5: an address two programs could read differently is refused before it is taken apart', () => {
@@ -604,12 +616,25 @@ describe('remote addresses', () => {
     return parsed.entries;
   };
 
-  it('finds the remote a fetch comes from when it names none: the branch\'s own, or origin', () => {
-    const entries = config('[remote "origin"]\n\turl = https://example.test/a/b.git\n[remote "fork"]\n\turl = https://example.test/me/b.git\n[branch "main"]\n\tremote = origin\n\tpushRemote = fork\n[branch "side"]\n\tremote = fork\n');
-    expect(defaultRemoteName(entries, 'main')).toBe('origin');
-    expect(defaultRemoteName(entries, 'side')).toBe('fork');
-    expect(defaultRemoteName(entries, 'unknown')).toBe('origin');
-    expect(defaultRemoteName(entries, null)).toBe('origin');
+  it('a fetch that names no remote has an address only where every remote it could go to is that one', () => {
+    const origin = '[remote "origin"]\n\turl = https://example.test/a/b.git\n';
+    const fork = '[remote "fork"]\n\turl = https://example.test/me/b.git\n';
+    const follows = (branch: string, remote: string): string => `[branch "${branch}"]\n\tremote = ${remote}\n\tmerge = refs/heads/main\n`;
+    const address = (text: string): string | null => unnamedRemoteAddress(config(text));
+    // An ordinary clone, also with a second remote no branch follows and with one only for sending.
+    expect(address(origin)).toBe('https://example.test/a/b.git');
+    expect(address(origin + follows('main', 'origin') + follows('side', 'origin'))).toBe('https://example.test/a/b.git');
+    expect(address(origin + fork + follows('main', 'origin') + '[branch "main"]\n\tpushRemote = fork\n')).toBe('https://example.test/a/b.git');
+    // The same address under another name or written out.
+    expect(address(`${origin}[remote "same"]\n\turl = https://EXAMPLE.test/a/b\n${follows('side', 'same')}`)).toBe('https://example.test/a/b.git');
+    expect(address(origin + follows('side', 'https://example.test/a/b'))).toBe('https://example.test/a/b.git');
+    // Whichever branch follows another one, also one that was set and then set again.
+    expect(address(origin + fork + follows('main', 'origin') + follows('side', 'fork'))).toBeNull();
+    expect(address(`${origin}${fork}[branch "main"]\n\tremote = fork\n\tremote = origin\n`)).toBeNull();
+    // No `origin`, a remote that is not there, one with two addresses, this repository itself, nothing, and a name in letters Git would tell apart and this cannot.
+    for (const text of [fork + follows('main', 'fork'), origin + follows('main', 'gone'), `${origin}${origin}`, origin + follows('main', '.'), origin + follows('main', ''), `${origin}[remote "a\ufffd"]\n\turl = https://example.test/a/b.git\n${follows('main', 'a\ufffd')}`, '']) {
+      expect(address(text), text).toBeNull();
+    }
   });
 
   it('a remote stands for one address to fetch from, and never several', () => {
@@ -618,14 +643,6 @@ describe('remote addresses', () => {
     expect(remoteAddress(entries, 'two')).toBeNull();
     expect(remoteAddress(entries, 'missing')).toBeNull();
     expect(remoteAddress(entries, 'Origin')).toBeNull();
-  });
-
-  it('reads the checked-out branch from HEAD', () => {
-    expect(branchOfHead('ref: refs/heads/main\n')).toBe('main');
-    expect(branchOfHead('ref: refs/heads/feature/x\n')).toBe('feature/x');
-    expect(branchOfHead('3f244dd0a1b2c3d4e5f60718293a4b5c6d7e8f90\n')).toBeNull();
-    expect(branchOfHead('ref: refs/tags/v1\n')).toBeNull();
-    expect(branchOfHead('')).toBeNull();
   });
 });
 

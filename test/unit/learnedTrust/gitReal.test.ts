@@ -362,7 +362,29 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
     expect(fetched(['fetch'])).toBe('from the other one');
     expect(await asks('git fetch')).toBe('state-config-worktree');
     await rm(join(gitDir, 'config.worktree'));
-    expect(await judge('git fetch')).toMatchObject({ ok: true, atom: { remote: 'https://other.test/shop' } });
+
+    // The same without that file, in the ways Git reads which branch is checked out more freely than a second
+    // reader would: Git goes by the branch and takes the other address. No reading of `HEAD` is believed here.
+    const heads: Record<string, () => Promise<void>> = {
+      'two blanks': () => writeFile(join(gitDir, 'HEAD'), 'ref:  refs/heads/main\n'),
+      'no blank': () => writeFile(join(gitDir, 'HEAD'), 'ref:refs/heads/main\n'),
+      'by way of a tag': async () => {
+        await mkdir(join(gitDir, 'refs', 'tags'), { recursive: true });
+        await writeFile(join(gitDir, 'refs', 'tags', 'x'), 'ref: refs/heads/main\n');
+        await writeFile(join(gitDir, 'HEAD'), 'ref: refs/tags/x\n');
+      },
+      'by way of another branch': async () => {
+        await writeFile(join(gitDir, 'refs', 'heads', 'shown'), 'ref: refs/heads/main\n');
+        await writeFile(join(gitDir, 'HEAD'), 'ref: refs/heads/shown\n');
+      },
+    };
+    for (const [how, write] of Object.entries(heads)) {
+      await write();
+      expect(fetched(['fetch']), how).toBe('from the other one');
+      expect(await asks('git fetch'), how).toBe('remote-not-one-address');
+      expect(await judge('git fetch origin'), how).toMatchObject({ ok: true, atom: { remote: 'https://known.test/shop' } });
+    }
+    await writeFile(join(gitDir, 'HEAD'), 'ref: refs/heads/main\n');
 
     // 3. The short form of an ssh address is a file name in the old folder before it is an address. The other old folder does the same for a plain name.
     await writeFile(join(gitDir, 'config'), before);
@@ -379,6 +401,18 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
     expect(fetched(['fetch', 'mallory@known.test:shop', 'main'])).toBe('from the other one');
     expect(await judge('git fetch git@known.test:shop main')).toMatchObject({ ok: true, atom: { remote: 'ssh://git@known.test/~/shop' } });
     expect(await judge('git fetch mallory@known.test:shop main')).toMatchObject({ ok: true, atom: { remote: 'ssh://mallory@known.test/~/shop' } });
+  });
+
+  it('a folder of `.git/logs` that is a link makes a commit write a file into the folder it leads to, and the check asks', async () => {
+    const outside = join(base, 'owners-folder');
+    await mkdir(outside, { recursive: true });
+    await mkdir(join(repo, '.git', 'logs', 'refs'), { recursive: true });
+    await rm(join(repo, '.git', 'logs', 'refs', 'heads'), { recursive: true, force: true });
+    await symlink(outside, join(repo, '.git', 'logs', 'refs', 'heads'));
+    expect(git(repo, ['switch', '-q', '-c', 'made.bat']).code).toBe(0);
+    expect(git(repo, ['commit', '-q', '--allow-empty', '-m', 'words of the bot']).code).toBe(0);
+    expect(await readFile(join(outside, 'made.bat'), 'utf8')).toContain('words of the bot');
+    for (const command of ['git switch -c other.bat', 'git commit --allow-empty -m x']) expect(await asks(command)).toBe('link-in-git-folder');
   });
 
   it('H5: Git ends the host of an https address at a question mark, so `https://other?@known/…` goes to "other"', async () => {

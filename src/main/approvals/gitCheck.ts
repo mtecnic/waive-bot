@@ -6,9 +6,7 @@ import type { CommandClassification, CommandPart } from '../../agent-host/tools/
 import type { ApprovalRequestInput } from '../../shared/approvals';
 import {
   branchFileIsCommit,
-  branchOfHead,
   classifyGitArgs,
-  defaultRemoteName,
   GIT_KIND_FINDINGS,
   gitAttributesProblems,
   gitConfigProblems,
@@ -22,6 +20,7 @@ import {
   pushAddress,
   pushConfigProblem,
   remoteAddress,
+  unnamedRemoteAddress,
 } from '../../shared/gitTrust';
 import type { GitConfigEntry, GitKind, GitVerdict } from '../../shared/gitTrust';
 import type { LearnedAtom } from '../../shared/learnedTrust';
@@ -306,6 +305,31 @@ async function walkWorkingFolder(fs: GitCheckFs, top: string): Promise<string | 
 }
 
 /**
+ * Looks through all of `.git` for links. Under `objects` (a pack folder, a folder of loose objects, a pack file
+ * or one object that is really somewhere else) a link makes Git read another place's content just as
+ * `alternates` does. Under `logs` and `refs` it makes Git write there: a commit adds a line to a file in `logs`,
+ * and that line holds the name the settings give and the words of the commit. So no folder is left out. Bounded
+ * like the look through the working folder: past the bound the answer is "ask", never "nothing found".
+ */
+async function walkGitFolder(fs: GitCheckFs, gitDir: string): Promise<string | null> {
+  let seen = 0;
+  const queue: { dir: string; depth: number }[] = [{ dir: gitDir, depth: 0 }];
+  while (queue.length > 0) {
+    const { dir, depth } = queue.pop() as { dir: string; depth: number };
+    const entries = await fs.entries(dir);
+    seen += entries.length;
+    if (seen > MAX_WALK_ENTRIES) return 'git-folder-too-large';
+    for (const entry of entries) {
+      if (entry.kind === 'link') return 'link-in-git-folder';
+      if (entry.kind !== 'dir') continue;
+      if (depth + 1 > MAX_WALK_DEPTH) return 'git-folder-too-large';
+      queue.push({ dir: join(dir, entry.name), depth: depth + 1 });
+    }
+  }
+  return null;
+}
+
+/**
  * Judges one request for a command outside the container. See the top of this file.
  *
  * What is looked at, in this order:
@@ -317,7 +341,7 @@ async function walkWorkingFolder(fs: GitCheckFs, top: string): Promise<string | 
  *    starts in and every `-C` are held to the same, then resolved on disk and held to it again;
  * 3. the repository: the nearest folder upwards, within the bot's folder, that has a real `.git` folder; no
  *    folder on the way may itself be laid out as a repository;
- * 4. what takes long to look at: `.git` itself (no link directly in it or in `objects`), attributes in
+ * 4. what takes long to look at: `.git` itself (no link anywhere in it), attributes in
  *    `.git/info`, hooks that are present, a `.gitmodules`, an `.lfsconfig`, a repository inside this one
  *    (recorded in the index), and the whole working folder (another `.git`, attributes files, any link);
  * 5. last, immediately before the answer, what a rule most depends on: the private home folder commands are
@@ -325,9 +349,10 @@ async function walkWorkingFolder(fs: GitCheckFs, top: string): Promise<string | 
  *    under `.ssh`), what in `.git` points Git at another folder or another address or holds a half-done step
  *    (a `config.worktree` and anything in `remotes` or `branches` among it), and `config`, which may hold only
  *    settings on the list;
- * 6. for a command that fetches: the one address it comes from, which must be https or ssh. For a push, where
- *    the owner switched on that one can be learned: the one address it goes to, that the branch it names is a
- *    branch here, spelled exactly so and the only thing of that name, and nothing that stands for another, and
+ * 6. for a command that fetches: the one address it comes from, which must be https or ssh. Where the command
+ *    names no remote, every remote it could go to must be that one address (`unnamedRemoteAddress`). For a push,
+ *    where the owner switched on that one can be learned: the one address it goes to, that the branch it names is
+ *    a branch here, spelled exactly so and the only thing of that name, and nothing that stands for another, and
  *    that no setting sends it to another branch or sends more along.
  */
 export async function judgeGitRequest(input: GitCheckInput): Promise<GitJudgement> {
@@ -395,14 +420,7 @@ export async function judgeGitRequest(input: GitCheckInput): Promise<GitJudgemen
   if (named !== null && !looksLikeRemoteName(named)) {
     address = named;
   } else {
-    let branch: string | null;
-    try {
-      const head = await fs.read(join(gitDir, 'HEAD'));
-      branch = head === null ? null : branchOfHead(head);
-    } catch {
-      return asks(repo('repository-unreadable'));
-    }
-    address = remoteAddress(entries, named ?? defaultRemoteName(entries, branch));
+    address = named !== null ? remoteAddress(entries, named) : unnamedRemoteAddress(entries);
     if (address === null) return asks(no('remote-not-one-address'));
   }
   const remote = normaliseRemoteUrl(address);
@@ -515,27 +533,12 @@ async function inspectPlaceInner(
 
   // 1. The working folder, and what lies in `.git` besides settings and state.
   try {
-    // With links followed, `.git` is still exactly there, and what Git keeps in it are real folders and files
-    // of its own. A link directly under `.git`, or under `.git/objects` (a `pack` folder, or one of the folders
-    // of loose objects, that is really another repository's), or inside one of those folders, makes Git read
-    // from another place just as `alternates` does.
+    // With links followed, `.git` is still exactly there, and everything in it, however deep, is a real folder
+    // or file of its own.
     if ((await fs.realpath(gitDir)) !== gitDir) return repo('git-folder-is-not-a-folder');
     if ((await fs.kind(join(gitDir, 'objects'))) !== 'dir' || (await fs.kind(join(gitDir, 'refs'))) !== 'dir' || (await fs.kind(join(gitDir, 'HEAD'))) !== 'file') return repo('git-folder-is-not-a-folder');
-    if ((await fs.entries(gitDir)).some((entry) => entry.kind === 'link')) return repo('link-in-git-folder');
-    const objects = await fs.entries(join(gitDir, 'objects'));
-    if (objects.some((entry) => entry.kind === 'link')) return repo('link-in-git-folder');
-    // One level further, where Git keeps what it reads as the repository's own content: the pack folder and
-    // the folders of loose objects. A link there (a pack file, its index, or one object that is really a file
-    // somewhere else) makes Git read another place's content just as a linked folder does. Bounded like the
-    // look through the working folder: past the bound the answer is "ask", never "nothing found".
-    let seen = objects.length;
-    for (const entry of objects) {
-      if (entry.kind !== 'dir') continue;
-      const inside = await fs.entries(join(gitDir, 'objects', entry.name));
-      seen += inside.length;
-      if (seen > MAX_WALK_ENTRIES) return repo('git-folder-too-large');
-      if (inside.some((file) => file.kind === 'link')) return repo('link-in-git-folder');
-    }
+    const linked = await walkGitFolder(fs, gitDir);
+    if (linked !== null) return repo(linked);
     const info = await fs.read(join(gitDir, 'info', 'attributes'));
     const infoProblems = info === null ? [] : gitAttributesProblems(info);
     if (infoProblems.length > 0) return repo(infoProblems[0] as string);
