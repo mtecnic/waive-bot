@@ -115,6 +115,33 @@ describe('the guarded fetch', () => {
     await expect(open(`http://127.0.0.1:${mock.port}/x`, { signal: AbortSignal.abort() })).rejects.toThrow();
     expect(mock.seen).toEqual([]);
   });
+
+  it('the time spent on looking up a name counts: once it has run out nothing is sent', async () => {
+    const mock = await tiny(() => ({ status: 200, body: '{}' }));
+    let answer = (): void => undefined;
+    const slow = createGuardedFetch({ allowLoopback: true, lookup: () => new Promise((resolve) => (answer = () => resolve([{ address: '127.0.0.1' }]))) });
+    const stop = new AbortController();
+    const asked = slow(`http://sign-in.test:${mock.port}/token`, { method: 'POST', body: 'secret=1', signal: stop.signal });
+    stop.abort();
+    // The caller is told at once, not when the lookup is over.
+    await expect(asked).rejects.toThrow(/stopped/);
+    answer();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(mock.seen).toEqual([]);
+  });
+
+  it('for an address the owner listed: their own network is open, a cloud\'s key address is not, and http stays inside that network', async () => {
+    const at = (url: string, address: string): ReturnType<typeof guardDestination> => guardDestination(new URL(url), { allowLoopback: false, ownNetwork: true, lookup: () => Promise.resolve([{ address }]) });
+    expect(await at('http://nas.test:8080/', '192.168.1.10')).toEqual({ ok: true, address: '192.168.1.10', family: 4 });
+    expect(await at('http://192.168.1.10:8080/', '')).toEqual({ ok: true, address: '192.168.1.10', family: 4 });
+    expect(await at('https://shop.test/', '93.184.216.34')).toEqual({ ok: true, address: '93.184.216.34', family: 4 });
+    expect(await at('http://shop.test/', '93.184.216.34')).toEqual({ ok: false, unencrypted: true });
+    expect(await at('http://93.184.216.34/', '')).toEqual({ ok: false, unencrypted: true });
+    for (const url of ['https://nas.test/', 'http://nas.test/']) expect(await at(url, '169.254.169.254'), url).toEqual({ ok: false });
+    expect(await at('http://169.254.169.254/', '')).toEqual({ ok: false });
+    // One address inside and one outside: the unencrypted request could end up on the internet.
+    expect(await guardDestination(new URL('http://both.test/'), { allowLoopback: false, ownNetwork: true, lookup: () => Promise.resolve([{ address: '192.168.1.10' }, { address: '93.184.216.34' }]) })).toEqual({ ok: false, unencrypted: true });
+  });
 });
 
 describe('discovery and addresses a server\'s documents name', () => {

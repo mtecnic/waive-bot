@@ -420,3 +420,72 @@ test('a ready-made shop connection: an address and a key are all it takes, the c
   for (const value of [...PRIVATE_IN_ORDER, secret]) expect(told).not.toContain(value);
   expect(everyFile(dir).filter((file) => !/^vault\.json/.test(file.file) && file.text.includes(secret)).map((file) => file.file)).toEqual([]);
 });
+
+test('a ready-made Shopify connection: the client ID and secret are exchanged for a token in the main process, the check names what is missing, a bot finds an order, and a change asks', async () => {
+  const client = { id: 'e2e0client0id0000', secret: ['shpss', 'e2e789'].join('_') };
+  const shop = await startMockShop({ client });
+  onClose(() => shop.close());
+  const { app, page, server, dir } = await launch({
+    env: HOST_TAP_ENV,
+    settings: { connectors: [{ kind: 'http-api', id: 'my-shop', name: 'My shop', baseUrl: `${shop.origin}/admin/api/2026-10`, allowedHosts: [new URL(shop.origin).host], auth: shopPreset('shopify').auth, operations: presetOperations(shopPreset('shopify'), false), preset: 'shopify' }] },
+    server: {
+      script: [
+        { toolCalls: [{ name: 'my-shop__list_orders', args: { search: 'financial_status:paid' } }] },
+        { toolCalls: [{ name: 'my-shop__set_order_note', args: { id: 'gid://shopify/Order/1', note: 'Ring twice' } }] },
+        { text: 'The note is written.' },
+      ],
+    },
+  });
+  await waitForPicker(page, 'mock/mock-model');
+  await page.getByTestId('nav-connectors').click();
+  await page.getByTestId('connector-row').filter({ hasText: 'My shop' }).click();
+  await expect(page.getByTestId('preset-editor')).toHaveAttribute('data-preset', 'shopify');
+  await page.getByTestId('connector-bot-assistant').check();
+
+  // The shop refuses: the owner is told which of the known reasons it is.
+  shop.tokenError = 'app_not_installed';
+  await page.getByTestId('preset-username').fill(client.id);
+  await page.getByTestId('preset-secret').fill(client.secret);
+  await page.getByTestId('preset-changes').check();
+  await page.getByTestId('preset-save').click();
+  await expect(page.getByTestId('connector-note')).toContainText('The app is not installed in this shop yet.');
+
+  // It works, but the app was given fewer rights than the ticked box needs; then with all of them. The key is not typed again.
+  delete shop.tokenError;
+  await page.getByTestId('preset-save').click();
+  await expect(page.getByTestId('connector-note')).toContainText('still lacks these rights, and what they cover will not work: write_orders, write_products, write_inventory.');
+  shop.scopes += ',write_orders,write_products,write_inventory';
+  await page.getByTestId('preset-save').click();
+  await expect(page.getByTestId('connector-note')).toContainText('Saved, and it works');
+  await expect(page.getByTestId('connector-note')).not.toContainText('lacks');
+  // The full form knows this sign-in too, and which actions only read.
+  await page.getByTestId('preset-all-settings').click();
+  await expect(page.getByTestId('connector-op-list_orders')).toHaveAttribute('data-access', 'read');
+  await expect(page.getByTestId('connector-op-set_order_note')).toHaveAttribute('data-access', 'write');
+
+  await page.getByTestId('nav-chat').click();
+  await send(page, 'Note on the last paid order that they should ring twice');
+  await expect(page.getByTestId('approvals-badge')).toHaveText('1');
+  const changes = (): string[] => shop.requests.filter((request) => request.body.includes('mutation')).map((request) => request.body);
+  expect(changes()).toEqual([]);
+  await openPlace(page, 'approvals');
+  const item = page.getByTestId('approval-item').first();
+  await expect(item).toContainText('gid://shopify/Order/1');
+  await expect(item).toContainText('Ring twice');
+  await item.getByTestId('approval-allow-once').click();
+  await openPlace(page, 'chat');
+  await expect(assistantText(page, 0)).toContainText('The note is written.');
+  await turnOver(page);
+  expect(changes()).toHaveLength(1);
+  expect(JSON.parse(changes()[0]!)).toMatchObject({ variables: { id: 'gid://shopify/Order/1', note: 'Ring twice' } });
+
+  // The secret went to the shop's sign-in address only. Neither it nor a token reached the model, the agent host or a file in the clear.
+  expect(toolTexts(dir)[0]!.modelText).toContain('Ada Miller');
+  expect(shop.requests.filter((request) => request.path !== '/admin/oauth/access_token' && JSON.stringify([request.headers, request.body]).includes(client.secret))).toEqual([]);
+  expect(await sentToHost(app, [client.secret, ...shop.tokens])).toEqual([]);
+  const told = JSON.stringify(chatRequests(server).map((request) => request.body));
+  for (const value of [client.secret, ...shop.tokens]) {
+    expect(told).not.toContain(value);
+    expect(everyFile(dir).filter((file) => !/^vault\.json/.test(file.file) && file.text.includes(value)).map((file) => file.file)).toEqual([]);
+  }
+});

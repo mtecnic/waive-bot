@@ -239,11 +239,12 @@ test('from the bar: a request is answered while Settings is open, and on another
   await expect(bar.getByTestId('approval-allow-once')).toHaveCount(0);
   await expect(page.getByTestId('bots-view')).toBeVisible();
   await expect(page.getByTestId('approvals-badge')).toHaveCount(0);
-  expect(web.requests.map((r) => r.path)).toEqual(['/news']);
 
   await openPlace(page, 'chat');
   await expect(assistantText(page, 1)).toContainText('Done reading.');
   await turnOver(page);
+  // Looked at when the turn is over: the answer is given before the page is asked for. Only the allowed one was.
+  expect(web.requests.map((r) => r.path)).toEqual(['/news']);
 });
 
 test('a write that a rule allows is never shown as waiting, at any moment; one that needs a person is', async () => {

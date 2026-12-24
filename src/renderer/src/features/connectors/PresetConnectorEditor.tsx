@@ -79,7 +79,7 @@ export function PresetConnectorEditor({ preset, settings, saveSettings, saved, o
       onSaved(connector.id);
       if (typedKey) {
         // After the connection itself: a key is tied to where the connection points as saved.
-        const input = preset.auth.type === 'basic' ? { basic: { username: username.trim(), password: secret.trim() } } : { bearer: secret.trim() };
+        const input = preset.keyLabels.username !== undefined ? { basic: { username: username.trim(), password: secret.trim() } } : { bearer: secret.trim() };
         try {
           for (const botId of allowed) await window.waivebot.connectors.setSecret(connector.id, botId, input);
         } catch {
@@ -133,7 +133,7 @@ export function PresetConnectorEditor({ preset, settings, saveSettings, saved, o
         {preset.baseUrl === undefined && (
           <label className="connector-field">
             Address of the shop
-            <input data-testid="preset-address" className="mono" value={address} maxLength={2000} placeholder="https://shop.example.com" autoComplete="off" spellCheck={false} onChange={(e) => setAddress(e.target.value)} />
+            <input data-testid="preset-address" className="mono" value={address} maxLength={2000} placeholder={preset.addressHint ?? 'https://shop.example.com'} autoComplete="off" spellCheck={false} onChange={(e) => setAddress(e.target.value)} />
           </label>
         )}
       </fieldset>
