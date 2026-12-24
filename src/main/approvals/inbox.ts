@@ -527,7 +527,8 @@ export class ApprovalInbox {
             });
             if (!recorded) return denied('audit-unavailable');
             this.deps.learned.store.noteUsed(rules);
-            return { outcome: 'approved', token: this.issueToken(approvalId, hash, 'allow-once', request, now), via: 'rule' };
+            const git = judged.atoms.find((atom) => atom.type === 'git');
+            return { outcome: 'approved', token: this.issueToken(approvalId, hash, 'allow-once', request, now), via: 'rule', ...(git !== undefined ? { repository: git.repo } : {}) };
           }
           learn = this.deps.learned.progress(bot.id, judged, place);
         }

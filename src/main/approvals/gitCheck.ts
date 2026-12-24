@@ -24,6 +24,8 @@ import type { SandboxPolicy } from '../../shared/sandbox';
  *
  * This runs at the moment the main process decides, immediately before it would answer without asking. The
  * time between this look and the command starting is the time it takes to hand the answer to the agent host.
+ * What is found here is also held to when the command runs: the answer names the repository that was looked at,
+ * and Git is started so that it does not look for one above it (`gitHardeningConfigEnv`, sandbox/hostProgram.ts).
  */
 
 /** The file calls this needs. Swapped in tests. */
@@ -124,6 +126,21 @@ function insideOf(parent: string, child: string): boolean {
 
 /** A folder on another computer or a device (`\\host\share`, `//host/share`, `\\.\`, `\\?\`): never opened from here. */
 const elsewhere = (path: string): boolean => /^[\\/]{2}/.test(path);
+
+/**
+ * What `.git/HEAD` holds in a repository Git has made: the branch that is checked out, or a commit. With anything
+ * else there Git does not take the folder for a repository at all: it says nothing and goes on to the folder above,
+ * so the command would run in another repository, under settings nobody has looked at. Only the form is checked, and
+ * it is narrower than what Git accepts. Which branch it names is never read from here.
+ */
+const HEAD_AS_GIT_WRITES_IT = /^(?:ref: refs\/heads\/[^\0-\x20\x7f~^:?*[\\]+|[0-9a-f]{40})\n?$/;
+
+/**
+ * What GnuPG keeps for itself in its folder: keys, what is known of them, sockets and locks. Anything else there is
+ * a settings file (`gpg.conf`, `common.conf`, `gpgsm.conf`, `gpg.conf-2.4`…), and a setting can name a program to
+ * start. Git starts GnuPG for a signed tag that is merged and for a signature somebody wants to see.
+ */
+const GNUPG_OWN_FILES = /^(?:(?:pubring|secring)\.(?:kbx|gpg)|trustdb\.gpg|tofu\.db|random_seed|private-keys-v1\.d|public-keys\.d|openpgp-revocs\.d|crls\.d|S\.[a-z.-]+|\.gpg-v21-migrated)(?:~|\.lock|\.tmp)?$|^\.#lk/i;
 
 /** The command of a request as the command tool describes it, or null when the payload is not one. */
 function commandOf(payload: unknown): { command: string; cwd: string; shell: 'sh' | 'powershell' } | null {
@@ -323,9 +340,10 @@ async function walkGitFolder(fs: GitCheckFs, gitDir: string): Promise<string | n
  *    (recorded in the index), and the whole working folder (another `.git`, attributes files, any link);
  * 5. last, immediately before the answer, what a rule most depends on: the private home folder commands are
  *    given (its Git settings files may say who a commit is by and nothing else; no attributes file; nothing
- *    under `.ssh`), what in `.git` points Git at another folder or another address or holds a half-done step
- *    (a `config.worktree` and anything in `remotes` or `branches` among it), and `config`, which may hold only
- *    settings on the list;
+ *    under `.ssh`; no settings for GnuPG; no saved sign-in), what in `.git` points Git at another folder or
+ *    another address or holds a half-done step (a `config.worktree` and anything in `remotes` or `branches`
+ *    among it), that `HEAD` has the form Git writes (with another one Git passes this repository over and uses
+ *    the next one above it), and `config`, which may hold only settings on the list;
  * 6. for a command that fetches: the one address it comes from, which must be https or ssh. Where the command
  *    names no remote, every remote it could go to must be that one address (`unnamedRemoteAddress`).
  */
@@ -489,6 +507,16 @@ async function inspectPlaceInner(
     if ((await fs.kind(join(home, '.gitattributes'))) !== null) return repo('home-attributes');
     const ssh = await fs.kind(join(home, '.ssh'));
     if (ssh !== null && (ssh !== 'dir' || (await fs.entries(join(home, '.ssh'))).length > 0)) return repo('home-ssh-settings');
+    // GnuPG looks in the first folder, and one installed for Windows by itself in the second.
+    for (const path of [join(home, '.gnupg'), join(home, 'AppData', 'Roaming', 'gnupg')]) {
+      const kind = await fs.kind(path);
+      if (kind === null) continue;
+      if (kind !== 'dir' || (await fs.entries(path)).some((entry) => entry.kind === 'link' || !GNUPG_OWN_FILES.test(entry.name))) return repo('home-gnupg-settings');
+    }
+    // A name and password for a server, which Git or what it connects with would take from here.
+    for (const path of [join(home, '.netrc'), join(home, '_netrc'), join(home, '.git-credentials'), join(home, '.config', 'git', 'credentials')]) {
+      if ((await fs.kind(path)) !== null) return repo('home-sign-in');
+    }
   } catch {
     return repo('home-config-unreadable');
   }
@@ -501,8 +529,10 @@ async function inspectPlaceInner(
       if (EMPTY_SAYS_NOTHING.has(name) && kind === 'dir' && (await fs.entries(join(gitDir, name))).length === 0) continue;
       return repo(`state-${name.replace(/[^A-Za-z]+/g, '-').toLowerCase()}`);
     }
+    const head = await fs.read(join(gitDir, 'HEAD'));
+    if (head === null || !HEAD_AS_GIT_WRITES_IT.test(head)) return repo('head-not-as-git-writes-it');
   } catch {
-    return no('folder-not-found');
+    return repo('repository-unreadable');
   }
 
   // 4. The settings, last of all.

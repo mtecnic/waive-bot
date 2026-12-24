@@ -260,6 +260,7 @@ describe('learned trust for mail: three allows, the offer, and what follows', ()
     // The fifth goes without asking, and the activity log says by what.
     const fifth = await ask(send());
     expect(fifth).toMatchObject({ decision: { outcome: 'approved', via: 'rule', token: { scope: 'allow-once' } } });
+    expect(fifth).not.toHaveProperty('decision.repository');
     const row = audit.find((entry) => entry.status === 'allowed-by-learned-rule');
     expect(row).toMatchObject({ kind: 'approval', botId: 'assistant', action: 'send', resource: 'mail:send:shop' });
     expect(row?.detail).toContain(`learned rule ${store.rules()[0]?.id}`);
@@ -787,6 +788,9 @@ describe.skipIf(WINDOWS)('learned trust for Git outside the container', () => {
     const row = audit.filter((entry) => entry.status === 'allowed-by-learned-rule').pop();
     expect(row?.resource).toBe('shell:outside-container:git log');
     expect(row?.detail).toContain('runs outside the container');
+    // The answer names the repository that was looked at, so that the command can be held to it. A person's yes names none, nor does a rule about mail.
+    expect(await ask(git('git status'))).toMatchObject({ decision: { outcome: 'approved', via: 'rule', repository: repo } });
+    expect(fourth.decision).not.toHaveProperty('repository');
   });
 
   it('looking, changing and fetching are three kinds; a rule for one never covers another, and each is learned by itself', async () => {

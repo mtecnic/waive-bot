@@ -344,7 +344,9 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
         // (refused above), and is refused again should anything have changed in between.
         if (ctx.unattended) return { ok: false, status: 'policy_refused', modelText: SHELL_REFUSALS.gitUnattended, summary: 'Not run: Git commands are not run in unattended work on this computer' };
         const now = await ctx.services.runner.capabilities().catch(() => null);
-        if (now === null || !gitNeedsOutside(now) || typeof ctx.services.runner.runOutside !== 'function') {
+        // A rule's yes names the repository it was given for, and the command is held to that one. Without the name it cannot be.
+        const unnamed = ctx.allowed?.via === 'rule' && ctx.allowed.repository === undefined;
+        if (now === null || !gitNeedsOutside(now) || typeof ctx.services.runner.runOutside !== 'function' || unnamed) {
           return { ok: false, status: 'policy_refused', modelText: SHELL_REFUSALS.outsideChanged, summary: 'Not run: commands no longer run that way on this computer' };
         }
       } else if (prepared.capabilities.fsWriteConfined) {
@@ -361,7 +363,7 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
       };
       const result =
         prepared.outside && ctx.services.runner.runOutside !== undefined
-          ? await ctx.services.runner.runOutside(request, ctx.policy, ctx.signal)
+          ? await ctx.services.runner.runOutside(request, ctx.policy, ctx.signal, undefined, ctx.allowed?.repository !== undefined ? { repository: ctx.allowed.repository } : undefined)
           : await ctx.services.runner.run(request, ctx.policy, ctx.signal);
       // How long this kind of command took, for the next one. A stopped run is kept apart from the finished
       // ones; a cancelled one says nothing. Only the kind and the time are handed over.

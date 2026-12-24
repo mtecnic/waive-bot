@@ -707,6 +707,13 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     const hooksPath = await outside('git config core.hooksPath; exit $LASTEXITCODE');
     expect(hooksPath.stdout.trim().replace(/\//g, '\\').toLowerCase(), told(hooksPath)).toBe(noHooks.toLowerCase());
 
+    // For a command that a learned rule answered, the same way out holds Git to the repository that was looked at.
+    const byRule = (command: string): Promise<CommandResult> => app.runOutside?.({ shell: 'powershell', command, timeoutMs: 120_000 }, policy, never(), undefined, { repository: ws }) as Promise<CommandResult>;
+    const held = await byRule('git status --short; git config gpg.program; Write-Output $env:GIT_CEILING_DIRECTORIES; exit $LASTEXITCODE');
+    expect(held.exitCode, told(held)).toBe(0);
+    expect(held.stdout.replace(/\//g, '\\').toLowerCase(), told(held)).toContain(`${noHooks}\\none`.toLowerCase());
+    expect(held.stdout, told(held)).toContain(dirname(ws).replace(/\\/g, '/'));
+
     // The same commit without those settings DOES run the hooks: otherwise the lines above would prove nothing.
     // The plain runner is what `runOutside` uses, here without the settings.
     writeFileSync(join(ws, 'file.txt'), 'changed\n');

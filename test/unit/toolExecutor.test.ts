@@ -480,6 +480,23 @@ describe('executor: policy and approval (P-162, P-181, P-183, P-231)', () => {
     expect(h.audit[0]).toMatchObject({ status: 'policy_refused', detail: expect.stringContaining('gate=pre-approval') as string });
   });
 
+  it('tells the tool how it was allowed, and for a rule about a Git command which repository was looked at; nobody else can say so', async () => {
+    const seen: unknown[] = [];
+    const run = vi.fn((_: unknown, ctx: ToolRunContext) => (seen.push(ctx.allowed), Promise.resolve({ ok: true, modelText: 'done', summary: 'x' })));
+    const spec = writer({ approval: () => Promise.resolve(descriptor({ a: 1 })), run });
+    const named: Decide = (input, signal) => ({ ...(approve('rule')(input, signal) as Extract<ApprovalDecision, { outcome: 'approved' }>), repository: '/ws/shop' });
+    await harness([spec], { decide: named }).execute('writer', args);
+    await harness([spec], { decide: approve('rule') }).execute('writer', args);
+    await harness([spec], { decide: approve('user') }).execute('writer', args);
+    expect(seen).toEqual([{ via: 'rule', repository: '/ws/shop' }, { via: 'rule' }, { via: 'user' }]);
+    // What the conversation's own context holds under that name does not count, asked about or not.
+    seen.length = 0;
+    const planted = { allowed: { via: 'rule', repository: '/elsewhere' } };
+    await harness([spec], { decide: approve('user'), ctx: planted }).execute('writer', args);
+    await harness([tool('looker', { effect: 'read', approval: () => Promise.resolve(null), run })], { ctx: planted }).execute('looker', {});
+    expect(seen).toEqual([{ via: 'user' }, undefined]);
+  });
+
   it('hands the approval back to main with the exact payload immediately before running, and runs nothing when main says no (X-28)', async () => {
     const run = vi.fn(() => Promise.resolve({ ok: true, modelText: 'done', summary: 'x' }));
     const spec = writer({ approval: (a: { path: string; content: string }) => Promise.resolve(descriptor({ tool: 'writer', path: a.path, content: a.content })), run });

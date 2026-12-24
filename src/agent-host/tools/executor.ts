@@ -569,6 +569,7 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
       if (paused !== null) return paused;
     }
     let approvedVia: string | undefined;
+    let allowed: ToolRunContext['allowed'];
     let redeem: { token: ApprovalToken; payload: unknown } | undefined;
     if (spec.approval !== undefined) {
       const described = await describeAction(spec, args, ctx);
@@ -666,6 +667,7 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
               return notRun(refused('approvalMismatch', 'policy_refused', 'Not done: the action changed after it was approved'));
             }
             approvedVia = decision.via;
+            allowed = { via: decision.via, ...(decision.repository !== undefined ? { repository: decision.repository } : {}) };
             redeem = { token, payload: again?.payload };
             facts.facts = { ...facts.facts, via: decision.via, scope: token.scope };
             ctx.emit({ type: 'tool-run', callId: call.id, name: call.name, phase: 'running', summary: shownSummary });
@@ -725,6 +727,7 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
         (signal) =>
           spec.run(args, {
             ...ctx,
+            allowed,
             services: { ...ctx.services, approvals: approvalsDuring(call, ctx) },
             signal,
             noteSecret: (value: string) => {

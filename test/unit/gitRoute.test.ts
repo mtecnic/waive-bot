@@ -171,6 +171,8 @@ interface Fixture {
   policy: SandboxPolicy;
   inside: CommandRequest[];
   outside: CommandRequest[];
+  /** What came with each of them for a command a rule answered. */
+  byRule: ({ repository: string } | undefined)[];
   set(next: RunnerCapabilities): void;
 }
 
@@ -195,6 +197,7 @@ function fixture(name: string, capabilities: RunnerCapabilities, options: { unat
   let now = capabilities;
   const inside: CommandRequest[] = [];
   const outside: CommandRequest[] = [];
+  const byRule: Fixture['byRule'] = [];
   const runner: CommandRunner = {
     capabilities: () => Promise.resolve(now),
     run: (request) => {
@@ -204,8 +207,9 @@ function fixture(name: string, capabilities: RunnerCapabilities, options: { unat
     ...(options.noRoute === true
       ? {}
       : {
-          runOutside: (request) => {
+          runOutside: (request, _policy, _signal, _onOutput, rule) => {
             outside.push(request);
+            byRule.push(rule);
             return Promise.resolve(options.outsideResult ?? OK_RESULT);
           },
         }),
@@ -220,7 +224,7 @@ function fixture(name: string, capabilities: RunnerCapabilities, options: { unat
     relative: (abs) => relative(root, abs),
   };
   const ctx = { botId: 'assistant', unattended: options.unattended === true, signal: new AbortController().signal, policy, workspace, services: { runner } } as unknown as ToolRunContext;
-  return { ctx, policy, inside, outside, set: (next) => (now = next) };
+  return { ctx, policy, inside, outside, byRule, set: (next) => (now = next) };
 }
 
 const psTool = createRunCommandTool({ platform: 'win32', realpath: (path) => Promise.resolve(path) });
@@ -280,6 +284,17 @@ describe('run_command: a Git command where the Windows container may not open NU
     expect(result).toMatchObject({ ok: true, status: 'ok', meta: { exitCode: 0 } });
     expect(inside).toEqual([]);
     expect(outside).toEqual([{ shell: 'powershell', command: 'git init; git add -A; git commit -m "first"', cwd: policy.workspaceRoot, timeoutMs: 30_000 }]);
+  });
+
+  it('a command that a rule answered is held to the repository the rule was asked about; without its name it does not run', async () => {
+    const { ctx, outside, byRule } = fixture('by-rule', WINDOWS_NUL_CLOSED);
+    const run = (allowed: ToolRunContext['allowed']): Promise<ToolOutput> => psTool.run(parse({ command: 'git status' }), { ...ctx, allowed });
+    expect(await run({ via: 'rule', repository: 'C:\\ws\\shop' })).toMatchObject({ ok: true });
+    // The owner's own yes for this one command needs none: they saw it, with what was found in the repository.
+    expect(await run({ via: 'user' })).toMatchObject({ ok: true });
+    expect(byRule).toEqual([{ repository: 'C:\\ws\\shop' }, undefined]);
+    expect(await run({ via: 'rule' })).toMatchObject({ ok: false, status: 'policy_refused', modelText: SHELL_REFUSALS.outsideChanged });
+    expect(outside).toHaveLength(2);
   });
 
   it('M2: what a command printed outside the container is marked as content from outside, whatever the bot\'s network setting; inside it is not', async () => {
@@ -712,6 +727,40 @@ describe('the settings that travel in the environment', { timeout: 90_000 }, () 
     // Git ends when a numbered value is missing, and Windows may drop a variable with an empty value: none of
     // the numbered ones is empty, and no other variable but the one above.
     expect(Object.entries(env).filter(([, value]) => value === '').map(([name]) => name)).toEqual(['GIT_PROXY_COMMAND']);
+
+    // For a command that a rule answered: the same, but no program for signatures, and no look above the repository.
+    const none = `${dir}/none`;
+    const above = ON_WINDOWS ? 'C:/Users/Test User/ws' : '/home/test user/ws';
+    const signatures = Object.fromEntries(['gpg.program', 'gpg.ssh.program', 'gpg.x509.program'].map((name) => [`GIT_CONFIG_VALUE_${settings.findIndex(([key]) => key === name)}`, none]));
+    expect(gitHardeningConfigEnv(dir, { repository: ON_WINDOWS ? 'C:\\Users\\Test User\\ws\\shop' : `${above}/shop` })).toEqual({ ...env, ...signatures, GIT_CEILING_DIRECTORIES: above });
+  });
+
+  // On Windows this is the only place that shows the form in which Git takes the folder it must not look above.
+  it.runIf(gitHere)('with real Git: a command that a rule answered does not go on to the repository above when Git no longer takes the checked one for a repository', { timeout: 180_000 }, async () => {
+    const policy = policyIn('ceiling');
+    const noHooks = join(base, 'ceiling', 'no-hooks');
+    mkdirSync(noHooks);
+    mkdirSync(join(policy.scratchDir, 'home'), { recursive: true });
+    // As in the test below: a hosted Windows runner's folders can belong to somebody else in Git's eyes.
+    if (ON_WINDOWS) writeFileSync(join(policy.scratchDir, 'home', '.gitconfig'), '[safe]\n\tdirectory = *\n');
+    const top = realpathSync.native(policy.workspaceRoot);
+    const inner = join(top, 'shop');
+    mkdirSync(join(inner, 'src'), { recursive: true });
+    const shell = ON_WINDOWS ? 'powershell' : 'sh';
+    const runner = restrictedProcessRunner(log, process.platform, gitHardeningConfigEnv(noHooks));
+    const run = (command: string, cwd: string, byRule: boolean): Promise<CommandResult> => runner.run({ shell, command, cwd, timeoutMs: 60_000 }, policy, signal(), undefined, byRule ? gitHardeningConfigEnv(noHooks, { repository: inner }) : undefined);
+    const slashed = (path: string): string => path.replaceAll('\\', '/');
+    for (const dir of [top, inner]) expect((await run('git init -q .', dir, false)).exitCode).toBe(0);
+    const where = 'git rev-parse --show-toplevel';
+    for (const cwd of [inner, join(inner, 'src')]) expect(slashed((await run(where, cwd, true)).stdout.trim())).toBe(slashed(inner));
+    writeFileSync(join(inner, '.git', 'HEAD'), 'x\n');
+    for (const cwd of [inner, join(inner, 'src')]) {
+      expect(slashed((await run(where, cwd, false)).stdout.trim()), 'without it Git goes on upwards').toBe(slashed(top));
+      const held = await run(where, cwd, true);
+      expect(held.exitCode, held.stdout).not.toBe(0);
+      expect(held.stdout.trim()).toBe('');
+      expect(held.stderr).toContain('not a git repository');
+    }
   });
 
   // Real Git through the plain runner with these settings, which is exactly what `runOutside` uses. It runs

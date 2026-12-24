@@ -802,10 +802,10 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       },
       run: async (request, policy, signal, onOutput) => (await activeRunner()).run(request, policy, signal, onOutput),
       // Only the runner in force can say whether the route exists; one without it (Docker) refuses here.
-      async runOutside(request, policy, signal, onOutput) {
+      async runOutside(...args) {
         const active = await activeRunner();
         if (active.runOutside === undefined) return { exitCode: null, stdout: '', stderr: RUNNER_TEXTS.outsideNotAllowed, truncated: false, timedOut: false, cancelled: false, durationMs: 0 };
-        return active.runOutside(request, policy, signal, onOutput);
+        return active.runOutside(...args);
       },
     };
     // Main keeps its own copy of what the runner can do and decides by it whether a command must ask. It is told

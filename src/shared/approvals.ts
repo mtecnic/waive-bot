@@ -171,12 +171,15 @@ export const ApprovalToken = z.object({
 export type ApprovalToken = z.infer<typeof ApprovalToken>;
 
 /**
+ * `repository`: a learned rule answered for a Git command, and this is the folder of the repository that was looked
+ * at. The command is run so that it stays with that one.
+ *
  * `queued` is what an unattended run gets immediately: the request waits in
  * the inbox and the action does not run. `expired` and `cancelled` are "not
  * executed, no answer", which is not a denial and not a failure.
  */
 export const ApprovalDecision = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('approved'), token: ApprovalToken, via: z.enum(['user', 'grant', 'rule']) }),
+  z.object({ outcome: z.literal('approved'), token: ApprovalToken, via: z.enum(['user', 'grant', 'rule']), repository: z.string().min(1).max(4096).optional() }),
   z.object({ outcome: z.literal('denied'), by: z.enum(['user', 'policy']), reasonCode: z.string() }),
   z.object({ outcome: z.literal('expired') }),
   z.object({ outcome: z.literal('cancelled') }),
