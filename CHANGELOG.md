@@ -60,6 +60,7 @@ Every line below is built. What kind of test stands behind it, and on which mach
 
 ### Your data
 
+- Shopify is connected with the client ID and secret of a small app you make there: bots look up orders, products, stock and customers, and may ask to write an order's note, tag an order, set a price or adjust the stock if you allow it. Shopify gives the orders of the last 60 days.
 - WooCommerce and Stripe are connected with an address and a key: bots look up orders, stock, customers, payments and payouts, and in WooCommerce may ask to change an order's state, a stock figure or a price if you allow it.
 - Any other web service is connected from its OpenAPI description or a form, and can reach only the addresses listed for it.
 - SQLite, PostgreSQL, MySQL, MariaDB and SQL Server databases are read-only unless you switch changes on.

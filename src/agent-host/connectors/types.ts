@@ -12,8 +12,11 @@ import type { Settings } from '../../shared/settings';
 import type { AnyToolSpec, Log, ToolRegistry } from '../contracts';
 
 export interface ConnectorDeps {
-  /** Asks main, per call. Null when nothing is released; a connector that needs no secret gets an empty credential. */
-  credential(connectorId: string, botId: string): Promise<ConnectorCredential | null>;
+  /**
+   * Asks main, per call. Null when nothing is released; a connector that needs no secret gets an empty credential.
+   * 'not-answering' when what is saved has to be exchanged for a token first and that address gave no usable answer.
+   */
+  credential(connectorId: string, botId: string): Promise<ConnectorCredential | 'not-answering' | null>;
   tunnel: TunnelOpener;
   settings(): Settings;
   now(): Date;

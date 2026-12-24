@@ -3,7 +3,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { Readable } from 'node:stream';
 import { addressBlocked, bareHost } from '../browser/addressRules';
-import { parseIpLiteral } from '../../agent-host/web/ssrf';
+import { isLocalNetworkAddress, parseIpLiteral } from '../../agent-host/web/ssrf';
 
 /**
  * A fetch for addresses that came out of a stranger's document: the sign-in
@@ -29,11 +29,20 @@ export type GuardLookup = (hostname: string) => Promise<{ address: string; famil
 export interface GuardedFetchOptions {
   /** True in a test build: this computer's own loopback addresses are open, and nothing else that is closed. */
   allowLoopback: boolean;
+  /**
+   * For an address the owner listed by name and port for a connection of their own, and never for one out of a
+   * document: loopback and private addresses are open then, link-local ones (where a cloud's own keys are handed
+   * out) are not, and what is sent goes unencrypted to an address on the owner's network only.
+   */
+  ownNetwork?: boolean;
   /** Tests only. */
   lookup?: GuardLookup;
 }
 
-export type GuardVerdict = { ok: true; address: string; family: 4 | 6 } | { ok: false };
+export type GuardVerdict = { ok: true; address: string; family: 4 | 6 } | { ok: false; unencrypted?: true };
+
+/** Thrown with `ownNetwork` when the address would be reached over the internet without encryption. Nothing was sent. */
+export class UnencryptedError extends TypeError {}
 
 /** Which address a request to this URL may connect to, or that it may not be made at all. */
 export async function guardDestination(url: URL, options: GuardedFetchOptions): Promise<GuardVerdict> {
@@ -41,8 +50,11 @@ export async function guardDestination(url: URL, options: GuardedFetchOptions): 
   if (url.username !== '' || url.password !== '') return { ok: false };
   const host = bareHost(url);
   if (host === '') return { ok: false };
+  const own = (address: string): boolean => options.ownNetwork === true && isLocalNetworkAddress(address);
+  const closed = (address: string): boolean => !own(address) && addressBlocked(address, options.allowLoopback);
+  const unencrypted = (address: string): boolean => options.ownNetwork === true && url.protocol === 'http:' && !own(address);
   const literal = parseIpLiteral(host);
-  if (literal !== null) return addressBlocked(host, options.allowLoopback) ? { ok: false } : { ok: true, address: host, family: literal.family };
+  if (literal !== null) return closed(host) ? { ok: false } : unencrypted(host) ? { ok: false, unencrypted: true } : { ok: true, address: host, family: literal.family };
   let addresses: { address: string; family?: number }[];
   try {
     addresses = await (options.lookup ?? ((hostname) => dnsLookup(hostname, { all: true, verbatim: true })))(host);
@@ -51,7 +63,8 @@ export async function guardDestination(url: URL, options: GuardedFetchOptions): 
   }
   // Every address, not only the first: a name that also answers with a private address belongs to
   // someone who can choose which answer comes first next time.
-  if (addresses.length === 0 || addresses.some((entry) => addressBlocked(entry.address, options.allowLoopback))) return { ok: false };
+  if (addresses.length === 0 || addresses.some((entry) => closed(entry.address))) return { ok: false };
+  if (addresses.some((entry) => unencrypted(entry.address))) return { ok: false, unencrypted: true };
   const chosen = addresses[0];
   const parsed = chosen === undefined ? null : parseIpLiteral(chosen.address);
   if (chosen === undefined || parsed === null) return { ok: false };
@@ -79,8 +92,22 @@ export function createGuardedFetch(options: GuardedFetchOptions): typeof fetch {
     const body = init?.body;
     if (body !== undefined && body !== null && typeof body !== 'string') throw new TypeError('guarded fetch: only a text body can be sent');
     const signal = init?.signal ?? undefined;
-    if (signal?.aborted === true) throw new DOMException('The request was stopped.', 'AbortError');
-    const verdict = await guardDestination(url, options);
+    const stopped = (): DOMException => new DOMException('The request was stopped.', 'AbortError');
+    const isStopped = (): boolean => signal?.aborted === true;
+    if (isStopped()) throw stopped();
+    // Looking the name up counts towards the caller's time as well, and nothing is sent once that has run out.
+    let whenStopped: (() => void) | undefined;
+    const verdict = await Promise.race([
+      guardDestination(url, options),
+      new Promise<never>((_resolve, reject) => {
+        whenStopped = () => reject(stopped());
+        signal?.addEventListener('abort', whenStopped, { once: true });
+      }),
+    ]).finally(() => {
+      if (whenStopped !== undefined) signal?.removeEventListener('abort', whenStopped);
+    });
+    if (isStopped()) throw stopped();
+    if (!verdict.ok && verdict.unencrypted === true) throw new UnencryptedError('guarded fetch: this address is reached with encryption only');
     // The same kind of failure as a host that is not there: the caller learns nothing about the owner's network from it.
     if (!verdict.ok) throw new TypeError('guarded fetch: this address is not contacted');
 
@@ -104,7 +131,7 @@ export function createGuardedFetch(options: GuardedFetchOptions): typeof fetch {
       });
       const onAbort = (): void => {
         outgoing.destroy();
-        reject(new DOMException('The request was stopped.', 'AbortError'));
+        reject(stopped());
       };
       signal?.addEventListener('abort', onAbort, { once: true });
       outgoing.on('error', () => {

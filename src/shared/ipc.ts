@@ -1582,7 +1582,7 @@ export type HostControlRequest = z.infer<typeof HostControlRequest>;
 export type BrokerFetchRequest = z.infer<typeof BrokerFetchRequest>;
 
 /** Why a scoped secret was not released. Never carries anything about the secret itself. */
-export type SecretRefusal = 'needs-sign-in' | 'not-granted' | 'unknown' | 'vault';
+export type SecretRefusal = 'needs-sign-in' | 'not-granted' | 'unknown' | 'vault' | 'not-answering';
 
 export type PreparedImage =
   | { ok: true; mediaType: 'image/png' | 'image/jpeg' | 'image/webp'; dataBase64: string; width: number; height: number }

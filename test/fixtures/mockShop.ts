@@ -3,9 +3,9 @@ import type { IncomingHttpHeaders, Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 /**
- * A stand-in for a WooCommerce shop and for Stripe on this computer. The
- * answers have the shape the two services document (wc/v3 and version
- * 2026-12-16.endive), with the parts a bot must not be shown left in.
+ * A stand-in for a WooCommerce shop, Shopify and Stripe on this computer. The
+ * answers have the shape the services document (wc/v3, Admin API 2026-10 and
+ * version 2026-12-16.endive), with the parts a bot must not be shown left in.
  */
 
 /** Things in the answers that must never reach a bot. */
@@ -22,6 +22,14 @@ export interface ShopRequest {
 export interface MockShop {
   origin: string;
   requests: ShopRequest[];
+  /** Shopify: the rights the shop granted, as its token address names them. */
+  scopes: string;
+  /** Shopify: tokens handed out so far; only the newest is accepted. */
+  tokens: string[];
+  /** Shopify: when set, the token address refuses with this documented error. */
+  tokenError?: string;
+  /** Shopify: when set, the next question gets this answer, as "200 OK". */
+  nextAnswer?: unknown;
   /** When set, every address answers with this web page and "200 OK", as a shop does at a wrong address. */
   page?: string;
   close(): Promise<void>;
@@ -71,9 +79,32 @@ const charge = (id: string, amount: number, currency: string): Record<string, un
   payment_intent: 'pi_1',
 });
 
-export async function startMockShop(expect: { basic?: string; bearer?: string }): Promise<MockShop> {
+const money = (amount: string): Record<string, unknown> => ({ shopMoney: { amount, currencyCode: 'EUR' } });
+
+/** What Shopify answers to the questions of the ready-made connection, by the name each question has. Only what was asked for is in an answer. */
+function shopifyData(name: string, variables: Record<string, unknown>): Record<string, unknown> {
+  const orderOf = (id: string): Record<string, unknown> => ({ id, name: '#1001', createdAt: '2026-03-14T09:30:00Z', cancelledAt: null, displayFinancialStatus: 'PAID', displayFulfillmentStatus: 'UNFULFILLED', currentTotalPriceSet: money('59.00'), email: 'ada@example.com', customer: { displayName: 'Ada Miller' }, note: null, tags: [], lineItems: { nodes: [{ title: 'Oak stool', variantTitle: null, sku: 'OAK-1', quantity: 1 }] } });
+  switch (name) {
+    case 'Shop':
+      return { shop: { name: 'Mill Lane', currencyCode: 'EUR', ianaTimezone: 'Europe/Amsterdam', myshopifyDomain: 'mill-lane.myshopify.com' } };
+    case 'Orders':
+      return { orders: { nodes: variables['search'] === 'name:none' ? [] : [orderOf('gid://shopify/Order/1')], pageInfo: { hasNextPage: variables['search'] !== 'name:none', endCursor: 'cursor-1' } } };
+    case 'Order':
+      return { order: variables['id'] === 'gid://shopify/Order/1' ? orderOf('gid://shopify/Order/1') : null };
+    case 'SetOrderNote':
+      return { orderUpdate: { order: { id: variables['id'], name: '#1001', note: variables['note'] }, userErrors: [] } };
+    case 'AdjustStock':
+      return variables['available_now'] === 5
+        ? { productVariantsBulkUpdate: { productVariants: [{ id: variables['variant_id'], title: 'Default', sku: 'OAK-1', inventoryQuantity: 5 + Number(variables['change']) }], userErrors: [] } }
+        : { productVariantsBulkUpdate: { productVariants: null, userErrors: [{ field: ['variants', '0', 'quantityAdjustments'], message: 'The available quantity is no longer the one expected.' }] } };
+    default:
+      return {};
+  }
+}
+
+export async function startMockShop(expect: { basic?: string; bearer?: string; client?: { id: string; secret: string } }): Promise<MockShop> {
   const requests: ShopRequest[] = [];
-  const shop: MockShop = { origin: '', requests, close: () => new Promise((resolve) => (server.closeAllConnections(), server.close(() => resolve()))) };
+  const shop: MockShop = { origin: '', requests, scopes: 'read_orders,read_products,read_inventory,read_locations,read_customers', tokens: [], close: () => new Promise((resolve) => (server.closeAllConnections(), server.close(() => resolve()))) };
   const server: Server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://shop');
     let body = '';
@@ -82,6 +113,24 @@ export async function startMockShop(expect: { basic?: string; bearer?: string })
       requests.push({ method: req.method ?? '', path: url.pathname, query: url.searchParams, headers: req.headers, body });
       const json = (status: number, value: unknown): void => void res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value));
       if (shop.page !== undefined) return void res.writeHead(200, { 'content-type': 'text/html' }).end(shop.page);
+      if (url.pathname === '/admin/oauth/access_token') {
+        const form = new URLSearchParams(body);
+        // Shopify answers a refusal with a page and not with data.
+        const refuse = (error: string): void => void res.writeHead(400, { 'content-type': 'text/html' }).end(`<html><body>Oauth error ${error}: not possible.</body></html>`);
+        if (shop.tokenError !== undefined) return refuse(shop.tokenError);
+        if (form.get('grant_type') !== 'client_credentials' || form.get('client_id') !== expect.client?.id) return refuse('application_cannot_be_found');
+        if (form.get('client_secret') !== expect.client?.secret) return json(401, { error: 'invalid_client' });
+        const token = ['shpat', `made${shop.tokens.length + 1}`].join('_');
+        shop.tokens.push(token);
+        return json(200, { access_token: token, scope: shop.scopes, expires_in: 86_399 });
+      }
+      if (url.pathname === '/admin/api/2026-10/graphql.json') {
+        if (req.headers['x-shopify-access-token'] !== shop.tokens.at(-1)) return json(401, { errors: '[API] Invalid API key or access token (unrecognized login or wrong password)' });
+        const asked = JSON.parse(body) as { query: string; variables: Record<string, unknown> };
+        const answer = shop.nextAnswer ?? { data: shopifyData(/^(?:query|mutation) (\w+)/.exec(asked.query)?.[1] ?? '', asked.variables), extensions: { cost: { requestedQueryCost: 12, throttleStatus: { currentlyAvailable: 1988 } } } };
+        delete shop.nextAnswer;
+        return json(200, answer);
+      }
       const auth = req.headers.authorization;
       if (url.pathname.startsWith('/wp-json/wc/v3/')) {
         if (auth !== `Basic ${Buffer.from(expect.basic ?? '').toString('base64')}`) return json(401, { code: 'woocommerce_rest_cannot_view', message: 'Sorry, you cannot list resources.', data: { status: 401 } });

@@ -118,6 +118,7 @@ import { emptyFrictionReport } from '../shared/friction';
 import type { ReviewAvailability } from '../shared/review';
 import type { VoiceStatus } from '../shared/voice';
 import type { DesktopService } from './desktop/service';
+import { TOKEN_REFUSED } from './oauth/clientCredentials';
 import type { McpAuth } from './oauth/mcpAuth';
 import type { SignInRoutes } from './oauth/signInRoutes';
 import type { RelayClient } from './relay/client';
@@ -131,6 +132,8 @@ import type { MailboxStatus, MailConnectResult } from '../shared/mail';
 import { newMailboxId } from '../shared/mailAccess';
 import type { OAuthFlowResult } from '../shared/oauth';
 import type { Settings } from '../shared/settings';
+import type { ConnectorVerifyResult } from '../shared/connectors';
+import { missingScopes, shopPreset } from '../shared/shopPresets';
 import type { AgentHostSupervisor } from './agentHostSupervisor';
 import type { ApprovalInbox } from './approvals/inbox';
 import type { LearnedTrust } from './approvals/learned';
@@ -978,7 +981,17 @@ function registerDataIpc({ store, vault, supervisor, oauth, mailboxSecrets, conn
   });
   handle(IPC.connectorsImportOpenApi, (payload) => supervisor.rpc({ method: 'connectors.importOpenApi', text: OpenApiImportReq.parse(payload).text }));
   handle(IPC.connectorsTestCall, (payload) => supervisor.rpc({ method: 'connectors.testCall', req: ConnectorTestCallReq.parse(payload) }));
-  handle(IPC.connectorsVerify, (payload) => supervisor.rpc({ method: 'connectors.verify', ...ConnectorBotReq.parse(payload) }));
+  handle(IPC.connectorsVerify, async (payload): Promise<unknown> => {
+    const req = ConnectorBotReq.parse(payload);
+    // Known here only: why a service gave no token for the id and secret, and what the token may do.
+    const token = await connectorSecrets.checkToken(req.connectorId, req.botId);
+    if (token !== null && 'problem' in token) return { ok: false, message: TOKEN_REFUSED[token.problem] };
+    const result = (await supervisor.rpc({ method: 'connectors.verify', ...req })) as ConnectorVerifyResult;
+    const connector = store.get().connectors.find((entry) => entry.id === req.connectorId);
+    if (token?.scopes === undefined || connector?.kind !== 'http-api' || connector.preset === undefined) return result;
+    const missing = missingScopes(shopPreset(connector.preset), connector.operations, token.scopes);
+    return missing.length === 0 ? result : { ...result, message: `${result.message} The key still lacks these rights, and what they cover will not work: ${missing.join(', ')}. Add them to the app and approve them in the shop, then check again.` };
+  });
   handle(IPC.connectorsDbSchema, (payload) => supervisor.rpc({ method: 'connectors.dbSchema', ...ConnectorBotReq.parse(payload) }));
   handle(IPC.connectorsProbeHostKey, (payload) => supervisor.rpc({ method: 'connectors.probeHostKey', ...ProbeHostKeyReq.parse(payload) }));
 }

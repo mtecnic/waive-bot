@@ -903,7 +903,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         const connector = getSettings().connectors.find((entry) => entry.id === connectorId);
         const direct = BROKERED.has('connector') && connector?.kind === 'http-api' && connector.tunnel === undefined;
         const released = await link.resolveConnectorSecret(connectorId, botId, direct ? { via: 'broker' } : undefined);
-        return released.ok ? released.value : null;
+        if (released.ok) return released.value;
+        return released.reason === 'not-answering' ? 'not-answering' : null;
       },
       tunnel: createTunnelOpener({ log }),
       settings: getSettings,

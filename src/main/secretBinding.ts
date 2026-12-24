@@ -147,7 +147,9 @@ export function connectorBinding(connector: ConnectorConfig, botId: string): str
       ? `api-key:${auth.in}:${auth.name}`
       : auth.type === 'oauth2'
         ? `oauth2:${auth.clientId}:${auth.authorizationUrl}:${auth.tokenUrl}`
-        : auth.type;
+        : auth.type === 'client-credentials'
+          ? `client-credentials:${auth.tokenPath}:${auth.header}`
+          : auth.type;
   const hosts = [...connector.allowedHosts].map((host) => host.toLowerCase()).sort().join(',');
   return `connector|${connector.id}|${botId}|${how}|${origin}|${hosts}|${tunnel}`;
 }
