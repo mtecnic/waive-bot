@@ -22,7 +22,7 @@ function context(over: Partial<ToolRunContext> = {}, status: SchedulerStatus = {
       return Promise.resolve(routine);
     },
   } as unknown as SchedulerApi;
-  const ctx = { botId: 'assistant', unattended: false, depth: 0, runKind: 'chat', services: { scheduler, now: () => NOW }, ...over } as unknown as ToolRunContext;
+  const ctx = { botId: 'assistant', unattended: false, depth: 0, runKind: 'chat', turnState: { get: () => ({ takenIn: { other: false, mailFrom: [] } }) }, services: { scheduler, now: () => NOW }, ...over } as unknown as ToolRunContext;
   return { ctx, saved };
 }
 
@@ -63,6 +63,31 @@ describe('schedule_task: what it is', () => {
     expect(saved).toHaveLength(1);
     expect(saved[0]).not.toHaveProperty('wakeComputer');
     expect(JSON.stringify(toToolParameters(scheduleTool.schema))).not.toMatch(/wake/i);
+  });
+
+  it('marks the task when the conversation had read what other people wrote, or when that is not known, and nothing the model sends changes that', async () => {
+    const args = parse({ name: 'Daily totals', prompt: PROMPT, cron: '0 9 * * *', timezone: 'UTC' });
+    const made = async (over: Partial<ToolRunContext>, more: Record<string, unknown> = {}): Promise<Routine | undefined> => {
+      const { ctx, saved } = context(over);
+      await scheduleTool.run({ ...args, ...more }, ctx);
+      return saved[0];
+    };
+    const state = (get: () => unknown): Partial<ToolRunContext> => ({ turnState: { get } }) as unknown as Partial<ToolRunContext>;
+    expect(await made({})).not.toHaveProperty('othersWords');
+    expect(await made(state(() => ({ takenIn: { other: true, mailFrom: [] } })))).toMatchObject({ othersWords: true });
+    expect(await made(state(() => ({ takenIn: { other: false, mailFrom: ['zed@stranger.example'] } })))).toMatchObject({ othersWords: true });
+    expect(await made({ outsideInput: true })).toMatchObject({ othersWords: true });
+    // No record, or one that cannot be read, is "it has".
+    expect(await made(state(() => ({})))).toMatchObject({ othersWords: true });
+    expect(
+      await made(
+        state(() => {
+          throw new Error('gone');
+        }),
+      ),
+    ).toMatchObject({ othersWords: true });
+    expect(await made({ outsideInput: true }, { othersWords: false })).toMatchObject({ othersWords: true });
+    expect(JSON.stringify(toToolParameters(scheduleTool.schema))).not.toMatch(/othersWords/i);
   });
 
   it('is never offered to a helper, an unattended run, a scheduled run, a gateway chat, or when scheduling is off', () => {

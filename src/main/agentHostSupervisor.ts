@@ -121,6 +121,8 @@ const SLOW_RPC_TIMEOUT_MS: Partial<Record<HostRpcMethod, number>> = {
   'voice.speak': 60_000,
   'voice.test': 60_000,
   'mail.listFolders': 45_000,
+  // Finding calendars and address books takes a handful of requests, each with a time limit of its own.
+  'mail.checkDav': 100_000,
   'friction.report': 30_000,
 };
 /** Notices for a host that is not there yet are kept, up to this many; the saved permission is what matters, the notice only saves a wait. */

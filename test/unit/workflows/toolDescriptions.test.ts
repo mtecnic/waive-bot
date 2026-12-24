@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { createCalendarService } from '../../../src/agent-host/calendar/service';
+import { createContactsTools } from '../../../src/agent-host/contacts/service';
 import type { AnyToolSpec } from '../../../src/agent-host/contracts';
 import { createMailTools } from '../../../src/agent-host/mail/tools/index';
 import { delegateTool } from '../../../src/agent-host/tools/builtin/delegate';
@@ -54,7 +55,7 @@ const HOW_TO_UPDATE =
   'Before accepting this change, run the evals (npm run evals), read the conduct figures for the tasks that use the tool (tool calls, harness errors by kind), ' +
   'and review the new wording. Then update the snapshot on purpose: UPDATE_TOOL_SNAPSHOT=1 npx vitest run test/unit/workflows/toolDescriptions.test.ts';
 
-/** Every built-in tool as the host registers it. The mail and calendar tools are built with nothing behind them: only their descriptions are read. */
+/** Every built-in tool as the host registers it. The mail, calendar and contacts tools are built with nothing behind them: only their descriptions are read. */
 function builtinTools(): AnyToolSpec[] {
   const nothing = {} as never;
   const calendar = createCalendarService({ settings: () => Settings.parse({}), resolveCredential: () => Promise.resolve({ ok: false, reason: 'unknown' }), deferred: { on: () => undefined }, audit: { append: () => Promise.resolve(0) }, now: () => new Date(0), log: () => undefined } as never);
@@ -91,6 +92,7 @@ function builtinTools(): AnyToolSpec[] {
     delegateTasksTool,
     ...createMailTools({ mail: nothing, outbox: nothing, attachments: nothing }),
     ...calendar.tools(),
+    ...createContactsTools(nothing),
   ] as AnyToolSpec[];
 }
 

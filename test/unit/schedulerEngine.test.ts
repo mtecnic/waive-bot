@@ -150,6 +150,22 @@ describe('scheduler: saying what it is', () => {
   });
 });
 
+describe('scheduler: a task a bot made after reading what other people wrote', () => {
+  it('stays marked, whoever saves it again and whatever they send', async () => {
+    const h = harness();
+    expect(await h.scheduler.save(routine('report', { othersWords: true }))).toMatchObject({ othersWords: true });
+    // The form knows nothing of it and leaves it out; switching a task off sends the whole task back; and nobody can say "no longer".
+    for (const over of [{}, { prompt: 'Something else entirely, written by the owner.' }, { enabled: false }, { othersWords: false }]) {
+      expect(await h.scheduler.save(routine('report', over)), JSON.stringify(over)).toMatchObject({ othersWords: true });
+      expect((await h.scheduler.list())[0], JSON.stringify(over)).toMatchObject({ othersWords: true });
+    }
+    // The owner's own tasks are not marked, and a new one under the same name is a new one.
+    expect(await h.scheduler.save(routine('mine', { othersWords: false }))).not.toHaveProperty('othersWords');
+    await h.scheduler.remove('report');
+    expect(await h.scheduler.save(routine('report'))).not.toHaveProperty('othersWords');
+  });
+});
+
 describe('scheduler: saving', () => {
   it('works out the next time in the routine’s time zone and announces the change', async () => {
     const h = harness();

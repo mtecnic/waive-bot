@@ -105,6 +105,7 @@ async function start(initial: unknown, over: Partial<AgentHostSupervisorOptions>
       return new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
     },
     rawReleaseAllowed: () => brokerState.rawAllowed,
+    revoke: () => undefined,
     revokeAll: () => {
       brokerState.revoked += 1;
     },

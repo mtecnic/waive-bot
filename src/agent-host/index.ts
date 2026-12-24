@@ -14,6 +14,7 @@ import type { ApprovalResolved, ChatHostMessage, HostRpcRequest, HostTestOverrid
 import type { ProviderError, StreamEvent } from '../shared/events';
 import type { FileChange, UndoTaskResult } from '../shared/files';
 import type { DetectedRuntime, HealthReport, LocalRuntimeKind } from '../shared/models';
+import { isDavUse } from '../shared/mailAccess';
 import type { ContextFixOffer, ContextFixResult, SelfCheckRow } from '../shared/providersExtra';
 import type { SandboxPolicy } from '../shared/sandbox';
 import { MANAGED_PROVIDER_ID } from '../shared/runtime';
@@ -62,6 +63,8 @@ import type { FolderWatcher } from './connectors/files/index';
 import { createHttpApiHandler } from './connectors/http/index';
 import { importOpenApi } from './connectors/openapi/index';
 import { createConnectorService } from './connectors/service';
+import { createContactsTools } from './contacts/service';
+import { checkDav } from './dav/discover';
 import type { ConnectorDeps } from './connectors/types';
 import { createTunnelOpener } from './connectors/tunnel/index';
 import { createContextBudget } from './context/budget';
@@ -208,6 +211,7 @@ const RUNNER_ENTRY_WAIT_MS = 5_000;
 /** Below main's own limits for these calls. */
 const CONTEXT_FIX_TIMEOUT_MS = 110_000;
 const DB_SCHEMA_TIMEOUT_MS = 40_000;
+const DAV_CHECK_TIMEOUT_MS = 90_000;
 const DEFERRED_KIND_SET: ReadonlySet<string> = new Set(DEFERRED_KINDS);
 /** How long running work gets to wind down when the app closes. */
 const SHUTDOWN_WAIT_MS = 8_000;
@@ -853,8 +857,9 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
             input: { text: event === undefined ? routine.prompt : `${routine.prompt}\n\n${event.promptBlock}` },
             // An event can only narrow what the bot may use in the run it starts.
             ...(event?.toolNames !== undefined ? { toolNames: event.toolNames } : {}),
-            // What started it was written by somebody else, and the run's requests to send say so (learned trust).
-            ...(event !== undefined ? { outsideInput: true } : {}),
+            // What started it was written by somebody else, or its prompt may have been (a bot made the task after
+            // reading such words), and the run's requests to send say so (learned trust).
+            ...(event !== undefined || routine.othersWords === true ? { outsideInput: true } : {}),
             // Nobody is there to answer: anything that needs a yes is queued for the owner, never run.
             unattended: true,
             tokenBudget: routine.tokenBudget,
@@ -905,7 +910,12 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       },
     };
     const audit = createAuditClient(link, log);
-    const resolveMailbox: HostServices['secrets']['resolveMailbox'] = (mailboxId, botId, use, fresh) => link.resolveMailboxSecret(mailboxId, botId, use, fresh);
+    const resolveMailbox: HostServices['secrets']['resolveMailbox'] = (mailboxId, botId, use, fresh) => {
+      // The calendar and contacts of a password mailbox are reached over https, so this process is given a stand-in for
+      // the password, never the password; main releases it in no other form. Mail itself is not https and gets the value.
+      const mailbox = getSettings().mail.mailboxes.find((entry) => entry.id === mailboxId);
+      return link.resolveMailboxSecret(mailboxId, botId, use, fresh, mailbox?.provider === 'imap' && isDavUse(use) ? { via: 'broker' } : undefined);
+    };
 
     // Files from outside: quarantine, the parser (reached through main) and pictures.
     const attachmentsDir = join(dir, 'attachments');
@@ -961,6 +971,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         redeem: (token, input) => services.approvals.redeem(token, input),
       },
       ...(testOverrides.mailApiBases !== undefined ? { apiBases: testOverrides.mailApiBases } : {}),
+      brokerFetch,
       now,
       log,
     });
@@ -1391,7 +1402,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
     mail.onPurge((mailboxId) => attachments.releaseOwner({ kind: 'mail', mailboxId }));
 
     setWatchDir(join(dir, 'watch'));
-    for (const spec of [...BUILTIN_TOOLS, ...createMailTools({ mail, outbox, attachments }), ...calendar.tools()]) registry.register(spec);
+    for (const spec of [...BUILTIN_TOOLS, ...createMailTools({ mail, outbox, attachments }), ...calendar.tools(), ...createContactsTools({ resolveCredential: resolveMailbox, brokerFetch, audit })]) registry.register(spec);
     const executor = createToolExecutor({
       registry,
       rateLimiter: createRateLimiter(() => Date.now()),
@@ -2488,6 +2499,9 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       case 'mail.verifyImap':
         // The password is used for this one check and kept nowhere on this side.
         return requireParts().services.mail.verifyImap(request.mailbox, request.secret);
+      case 'mail.checkDav':
+        // What arrives as the password is a stand-in main made for exactly these addresses.
+        return checkDav(request, { fetch: brokerFetch }, AbortSignal.timeout(DAV_CHECK_TIMEOUT_MS));
       case 'mail.syncNow':
         await requireParts().services.mail.syncNow(request.mailboxId);
         return null;

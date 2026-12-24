@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { SniffResult } from './attachments';
 import { Sha256Hex } from './attachments';
+import { MailboxDav } from './dav';
 import { BotId, ID_PATTERN } from './ids';
 
 /**
@@ -59,6 +60,8 @@ export const MailGrant = z.object({
   organise: z.boolean().default(false),
   send: z.boolean().default(false),
   calendar: z.enum(['none', 'read', 'write']).default('none'),
+  /** Looking people up in the address books the owner chose. There is no "write": contacts are never changed. */
+  contacts: z.enum(['none', 'read']).default('none'),
 });
 export type MailGrant = z.infer<typeof MailGrant>;
 
@@ -91,8 +94,22 @@ export const MailboxConfig = z.object({
   folders: z.array(z.string().min(1).max(255)).max(20).default([]),
   /** Wait on the server for new mail (IMAP IDLE) where it offers that, instead of only looking every few minutes. */
   idle: z.boolean().default(true),
+  /** Calendar and contacts of a password mailbox (./dav.ts). Absent until the owner sets them up. */
+  dav: MailboxDav.optional(),
 });
 export type MailboxConfig = z.infer<typeof MailboxConfig>;
+
+/**
+ * A mailbox after the owner connected the same account again: what the sign-in brings with it is new, and
+ * everything the owner set on the mailbox before stays (what each bot may do, the folders kept, how mail is
+ * looked for, the limits). Written this way round, so that a setting added later stays by itself.
+ */
+export function reconnectedMailbox(existing: MailboxConfig, signedIn: MailboxConfig): MailboxConfig {
+  const { id, label, provider, address, enabled, imap } = signedIn;
+  // The calendar of a password mailbox is set up beside the mail (`dav`) and is not part of the sign-in's form.
+  const features = existing.dav === undefined ? signedIn.features : { ...signedIn.features, calendar: existing.features.calendar };
+  return { ...existing, id, label, provider, address, enabled, imap, features };
+}
 
 /**
  * A standing rule that lets one bot send from one mailbox without asking.
@@ -133,7 +150,7 @@ export const MailboxCredential = z.discriminatedUnion('kind', [
 export type MailboxCredential = z.infer<typeof MailboxCredential>;
 
 /** What a mailbox credential is wanted for. Main checks the bot's grant for exactly this. */
-export const MailUse = z.enum(['sync', 'read', 'draft', 'organise', 'send', 'calendar-read', 'calendar-write']);
+export const MailUse = z.enum(['sync', 'read', 'draft', 'organise', 'send', 'calendar-read', 'calendar-write', 'contacts-read']);
 export type MailUse = z.infer<typeof MailUse>;
 
 /** What a bot must be allowed to do for a mailbox to count, in `mailboxesFor`. */

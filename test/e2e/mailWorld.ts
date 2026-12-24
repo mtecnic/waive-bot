@@ -128,6 +128,7 @@ export interface GrantInput {
   organise?: boolean;
   send?: boolean;
   calendar?: 'none' | 'read' | 'write';
+  contacts?: 'none' | 'read';
 }
 
 /**
@@ -135,7 +136,7 @@ export interface GrantInput {
  * the mailbox, the mailbox's own switches, and the tool names on the bot.
  */
 export async function grantMail(page: Page, mailboxId: string, botId: string, grant: GrantInput, tools: string[]): Promise<void> {
-  const full = { botId, read: false, draft: false, organise: false, send: false, calendar: 'none', ...grant };
+  const full = { botId, read: false, draft: false, organise: false, send: false, calendar: 'none', contacts: 'none', ...grant };
   await changeSettings(
     page,
     `const box = s.mail.mailboxes.find((m) => m.id === ${JSON.stringify(mailboxId)});
@@ -193,9 +194,12 @@ export interface ImapWorld {
   overrides: { mailTestHosts: Record<string, string>; mailTestCaFile: string; mailPollMs: number };
 }
 
-/** One healthy mail server reached as mail.example.test on the usual ports (993 and 465), over TLS under a throwaway authority. */
-export async function startImapWorld(options: Partial<MockMailOptions> = {}, name = 'mail.example.test'): Promise<ImapWorld> {
-  const certificate = makeTestCertificate([name]);
+/**
+ * One healthy mail server reached as mail.example.test on the usual ports (993 and 465), over TLS under a throwaway
+ * authority. `alsoFor` puts more names into the certificate, for a stand-in of another kind that shares it.
+ */
+export async function startImapWorld(options: Partial<MockMailOptions> = {}, name = 'mail.example.test', alsoFor: readonly string[] = []): Promise<ImapWorld> {
+  const certificate = makeTestCertificate([name, ...alsoFor]);
   if (certificate === null) throw new Error('the openssl program is needed for the mail tests');
   const mail = await startMockMail({ ...options, certificate });
   onClose(async () => {

@@ -266,6 +266,9 @@ const IPC: typeof SharedIpc = {
   connectorsSetOAuthClientSecret: 'connectors:setOAuthClientSecret',
   connectorsHasOAuthClientSecret: 'connectors:hasOAuthClientSecret',
   mailListFolders: 'mail:listFolders',
+  mailCheckDav: 'mail:checkDav',
+  mailSaveDav: 'mail:saveDav',
+  mailRemoveDav: 'mail:removeDav',
   filesReadText: 'files:readText',
   filesRevisions: 'files:revisions',
   filesRevisionText: 'files:revisionText',
@@ -547,6 +550,9 @@ const api: WaivebotApi = {
     releaseAttachment: (mailboxId, messageId, attachmentId, botId) =>
       ipcRenderer.invoke(IPC.mailReleaseAttachment, { mailboxId, messageId, attachmentId, botId }),
     listFolders: (mailboxId) => ipcRenderer.invoke(IPC.mailListFolders, { mailboxId }),
+    checkDav: (req) => ipcRenderer.invoke(IPC.mailCheckDav, req),
+    saveDav: (req) => ipcRenderer.invoke(IPC.mailSaveDav, req),
+    removeDav: (mailboxId) => ipcRenderer.invoke(IPC.mailRemoveDav, { mailboxId }),
   },
   attachments: {
     extract: (name, bytes) => ipcRenderer.invoke(IPC.attachmentsExtract, { name, bytes }),

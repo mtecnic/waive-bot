@@ -10,7 +10,7 @@ import type { ModelDownloadStatus, ModelOffer, StartModelDownloadReq, StartModel
 import { isLoopbackUrl } from '../shared/url';
 
 /**
- * The one model download there can be at a time (docs/ARCHITECTURE.md, section 23).
+ * The one model download there can be at a time (docs/ARCHITECTURE.md, section 24).
  *
  * It starts from `start()` alone, which only the owner's click in the app's window reaches: no tool, no bot, no
  * routine and nothing a model wrote leads here. It runs in the agent host, so it goes on whatever page is open,

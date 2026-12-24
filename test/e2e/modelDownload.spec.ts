@@ -48,7 +48,7 @@ test('first run with an empty Ollama: one press downloads a model that fits, it 
   const { page, dir, server, ollama, pulls } = await start();
   await expect(guideStep(page, 'nothing-found')).toBeVisible();
 
-  // What fits a PC with 16 GB, best first, each marked; what does not is counted and not offered.
+  // What fits a PC with 16 GB, largest first, each marked; what does not is counted and not offered.
   await expect(page.locator('[data-testid^="model-offer-"]')).toContainText(['Gemma 4 (12B)', 'Qwen 3.5 (9B)', 'Qwen 3.5 (4B)']);
   await expect(offer(page, 'qwen3.5-9b')).toContainText('fits this PC');
   await expect(offer(page, 'qwen3.5-9b')).toContainText('6.6 GB to download');

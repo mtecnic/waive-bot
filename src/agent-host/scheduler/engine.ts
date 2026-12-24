@@ -538,6 +538,7 @@ export function createScheduler(options: SchedulerOptions): SchedulerApi {
     }
     // Something that happens on a sleeping computer happens when it is awake again.
     if (routine.wakeComputer !== true || isEventTrigger(routine.trigger)) delete routine.wakeComputer;
+    if (routine.othersWords !== true) delete routine.othersWords;
     if (routine.remind !== undefined && isEventTrigger(routine.trigger)) throw new CronError(SCHEDULER_TEXTS.reminderNeedsTime);
     if (routine.remind !== undefined && routine.prompt.length > MAX_REMINDER_CHARS) throw new CronError(SCHEDULER_TEXTS.reminderTooLong);
     return routine;
@@ -681,6 +682,8 @@ export function createScheduler(options: SchedulerOptions): SchedulerApi {
         return Promise.reject(err instanceof Error ? err : new Error('That scheduled task could not be saved.'));
       }
       const existing = store.list().find((stored) => stored.routine.id === routine.id);
+      // Whoever saves it again (the form does not know of it), what the task was made from stays the same.
+      if (existing?.routine.othersWords === true) routine.othersWords = true;
       let next: string | null = null;
       if (routine.enabled) {
         if (routine.trigger.kind === 'cron') {

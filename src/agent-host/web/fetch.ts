@@ -30,7 +30,7 @@ export interface SafeFetchOptions {
   // ----- For the owner's own connections (connectors). web_fetch sets none of these. -----
 
   /** Default GET. */
-  method?: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  method?: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'PROPFIND' | 'REPORT';
   /** Sent with the first hop only; a followed redirect is always a GET without a body. */
   body?: Uint8Array;
   /**

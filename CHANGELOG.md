@@ -42,6 +42,7 @@ Every line below is built. What kind of test stands behind it, and on which mach
 - What a bot does while nobody is there is never answered by an "Allow for this task" and never runs at a looser level chosen in the chat.
 - After three allows in a row for the same narrow kind of mail, the next request offers to stop asking for exactly that.
 - The same is offered for one kind of Git command in one folder on Windows, while you are at the app.
+- In a scheduled task a bot set up after reading things other people wrote, and after you put a file or a picture into the chat, a message such a rule covers asks all the same (except at Full auto).
 - One "Don't allow" ends such a learned rule, a rule not used for 60 days ends by itself, and every rule is listed with "Take back".
 - Some things ask at every level: deleting a bot's whole folder, a command with a warning sign, a command no container holds, and a file from outside handed to a bot.
 - Nothing a model, a mail, a web page or a chat message says can approve anything.
@@ -60,6 +61,9 @@ Every line below is built. What kind of test stands behind it, and on which mach
 - A bot can write Excel files with headings, dates, amounts and totals, and never replaces a workbook that another program saved.
 - A message may carry up to 25 MB of attachments.
 - Through the same Google or Microsoft sign-in a bot can read your calendar and add, move, change or cancel an entry.
+- A mailbox connected with a password can have a calendar and contacts too (iCloud, Fastmail, Nextcloud and others that speak CalDAV and CardDAV): you enter the address, check it, and choose which calendars and address books bots may be allowed to use. Nobody can be invited through these calendars, and an entry that repeats is not changed. The question names the calendar an entry goes into, and an "Always" is for that one. Never tried against a real provider.
+- A bot you allow can look somebody up in those contacts by name, organisation, email or phone. It cannot change them.
+- Entries of any calendar, Google and Microsoft included, count as something other people wrote. A bot at Full auto that reads and writes a calendar is therefore held back by the rule on risky combinations until you tick its page.
 - On Windows a mail server is also trusted through the certificate authorities in the computer's own store.
 
 ### Your data

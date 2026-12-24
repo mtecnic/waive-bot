@@ -657,9 +657,9 @@ export class MainLink {
    * mailbox and, where a bot is named, that bot's grant for exactly this use.
    * An answer that does not parse is no credential.
    */
-  async resolveMailboxSecret(mailboxId: string, botId: string | undefined, use: MailUse, fresh?: boolean): Promise<ScopedSecretReply<MailboxCredential>> {
+  async resolveMailboxSecret(mailboxId: string, botId: string | undefined, use: MailUse, fresh?: boolean, options?: { via?: 'broker' }): Promise<ScopedSecretReply<MailboxCredential>> {
     return this.scopedSecret(
-      (requestId) => ({ type: 'secret.resolve', requestId, scope: 'mailbox', mailboxId, use, ...(botId !== undefined ? { botId } : {}), ...(fresh === true ? { fresh: true } : {}) }),
+      (requestId) => ({ type: 'secret.resolve', requestId, scope: 'mailbox', mailboxId, use, ...(botId !== undefined ? { botId } : {}), ...(fresh === true ? { fresh: true } : {}), ...(options?.via !== undefined ? { via: options.via } : {}) }),
       (raw) => MailboxCredential.safeParse(raw),
     );
   }

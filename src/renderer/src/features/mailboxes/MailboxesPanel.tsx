@@ -5,6 +5,7 @@ import type { MailServerSuggestion } from '../../../../shared/mailPresets';
 import type { OAuthClientSource } from '../../../../shared/oauth';
 import type { MailboxConfig, MailboxStatus, MailConnectResult, MailFeatures, MailFolderInfo } from '../../../../shared/mail';
 import type { OAuthFlowResult } from '../../../../shared/oauth';
+import { hasCalendar } from '../../../../shared/dav';
 import { EmptyHint } from '../../shell/EmptyHint';
 import { useAppStore } from '../../state/appStore';
 import {
@@ -50,6 +51,7 @@ import {
   withGrant,
 } from './mailboxCopy';
 import type { FeatureName, GrantUse, ImapDraft, ProviderChoice } from './mailboxCopy';
+import { CalendarAndContacts } from './CalendarAndContacts';
 import { setMicrosoftTenant, updateMailbox } from './settingsActions';
 import './mailboxes.css';
 
@@ -745,7 +747,7 @@ function MailboxRow(props: { mailbox: MailboxConfig; status: MailboxStatus | und
                 type="checkbox"
                 data-testid={`mailbox-feature-${feature}-${id}`}
                 checked={mailbox.features[feature]}
-                disabled={phase.step === 'waiting' || (mailbox.provider === 'imap' && feature === 'calendar')}
+                disabled={phase.step === 'waiting' || (feature === 'calendar' && !hasCalendar(mailbox))}
                 onChange={(event) => toggle(feature, event.target.checked)}
               />
               <span>
@@ -822,6 +824,17 @@ function MailboxRow(props: { mailbox: MailboxConfig; status: MailboxStatus | und
                   </select>
                 </label>
               )}
+              {grantOffered(mailbox, 'contacts') && (
+                <label className="mb-check">
+                  <input
+                    type="checkbox"
+                    data-testid={`mailbox-grant-contacts-${id}-${bot.id}`}
+                    checked={grant.contacts === 'read'}
+                    onChange={(event) => void updateMailbox(id, (current) => withGrant(current, bot.id, { contacts: event.target.checked ? 'read' : 'none' }))}
+                  />
+                  <span>{GRANT_COPY.contacts}</span>
+                </label>
+              )}
             </div>
           );
         })}
@@ -830,6 +843,7 @@ function MailboxRow(props: { mailbox: MailboxConfig; status: MailboxStatus | und
 
       {mailbox.provider === 'imap' && <SenderCheckName mailbox={mailbox} />}
       {mailbox.provider === 'imap' && <FolderPicker mailbox={mailbox} />}
+      {mailbox.provider === 'imap' && <CalendarAndContacts mailbox={mailbox} />}
 
       <div className="row mb-numbers">
         <NumberSetting

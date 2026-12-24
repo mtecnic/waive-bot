@@ -41,7 +41,7 @@ describe('the models the app can have Ollama download', () => {
     for (const row of MODEL_OFFERS) expect(row.leastMemoryBytes).toBe(leastMemory(row.downloadBytes));
   });
 
-  it('offers only what fits, best first', () => {
+  it('offers only what fits, largest first', () => {
     expect(tags(8)).toEqual([]);
     expect(tags(12)).toEqual(['qwen3.5:4b']);
     expect(tags(16)).toEqual(['gemma4:12b', 'qwen3.5:9b', 'qwen3.5:4b']);

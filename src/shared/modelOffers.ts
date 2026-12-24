@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { MIN_AGENT_CONTEXT } from './settings';
 
 /**
- * Models the app can ask Ollama to download, for an owner who has none yet (docs/ARCHITECTURE.md, section 23).
+ * Models the app can ask Ollama to download, for an owner who has none yet (docs/ARCHITECTURE.md, section 24).
  *
  * A dated table, not a live listing: names, sizes, windows and what a model reads are copied from Ollama's own
  * library pages on the day below (the ordinary download of each name). The page shows that day. The app never

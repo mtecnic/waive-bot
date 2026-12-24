@@ -99,9 +99,14 @@ describe('scopes widen only by a new consent: the feature switches', () => {
     expect(change.kind === 'save' && change.note).toContain('keeps the wider permission');
   });
 
-  it('a password mailbox needs no new sign-in, and has no calendar', () => {
+  it('a password mailbox needs no new sign-in, and has a calendar only once one was chosen for it', () => {
     expect(featureChange(imap, 'send', true)).toEqual({ kind: 'save', features: { organise: false, send: true, calendar: false } });
     expect(featureChange(imap, 'calendar', true).kind).toBe('unavailable');
+    expect(grantOffered(imap, 'calendar') || grantOffered(imap, 'contacts')).toBe(false);
+    const url = 'https://dav.shop.example/';
+    const withCalendar = MailboxConfig.parse({ ...imap, features: { ...imap.features, calendar: true }, dav: { calendarUrl: url, calendars: [{ href: `${url}a/`, name: 'A' }] } });
+    expect(featureChange(withCalendar, 'calendar', true)).toEqual({ kind: 'save', features: { organise: false, send: false, calendar: true } });
+    expect([grantOffered(withCalendar, 'calendar'), grantOffered(withCalendar, 'contacts')]).toEqual([true, false]);
   });
 
   it('says plainly that Google bundles sending into the tidy-up permission, and what really prevents sending', () => {
@@ -114,7 +119,7 @@ describe('scopes widen only by a new consent: the feature switches', () => {
 
 describe('E4 per-bot scoping on the mailbox screen', () => {
   it('a bot has nothing until ticked; taking reading away takes the rest; a bot left with nothing is dropped', () => {
-    expect(grantOf(gmail, 'clerk')).toEqual({ botId: 'clerk', read: false, draft: false, organise: false, send: false, calendar: 'none' });
+    expect(grantOf(gmail, 'clerk')).toEqual({ botId: 'clerk', read: false, draft: false, organise: false, send: false, calendar: 'none', contacts: 'none' });
     const drafting = withGrant(gmail, 'clerk', { draft: true });
     expect(grantOf(drafting, 'clerk')).toMatchObject({ read: true, draft: true, send: false });
     const none = withGrant(drafting, 'clerk', { read: false });
