@@ -190,6 +190,27 @@ describe('scheduler: running what is due', () => {
     expect(h.notices.some((notice) => notice.type === 'changed')).toBe(false);
   });
 
+  it('says once, when a run ends, that its words are the bot\'s own, and never of an error or a report of the app\'s', async () => {
+    const outcomes: [RoutineOutcome | Error, boolean][] = [
+      [{ status: 'success', summary: 'All done.', answered: true }, true],
+      [{ status: 'partial', summary: 'Half of it.', answered: true }, true],
+      [{ status: 'partial', summary: 'Changed: a.txt' }, false],
+      [new Error('the loop blew up'), false],
+    ];
+    for (const [outcome, answered] of outcomes) {
+      const h = harness();
+      await h.scheduler.save(routine('a'));
+      h.respond(() => {
+        if (outcome instanceof Error) throw outcome;
+        return outcome;
+      });
+      h.clock.t = T0 + HOUR;
+      await h.tick();
+      expect(h.finished().map((run) => run.answered)).toEqual([answered ? true : undefined]);
+      expect((await h.scheduler.history('a', 1))[0]).not.toHaveProperty('answered');
+    }
+  });
+
   it('records every way a run can end: partial, error, over-budget, and a run that throws', async () => {
     const outcomes: [RoutineOutcome | Error, string, string | undefined][] = [
       [{ status: 'partial', summary: 'Stopped with two files still open.' }, 'partial', 'Stopped with two files still open.'],

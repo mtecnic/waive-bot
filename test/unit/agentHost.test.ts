@@ -440,6 +440,29 @@ describe('startAgentHost', () => {
     }
   });
 
+  it('marks what a scheduled task\'s bot answered as its own words, and a report of the app\'s about a run without an answer not', async () => {
+    const task = { id: 'brief', botId: 'assistant', name: 'Morning briefing', enabled: true, trigger: { kind: 'cron', expression: '0 9 1 1 *', timezone: 'UTC' }, prompt: 'Look at the orders of today and say what is new.', heartbeat: false };
+    parent.deliver({
+      type: 'settings.changed',
+      settings: { providers: [{ id: 'mock', label: 'Mock', adapter: 'openai-chat', baseUrl: `${server.url}/v1`, auth: 'none', local: true }], roles: { main: 'mock/mock-model' } },
+    });
+    expect(await rpc({ method: 'routines.save', routine: task })).toMatchObject({ ok: true });
+    const ended = async (nth: number): Promise<Record<string, unknown>> => {
+      expect((await rpc({ method: 'routines.runNow', id: 'brief' })).value).toMatchObject({ started: true });
+      const events = (): Sent[] => sentOf('event').filter((m) => m.event === 'routines.runFinished');
+      await until(() => events().length === nth);
+      return events()[nth - 1]?.run as Record<string, unknown>;
+    };
+    server.setScript([{ text: 'Three orders came in.' }]);
+    expect(await ended(1)).toMatchObject({ status: 'success', summary: 'Three orders came in.', answered: true });
+    // It thinks and thinks and never answers. The app stops it and writes down itself what happened.
+    server.setScript([{ reasoning: 'thinking about thinking. '.repeat(4000), finish: 'length', repeat: 20 }]);
+    const run = await ended(2);
+    expect(run.status).toBe('partial');
+    expect(run.summary).toMatch(/\S/);
+    expect(run).not.toHaveProperty('answered');
+  });
+
   const chatBodies = (): { messages: { role: string; content: unknown }[] }[] =>
     server.requests
       .filter((r) => r.method === 'POST' && r.path.endsWith('/chat/completions'))

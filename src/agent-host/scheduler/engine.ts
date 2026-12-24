@@ -12,6 +12,8 @@ import type { ClaimedRun, RunSlot, SchedulerStore, StoredRoutine } from './store
 export interface RoutineOutcome {
   status: Exclude<RoutineRunStatus, 'running' | 'missed' | 'rate-limited' | 'stale'>;
   summary?: string;
+  /** `summary` is what the bot itself wrote, not a report or an error of the app's. */
+  answered?: true;
   sessionId?: string;
 }
 
@@ -310,12 +312,12 @@ export function createScheduler(options: SchedulerOptions): SchedulerApi {
       if (routine.trigger.kind === 'once') return { nextRunAt: null, disable: true };
       return { nextRunAt: nextTimeFor(routine, options.now()) };
     };
-    const finish = (status: Exclude<RoutineRunStatus, 'running'>, summary: string | undefined, sessionId: string | undefined, quiet: boolean): void => {
+    const finish = (status: Exclude<RoutineRunStatus, 'running'>, summary: string | undefined, sessionId: string | undefined, quiet: boolean, answered = false): void => {
       const finished = store.finishRun(run.id, { status, finishedAt: nowIso(), ...(summary !== undefined ? { summary } : {}), ...(sessionId !== undefined ? { sessionId } : {}), ...after() });
       // Null: already recorded (as interrupted at shutdown). The first record stands and is not announced twice.
       if (finished === null) return;
       if (quiet) store.markNotified(finished.id);
-      else emitFinished(finished, routine);
+      else emitFinished(answered ? { ...finished, answered } : finished, routine);
     };
 
     // Said in the activity log, so "why did this run at eleven?" has an answer there: when it was due.
@@ -354,7 +356,7 @@ export function createScheduler(options: SchedulerOptions): SchedulerApi {
       const status = ['success', 'partial', 'error', 'interrupted', 'over-budget'].includes(outcome.status) ? outcome.status : 'error';
       const quiet = routine.heartbeat && status === 'success' && isQuietReply(outcome.summary);
       // Recorded as the word alone, so the next run is not handed "nothing to report" as a report.
-      finish(status, quiet ? HEARTBEAT_SENTINEL : outcome.summary, outcome.sessionId, quiet);
+      finish(status, quiet ? HEARTBEAT_SENTINEL : outcome.summary, outcome.sessionId, quiet, outcome.answered === true);
     } catch {
       // The store itself failed. The row may still say 'running'; it becomes stale at the next start.
     } finally {

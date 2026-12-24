@@ -16,7 +16,6 @@ import type { FileChange, UndoTaskResult } from '../shared/files';
 import type { DetectedRuntime, HealthReport, LocalRuntimeKind } from '../shared/models';
 import type { ContextFixOffer, ContextFixResult, SelfCheckRow } from '../shared/providersExtra';
 import type { SandboxPolicy } from '../shared/sandbox';
-import { RUN_SUMMARY_CHARS } from '../shared/routines';
 import { MANAGED_PROVIDER_ID } from '../shared/runtime';
 import { discordModel, slackModel, telegramModel } from '../shared/settings';
 import type { ModelRef, ProviderConfig, Settings } from '../shared/settings';
@@ -138,6 +137,7 @@ import { commandLineUsesGit, GIT_CHECK_REFUSED, gitNeedsOutside } from './tools/
 import { containProgram, createCommandRunner, createHostProbe, createHostWindowsContainer, RUNNER_TEXTS } from './sandbox/runner';
 import { containerOwners, setWindowsContainer, windowsContainer } from './sandbox/winContainer';
 import { createScheduler } from './scheduler/engine';
+import { routineOutcome } from './scheduler/outcome';
 import { openSchedulerStore } from './scheduler/store';
 import type { SchedulerStore } from './scheduler/store';
 import { createHostServices } from './services';
@@ -791,18 +791,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
           signal,
         );
         link.notify({ type: 'event', event: 'sessions.changed' });
-        const summary = (result.finalText.trim() !== '' ? result.finalText : (result.report ?? '')).slice(0, RUN_SUMMARY_CHARS);
-        const status =
-          result.exit === 'budget_stop'
-            ? 'over-budget'
-            : result.outcome === 'done'
-              ? 'success'
-              : result.outcome === 'paused'
-                ? 'partial'
-                : result.outcome === 'stopped'
-                  ? 'interrupted'
-                  : 'error';
-        return { status, sessionId, ...(summary !== '' ? { summary } : {}) };
+        return { ...routineOutcome(result), sessionId };
       },
       notify: (notice) =>
         notice.type === 'changed'

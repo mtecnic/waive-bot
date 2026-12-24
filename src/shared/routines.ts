@@ -181,6 +181,11 @@ export const RoutineRun = z.object({
   lateByMs: z.number().optional(),
   summary: z.string().optional(),
   sessionId: z.string().optional(),
+  /**
+   * True only where the bot itself wrote `summary`: without it the text is the app's own (a report of the steps
+   * that were made, an error). Said once, when the run ends, and not kept in the history.
+   */
+  answered: z.boolean().optional(),
   /** Whether the user has been told about this run (missed and failed runs are surfaced once). */
   notified: z.boolean(),
   /** For a run started by an event: what identifies the event, so the same one never starts two runs. */
