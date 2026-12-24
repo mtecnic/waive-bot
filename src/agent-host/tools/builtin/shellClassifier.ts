@@ -74,6 +74,8 @@ interface Word {
   quoted: boolean;
   /** Which stretches of `text` stood in quotes: from, and up to but not including. */
   quotes?: [number, number][];
+  /** Where in `text` an escape, a variable or a nested command stood. */
+  marks?: number[];
   /** Part of the value comes from a variable or a nested command, so it cannot be known here. */
   dynamic: boolean;
   /** PowerShell: the word is a variable reference ($x, $env:NAME). */
@@ -218,10 +220,11 @@ function signAt(word: Word): number {
 function restOf(word: Word, at: number): Word {
   const text = word.text.slice(at);
   const quotes = (word.quotes ?? []).flatMap(([from, to]): [number, number][] => (to < at || (to === at && from < at) ? [] : [[Math.max(from, at) - at, to - at]]));
-  const { quotes: _, ...rest } = word;
+  const marks = (word.marks ?? []).flatMap((mark) => (mark < at ? [] : [mark - at]));
+  const { quotes: _, marks: __, ...rest } = word;
   const variable = /^\$[\w{]/.test(text) && quotes[0]?.[0] !== 0;
   // A word that begins with a variable is marked for that alone; `unknownAfter` says that there is more.
-  return { ...rest, text, quoted: quotes.length > 0, ...(quotes.length > 0 ? { quotes } : {}), variable, dynamic: variable || (word.variable ? word.unknownAfter === true : word.dynamic) };
+  return { ...rest, text, quoted: quotes.length > 0, ...(quotes.length > 0 ? { quotes } : {}), ...(marks.length > 0 ? { marks } : {}), variable, dynamic: variable || (word.variable ? word.unknownAfter === true : word.dynamic) };
 }
 
 /** The word begins with a quote: in PowerShell a value, where a quote further on is only part of a name. */
@@ -449,6 +452,7 @@ function tokenize(text: string, dialect: Dialect): Segment[] {
     const current = open();
     if (current.variable) current.unknownAfter = true;
     current.dynamic = true;
+    (current.marks ??= []).push(current.text.length);
     if (!sh && beginsWord) endValue(close);
     return close;
   };
@@ -543,6 +547,7 @@ function tokenize(text: string, dialect: Dialect): Segment[] {
       current.text = `$${name.toLowerCase()}`;
       return end;
     }
+    (current.marks ??= []).push(current.text.length);
     // Only the home folder is known here; any other variable makes the word unknowable.
     if (HOME_NAMES.has(name.toLowerCase())) current.text += homeFolder();
     else {
@@ -554,6 +559,8 @@ function tokenize(text: string, dialect: Dialect): Segment[] {
 
   /** PowerShell: reads the `>` at `at`, or `>>`, and what may follow at once. Returns the index of the last character read. */
   const redirect = (at: number, stream: string): number => {
+    // With nothing in front of it PowerShell takes the sign for the name of a command, and what follows for its words.
+    if (segment.words.length === 0 && !segment.group && segment.nested.length === 0) throw new Unparseable('redirect');
     const last = text[at + 1] === '>' ? at + 1 : at;
     if (text[last + 1] === '&') {
       // One stream joined to the first (2>&1). No file is named, and PowerShell knows no other.
@@ -583,6 +590,7 @@ function tokenize(text: string, dialect: Dialect): Segment[] {
       // In the name of a parameter (`-a`) the sign is not an escape at all, so the `;` or the quote after it counts.
       if (!sh && (current?.text.startsWith('-') === true || (PS_AFTER_ESCAPE.test(next) && maybeValue()))) throw new Unparseable('escape');
       const escaped = open();
+      (escaped.marks ??= []).push(escaped.text.length);
       escaped.text += next;
       named(next);
       // PowerShell's escape can stand for another character altogether (a line end, a tab, nothing).
@@ -1835,13 +1843,23 @@ function classifyText(text: string, scope: Scope, depth: number, pipelinePrefix:
 /** What PowerShell lets stand in front of a command without changing what the command does. `in` begins a line where the head of a `foreach` is broken in two. */
 const PS_LEADING_WORDS = new Set(['return', 'throw', 'exit', 'in']);
 
-/** A number as PowerShell writes them: `5`, `1.5`, `0x1F`, `10mb`, `1..5`. `7z` is not one. */
-const PS_NUMBER = /^(0x[\da-f]+|(\d+(\.\d*)?|\.\d+)(e[+-]?\d*)?)(u?[lsynd]|u)?([kmgtp]b)?($|[^\w])/i;
+/**
+ * A number, by what both versions of PowerShell take for one: `5`, `1.5`, `0x1F`, `10mb`, with an operator behind it
+ * at most (`1..5`, `2*$x`). Anything else that begins with a digit is the name of a program: `7z`, `1e`, `1\a`.
+ */
+const PS_NUMBER = /^(0x[\da-f]+|(\d+(\.\d+)?|\.\d+)(e[+-]?\d+)?)[ld]?([kmgtp]b)?($|[-+*/%,]|\.\.)/i;
+/** What one of the two could take for a number, some only in the newer one (`1u`, `0b1`). */
+const PS_PERHAPS_NUMBER = /^(0[xb][\da-f]*|(\d+(\.\d*)?|\.\d+)(e[+-]?\d*)?)(u?[lsynd]|u)?([kmgtp]b)?($|[^\w])/i;
 
 /** PowerShell: whether a value is a command that runs, and not something to be worked out. */
 function valueRuns(head: Word | undefined): boolean {
   if (head === undefined || beginsQuoted(head) || head.variable) return false;
-  return !/^[-+!,@[]/.test(head.text) && !PS_NUMBER.test(head.text);
+  if (/^[-+!,@[]/.test(head.text)) return false;
+  const number = PS_NUMBER.exec(head.text);
+  if (number === null) return true;
+  // With a quote, an escape or a variable among the digits or right behind them it is a name again: `0x'a'`, `1$a`.
+  const end = number[0].length - (number.at(-1) as string).length;
+  return (head.quotes?.[0]?.[0] ?? Infinity) <= end || (head.marks?.[0] ?? Infinity) <= end;
 }
 
 /**
@@ -1970,7 +1988,7 @@ function classifySegment(segment: Segment, raw: string, scope: Scope, depth: num
 
   // The program is not a plain name: a variable, a nested command, a .NET call, or dot-sourcing.
   // `& 2` starts what the number is written as, which need not be how it stands there (`0x10`).
-  const numbered = dialect === 'powershell' && segment.call && !head.quoted && PS_NUMBER.test(head.text);
+  const numbered = dialect === 'powershell' && segment.call && !head.quoted && PS_PERHAPS_NUMBER.test(head.text);
   if (numbered || head.dynamic || head.variable || (!head.quoted && /^[[.]/.test(head.text) && (dialect === 'powershell' || head.text === '.')) || (dialect === 'powershell' && head.quoted && !segment.call)) {
     // In PowerShell a quoted string alone is just a value that gets printed. A name with quotes further on is run (`Remove-It''em`).
     if (dialect === 'powershell' && beginsQuoted(head) && !segment.call && !head.dynamic && args.length === 0) {

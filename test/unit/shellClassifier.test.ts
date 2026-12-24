@@ -1005,10 +1005,14 @@ describe('the exact words of a part (for whoever must know what a command really
     for (const line of ["$h['k']='rm x'", '$x = "rm x"', '$x = 5', '$x = 0x1F', '$x = 10mb', '$x = 1..5', '$x = .5', '$x = 1e3', '$x = -1', '$x = @(1)', '$x = [int]5', '$x = 5 + 3']) expect(ps(line).findings, line).toEqual([]);
     expect(ps('$x = 7z a C:\\Windows\\k').findings).toContain('outside-workspace');
     expect(keys(ps('$x = 7z a k'))).toContain('shell:7z');
+    // Neither is anything else that only begins like a number, and what holds a variable is not known.
+    for (const [line, program] of [['$x=1e a', '1e'], ['$x=1\\evil', 'evil'], ['$x=1kbb', '1kbb'], ['$x=1u a', '1u']] as const) expect(ps(line).parts.map((part) => part.program), line).toContain(program);
+    for (const line of ['$x=1$a', '$x=1$a+2', '$x=1:a', '$x=1\u00e9', "$x=0x'a'"]) expect(ps(line).opaque, line).toBe(true);
+    for (const line of ['$x=5+$y', '$x=2*$y', '$x=1..$n', '$a[$i]=0']) expect(ps(line).findings, line).toEqual([]);
   });
 
   it('PowerShell: "&" behind "=" or "return" is the call operator, so what it runs is not known', () => {
-    for (const line of ['$x = & $c push', '$x=& $c push', '$x =& $c', 'return & $c push', 'return . $c', "$x = & 'a.ps1'", "$x = .'a.ps1'", 'throw & $c', '& 0x10']) expect(gits(line), line).toBe('asks');
+    for (const line of ['$x = & $c push', '$x=& $c push', '$x =& $c', 'return & $c push', 'return . $c', "$x = & 'a.ps1'", "$x = .'a.ps1'", 'throw & $c', '& 0x10', '& 1u a', '& 0b1', '& 0x']) expect(gits(line), line).toBe('asks');
     expect(gits('$x = & git push')).toEqual([['push']]);
     // Behind a command it is the sign for "in the background", and what follows is the next command.
     expect(gits('git log & git push')).toEqual([['log'], ['push']]);
@@ -1048,6 +1052,12 @@ describe('the exact words of a part (for whoever must know what a command really
     for (const line of ['$x = $s.Trim()', "$x = $s.Split(',')", "$x = $s.Replace('a','b').Trim()", '$x = [math]::Round($y, 2)', "$x = [IO.Path]::Combine('a','b')", 'echo $s.ToUpper()', '$null = $list.Add(1)', 'echo $s.Length']) {
       expect(ps(line).findings, line).toEqual([]);
     }
+  });
+
+  it('PowerShell: a redirection with nothing in front of it is the name of a command, so what follows is not read as one', () => {
+    for (const line of ['2>&1 git status', '>a git status', '& 1>a git status', 'git a; 2>&1', '*>a git push']) expect(gits(line), line).toBe('asks');
+    expect(gits('git status 2>&1')).toEqual([['status']]);
+    expect(ps('(git status) > a.txt').opaque).toBe(false);
   });
 
   it('PowerShell: "--%" glued to anything but a bare word is not followed either', () => {

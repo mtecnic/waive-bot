@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { classifyCommand } from '../../src/agent-host/tools/builtin/shellClassifier';
 import { makeTempDir, removeTempDir, WINDOWS } from '../fixtures/platform';
-import { framedLines, ODD_LINES, pieceLines, randomLines, realPowershell } from '../fixtures/realPowershell';
+import { framedLines, numberLines, ODD_LINES, pieceLines, randomLines, realPowershell } from '../fixtures/realPowershell';
 import type { Reading } from '../fixtures/realPowershell';
 
 /**
@@ -34,6 +34,8 @@ function difference(line: string, real: Reading): string | null {
   const unread = real.names.find((called) => called === '(unknown)' || /\.ps1$/.test(called)) ?? real.calls.find((called) => called === '(unknown)' || called === 'delete');
   if (unread !== undefined) return `the app says it can read it, but PowerShell runs ${unread}`;
   if (real.names.includes('remove-item') && !read.parts.some((part) => part.program === 'remove-item')) return 'PowerShell removes something, and the app did not see it';
+  const digits = (name: string): boolean => /^\.?\d/.test(name);
+  if (real.names.filter(digits).length > read.parts.filter((part) => digits(part.program)).length) return `PowerShell runs ${real.names.find(digits) as string}, and the app took it for a number`;
   const parts = read.parts.filter((part) => part.program === 'git');
   if (parts.length < real.gits.length) return `PowerShell runs git ${String(real.gits.length)} times, the app saw ${String(parts.length)}`;
   const known = parts.filter((part) => part.args !== undefined).map((part) => JSON.stringify(part.args));
@@ -74,7 +76,7 @@ for (const name of ['pwsh', 'powershell'] as const) {
       expect(real[ODD_LINES.indexOf("git commit -m 'x\u2019; git evil; \u2018y'")]?.runs).toEqual([['commit', '-m', 'x'], ['evil']]);
     }, LONG);
 
-    it('every command of a list in every place a command can stand, and every two pieces side by side', async (context) => {
+    it('every command of a list in every place a command can stand, every two pieces side by side, and every way to write a number', async (context) => {
       const dir = makeTempDir('wb-powershell-');
       dirs.push(dir);
       const shell = await realPowershell(name, dir);
@@ -83,7 +85,7 @@ for (const name of ['pwsh', 'powershell'] as const) {
         context.skip();
         return;
       }
-      const lines = [...framedLines(), ...pieceLines(2)];
+      const lines = [...framedLines(), ...pieceLines(2), ...numberLines()];
       const real = await shell.read(lines);
       expect(differences(lines, real), shell.version).toEqual([]);
       const read = lines.filter((line, at) => real[at]?.refused === false && !classifyCommand(line, 'powershell', CONTEXT).opaque);
@@ -94,6 +96,8 @@ for (const name of ['pwsh', 'powershell'] as const) {
       expect(at('$x = $s.Delete()').calls).toEqual(['delete']);
       expect(at('$x = $s.$m()').calls).toEqual(['(unknown)']);
       expect(at('$x = & $c evil').names).toEqual(['(unknown)']);
+      expect(at('$x = 1e z').names).toEqual(['1e']);
+      expect(at('$x=1e5').names).toEqual([]);
       expect(at('@{a=git evil}').gits).toEqual([['evil']]);
     }, LONG);
 

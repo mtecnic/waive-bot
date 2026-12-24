@@ -240,6 +240,15 @@ const DOINGS: readonly string[] = [
 /** Every command of the one list in every place of the other. */
 export const framedLines = (): string[] => FRAMES.flatMap((frame) => DOINGS.map((doing) => frame.replace('§', () => doing)));
 
+/** Beginnings of a number, and what can stand right behind one: some of it makes the whole the name of a program (`1e`, `1\\a`). */
+const DIGITS: readonly string[] = ['1', '12', '1.', '1.5', '.5', '0x', '0x1', '0xf', '1e', '1e5', '1e+', '1e-3', '1E5', '01', '0b1', '1.e3', '1.5e3', '0x1.5', '1_0'];
+const BEHIND: readonly string[] = [
+  '', 'a', 'l', 'd', 'u', 'y', 'uy', 's', 'us', 'n', 'ul', 'kb', 'mb', 'lkb', 'dkb', 'kbb', 'z', 'e', '_', '-', '-a', '+a', '+1', '*a', '/a', '%a', '.a', '..a', '..2', '.1', ',a', ',1', '=a', '!a', '?a', ':a', '::a', '\\a', '@a', '#a', '~a', '^a', "'a'", '"a"', '[a]', '[0]', '`a', '\u00e9', '\u0131', '\u2013a', '$a', '$a+2', '{a}', '(a)', '<a', '>a', '&', '|a', '\u00a0a', '\u200ba',
+];
+
+/** Every number of the one list with every ending of the other, as a value, in a table, and called. */
+export const numberLines = (): string[] => ['$x=§', '$x = § z', '@{a=§ z}', '& § z'].flatMap((frame) => DIGITS.flatMap((digits) => BEHIND.map((end) => frame.replace('§', () => digits + end))));
+
 /** Small pieces, each of which could end a word, join two, or begin something else. */
 const BITS: readonly string[] = [
   '.', '..', "'a'", '"a"', '\u2018a\u2019', '\u201ca\u201d', "''", 'a', '1', '-', '--', '-a', '--a', '--a=', ':', '::', ',', '=', '/', '\\', '+', '!', '%', '~', '@', '[', ']', '*', '?', '#', '$x', '$', '`a', '^', ' ', '{}', '()', '\u2013', '1.5', '0x', 'kb', '&', '|', ';', '>', '2', '--%', '_', '1e', '.5', '$(1)', '@x', "`'",
