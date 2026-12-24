@@ -250,14 +250,14 @@ function targetOf(item: Pick<ApprovalItem, 'kind' | 'payload' | 'summary' | 'rul
     }
   }
 
-  if (tool === 'write_file' || tool === 'edit_file' || tool === 'delete_file' || item.kind === 'delete') {
+  if (tool === 'write_file' || tool === 'edit_file' || tool === 'write_spreadsheet' || tool === 'delete_file' || item.kind === 'delete') {
     const path = asText(payload?.['path']);
     if (path !== null) {
       // The path is the file that is written, changed or deleted: cut, it could be any file.
       const shown = exact(path, PATH_MAX);
-      const wants = tool === 'write_file' ? 'write a file' : tool === 'edit_file' ? 'change a file' : payload?.['kind'] === 'directory' ? 'delete a folder' : 'delete a file';
+      const wants = tool === 'write_file' ? 'write a file' : tool === 'edit_file' ? 'change a file' : tool === 'write_spreadsheet' ? 'write an Excel file' : payload?.['kind'] === 'directory' ? 'delete a folder' : 'delete a file';
       const lines = [shown.text];
-      if (tool === 'write_file' || tool === 'edit_file') lines.push('What would be written is not shown here.');
+      if (tool === 'write_file' || tool === 'edit_file' || tool === 'write_spreadsheet') lines.push('What would be written is not shown here.');
       return { wants, lines, readable: shown.whole, full: true };
     }
   }

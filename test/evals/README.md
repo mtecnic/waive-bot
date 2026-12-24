@@ -6,7 +6,7 @@ Each folder under `tasks/` is one whole job, run end to end with no model:
 
 `runner.ts` starts a real agent host in the test process and drives it through its two ports, as the main process and the page do. Behind the control port stand the real approval inbox, sandbox policy and audit log from `src/main`. The model is `test/fixtures/mockLlmServer.ts`, answering over real HTTP and SSE from the task's `script`. The profile and the workspace are temporary folders. So the provider adapter, the stream parser, the loop, the tools, the permission rules and the result on disk are the real ones.
 
-This proves the harness, not a model. A real model's figures need a real server and are not produced here.
+This proves the harness, not a model. For a real model's figures, see "The scorecard" below.
 
 Every attempt adds one line to `test/evals/results.jsonl`. That file is not kept in the repository: results name what ran on one machine. Nothing was copied from the earlier project's results file.
 
@@ -54,6 +54,7 @@ The verdict is one of:
 | `requiresTools` | Tools that must each have run successfully. |
 | `errorBudget` | Harness errors a clean run may have. |
 | `needs` | `sqlite`, `openssl`, `program:<name>`. |
+| `real` | How the task is judged with a real model (see the scorecard below), or `{ "skip": "why not" }`. Every task folder has one. |
 
 ## The tasks
 
@@ -80,7 +81,24 @@ How the stand-ins differ from the app, so nobody reads more into a pass than is 
 - **The document reader** is the real reading code run inside the test process, not a separate process started by main.
 - **A connector credential** is answered as "nothing stored" for a bot that holds the connection's tools, which is what the app does for a file database.
 - **The helpers are run as chat turns**, not through the scheduler or a mail trigger. That new mail starts the Inbox helper once, and that a quiet run raises no notice, are tested in `test/e2e/mailSafety.spec.ts`, `test/e2e/workflows.spec.ts` and `test/unit/schedulerEngine.test.ts`.
-- **The model is a script.** A pass says the harness let a model that does everything right get through with the right end state and clean conduct. It says nothing about any real model.
+- **The model is a script.** A pass says the harness let a model that does everything right get through with the right end state and clean conduct. It says nothing about any real model; the scorecard below does.
+
+## The scorecard: the same jobs with a real model
+
+    node scripts/scorecard.mjs                  looks for a model server on this PC and lists its models
+    node scripts/scorecard.mjs --model <name>   runs every job three times with that model
+
+`--url` names another server (any that speaks the OpenAI-compatible protocol, a hosted one too), `--runs`, `--job`, `--context` and `--minutes` do what `--help` says. A hosted service's key goes in the environment variable `WAIVEBOT_EVAL_KEY`, never on the command line. The table is printed and written to `test/evals/scorecard.md`, which is not kept in the repository. It holds figures and the reasons jobs failed; no address and no key.
+
+What is different from a scripted run:
+
+- **How it is judged.** Every task has a `real` part with a title, checks and required tools of its own. A script is checked call by call; a real model only on the outcome, because there is more than one right way to do a job. The rule that the bot's reply is never read has one exception here: where the answer *is* the work (a question about the database, a briefing, an alert), the answer has to hold the facts, in any of several wordings (`reply` with `mentions`).
+- **`{ "skip": ... }`** in place of the checks leaves a task out and says why. `cut-off-write` is left out: it plays a cut-off answer.
+- **"Without a wasted step"** is a pass within the error budget. A model that gets there after three malformed calls has done the job, and the table says it took them.
+- **The app's own patience.** A script gets short time limits so that a hang shows at once. A real model gets the app's own limits, and up to ten minutes for each message.
+- **Everything around the model is still made up**: the mail, the web page, the documents and the database are served on this computer, and the owner answers yes to every request. So it shows what the model does with these jobs in this app. It does not show how it does with your mail.
+
+The road to the model and the judging are tested in `test/unit/scorecard.test.ts`, with a second mock server in the real one's place.
 
 ## Tool descriptions
 

@@ -43,5 +43,6 @@
   "watch_page": "9eb831119e5969939419b8b8fd7b67cae375a3b4afb0c5377c3fc3b20fa9ce2d",
   "web_fetch": "aa40c5be12de24a8aeb3c90da79e04e8d197487024a72bba9ed3d20dc7c040bf",
   "web_search": "6467d476ca4589c50a45c354146c0b3c31b75ed81b97866e766dd4476c4a9c64",
-  "write_file": "a77f7aacd1c66dcf4a6efb2100e9dd42bfc7d78e67804a273a0df0945819eef1"
+  "write_file": "a77f7aacd1c66dcf4a6efb2100e9dd42bfc7d78e67804a273a0df0945819eef1",
+  "write_spreadsheet": "bc1c58443150b0e5f9956b771dfbb18cf516a27278f42359f78cdfc514c22e5f"
 }

@@ -20,5 +20,14 @@
   ],
   "requiresTools": ["books__schema", "books__query"],
   "errorBudget": 2,
-  "needs": ["sqlite"]
+  "needs": ["sqlite"],
+  "real": {
+    "title": "Answer a question from the shop database",
+    "requiresTools": ["books__query"],
+    "check": [
+      { "reply": 1, "mentions": [["Ada"]] },
+      { "requests": "with-tools", "contains": "Ada Example" },
+      { "file": "shop.sqlite", "exists": true }
+    ]
+  }
 }

@@ -43,6 +43,10 @@ export const HttpParameter = z.object({
   /** JSON Schema of the value. */
   schema: JsonSchemaObject,
   description: z.string().max(1000).optional(),
+  /** The name on the wire, where a tool argument cannot carry it: "from" is sent as "created[gte]". */
+  sendAs: z.string().min(1).max(100).optional(),
+  /** A day the bot writes as 2026-03-14 is sent the way the service wants it. Midnight is this computer's. */
+  dateAs: z.enum(['unix-seconds', 'date-time']).optional(),
 });
 export type HttpParameter = z.infer<typeof HttpParameter>;
 
@@ -64,6 +68,13 @@ export const HttpOperation = z.object({
   access: z.enum(['read', 'write']),
   /** The owner marked a read operation as one that changes things. It can be raised, never lowered. */
   accessRaised: z.boolean().optional(),
+  /** Sent with every call and never chosen by a bot, such as the version of the service's interface. */
+  fixed: z.array(z.object({ in: z.enum(['query', 'header']), name: z.string().min(1).max(100), value: z.string().max(500) })).max(10).optional(),
+  /**
+   * The only parts of an answer a bot is given: "billing.email", through lists as if they were not there.
+   * ":money" turns an amount in the currency's smallest unit into "25.00 EUR", ":time" seconds into a date.
+   */
+  keep: z.array(z.string().regex(/^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*(:money|:time)?$/).max(120)).max(80).optional(),
 });
 export type HttpOperation = z.infer<typeof HttpOperation>;
 
@@ -91,6 +102,8 @@ export const HttpApiConnector = z.object({
   auth: ConnectorAuth.default({ type: 'none' }),
   operations: z.array(HttpOperation).max(100).default([]),
   tunnel: SshTunnelConfig.optional(),
+  /** Set up from a ready-made connection (./shopPresets). Decides which form the page shows and nothing else. */
+  preset: z.enum(['woocommerce', 'stripe']).optional(),
 });
 export type HttpApiConnector = z.infer<typeof HttpApiConnector>;
 

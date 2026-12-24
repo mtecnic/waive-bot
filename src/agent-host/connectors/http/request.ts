@@ -1,5 +1,5 @@
 import { isBrokerHandle } from '../../../shared/broker';
-import type { ConnectorCredential, HttpApiConnector, HttpOperation } from '../../../shared/connectors';
+import type { ConnectorCredential, HttpApiConnector, HttpOperation, HttpParameter } from '../../../shared/connectors';
 import { hostAllowed } from '../../../shared/connectorTools';
 import { SECRET_MASK, secretForms } from '../framing';
 import { pathPlaceholders } from './schema';
@@ -28,6 +28,8 @@ export type PlanFailure =
   | { ok: false; reason: 'path-value'; parameter: string }
   | { ok: false; reason: 'missing'; parameter: string }
   | { ok: false; reason: 'header-value'; parameter: string }
+  /** A date that is not written as a day (2026-03-14) or as a full date and time. */
+  | { ok: false; reason: 'date-value'; parameter: string }
   /** A form body holds names and plain values only; `parameter` is the field that was a list or had fields of its own. */
   | { ok: false; reason: 'form-value'; parameter: string }
   /** The address is not one this connector may call. */
@@ -147,6 +149,23 @@ export function encodeFormBody(body: unknown): { ok: true; text: string } | { ok
   return { ok: true, text: new URLSearchParams(pairs).toString() };
 }
 
+/**
+ * A day as the service takes it. A day alone means its first moment on this
+ * computer, which is the owner's day; a full date and time is taken as it is.
+ */
+export function dateForWire(value: unknown, as: NonNullable<HttpParameter['dateAs']>): string | null {
+  const match = typeof value === 'string' ? /^(\d{4})-(\d{2})-(\d{2})(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})?)?$/.exec(value.trim()) : null;
+  if (match === null) return null;
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const calendar = new Date(Date.UTC(year, month - 1, day));
+  if (calendar.getUTCMonth() !== month - 1 || calendar.getUTCDate() !== day) return null;
+  const text = match[4] === undefined ? `${match[0]}T00:00:00` : match[0];
+  // Without a zone the text is local time, by the language's own rule.
+  const at = new Date(text).getTime();
+  if (Number.isNaN(at)) return null;
+  return as === 'unix-seconds' ? String(Math.floor(at / 1000)) : text;
+}
+
 export function planRequest(connector: HttpApiConnector, operation: HttpOperation, args: Record<string, unknown>): Plan {
   let base: URL;
   try {
@@ -179,13 +198,17 @@ export function planRequest(connector: HttpApiConnector, operation: HttpOperatio
     if (seen.has(parameter.name)) continue;
     seen.add(parameter.name);
     if (parameter.in === 'path') continue;
-    const value = args[parameter.name];
+    let value = args[parameter.name];
     if (value === undefined || value === null) {
       if (parameter.required) return { ok: false, reason: 'missing', parameter: parameter.name };
       continue;
     }
+    if (parameter.dateAs !== undefined) {
+      value = dateForWire(value, parameter.dateAs);
+      if (value === null) return { ok: false, reason: 'date-value', parameter: parameter.name };
+    }
     if (parameter.in === 'query') {
-      for (const text of queryValues(value)) url.searchParams.append(parameter.name, text);
+      for (const text of queryValues(value)) url.searchParams.append(parameter.sendAs ?? parameter.name, text);
     } else if (parameter.in === 'header') {
       if (!headerParameterAllowed(parameter.name, connector.auth)) continue;
       const text = scalarText(value);
@@ -193,9 +216,15 @@ export function planRequest(connector: HttpApiConnector, operation: HttpOperatio
       if (text === null || text.length > 4000 || /[\u0000-\u001f\u007f]/.test(text)) return { ok: false, reason: 'header-value', parameter: parameter.name };
       headers[parameter.name.toLowerCase()] = text;
     } else {
-      bodyFields[parameter.name] = value;
+      bodyFields[parameter.sendAs ?? parameter.name] = value;
       hasBodyFields = true;
     }
+  }
+  // Set last, so nothing a call sends can stand in for them.
+  for (const entry of operation.fixed ?? []) {
+    if (entry.in === 'query') url.searchParams.set(entry.name, entry.value);
+    // eslint-disable-next-line no-control-regex -- as for a header a call sends
+    else if (headerParameterAllowed(entry.name, connector.auth) && !/[\u0000-\u001f\u007f]/.test(entry.value)) headers[entry.name.toLowerCase()] = entry.value;
   }
 
   const sendsBody = operation.method !== 'GET' && operation.method !== 'HEAD';
