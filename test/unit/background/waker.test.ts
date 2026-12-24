@@ -246,6 +246,16 @@ describe('talking to the helper program', () => {
     expect(heard).toEqual([]);
   });
 
+  it.skipIf(WINDOWS)('what a helper wrote last counts also when its end is noticed first', async () => {
+    // The program itself has ended here before the line is written: the order in which Node may report any helper.
+    const late = (line: string): string => helper(`(sleep 0.2; echo '${line}') &\nexit 0`);
+    const { on, heard } = listen();
+    startWinAlarm(late('wake:due'), 1, on, () => undefined);
+    await until(() => heard.length > 0, 'the alarm');
+    expect(heard).toEqual(['due']);
+    expect(await readWinWakePolicy(late('wake:policy:1:0'))).toEqual({ allowedPlugged: true, allowedBattery: false });
+  });
+
   it('a helper that is not there is a loss and never a crash', async () => {
     const { on, heard } = listen();
     startWinAlarm(join(dir, 'nothing-here'), 1, on, () => undefined);

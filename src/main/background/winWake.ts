@@ -46,7 +46,8 @@ export function startWinAlarm(helper: string, at: number, on: WakeAlarmEvents, l
     log('the alarm that wakes the computer could not be started', err);
     lost();
   });
-  child.on('exit', lost);
+  // Not 'exit': that can come before the last line the helper wrote has been read, and "due" is its last line.
+  child.on('close', lost);
   // Closed under it when the helper has ended: nothing is ever written, so there is nothing to lose.
   child.stdin?.on('error', () => undefined);
   readLines(child, (text) => {
@@ -84,6 +85,7 @@ export function readWinWakePolicy(helper: string, timeoutMs = 10_000): Promise<O
     });
     child.stdin?.on('error', () => undefined);
     child.on('error', () => done({}));
-    child.on('exit', () => done({}));
+    // As above: the answer may still be on its way when the helper has ended.
+    child.on('close', () => done({}));
   });
 }
