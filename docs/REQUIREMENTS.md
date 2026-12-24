@@ -1135,3 +1135,9 @@ A reply can be read aloud without any service: the page asks the voices the syst
 **Requirement whose status changed:** none (S11 keeps its status).
 
 **Tests.** "read aloud with the voice of the computer" in `test/unit/voice/page.test.ts` and `test/e2e/voice.spec.ts`: one run with scripted voices, and one that is run on Windows only. There the voices of the system have to be in the list, and Windows itself is asked first, without the app, whether it can speak on that machine: where it can, the app has to as well; where it cannot, the app has to say so. **On the hosted runner Windows could not, so no voice has spoken in the app yet.** A machine without voices (a bare Linux) shows no button and says why in Settings.
+
+## Learned trust: the name of a remote (2026-12-24)
+
+A gap in the check a learned Git rule for fetching goes through, found while reading it again and shown with real Git. Git looks an address on the command line up among the names of the repository's remotes before it takes it for an address. A bot can write its repository's settings, so it could name a remote after the address a rule was learned for and point that remote somewhere else: `git fetch <the learned address>` then went to the other place, and the check read the address off the command line. Now a remote's settings pass only where the remote has a plain name (letters, digits, dot, underscore and dash), which no address can be mistaken for; any other name makes every Git command in that repository ask, and the card says so. Nothing else changes, and no rule has to be learned again.
+
+**Tests.** `test/unit/learnedTrust/gitReal.test.ts` (real Git goes to the other place, and the check asks) and `gitConfig.test.ts` (names that pass and names that do not); both fail without the change.
