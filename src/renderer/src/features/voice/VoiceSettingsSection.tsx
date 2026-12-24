@@ -1,9 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Settings } from '../../../../shared/settings';
 import type { VoiceKind } from '../../../../shared/voice';
 import { useAppStore } from '../../state/appStore';
-import { afterSaveNote, formOf, voiceFromForm } from './model';
+import { COMPUTER_VOICE_COPY, createComputerReader } from './computerVoice';
+import { afterSaveNote, formOf, RATES, voiceFromForm } from './model';
 import type { Form, HalfForm } from './model';
+import type { PlayerState, SpeechPlayer } from './playback';
+import { computerSpeech, useComputerVoices } from './ReadAloud';
+import { forgetReader, readNow, readingEnded, stopReading } from './reading';
 import './voice.css';
 
 /**
@@ -27,8 +31,8 @@ const HALVES: { kind: VoiceKind; title: string; hint: string; urlLabel: string; 
   {
     kind: 'tts',
     title: 'Reading replies aloud',
-    hint: 'Used when you press Read aloud on a reply. The text of that reply is sent to this address.',
-    urlLabel: 'Address of the text-to-speech service',
+    hint: 'Without an address, this computer reads with its own voice and nothing is sent anywhere. With one, the text of the reply is sent to that address instead.',
+    urlLabel: 'Address of a text-to-speech service (optional)',
     urlTestId: 'voice-tts-url',
     testTestId: 'voice-test-tts',
   },
@@ -42,6 +46,24 @@ export function VoiceSettingsSection({ settings }: { settings: Settings }) {
   const [note, setNote] = useState<{ text: string; error: boolean } | null>(null);
   const [testing, setTesting] = useState<VoiceKind | null>(null);
   const [results, setResults] = useState<Partial<Record<VoiceKind, { ok: boolean; message: string }>>>({});
+
+  const speech = computerSpeech();
+  const voices = useComputerVoices(speech);
+  const [trying, setTrying] = useState<PlayerState>('idle');
+  const [tryProblem, setTryProblem] = useState<string | null>(null);
+  const sample = useMemo(() => {
+    const how = { rate: 1 } as { voice?: string; rate: number };
+    const player: SpeechPlayer = createComputerReader({
+      speech,
+      how: () => how,
+      onChange: (next) => {
+        setTrying(next);
+        if (next === 'idle') readingEnded(player);
+      },
+    });
+    return { how, player };
+  }, [speech]);
+  useEffect(() => () => forgetReader(sample.player), [sample]);
 
   // Settings changed elsewhere (or were saved): the form follows them.
   useEffect(() => setForm(formOf(settings)), [settings]);
@@ -79,7 +101,7 @@ export function VoiceSettingsSection({ settings }: { settings: Settings }) {
     // "Saved." alone would be untrue in effect when voice is on and nothing can appear in the chat yet.
     // The main process has registered (or failed to register) the shortcut by now; ask it, so a refusal is said here.
     const status = await window.waivebot.voice.status().catch(() => null);
-    setNote(afterSaveNote(built.voice, status));
+    setNote(afterSaveNote(built.voice, status, voices.length > 0));
     return { ok: true };
   };
 
@@ -111,10 +133,10 @@ export function VoiceSettingsSection({ settings }: { settings: Settings }) {
       <h3 id="settings-voice">Voice</h3>
       <div data-testid="voice-settings">
         <p className="muted">
-          Talk instead of typing, and have replies read aloud. You need a speech service: a program on this computer, or an online service with a key. What you say is turned into text and put in the message box for you to read; it is never
-          sent to a bot by itself, and you cannot answer an approval by voice.
+          Talk instead of typing, and have replies read aloud. This computer can read with its own voice. For talking you need a speech service: a program on this computer, or an online service with a key. What you say is turned into text and
+          put in the message box for you to read; it is never sent to a bot by itself, and you cannot answer an approval by voice.
         </p>
-        <p className="muted voice-caveat">This has been tested against stand-in services only, not against a real speech service, a real microphone or real speakers.</p>
+        <p className="muted voice-caveat">Speech services have been tested against stand-ins only, not against a real one, a real microphone or real speakers.</p>
         <label className="voice-switch">
           <input type="checkbox" data-testid="voice-enable" checked={form.enabled} onChange={(e) => setForm((f) => ({ ...f, enabled: e.target.checked }))} />
           <span>Use voice (lets this app use the microphone while you hold the talk button)</span>
@@ -127,6 +149,71 @@ export function VoiceSettingsSection({ settings }: { settings: Settings }) {
             <fieldset key={half.kind} className="voice-half" disabled={!form.enabled}>
               <legend>{half.title}</legend>
               <p className="muted">{half.hint}</p>
+              {half.kind === 'tts' && (
+                <>
+                  <label className="voice-switch">
+                    <input type="checkbox" data-testid="voice-read-replies" checked={form.readReplies} onChange={(e) => setForm((f) => ({ ...f, readReplies: e.target.checked }))} />
+                    <span>Read each reply aloud when it is finished, in the conversation that is open</span>
+                  </label>
+                  {value.baseUrl.trim() === '' &&
+                    (voices.length === 0 ? (
+                      <p className="muted" data-testid="voice-computer-none">
+                        {COMPUTER_VOICE_COPY.none}
+                      </p>
+                    ) : (
+                      <>
+                        <label>
+                          <span>This computer’s voice</span>
+                          <select data-testid="voice-computer" value={voices.some((voice) => voice.name === form.computerVoice) ? form.computerVoice : ''} onChange={(e) => setForm((f) => ({ ...f, computerVoice: e.target.value }))}>
+                            <option value="">The usual one</option>
+                            {voices.map((voice) => (
+                              <option key={voice.name} value={voice.name}>
+                                {voice.name} ({voice.lang})
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label>
+                          <span>It reads</span>
+                          <select data-testid="voice-computer-rate" value={form.rate} onChange={(e) => setForm((f) => ({ ...f, rate: Number(e.target.value) }))}>
+                            {[...RATES, ...(RATES.some((rate) => rate.value === form.rate) ? [] : [{ value: form.rate, label: `At ${String(form.rate)} times the usual speed` }])].map((rate) => (
+                              <option key={rate.value} value={rate.value}>
+                                {rate.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <div className="voice-row">
+                          <button
+                            type="button"
+                            data-testid="voice-computer-try"
+                            onClick={() => {
+                              setTryProblem(null);
+                              if (trying !== 'idle') return stopReading();
+                              sample.how.rate = form.rate;
+                              if (form.computerVoice === '') delete sample.how.voice;
+                              else sample.how.voice = form.computerVoice;
+                              readNow(sample.player, () => {
+                                void sample.player.play('This is how your replies will sound.').then((result) => {
+                                  if (result.ok) return;
+                                  setTryProblem(result.message);
+                                  readingEnded(sample.player);
+                                });
+                              });
+                            }}
+                          >
+                            {trying === 'idle' ? 'Listen to it' : 'Stop'}
+                          </button>
+                          {tryProblem !== null && (
+                            <span role="status" className="voice-problem" data-testid="voice-computer-problem">
+                              {tryProblem}
+                            </span>
+                          )}
+                        </div>
+                      </>
+                    ))}
+                </>
+              )}
               <label>
                 <span>{half.urlLabel}</span>
                 <input

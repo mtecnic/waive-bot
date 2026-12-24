@@ -1,11 +1,14 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { addInsertedText } from '../../../src/renderer/src/features/chat/chatLogic';
 import { CAPTURE_COPY, MAX_RECORDING_MS, createMediaRecorderCapture, createTalkController, matchesKey } from '../../../src/renderer/src/features/voice/capture';
 import type { AudioCapture, CaptureEnv, RecorderLike, Recording, TalkState } from '../../../src/renderer/src/features/voice/capture';
+import { COMPUTER_VOICE_COPY, browserSpeech, createComputerReader, pickVoice } from '../../../src/renderer/src/features/voice/computerVoice';
+import type { ComputerSpeech, ComputerVoice } from '../../../src/renderer/src/features/voice/computerVoice';
 import { afterSaveNote, formOf, savedNote, voiceFromForm } from '../../../src/renderer/src/features/voice/model';
 import { PLAYBACK_COPY, createSpeechPlayer, textToRead } from '../../../src/renderer/src/features/voice/playback';
 import type { PlayerAudio } from '../../../src/renderer/src/features/voice/playback';
+import { forgetReader, readInTurn, readNow, readingEnded, stopReading } from '../../../src/renderer/src/features/voice/reading';
 import { Settings } from '../../../src/shared/settings';
 import { MAX_TTS_CHARS, MAX_VOICE_AUDIO_BYTES } from '../../../src/shared/voice';
 import type { VoiceSpeech, VoiceTranscript } from '../../../src/shared/voice';
@@ -345,6 +348,160 @@ describe('read aloud', () => {
   });
 });
 
+describe('read aloud with the voice of the computer', () => {
+  const USUAL: ComputerVoice = { name: 'Usual', lang: 'en-US', usual: true };
+  const OTHER: ComputerVoice = { name: 'Other', lang: 'de-DE', usual: false };
+  function computer(voices: ComputerVoice[] = [OTHER, USUAL]) {
+    const said: { sentence: string; voice: string; rate: number }[] = [];
+    let on: Parameters<ComputerSpeech['say']>[2] | null = null;
+    let stops = 0;
+    const speech: ComputerSpeech = {
+      voices: () => voices,
+      onVoices: () => () => undefined,
+      say(sentence, how, callbacks) {
+        said.push({ sentence, ...how });
+        on = callbacks;
+        return () => void (stops += 1);
+      },
+    };
+    return { speech, said, started: () => on?.started(), ended: () => on?.ended(), failed: () => on?.failed(), stops: () => stops };
+  }
+  const reader = (c: ReturnType<typeof computer>, how: { voice?: string; rate: number } = { rate: 1 }, states: string[] = []) => createComputerReader({ speech: c.speech, how: () => how, onChange: (state) => states.push(state) });
+  afterEach(() => {
+    stopReading();
+  });
+
+  it('reads a reply sentence by sentence and line by line, without code, marks and addresses', async () => {
+    const c = computer();
+    const states: string[] = [];
+    const player = reader(c, { rate: 1.25 }, states);
+    const playing = player.play('# Today\n\nTwo **invoices** came in. See [the list](https://x.example/list).\n- Baker, 20 euros\n- Printer\n\n```js\nsecret()\n```');
+    c.started();
+    expect(await playing).toEqual({ ok: true });
+    for (let i = 0; i < 10 && player.state() !== 'idle'; i += 1) c.ended();
+    expect(c.said.map((entry) => entry.sentence)).toEqual(['Today', 'Two invoices came in.', 'See the list.', 'Baker, 20 euros', 'Printer']);
+    expect(new Set(c.said.map((entry) => `${entry.voice} ${String(entry.rate)}`))).toEqual(new Set(['Usual 1.25']));
+    expect(states).toEqual(['loading', 'playing', 'idle']);
+  });
+
+  it('Stop ends it at once, before the first word as well, and a late word of the system changes nothing', async () => {
+    const c = computer();
+    const player = reader(c);
+    const waiting = player.play('One. Two.');
+    player.stop();
+    expect(await waiting).toEqual({ ok: true });
+    c.started();
+    c.ended();
+    c.failed();
+    expect(c.said).toHaveLength(1);
+    expect(c.stops()).toBe(1);
+    expect(player.state()).toBe('idle');
+  });
+
+  it('says why when it cannot: nothing to read, no voice, a voice that does not speak', async () => {
+    const c = computer();
+    expect(await reader(c).play('```\ncode\n```')).toEqual({ ok: false, message: PLAYBACK_COPY.nothing });
+    expect(await reader(computer([])).play('Hi.')).toEqual({ ok: false, message: COMPUTER_VOICE_COPY.none });
+    expect(await createComputerReader({ speech: null, how: () => ({ rate: 1 }), onChange: () => undefined }).play('Hi.')).toEqual({ ok: false, message: COMPUTER_VOICE_COPY.none });
+    const player = reader(c);
+    const playing = player.play('Hi.');
+    c.failed();
+    expect(await playing).toEqual({ ok: false, message: COMPUTER_VOICE_COPY.failed });
+    expect(player.state()).toBe('idle');
+  });
+
+  it('takes the voice the owner chose, and the usual one when that is gone', () => {
+    expect(pickVoice([OTHER, USUAL], 'Other')).toBe(OTHER);
+    expect(pickVoice([OTHER, USUAL], 'Uninstalled')).toBe(USUAL);
+    expect(pickVoice([OTHER], undefined)).toBe(OTHER);
+    expect(pickVoice([], 'Other')).toBeNull();
+  });
+
+  it('one reply at a time: what the owner asks for comes at once, what is read by itself waits its turn', async () => {
+    const log: string[] = [];
+    const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+    /** Like the real ones: stopping says it has ended, unless it was silent already. */
+    const make = (name: string) => {
+      let on = false;
+      const reader = { stop: () => { if (on) { on = false; log.push(`${name} stops`); readingEnded(reader); } } };
+      return { reader, start: () => { on = true; log.push(`${name} starts`); }, end: () => { on = false; readingEnded(reader); } };
+    };
+    const [a, b, c, d] = [make('a'), make('b'), make('c'), make('d')];
+    readInTurn(a.reader, a.start);
+    readInTurn(b.reader, b.start);
+    readInTurn(c.reader, c.start);
+    await settle();
+    expect(log.splice(0)).toEqual(['a starts']);
+    a.end();
+    await settle();
+    expect(log.splice(0)).toEqual(['b starts']);
+    // Asked for by the owner: b ends, and c is not read after it.
+    readNow(d.reader, d.start);
+    await settle();
+    expect(log.splice(0)).toEqual(['b stops', 'd starts']);
+    d.end();
+    await settle();
+    expect(log.splice(0)).toEqual([]);
+    // Stop means silence, not the next one.
+    readInTurn(a.reader, a.start);
+    readInTurn(b.reader, b.start);
+    stopReading();
+    await settle();
+    expect(log.splice(0)).toEqual(['a starts', 'a stops']);
+    // A conversation that is closed: nobody in it begins.
+    readInTurn(a.reader, a.start);
+    readInTurn(b.reader, b.start);
+    forgetReader(a.reader);
+    forgetReader(b.reader);
+    await settle();
+    expect(log.splice(0)).toEqual(['a starts', 'a stops']);
+    // One message that goes away lets the next have its turn.
+    readInTurn(a.reader, a.start);
+    readInTurn(b.reader, b.start);
+    forgetReader(a.reader);
+    await settle();
+    expect(log.splice(0)).toEqual(['a starts', 'a stops', 'b starts']);
+  });
+
+  it('never uses a voice that would send the text away: it is not offered, and always named, so the browser cannot choose it', () => {
+    const spoken: { text: string; voice: unknown }[] = [];
+    class Words {
+      voice = null;
+      lang = '';
+      rate = 1;
+      onstart = null;
+      onend = null;
+      onerror = null;
+      constructor(readonly text: string) {}
+    }
+    const speechSynthesis = {
+      getVoices: () => [{ name: 'Far', lang: 'en-US', localService: false, default: true }, { name: 'Near', lang: 'en-US', localService: true, default: false }],
+      speak: (words: unknown) => void spoken.push(words as { text: string; voice: unknown }),
+      cancel: () => undefined,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    };
+    const speech = browserSpeech({ speechSynthesis, SpeechSynthesisUtterance: Words })!;
+    expect(browserSpeech({})).toBeNull();
+    expect(speech.voices().map((voice) => voice.name)).toEqual(['Near']);
+    const failed: string[] = [];
+    const on = { started: () => undefined, ended: () => undefined, failed: () => void failed.push('failed') };
+    speech.say('Hello.', { voice: 'Far', rate: 1 }, on);
+    expect([spoken, failed]).toEqual([[], ['failed']]);
+    speech.say('Hello.', { voice: 'Near', rate: 1 }, on);
+    expect(spoken).toMatchObject([{ text: 'Hello.', voice: { name: 'Near', localService: true } }]);
+  });
+
+  it('is kept in the settings, off until it is chosen, and needs no address', () => {
+    const fresh = Settings.parse({}).voice;
+    expect(fresh).toMatchObject({ enabled: false, readReplies: false, computerVoice: { rate: 1 } });
+    const form = { ...formOf(Settings.parse({})), enabled: true, readReplies: true, computerVoice: 'Near', rate: 1.5 };
+    expect(voiceFromForm(form)).toMatchObject({ ok: true, voice: { enabled: true, readReplies: true, computerVoice: { voice: 'Near', rate: 1.5 } } });
+    // Back to the usual one leaves no name behind.
+    expect(voiceFromForm({ ...form, computerVoice: '' })).toMatchObject({ ok: true, voice: { computerVoice: { rate: 1.5 } } });
+  });
+});
+
 describe('the Voice form of Settings', () => {
   it('reads the settings and writes them back unchanged', () => {
     const settings = Settings.parse({ voice: { enabled: true, stt: { baseUrl: 'http://127.0.0.1:8000', flavor: 'simple' }, tts: { baseUrl: 'https://speech.example.com/v1', model: 'tts-1', voice: 'nova' }, pushToTalkKey: 'F8', quickEntry: { enabled: true, accelerator: 'Control+Shift+K' } } });
@@ -373,20 +530,23 @@ describe('the Voice form of Settings', () => {
     expect(voiceFromForm({ ...base, stt: { ...base.stt, baseUrl: 'speech' } })).toMatchObject({ ok: false, message: expect.stringMatching(/^The speech-to-text address must start with https/) });
     expect(voiceFromForm({ ...base, tts: { ...base.tts, baseUrl: 'speech' } })).toMatchObject({ ok: false, message: expect.stringMatching(/^The text-to-speech address must start with https/) });
     const voice = (over: Record<string, unknown>) => Settings.parse({ voice: over }).voice;
-    expect(savedNote(voice({ enabled: false }))).toBe('Saved.');
+    expect(savedNote(voice({ enabled: false }), false)).toBe('Saved.');
     // Switched on with no address: nothing would change in the chat, and "Saved." alone would not say why.
-    expect(savedNote(voice({ enabled: true }))).toMatch(/^Saved\. Voice is on, but nothing changes in the chat yet: the talk button only appears once you enter the address of a speech-to-text service above/);
-    expect(savedNote(voice({ enabled: true, tts: { baseUrl: 'http://127.0.0.1:8000' } }))).toBe('Saved. Voice is on, but the talk button only appears once you enter the address of a speech-to-text service above.');
-    expect(savedNote(voice({ enabled: true, stt: { baseUrl: 'http://127.0.0.1:8000' } }))).toMatch(/talk button is now in the chat\. Read aloud only appears once/);
-    expect(savedNote(voice({ enabled: true, stt: { baseUrl: 'http://127.0.0.1:8000' }, tts: { baseUrl: 'http://127.0.0.1:8000' } }))).toBe('Saved. The talk button and Read aloud are now in the chat.');
+    expect(savedNote(voice({ enabled: true }), false)).toMatch(/^Saved\. Voice is on, but nothing changes in the chat yet: the talk button only appears once you enter the address of a speech-to-text service above/);
+    expect(savedNote(voice({ enabled: true, tts: { baseUrl: 'http://127.0.0.1:8000' } }), false)).toBe('Saved. Read aloud is now under each reply, but the talk button only appears once you enter the address of a speech-to-text service above.');
+    expect(savedNote(voice({ enabled: true, stt: { baseUrl: 'http://127.0.0.1:8000' } }), false)).toMatch(/talk button is now in the chat\. Read aloud only appears once/);
+    expect(savedNote(voice({ enabled: true, stt: { baseUrl: 'http://127.0.0.1:8000' }, tts: { baseUrl: 'http://127.0.0.1:8000' } }), false)).toBe('Saved. The talk button and Read aloud are now in the chat.');
+    // This computer has a voice of its own: Read aloud is there without any address.
+    expect(savedNote(voice({ enabled: true }), true)).toBe('Saved. Read aloud is now under each reply, but the talk button only appears once you enter the address of a speech-to-text service above.');
+    expect(savedNote(voice({ enabled: true, stt: { baseUrl: 'http://127.0.0.1:8000' } }), true)).toBe('Saved. The talk button and Read aloud are now in the chat.');
     // A shortcut the system refused after this very save is said at once, with the next step (S11).
     const taken = 'The shortcut Alt+Space is already used by another program, so quick entry is not active. Choose a different shortcut in Settings, under Voice.';
     const withKey = voice({ quickEntry: { enabled: true, accelerator: 'Alt+Space' } });
-    expect(afterSaveNote(withKey, { quickEntryProblem: taken })).toEqual({ text: `Saved, but the shortcut is not active. ${taken}`, error: true });
-    expect(afterSaveNote(withKey, { })).toEqual({ text: 'Saved.', error: false });
-    expect(afterSaveNote(withKey, null)).toEqual({ text: 'Saved.', error: false });
+    expect(afterSaveNote(withKey, { quickEntryProblem: taken }, false)).toEqual({ text: `Saved, but the shortcut is not active. ${taken}`, error: true });
+    expect(afterSaveNote(withKey, { }, false)).toEqual({ text: 'Saved.', error: false });
+    expect(afterSaveNote(withKey, null, false)).toEqual({ text: 'Saved.', error: false });
     // Switched off, an old complaint is not repeated.
-    expect(afterSaveNote(voice({}), { quickEntryProblem: taken })).toEqual({ text: 'Saved.', error: false });
+    expect(afterSaveNote(voice({}), { quickEntryProblem: taken }, false)).toEqual({ text: 'Saved.', error: false });
     // A save that fails because of a Test button is said beside that button, not only at the far end of the section.
     const section = readFileSync(new URL('../../../src/renderer/src/features/voice/VoiceSettingsSection.tsx', import.meta.url), 'utf8');
     expect(section).toMatch(/Not tested: \$\{saved\.message\}/);
