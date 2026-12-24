@@ -361,6 +361,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
   /** What each side chat was last told about its work, so it is told again only when that changed. In memory: after a restart it is told once more. */
   const sideTold = new Map<string, string>();
   const sessionTail = new Map<string, Promise<void>>();
+  /** The turns the owner started in each conversation, under way or waiting for the one before. */
+  const ownersTurns = new Map<string, Set<AbortController>>();
   /**
    * Takes the conversation for something the app does there by itself. Whatever comes after, the owner's next
    * message first of all, waits until it is done. Takes hold before it returns.
@@ -375,6 +377,36 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       });
     sessionTail.set(sessionId, settled);
     return settled;
+  };
+  /**
+   * Deletes a conversation. Whatever still works in it has nobody left to work for: it is stopped, and the files
+   * go only when it has written its last word, or that word would bring the conversation back.
+   */
+  const removeSession = async (sessionId: string): Promise<void> => {
+    const reason = 'The conversation was deleted.';
+    for (const controller of ownersTurns.get(sessionId) ?? []) controller.abort(new Error(reason));
+    // A background task, a scheduled run, an answer on a messaging platform: stopped as by "Stop" on the Team page.
+    const { services, turnStates, carryOn } = requireParts();
+    const ending = services.runs.list().flatMap((summary) => {
+      const run = summary.sessionId === sessionId ? services.runs.get(summary.id) : undefined;
+      if (run === undefined) return [];
+      if (services.runs.stop(run.id, reason)) services.approvals.cancelRun(run.id);
+      return [run.done];
+    });
+    ending.push(carryOn.deleting(sessionId));
+    // In the same queue as the turns, and before anything is waited for: after the turns that were there, and
+    // before one the owner's next message starts, which would otherwise be deleted with the rest.
+    let failed: { err: unknown } | undefined;
+    await holdSession(sessionId, async () => {
+      try {
+        await Promise.all(ending);
+        await turnStates.flush();
+        await requireStore().remove(sessionId);
+      } catch (err) {
+        failed = { err };
+      }
+    });
+    if (failed !== undefined) throw failed.err;
   };
   let parts: HostParts | null = null;
   /**
@@ -2049,6 +2081,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       const controller = new AbortController();
       active.set(turnId, controller);
       own.set(turnId, controller);
+      const here = ownersTurns.get(sessionId) ?? new Set();
+      ownersTurns.set(sessionId, here.add(controller));
       const queue: string[] = [];
       steering.set(turnId, queue);
       // The owner goes first: a turn the app had started here by itself stops, and this one follows it.
@@ -2179,6 +2213,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         .finally(() => {
           if (active.get(turnId) === controller) active.delete(turnId);
           if (own.get(turnId) === controller) own.delete(turnId);
+          here.delete(controller);
+          if (here.size === 0 && ownersTurns.get(sessionId) === here) ownersTurns.delete(sessionId);
           steering.delete(turnId);
           if (sessionTail.get(sessionId) === settled) sessionTail.delete(sessionId);
           link.notify({ type: 'event', event: 'sessions.changed' });
@@ -2289,10 +2325,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       case 'sessions.remove':
         // A summary prepared ahead for a conversation goes with the conversation.
         parts?.presummary.drop(request.id);
-        // A turn the app started there by itself has nobody left to work for, and must not write the file anew.
-        await parts?.carryOn.deleting(request.id);
-        await requireStore().remove(request.id);
-        link.notify({ type: 'event', event: 'sessions.changed' });
+        await removeSession(request.id);
         return null;
 
       case 'memory.list':

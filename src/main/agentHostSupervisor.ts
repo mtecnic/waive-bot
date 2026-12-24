@@ -73,6 +73,8 @@ const SLOW_RPC_TIMEOUT_MS: Partial<Record<HostRpcMethod, number>> = {
   'providers.selfCheck': 120_000,
   'providers.identify': 30_000,
   'memory.exportTo': 60_000,
+  // It first ends what still works in the conversation, which can be a program that has to be stopped.
+  'sessions.remove': 60_000,
   // It only starts the run; the outcome arrives as an event.
   'routines.runNow': 15_000,
   // A mail server gets a TLS handshake, a login and a look at the inbox.

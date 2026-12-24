@@ -173,7 +173,21 @@ test('a long conversation: old tool output becomes placeholders, a good summary 
   const afterSummary = chatBodies(server).filter(modelIs('mock-model')).at(-1)!;
   const said = JSON.stringify(afterSummary.messages);
   expect(said).toContain('SUMMARY-CANARY');
-  expect(said).not.toContain('NOTE-1-MARK');
+  // The files were read first, so they are in what the summary replaced. How many of the notes are there too depends
+  // on the length of the prompt, which is another on Windows and grows with the tools a bot has. So: exactly what the
+  // stored record says it replaces is gone from the request, and what comes after it is still there word for word.
+  expect(said).not.toContain('FILE-D-MARK');
+  const talk = transcriptRecords(dir).filter((r) => r.id === compactions[0]!.hidesThroughId || ((r.kind === 'user' || r.kind === 'assistant') && r.content !== ''));
+  const lastHidden = talk.findIndex((r) => r.id === compactions[0]!.hidesThroughId);
+  const words = (from: typeof talk): string[] => from.flatMap((r) => (r.kind === 'user' || r.kind === 'assistant' ? [r.content as string] : []));
+  const replaced = words(talk.slice(0, lastHidden + 1));
+  expect(replaced).toEqual(expect.arrayContaining(['Read the four files', 'I have read all four files.']));
+  const sentTexts = afterSummary.messages.map((message) => wireText(message));
+  expect(replaced.filter((text) => sentTexts.includes(text))).toEqual([]);
+  // The very last one is the reply to that request.
+  const kept = words(talk.slice(lastHidden + 1, -1));
+  expect(kept.at(-1)).toContain(`NOTE-${sent}-MARK`);
+  expect(kept.filter((text) => !sentTexts.some((message) => message.includes(text)))).toEqual([]);
   await expect(page.locator('[data-testid="run-status"][data-kind="compacting"], [data-testid="run-status"][data-kind="notice"]').first()).toBeVisible();
   // The fast model was also asked for lasting facts first; they wait for the owner's review and are not written anywhere.
   const proposals = (await page.evaluate('window.waivebot.memory.proposals()')) as { facts: string[] }[];
