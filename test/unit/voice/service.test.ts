@@ -1,19 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  MAX_TTS_SENTENCES,
   PROBE_TTL_MS,
   VOICE_COPY,
   audioExtension,
-  cleanForSpeech,
   createVoiceService,
   multipartBody,
   silentWav,
-  speechParts,
-  splitSentences,
 } from '../../../src/agent-host/voice/service';
 import type { VoiceServiceDeps } from '../../../src/agent-host/voice/service';
 import { isBrokerHandle } from '../../../src/shared/broker';
 import { Settings } from '../../../src/shared/settings';
+import { cleanForSpeech, speechParts, splitSentences } from '../../../src/shared/speechText';
+import { MAX_TTS_PARTS } from '../../../src/shared/voice';
 import { MAX_TTS_CHARS, MAX_VOICE_AUDIO_BYTES } from '../../../src/shared/voice';
 import { MOCK_TRANSCRIPT, startMockVoice, tinyWav } from '../../fixtures/mockVoice';
 import type { MockVoice } from '../../fixtures/mockVoice';
@@ -194,8 +192,8 @@ describe('voice: what is sent', () => {
 
   it('at most twenty sentences are spoken, and markdown is not read out', () => {
     const many = Array.from({ length: 30 }, (_, i) => `Sentence ${String(i)}.`).join(' ');
-    expect(splitSentences(many)).toHaveLength(MAX_TTS_SENTENCES);
-    expect(speechParts(many)).toHaveLength(MAX_TTS_SENTENCES);
+    expect(splitSentences(many)).toHaveLength(MAX_TTS_PARTS);
+    expect(speechParts(many)).toHaveLength(MAX_TTS_PARTS);
     expect(speechParts(many).at(-1)).toBe('Sentence 19.');
     expect(speechParts('```\ncode only\n```')).toEqual([]);
     expect(splitSentences('no stop')).toEqual(['no stop']);

@@ -32,8 +32,12 @@ export const VoiceSettings = z.object({
   enabled: z.boolean().default(false),
   /** Speech to text. */
   stt: VoiceEndpoint.prefault({}),
-  /** Text to speech. */
+  /** Text to speech by a service. Without an address, the computer's own voices read. */
   tts: VoiceEndpoint.prefault({}),
+  /** How the computer's own voice reads. `voice` is its name as the system gives it; unset means the system's usual one. */
+  computerVoice: z.object({ voice: z.string().min(1).max(200).optional(), rate: z.number().min(0.5).max(2).default(1) }).prefault({}),
+  /** Reads each finished reply aloud by itself, in the conversation that is open. */
+  readReplies: z.boolean().default(false),
   /** Held down to talk, while the app's window has the keyboard. */
   pushToTalkKey: Accelerator.default('F9'),
   /** A small entry window opened from anywhere with a shortcut. Off unless the owner switches it on. */

@@ -356,6 +356,9 @@ function AssistantBubble({ message, simple, extraRounds, planRequest = null, onC
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
   const settings = useAppStore((s) => s.settings);
   const turnOver = !message.streaming;
+  // Written while this page looked on, and not one of an older conversation that was opened.
+  const watched = useRef(message.streaming);
+  if (message.streaming) watched.current = true;
   const waiting = message.streaming && message.parts.every((p) => p.kind === 'step' && p.text === '' && p.reasoning === '' && p.toolCalls.length === 0);
   const end = message.end;
   const lastStepAt = message.parts.reduce((at, part, i) => (part.kind === 'step' ? i : at), -1);
@@ -385,7 +388,7 @@ function AssistantBubble({ message, simple, extraRounds, planRequest = null, onC
         </div>
       )}
       {message.error !== undefined && <ErrorLine error={message.error} simple={simple} />}
-      {/* Shows nothing unless the owner switched voice on and set up a service that speaks. */}
+      {/* Shows nothing unless the owner switched voice on and something here can speak. */}
       {turnOver && settings !== null && settings.voice.enabled && (
         <ReadAloud
           settings={settings}
@@ -393,6 +396,8 @@ function AssistantBubble({ message, simple, extraRounds, planRequest = null, onC
             .map((part) => (part.kind === 'step' ? part.text : ''))
             .filter((text) => text.trim() !== '')
             .join('\n\n')}
+          // The answer itself, without what the bot said on the way to it.
+          justFinished={watched.current && end?.outcome === 'done' ? message.parts.flatMap((part) => (part.kind === 'step' && part.text.trim() !== '' ? [part.text] : [])).at(-1) : undefined}
         />
       )}
       {end !== undefined && end.outcome === 'paused' && (

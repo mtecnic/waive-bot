@@ -75,7 +75,7 @@ Where a requirement spans phases, the phases are listed with the part each deliv
 | S8 | Implement Sign in with ChatGPT as a remotely disable-able provider plugin, subject to OpenAI's programme terms. | 0 (programme application), 3 (implementation) | Built against a mock sign-in service; off until the owner enters their own programme details; never run against OpenAI's programme, and not remotely disable-able yet (a local file switches it off) |
 | S9 | Drive external coding agents (Claude Code, Codex, Grok Build, Gemini CLI) as worker engines over ACP or headless mode. | 3 | Built against stand-in programs: Claude Code, Codex CLI and GitHub Copilot CLI as subprocesses, headless and (Copilot) ACP, each run approved; none of the real programs was run. Grok Build and Gemini CLI are not built |
 | S10 | Implement two-stage failover (rotate credentials within a provider, then advance along a fallback list) with cooldowns, and assign cheaper auxiliary models for titles, compaction and summaries. Semantics are in the design research's hosted provider layer. | 1b | Built (partial) |
-| S11 | Add voice dictation, read-aloud and a global quick-entry hotkey. | 3 | Built against a mock speech service and a fake microphone: push-to-talk into a draft, read-aloud, a quick-entry key; real speakers, a real microphone and the quick-entry window were not exercised |
+| S11 | Add voice dictation, read-aloud and a global quick-entry hotkey. | 3 | Built against a mock speech service and a fake microphone: push-to-talk into a draft, read-aloud, a quick-entry key; read-aloud also with the computer's own voices, which were found on the hosted Windows runner and did not speak there; real speakers, a real microphone and the quick-entry window were not exercised |
 | S12 | Offer execution backends per bot: sandboxed local by default, Docker or WSL2 when present, and SSH to a user-defined host. Workspace scope runs from a single folder up to user-approved additional folders; system-wide reach needs an explicit grant. | 2 | Interface only: a Docker backend with the hardening flags, tested against a stand-in program and never run against a real Docker; it can be chosen only by editing the settings file (no page has the two fields) and applies to all bots, not per bot; no WSL2 or SSH backend; additional folders are per bot (built, with D1), a system-wide grant is not built |
 | S13 | Trace every user task: one trace per task with child spans per worker, recording tokens (input, cached, output), cost and model per span, with OTLP export optional and off by default. | 2 | Built (partial): one trace per task with spans per run, model call and tool call in local files; sending is off by default and was tried against a stand-in collector only |
 
@@ -456,7 +456,7 @@ Runs at the integration, before the review fixes, all on Linux on 2026-12-05: `n
 - **Claude Code, Codex CLI and GitHub Copilot CLI.** External engines ran only against the stand-in scripts in `test/fixtures/engines/`. The command lines, output shapes and ACP behaviour were written from public documentation. (Claude Code happens to be installed on the build computer; the tests never start it.)
 - **Any desktop.** Desktop control ran only against a scripted list of windows. No driver exists for Windows or any other system, so the tools are not offered on a real computer at all.
 - **The owner's own browser.** An interface; nothing attaches to a browser.
-- **A microphone, a speaker, a speech service.** Voice ran with Chromium's made-up sound source and a mock speech service. Whether sound comes out of a speaker was never checked. The quick-entry window was never opened; only its key registration was exercised.
+- **A microphone, a speaker, a speech service.** Voice ran with Chromium's made-up sound source and a mock speech service. Whether sound comes out of a speaker was never checked, for the computer's own voice either: on the hosted Windows runner the app finds the voices, and speaking ends with an error. The quick-entry window was never opened; only its key registration was exercised.
 - **A relay.** No relay service exists and the build has no address for one. Pairing, sealed messages and the plan limits ran against a mock on this computer, written by the same hands as the client. The cryptography was not reviewed by a cryptographer.
 - **Docker.** The Docker backend ran against a stand-in program and never against a Docker daemon.
 - **A real MCP server with sign-in, a real OAuth service for a connector, a real IMAP server with IDLE, Google's and Microsoft's calendars.** Mocks only, as in the earlier phases.
@@ -1121,6 +1121,20 @@ Not one of the numbered requirements. It uses the ready-made form of C8 for dail
 **Requirement whose status changed:** none.
 
 **Tests.** `test/unit/connectors/homeAssistant.test.ts`, "the owner's home" in `test/unit/approvalInbox.test.ts`, "plain http and where a name leads at that moment" in `test/unit/broker/credentialBroker.test.ts` and the last test of `test/e2e/connectors.spec.ts`, against `test/fixtures/mockHome.ts`, whose answers follow the code of Home Assistant 2026.12.3. **Never tried against a real Home Assistant.**
+
+## Spoken replies with the computer's own voice
+
+A reply can be read aloud without any service: the page asks the voices the system brings along (on Windows, those under Settings, Time & language, Speech).
+
+- **When.** With voice switched on, "Read aloud" is under each reply. A second switch, off by default, reads each reply by itself when it is finished in the conversation that is open: the answer, not what the bot said on the way to it. A conversation that is opened later is not read. Two replies that finish one after the other are read one after the other. Stop, a new message and the talk button all end it.
+- **What is read.** The same cleaned text as with a service (no code, marks or addresses), up to 20,000 characters.
+- **Which voice.** Only voices that say they work on this computer; the owner picks one and how fast it reads, and can listen to it first. When that voice is gone, the system's usual one is used.
+- **With a service.** An address entered for text to speech is used instead, as before.
+- *Left out.* Choosing the voice by the language of the reply, and reading aloud a message that arrives through Discord or Telegram.
+
+**Requirement whose status changed:** none (S11 keeps its status).
+
+**Tests.** "read aloud with the voice of the computer" in `test/unit/voice/page.test.ts` and `test/e2e/voice.spec.ts`: one run with scripted voices, and one that is run on Windows only. There the voices of the system have to be in the list, and Windows itself is asked first, without the app, whether it can speak on that machine: where it can, the app has to as well; where it cannot, the app has to say so. **On the hosted runner Windows could not, so no voice has spoken in the app yet.** A machine without voices (a bare Linux) shows no button and says why in Settings.
 
 ## Learned trust: the name of a remote (2026-12-24)
 
