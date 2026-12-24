@@ -167,6 +167,14 @@ export const Routine = z.object({
    * a task that has no time of its own, and the scheduler leaves it out there.
    */
   wakeComputer: z.boolean().optional(),
+  /**
+   * A bot made this task in a conversation that had read words other people wrote, so its prompt may be theirs.
+   * Every run then starts as one that has read such words (learned trust, `ToolRunContext.outsideInput`): without
+   * it a bot could leave that behind by scheduling the same thing for a minute later. Set by the tool a bot
+   * schedules with, from what the app recorded and not from anything the model says. It stays for as long as the
+   * task is there, whoever saves it again and whatever they send; it can only make a request ask.
+   */
+  othersWords: z.boolean().optional(),
 });
 export type Routine = z.infer<typeof Routine>;
 

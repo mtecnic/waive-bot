@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { MIN_ROUTINE_PROMPT_CHARS, Routine } from '../../../shared/routines';
 import type { RoutineTrigger } from '../../../shared/routines';
 import type { ApprovalDescriptor, ToolOutput, ToolRunContext, ToolSpec } from '../../contracts';
+import { takenInBy } from '../../runs/turnState';
 import { CronError, formatInZone, isValidTimezone, localTimezone, nextRun, parseCron } from '../../scheduler/cron';
 import { statusLine } from '../guardrails';
 import { REFUSAL_PREFIX, RETRY_NOTE, RefusedBeforeAsking, refusalText } from '../refusals';
@@ -159,7 +160,10 @@ export const scheduleTool: ToolSpec<Args> = {
     const { payload, next, timezone } = prepared;
     let routine: Routine;
     try {
-      routine = Routine.parse({ id: `routine-${randomUUID()}`, botId: payload.botId, name: payload.name, enabled: true, trigger: payload.trigger, prompt: payload.prompt, heartbeat: payload.heartbeat });
+      // Looked at now and not when the owner was asked: the conversation may have read something meanwhile.
+      const read = takenInBy(ctx);
+      const othersWords = read.other || read.mailFrom.length > 0;
+      routine = Routine.parse({ id: `routine-${randomUUID()}`, botId: payload.botId, name: payload.name, enabled: true, trigger: payload.trigger, prompt: payload.prompt, heartbeat: payload.heartbeat, ...(othersWords ? { othersWords } : {}) });
       await ctx.services.scheduler.save(routine);
     } catch (err) {
       const why = err instanceof CronError ? ` ${err.message}` : '';
