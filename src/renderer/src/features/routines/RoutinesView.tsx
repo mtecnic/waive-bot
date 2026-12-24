@@ -10,7 +10,9 @@ import { grantFor } from '../../../../shared/mailAccess';
 import { ownerOf } from '../gateway/model';
 import { withGrant } from '../mailboxes/mailboxCopy';
 import { updateMailbox } from '../mailboxes/settingsActions';
+import { REMINDER_COPY } from '../reminders/copy';
 import { RemindersToDiscordField } from '../reminders/RemindersToDiscordField';
+import { onAfterSave, writtenBy } from '../reminders/saved';
 import { WebhookFields } from '../webhooks/WebhookFields';
 import { WEBHOOK_COPY } from '../webhooks/webhookCopy';
 import { useRoutineDraft } from './draftStore';
@@ -156,8 +158,9 @@ export function RoutinesView() {
   const startEdit = (routine: Routine): void => {
     setError(null);
     setNotice(null);
-    // A task whose bot was deleted opens on the first bot there is, so saving it gives it one that exists.
-    const botId = botOf(routine.botId) === undefined ? (bots?.[0]?.id ?? routine.botId) : routine.botId;
+    // A task whose bot was deleted opens on the first bot there is, so saving it gives it one that exists. A
+    // reminder needs none; its bot is only who wrote it.
+    const botId = botOf(routine.botId) === undefined && routine.remind === undefined ? (bots?.[0]?.id ?? routine.botId) : routine.botId;
     const perHour = routine.rateCap.perMs === 3_600_000 ? routine.rateCap.maxRuns : DEFAULT_MAX_RUNS;
     const policy = catchUpPolicy(routine);
     setDraft({ id: routine.id, saveId: routine.id, name: routine.name, prompt: routine.prompt, botId, heartbeat: routine.heartbeat, when: fromTrigger(routine.trigger), maxRunsPerHour: perHour, catchUp: policy.enabled, catchUpHours: Math.max(1, Math.round(policy.maxLateMs / 3_600_000)), toDiscord: routine.alsoSendTo?.includes('discord-dm') === true, ...(routine.remind !== undefined ? { remind: true } : {}) });
@@ -231,15 +234,14 @@ export function RoutinesView() {
         id,
         botId: draft.botId,
         name,
-        enabled: existing?.enabled ?? true,
+        enabled: remind ? onAfterSave(existing, trigger.trigger) : (existing?.enabled ?? true),
         trigger: trigger.trigger,
         prompt,
         // A task that mail starts has its own limit on the form: a busy mailbox must not be able to start it without end.
         rateCap: byMail ? { maxRuns, perMs: 3_600_000 } : (existing?.rateCap ?? { maxRuns: DEFAULT_MAX_RUNS, perMs: 3_600_000 }),
         tokenBudget: existing?.tokenBudget ?? 200_000,
         heartbeat: !remind && draft.heartbeat,
-        // What the owner saves here is in the owner's words, also where a bot had set it first.
-        ...(remind ? { remind: 'owner' } : {}),
+        ...(remind ? { remind: writtenBy(existing, prompt) } : {}),
         // Only a task with a time can miss one, and a reminder is always told late.
         ...(byMail || remind ? {} : { catchUp: { enabled: draft.catchUp ?? true, maxLateMinutes: catchUpMinutes(draft.catchUpHours) } }),
         // The main process keeps this one and refuses it when it cannot be done.
@@ -249,7 +251,7 @@ export function RoutinesView() {
       if (!alive.current) return;
       setDraft(null);
       setSelected(saved.id);
-      setNotice(remind ? `The reminder “${saved.name}” is set.` : `Saved "${saved.name}".`);
+      setNotice(!remind ? `Saved "${saved.name}".` : saved.enabled ? REMINDER_COPY.set(saved.name) : REMINDER_COPY.savedOff(saved.name));
       await loadList();
     } catch (err) {
       if (alive.current) setError(plainError(err));
@@ -472,6 +474,11 @@ export function RoutinesView() {
                 What do you want to be reminded of?
                 <textarea data-testid="reminder-words" value={draft.prompt} rows={2} maxLength={MAX_REMINDER_CHARS} onChange={(event) => setDraft({ ...draft, prompt: event.target.value })} placeholder="Call the supplier about the late delivery." />
               </label>
+              {writtenBy(routines.find((routine) => routine.id === draft.id), draft.prompt.trim()) === 'bot' && (
+                <p className="muted" data-testid="reminder-by-bot">
+                  {REMINDER_COPY.byBot(botOf(draft.botId))}
+                </p>
+              )}
               <p className="muted">You are shown these words when it is time. No bot runs and no model is asked, so nothing is looked up. If waivebot is closed then, you are told when it is open again.</p>
             </>
           ) : (

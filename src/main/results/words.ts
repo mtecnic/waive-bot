@@ -2,7 +2,8 @@ import { DISCORD_CONTENT_MAX } from '../../shared/discordApprovals';
 import { RESULT_MAX_MESSAGES, RESULT_MAX_PER_HOUR, RESULT_MAX_PER_HOUR_OUTSIDE } from '../../shared/discordResults';
 import { MAX_REMINDER_CHARS } from '../../shared/routines';
 import type { SessionItem } from '../../shared/sessions';
-import { inline, plainName, withoutHidden } from '../approvals/discordWords';
+import { withoutHidden } from '../../shared/plainText';
+import { inline, plainName } from '../approvals/discordWords';
 import { ADDRESS_END, ADDRESS_START, withoutMarkedSecrets, withoutSecrets } from './secrets';
 
 /**
@@ -307,6 +308,7 @@ export function reminderMessage(input: Omit<ResultWords, 'task'> & { text: strin
     input.by === 'bot' ? `Set by your bot ${botName({ ...input, task: '' })}, in its own words:` : 'You wrote:',
     '',
   ].join('\n');
+  // Always all of it: `MAX_REMINDER_CHARS` characters fit into one message however many of them need marks or lines of their own.
   const { parts } = layOut(lines, DISCORD_CONTENT_MAX - head.length, 1);
   return parts[0] === undefined ? null : { message: `${head}${parts[0]}`, characters: clean.length };
 }

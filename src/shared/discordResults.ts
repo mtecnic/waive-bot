@@ -20,6 +20,8 @@ export const RESULT_MAX_PER_HOUR = 12;
 export const RESULT_MAX_PER_HOUR_OUTSIDE = 6;
 /** Reminders have a limit of their own, so a morning full of results never keeps one back, nor the other way round. */
 export const REMINDER_MAX_PER_HOUR = 20;
+/** Of those, at most this many that a bot wrote, so that a bot that sets many cannot keep back the ones the owner wrote. */
+export const REMINDER_MAX_PER_HOUR_BOT = 15;
 /** A result that could not be sent for this long is not sent any more: old news, and it is in the app. */
 export const RESULT_KEEP_MS = 24 * 60 * 60 * 1000;
 

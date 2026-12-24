@@ -1,9 +1,9 @@
-import { mkdtemp, readdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, rmdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { OfferCtx, SchedulerApi, ToolOutput, ToolRunContext } from '../../src/agent-host/contracts';
-import { createScheduler, REMINDER_KEEP_MS, SCHEDULER_TEXTS } from '../../src/agent-host/scheduler/engine';
+import { createScheduler, REMINDER_KEEP_MS, REMINDER_ROWS, SCHEDULER_TEXTS } from '../../src/agent-host/scheduler/engine';
 import type { RoutineOutcome, SchedulerNotice } from '../../src/agent-host/scheduler/engine';
 import { openSchedulerStore } from '../../src/agent-host/scheduler/store';
 import type { SchedulerStore } from '../../src/agent-host/scheduler/store';
@@ -13,10 +13,11 @@ import { MAX_WAITING_REMINDERS, REMIND_REFUSALS, remindTool } from '../../src/ag
 import { NOTHING_CONFIGURED } from '../../src/agent-host/tools/offer';
 import { RefusedBeforeAsking } from '../../src/agent-host/tools/refusals';
 import { DueReminders } from '../../src/main/reminders/due';
-import { againIn, dueWords } from '../../src/renderer/src/features/reminders/copy';
+import { AGAIN, dueWords, minutesUntil } from '../../src/renderer/src/features/reminders/copy';
+import { onAfterSave, writtenBy } from '../../src/renderer/src/features/reminders/saved';
 import { canonicalJson } from '../../src/shared/canonical';
 import type { DueReminder } from '../../src/shared/reminders';
-import { MAX_REMINDER_CHARS, reminderName, Routine } from '../../src/shared/routines';
+import { MAX_REMINDER_CHARS, reminderName, reminderText, Routine } from '../../src/shared/routines';
 import type { RoutineRun, SchedulerStatus } from '../../src/shared/routines';
 import { removeTempDirAsync } from '../fixtures/platform';
 
@@ -100,12 +101,93 @@ describe('the scheduler', () => {
     expect(h.asked).toEqual(['t1']);
   });
 
-  it('tells one that came due while the app was closed, however many days ago, and says how late', async () => {
+  it('tells one that came due while the app was closed, however long ago, and says how late', async () => {
+    for (const away of [9 * DAY, 200 * DAY]) {
+      const h = rig();
+      await h.scheduler.save(reminder('r1'));
+      await h.scheduler.save(reminder('yearly', { trigger: { kind: 'cron', expression: '0 9 5 10 *', timezone: 'UTC' } }));
+      await h.tick(T0 + HOUR + away);
+      expect(h.told().map((run) => run.routineId).sort()).toEqual(['r1', 'yearly']);
+      for (const run of h.told()) expect(run).toMatchObject({ status: 'success', lateByMs: away, reminder: { by: 'bot' } });
+    }
+  });
+
+  it('tells one again that was being told when the app stopped unexpectedly, once, repeating or not', async () => {
+    const store = openSchedulerStore(openSqlite(':memory:'));
+    const h = rig(store);
+    await h.scheduler.save(reminder('once'));
+    await h.scheduler.save(reminder('daily', { trigger: { kind: 'cron', expression: '0 9 * * *', timezone: 'UTC' } }));
+    // Claimed, and nothing after that.
+    expect(store.claimDue(iso(T0 + HOUR), 20, 'reminders')).toHaveLength(2);
+    const after = rig(store);
+    after.clock.t = T0 + 2 * HOUR;
+    after.scheduler.start();
+    await after.tick(T0 + 2 * HOUR);
+    await after.tick(T0 + 3 * HOUR);
+    expect(after.told().map((run) => [run.routineId, run.status, run.scheduledFor]).sort()).toEqual([
+      ['daily', 'success', iso(T0 + HOUR)],
+      ['once', 'success', iso(T0 + HOUR)],
+    ]);
+    expect((await after.scheduler.list()).map((entry) => [entry.id, entry.enabled])).toEqual([
+      ['once', false],
+      ['daily', true],
+    ]);
+    await after.scheduler.stop();
+  });
+
+  it('tells one that was written down as told when the app stopped before anybody heard of it', async () => {
+    const store = openSchedulerStore(openSqlite(':memory:'));
+    await rig(store).scheduler.save(reminder('r1'));
+    const [claim] = store.claimDue(iso(T0 + HOUR), 20, 'reminders');
+    store.finishRun(claim?.run.id ?? '', { status: 'success', finishedAt: iso(T0 + HOUR), summary: 'Call Ada about the invoice.', nextRunAt: null, disable: true });
+    for (const heard of [1, 0]) {
+      const after = rig(store);
+      after.clock.t = T0 + 2 * HOUR;
+      after.scheduler.start();
+      expect(after.told()).toHaveLength(heard);
+      if (heard === 1) expect(after.told()[0]).toMatchObject({ id: claim?.run.id, reminder: { by: 'bot', botId: 'assistant' } });
+      await after.scheduler.stop();
+    }
+  });
+
+  it('comes as often as it was set to, whatever a task may do in an hour', async () => {
+    const h = rig();
+    await h.scheduler.save(reminder('stretch', { remind: 'owner', trigger: { kind: 'cron', expression: '*/5 * * * *', timezone: 'UTC' } }));
+    for (let at = 5 * MIN; at <= 2 * HOUR; at += 5 * MIN) await h.tick(T0 + at);
+    expect(h.told().map((run) => run.status)).toEqual(Array.from({ length: 24 }, () => 'success'));
+  });
+
+  it('keeps a few of the times it was told, not all there ever were', async () => {
+    const store = openSchedulerStore(openSqlite(':memory:'));
+    const h = rig(store);
+    await h.scheduler.save(reminder('stretch', { trigger: { kind: 'cron', expression: '*/15 * * * *', timezone: 'UTC' } }));
+    for (let n = 1; n <= REMINDER_ROWS + 9; n += 1) await h.tick(T0 + n * 15 * MIN);
+    const rows = store.history('stretch', 500);
+    expect(rows).toHaveLength(REMINDER_ROWS);
+    expect(rows[0]?.scheduledFor).toBe(iso(T0 + (REMINDER_ROWS + 9) * 15 * MIN));
+  });
+
+  it('is kept without what cannot be seen, without empty lines, and on a few lines', async () => {
+    const h = rig();
+    const saved = await h.scheduler.save(reminder('r1', { prompt: '\u202eCall\u200b\u00a0Ada\r\n\n \n\u2028about it.\n' }));
+    expect(saved.prompt).toBe('Call Ada\nabout it.');
+    expect(reminderText(Array.from({ length: 200 }, (_, n) => `${n}`).join('\n')).split('\n')).toHaveLength(8);
+    expect(reminderText('1\n2\n3\n4\n5\n6\n7\n8\n9')).toBe('1\n2\n3\n4\n5\n6\n7\n8 9');
+    await expect(h.scheduler.save(reminder('r2', { prompt: '\u200b \n\u2060' }))).rejects.toThrow(SCHEDULER_TEXTS.reminderEmpty);
+    // What a task is told is the owner's and stays as they typed it.
+    expect((await h.scheduler.save(task('t1', { prompt: ' a\n\n\u200bb ' }))).prompt).toBe(' a\n\n\u200bb ');
+  });
+
+  it('that was told cannot be switched on again as if it were still to come, and can be given a new time', async () => {
     const h = rig();
     await h.scheduler.save(reminder('r1'));
-    await h.tick(T0 + HOUR + 9 * DAY);
-    expect(h.told()).toHaveLength(1);
-    expect(h.told()[0]).toMatchObject({ status: 'success', lateByMs: 9 * DAY, reminder: { by: 'bot' } });
+    await h.tick(T0 + HOUR);
+    const [told] = await h.scheduler.list();
+    if (told === undefined) throw new Error('it is gone');
+    await expect(h.scheduler.save({ ...told, enabled: true })).rejects.toThrow(SCHEDULER_TEXTS.reminderToldAlready);
+    await h.scheduler.save({ ...told, enabled: true, trigger: { kind: 'once', at: iso(T0 + 3 * HOUR) } });
+    await h.tick(T0 + 3 * HOUR);
+    expect(h.told()).toHaveLength(2);
   });
 
   it('of one that repeats, tells only the newest it missed, and nothing about the others', async () => {
@@ -157,6 +239,20 @@ describe('the scheduler', () => {
       expect((await later.scheduler.list()).map((entry) => entry.id).sort()).toEqual([...left].sort());
       await later.scheduler.stop();
     }
+  });
+
+  it('lets go of it while the app stays open too, and not of one that was only looked at with “Show now”', async () => {
+    const h = rig();
+    const far = T0 + 90 * DAY;
+    await h.scheduler.save(reminder('told'));
+    await h.scheduler.save(reminder('looked-at', { trigger: { kind: 'once', at: iso(far) } }));
+    await h.scheduler.runNow('looked-at');
+    await h.tick(T0 + HOUR);
+    expect(h.told().map((run) => run.routineId).sort()).toEqual(['looked-at', 'told']);
+    const [, lookedAt] = await h.scheduler.list();
+    await h.scheduler.save({ ...(lookedAt as Routine), enabled: false });
+    await h.tick(T0 + HOUR + REMINDER_KEEP_MS + DAY);
+    expect((await h.scheduler.list()).map((entry) => entry.id)).toEqual(['looked-at']);
   });
 });
 
@@ -222,7 +318,10 @@ describe('remind_me', () => {
     const { ctx, saved } = context();
     await remindTool.run(parse({ text: 'Water the plants.', cron: '0 9 * * 1' }), ctx);
     expect(saved[0]).toMatchObject({ remind: 'bot', trigger: { kind: 'cron', expression: '0 9 * * 1', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone } });
-    for (const cron of ['* * * * *', '*/10 * * * *', '0,5 9 * * *']) expect((await refusal({ text: 'x', cron })).modelText).toBe(REMIND_REFUSALS.tooOften);
+    // An hour apart in the morning and a minute apart in the evening; and either side of midnight.
+    for (const cron of ['* * * * *', '*/10 * * * *', '0,5 9 * * *', '0,59 6-19 * * *', '55,5 23,0 * * *']) expect((await refusal({ text: 'x', cron })).modelText).toBe(REMIND_REFUSALS.tooOften);
+    // Midnight is no neighbour where the days are not.
+    expect((await remindTool.run(parse({ text: 'x', cron: '55,5 23,0 * * 1' }), ctx)).ok).toBe(true);
     expect((await refusal({ text: 'x', cron: 'every day' })).modelText).toContain('No reminder was set.');
     expect((await refusal({ text: 'x', cron: '0 0 30 2 *' })).ok).toBe(false);
   });
@@ -244,6 +343,23 @@ describe('remind_me', () => {
     for (const over of [{ runKind: 'gateway', unattended: true }, { unattended: true }, { depth: 1 }, { runKind: 'scheduled' }] as Partial<ToolRunContext>[]) {
       expect(await refusal({ text: 'x', in_minutes: 5 }, over)).toMatchObject({ status: 'policy_refused', modelText: REMIND_REFUSALS.notForThisRun });
     }
+  });
+
+  it('asks for the very words that will be shown, says that they may go to Discord, and refuses words nobody could see', async () => {
+    const { ctx, saved } = context();
+    const args = parse({ text: 'Call\u200b Ada.\n\n\n\u202eToday.', in_minutes: 5 });
+    const descriptor = await remindTool.approval?.(args, ctx);
+    expect(descriptor?.payload).toMatchObject({ text: 'Call Ada.\nToday.' });
+    expect(descriptor?.reason).toContain('If you send your reminders to Discord, the words go there too.');
+    await remindTool.run(args, ctx);
+    expect(saved[0]?.prompt).toBe('Call Ada.\nToday.');
+    expect((await refusal({ text: '\u200b\u2060', in_minutes: 5 })).modelText).toBe(REMIND_REFUSALS.noWords);
+  });
+
+  it('works in a group chat, where it asks like everywhere else', async () => {
+    // What a member is given there can hold what another bot wrote (`outsideInput`).
+    const { ctx } = context({ outsideInput: true });
+    expect(await remindTool.approval?.(parse({ text: 'Call Ada.', in_minutes: 5 }), ctx)).toMatchObject({ kind: 'tool-call', ruleKey: 'tool:remind_me' });
   });
 
   it('stops at a great many waiting ones; those already told do not count', async () => {
@@ -269,7 +385,7 @@ describe('reminders that came due', () => {
   });
   afterEach(() => removeTempDirAsync(base));
 
-  const run = (id: string, over: Partial<RoutineRun> = {}): RoutineRun => ({ id, routineId: 'r1', scheduledFor: iso(T0), status: 'success', summary: `Words of ${id}`, notified: true, reminder: { by: 'bot', botId: 'assistant' }, ...over });
+  const run = (id: string, over: Partial<RoutineRun> = {}): RoutineRun => ({ id, routineId: `of-${id}`, scheduledFor: iso(T0), status: 'success', summary: `Words of ${id}`, notified: true, reminder: { by: 'bot', botId: 'assistant' }, ...over });
   async function store(opts: { saveFails?: boolean } = {}) {
     const changes: DueReminder[][] = [];
     const saved: Routine[] = [];
@@ -296,12 +412,32 @@ describe('reminders that came due', () => {
     await first.due.settled();
     const again = await store();
     expect(again.due.list()).toEqual([
-      { id: 'a', text: 'Words of a', by: 'bot', botId: 'assistant', dueAt: iso(T0), late: true },
-      { id: 'b', text: 'Words of b', by: 'owner', botId: 'assistant', dueAt: iso(T0), late: false },
+      { id: 'a', routineId: 'of-a', text: 'Words of a', by: 'bot', botId: 'assistant', dueAt: iso(T0), late: true },
+      { id: 'b', routineId: 'of-b', text: 'Words of b', by: 'owner', botId: 'assistant', dueAt: iso(T0), late: false },
     ]);
     await again.due.done('a');
     expect(again.changes.at(-1)?.map((entry) => entry.id)).toEqual(['b']);
     expect((await store()).due.list().map((entry) => entry.id)).toEqual(['b']);
+  });
+
+  it('one that repeats is there once, with its newest time; “Done” on the older one does not take the newer away', async () => {
+    const h = await store();
+    h.due.onRunFinished(run('monday', { routineId: 'weekly' }));
+    h.due.onRunFinished(run('a'));
+    h.due.onRunFinished(run('next-monday', { routineId: 'weekly', scheduledFor: iso(T0 + 7 * DAY) }));
+    await h.due.done('monday');
+    expect(h.due.list().map((entry) => entry.id)).toEqual(['a', 'next-monday']);
+  });
+
+  it('those a bot sets never push out the ones the owner wrote', async () => {
+    const h = await store();
+    h.due.onRunFinished(run('mine', { reminder: { by: 'owner', botId: 'assistant' } }));
+    for (let n = 0; n < 60; n += 1) h.due.onRunFinished(run(`bot-${n}`));
+    await h.due.settled();
+    const list = h.due.list().map((entry) => entry.id);
+    expect(list).toHaveLength(50);
+    expect(list[0]).toBe('mine');
+    expect(list.at(-1)).toBe('bot-59');
   });
 
   it('“remind me again” makes a new one of the same words, by the same hand, and takes this one away', async () => {
@@ -330,16 +466,67 @@ describe('reminders that came due', () => {
     const kept = JSON.parse(await readFile(h.file, 'utf8')) as { due: unknown[] };
     await writeFile(h.file, JSON.stringify({ version: 1, due: [{ id: 'half' }, ...kept.due] }));
     expect((await store()).due.list().map((entry) => entry.id)).toEqual(['a']);
-    await writeFile(h.file, '{"version":1,"du');
+    // Kept for whoever wants to know why, without the words; and no copy of them is left by a write that was cut off.
+    await writeFile(join(base, 'reminders', '.due.json.4711.tmp'), await readFile(h.file, 'utf8'));
+    await writeFile(h.file, JSON.stringify({ version: 1, due: kept.due }).slice(0, -3));
     expect((await store()).due.list()).toEqual([]);
-    expect((await readdir(join(base, 'reminders'))).some((name) => name.startsWith('due.json') && name !== 'due.json')).toBe(true);
+    const left = await readdir(join(base, 'reminders'));
+    expect(left).toEqual(['due.json.bad-1']);
+    expect(await readFile(join(base, 'reminders', 'due.json.bad-1'), 'utf8')).not.toContain('Words of');
+  });
+
+  it('a file that cannot be read just now is not written over, and its reminders are back when it can', async () => {
+    const h = await store();
+    h.due.onRunFinished(run('a'));
+    await h.due.settled();
+    const text = await readFile(h.file, 'utf8');
+    // A folder in its place: there, and not to be read.
+    await rm(h.file);
+    await mkdir(h.file);
+    const again = await store();
+    again.due.onRunFinished(run('b'));
+    await again.due.settled();
+    expect(again.due.list().map((entry) => entry.id)).toEqual(['b']);
+    await rmdir(h.file);
+    await writeFile(h.file, text);
+    again.due.onRunFinished(run('c'));
+    await again.due.settled();
+    expect(again.due.list().map((entry) => entry.id)).toEqual(['a', 'b', 'c']);
+    expect((await store()).due.list().map((entry) => entry.id)).toEqual(['a', 'b', 'c']);
   });
 
   it('says whose words they are, and that it is late', () => {
     expect(dueWords({ dueAt: iso(T0), late: false, by: 'owner' }, 'Assistant')).toMatch(/^Reminder for [^.]*$/);
     expect(dueWords({ dueAt: iso(T0), late: true, by: 'bot' }, 'Assistant')).toMatch(/, late because .*\. Set by Assistant, in its own words:$/);
     expect(dueWords({ dueAt: 'nonsense', late: false, by: 'bot' }, undefined)).toBe('Reminder. Set by a bot that was deleted, in its own words:');
-    const evening = new Date(2026, 9, 5, 22, 30);
-    expect(againIn(evening).at(-1)).toEqual({ label: 'tomorrow at 9', minutes: 630 });
+  });
+
+  it('“tomorrow at 9” is counted from the moment it is chosen, however long the bar has been there', () => {
+    expect(AGAIN.map((choice) => minutesUntil(choice.key, new Date(2026, 9, 5, 22, 30)))).toEqual([10, 60, 180, 630]);
+    expect(minutesUntil('tomorrow', new Date(2026, 9, 6, 8, 0))).toBe(25 * 60);
+    expect(minutesUntil('never', new Date())).toBeNull();
+  });
+});
+
+describe('a reminder the owner saves on the form', () => {
+  const old = reminder('r1', { enabled: false });
+  const at = (ms: number): Routine['trigger'] => ({ kind: 'once', at: iso(ms) });
+
+  it('is on with a new time, also after it was told; one switched off stays off while only its words change', () => {
+    expect(onAfterSave(undefined, at(T0))).toBe(true);
+    expect(onAfterSave(old, at(T0 + 5 * HOUR))).toBe(true);
+    expect(onAfterSave({ ...old, enabled: true }, old.trigger)).toBe(true);
+    // The form has minutes and no seconds.
+    expect(onAfterSave({ ...old, trigger: at(T0 + HOUR + 23_000) }, at(T0 + HOUR))).toBe(false);
+    const daily: Routine['trigger'] = { kind: 'cron', expression: '0 9 * * *', timezone: 'UTC' };
+    expect(onAfterSave({ enabled: false, trigger: daily }, daily)).toBe(false);
+    expect(onAfterSave({ enabled: false, trigger: daily }, at(T0))).toBe(true);
+  });
+
+  it('keeps saying that a bot wrote it for as long as its words are the bot’s', () => {
+    expect(writtenBy(old, old.prompt)).toBe('bot');
+    expect(writtenBy(old, `${old.prompt} Today.`)).toBe('owner');
+    expect(writtenBy({ ...old, remind: 'owner' }, old.prompt)).toBe('owner');
+    expect(writtenBy(undefined, 'Call Ada.')).toBe('owner');
   });
 });

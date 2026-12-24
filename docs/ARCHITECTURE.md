@@ -542,7 +542,7 @@ Everything is under the profile folder and written owner-only where the platform
 | `mail/cache.sqlite`, `mail/outbox.sqlite` | host | The local copy of each mailbox within its retention window with its search index, not encrypted at rest; drafts, what happened to them, and the per-mailbox send count of the day |
 | `watch/watch.json` | host | Pages being watched and what each said at the last look |
 | `approvals/send-counts.json` | main | Messages let through per send rule today |
-| `reminders/due.json` | main | The reminders that came due and wait for "Done", with their words; 50 at most, the oldest leave first (section 18). |
+| `reminders/due.json` | main | The reminders that came due and wait for "Done", with their words; each reminder once, 50 at most, the oldest a bot wrote leave first (section 18). A damaged file is put aside without the words. |
 | `results/state.json` | main | Which tasks' results the owner also wants on Discord, for which account, with a hash of each task as they saved it; results waiting to be sent, with their text, for a day at most (longer only while the app is closed: they go at the next start); the ids of runs dealt with; when the last hour's were sent (section 17) |
 | `approvals/learned.json` | main | Learned trust: how often in a row each pattern was allowed, and the learned rules |
 | `scan-cache.json` | host | Model servers found by the last network look |
@@ -2477,19 +2477,19 @@ A reminder is a `Routine` with `remind: 'owner' | 'bot'` (whose words `prompt` h
 
 | Part | File | What it does |
 |---|---|---|
-| The task | `src/shared/routines.ts` | `Routine.remind`; `RoutineRun.reminder` (`by`, `botId`) is on the finished run only, not in the history on disk; `reminderName`; `MAX_REMINDER_CHARS` (500). `catchUpPolicy` gives a reminder a month: late is better than never. |
-| The run | `src/agent-host/scheduler/engine.ts`, `store.ts` | `claimDue(now, limit, 'reminders')` is asked apart from the tasks, so that a reminder never waits for a free place, for a goal or for a model. 20 at a tick. The run is written and finished at once with the words as its `summary`. Missed times of a repeating one are made up once and not reported one by one. Shown one-time reminders are deleted after 30 days. |
-| The tool | `src/agent-host/tools/builtin/remind.ts` | `remind_me`: `text` and exactly one of `at`, `in_minutes`, `cron`. "In 20 minutes" counts from the owner's yes. Offered in a chat with the owner only (`runKind` `chat`, or `gateway` when attended), depth 0. Action `schedule`, rule key `tool:remind_me`. |
-| What is due | `src/main/reminders/due.ts` | `DueReminders`: the list in the bar, kept until "Done"; "Remind me again" saves a new one-time reminder with the same words and the same `remind`. |
-| Discord | `src/main/results/delivery.ts`, `words.ts` | One choice for all reminders (`reminders: {key}` in the same file). Same queue, same checks before each post, same marks for "may have arrived"; placed before the results that wait; `REMINDER_MAX_PER_HOUR` (20) is counted apart from the results. `reminderMessage` says whose words follow. |
+| The task | `src/shared/routines.ts` | `Routine.remind`; `RoutineRun.reminder` (`by`, `botId`) is on the finished run only, not in the history on disk; `reminderName`; `MAX_REMINDER_CHARS` (500); `reminderText` (nothing hidden, no empty lines, eight lines at most), applied by the scheduler to every save and by the tool before it asks. `catchUpPolicy` sets a reminder no limit: late is better than never. |
+| The run | `src/agent-host/scheduler/engine.ts`, `store.ts` | `claimDue(now, limit, 'reminders')` is asked apart from the tasks, so that a reminder never waits for a free place, for a goal or for a model. 20 at a tick. The run is written and finished at once with the words as its `summary`. No limit on what runs in an hour is for reminders. Missed times of a repeating one are made up once and not reported one by one. One that was being told when the app stopped unexpectedly is told at the next start (`repairReminder`): twice is better than never. A one-time reminder is deleted 30 days after it was told at its time, looked at hourly; 50 runs are kept of each. One that was told cannot be switched on again without a new time. |
+| The tool | `src/agent-host/tools/builtin/remind.ts` | `remind_me`: `text` and exactly one of `at`, `in_minutes`, `cron`. "In 20 minutes" counts from the owner's yes. Offered in a chat with the owner only (`runKind` `chat`, a group chat too, or `gateway` when attended), depth 0. Action `schedule`, rule key `tool:remind_me`. |
+| What is due | `src/main/reminders/due.ts` | `DueReminders`: the list in the bar, kept until "Done"; "Remind me again" saves a new one-time reminder with the same words and the same `remind`. A repeating one is there once, with its newest time. While the file cannot be read, nothing is written over it. |
+| Discord | `src/main/results/delivery.ts`, `words.ts` | One choice for all reminders (`reminders: {key}` in the same file). Same queue, same checks before each post, same marks for "may have arrived"; placed before the results that wait; `REMINDER_MAX_PER_HOUR` (20, of which `REMINDER_MAX_PER_HOUR_BOT`, 15, for those a bot wrote) is counted apart from the results, and so are the 50 that may wait. `reminderMessage` says whose words follow. |
 | Outside the window | `src/main/background/notifications.ts` | Kind `reminders`: a count, never the words. |
-| The window | `src/renderer/src/features/reminders/`, `features/routines/RoutinesView.tsx` | The bar on every page; "New reminder"; the switch for Discord. |
+| The window | `src/renderer/src/features/reminders/`, `features/routines/RoutinesView.tsx` | The bar on every page; "New reminder"; the switch for Discord. `saved.ts`: whose words it holds after an edit, and whether it is on. Deleting a bot leaves its reminders on: none is needed to show one. |
 
 ### 18.2 The way of one reminder
 
 1. The scheduler's tick (30 s) finds it due and finishes its run. Paused bots: it stays due and is found at the first tick after Resume.
 2. The main process gets the finished run (`onRoutineRunFinished`), as for every task. `run.reminder` marks it, so the notice "a task finished" and the ordinary delivery leave it alone.
-3. `DueReminders` writes it to its file and tells the window. The run's id is the key, so the same moment is not shown twice.
+3. `DueReminders` writes it to its file and tells the window. The run's id is the key, so the same moment is not shown twice. It is late when the scheduler says so (`lateByMs`, from ten minutes on).
 4. The notifier counts it. If the owner's switch is on, `ResultDelivery.reminderDue` puts the message in the queue.
 
 ### 18.3 Limits and unverified points

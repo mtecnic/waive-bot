@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { DueReminder } from '../../../../shared/reminders';
 import { useAppStore } from '../../state/appStore';
 import { plainError } from '../routines/schedule';
-import { againIn, dueWords, REMINDER_COPY } from './copy';
+import { AGAIN, dueWords, minutesUntil, REMINDER_COPY } from './copy';
 import './reminders.css';
 
 /**
@@ -48,6 +48,11 @@ export function ReminderBar() {
     }
   };
 
+  const again = (id: string, choice: string): void => {
+    const minutes = minutesUntil(choice, new Date());
+    if (minutes !== null) void act(id, () => window.waivebot.reminders.later(id, minutes));
+  };
+
   return (
     <section className="reminder-bar" data-testid="reminder-bar" aria-label={REMINDER_COPY.label} role="status">
       <ul>
@@ -60,12 +65,12 @@ export function ReminderBar() {
               <p data-testid="reminder-text">{entry.text}</p>
             </div>
             <div className="reminder-actions">
-              <select data-testid="reminder-later" aria-label={REMINDER_COPY.later} value="" disabled={busy !== null} onChange={(event) => void act(entry.id, () => window.waivebot.reminders.later(entry.id, Number(event.target.value)))}>
+              <select data-testid="reminder-later" aria-label={REMINDER_COPY.later} value="" disabled={busy !== null} onChange={(event) => again(entry.id, event.target.value)}>
                 <option value="" disabled>
                   {REMINDER_COPY.later}
                 </option>
-                {againIn(new Date()).map((choice) => (
-                  <option key={choice.label} value={choice.minutes}>
+                {AGAIN.map((choice) => (
+                  <option key={choice.key} value={choice.key}>
                     {choice.label}
                   </option>
                 ))}

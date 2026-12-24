@@ -414,4 +414,14 @@ describe('a reminder', () => {
     for (const text of ['*'.repeat(500), 'x'.repeat(500), 'a\n'.repeat(250), '_ '.repeat(250), '@'.repeat(400)]) expect((remind(text, { late: true, bot: 'B'.repeat(60) }) ?? '').length).toBeLessThanOrEqual(2000);
     expect(remind('\u200b')).toBeUndefined();
   });
+
+  it('is always there to its last character, whatever its characters turn into on Discord', () => {
+    const secret = ['horse', 'staple', '77'].join('-');
+    for (const piece of ['*\n', '\\\n', '@\n', '<@1>\n', '[a](http://b.co/) ', 'http://b.co\n', `${secret}\n`, 'discord.gg/a\n']) {
+      const text = `${piece.repeat(Math.floor(490 / piece.length))}the end`;
+      const out = remind(text, { late: true, bot: '*'.repeat(80), secrets: [secret] }) ?? '';
+      expect(out.length).toBeLessThan(2000);
+      expect(out.endsWith('the end')).toBe(true);
+    }
+  });
 });

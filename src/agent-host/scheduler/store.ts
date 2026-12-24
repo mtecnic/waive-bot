@@ -88,6 +88,8 @@ export interface SchedulerStore {
    */
   takeRunSlots(slots: RunSlot[], nowIso: string): RunSlotResult;
   markNotified(runId: string): void;
+  /** Keeps only the newest `keep` runs of a routine. */
+  pruneRuns(routineId: string, keep: number): void;
   /**
    * Starts a routine for one event, or says why not. In one transaction: the
    * claim row for (routine, event key) is written, the run slots are counted,
@@ -507,6 +509,10 @@ export function openSchedulerStore(db: SqliteDb): SchedulerStore {
 
     markNotified(runId) {
       db.prepare('UPDATE runs SET notified = 1 WHERE id = ?').run(runId);
+    },
+
+    pruneRuns(routineId, keep) {
+      db.prepare('DELETE FROM runs WHERE routine_id = ? AND seq <= (SELECT seq FROM runs WHERE routine_id = ? ORDER BY seq DESC LIMIT 1 OFFSET ?)').run(routineId, routineId, Math.max(1, Math.floor(keep)));
     },
 
     claimEvent(routineId, event, slots, nowIso) {

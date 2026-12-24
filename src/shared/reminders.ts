@@ -9,19 +9,19 @@ import { OpaqueId } from './ids';
 export const DueReminder = z.object({
   /** The id of the scheduler's run, so the same moment is never shown twice. */
   id: OpaqueId,
+  /** The reminder it is from. One that repeats is in the bar once, with its newest time. */
+  routineId: OpaqueId,
   text: z.string().min(1).max(500),
   /** Whose words they are. The bar says so when they are a bot's. */
   by: z.enum(['owner', 'bot']),
   botId: OpaqueId,
   /** The time it was set for, ISO 8601. */
   dueAt: z.string().max(40),
-  /** Told clearly later than that, because the app was closed or the bots were paused. */
+  /** Told clearly later than that, because the app was closed or the bots were paused (the scheduler's `lateByMs`). */
   late: z.boolean(),
 });
 export type DueReminder = z.infer<typeof DueReminder>;
 
-/** From this on a reminder is said to be late. The scheduler looks every half minute, so a little is normal. */
-export const REMINDER_LATE_MS = 5 * 60_000;
 /** "Remind me again in ...": the longest is a week. */
 export const MAX_SNOOZE_MINUTES = 7 * 24 * 60;
 export const ReminderIdReq = z.strictObject({ id: OpaqueId });

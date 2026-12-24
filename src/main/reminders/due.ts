@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readdir, rm } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import { z } from 'zod';
-import { DueReminder, REMINDER_LATE_MS } from '../../shared/reminders';
+import { DueReminder } from '../../shared/reminders';
 import { MAX_REMINDER_CHARS, reminderName, Routine } from '../../shared/routines';
 import type { RoutineRun } from '../../shared/routines';
-import { quarantineFile, writeFileAtomic } from '../settingsStore';
+import { withoutTexts } from '../results/delivery';
+import { quarantineFile, readFileIfExists, writeFileAtomic } from '../settingsStore';
 
 /**
  * The reminders that came due, until the owner says "Done". Kept in a file, so one that came while nobody was at
@@ -21,7 +23,7 @@ export interface DueRemindersDeps {
   now?(): number;
 }
 
-/** More than this at once is not read by anybody. The oldest leave the bar; the page still has each one's history. */
+/** More than this at once is not read by anybody. The oldest leave the bar, those a bot wrote first; the page still has each one's history. */
 const MAX_SHOWN = 50;
 
 const File = z.object({ version: z.literal(1), due: z.array(z.unknown()) });
@@ -29,24 +31,54 @@ const File = z.object({ version: z.literal(1), due: z.array(z.unknown()) });
 export class DueReminders {
   private due: DueReminder[] = [];
   private work: Promise<unknown> = Promise.resolve();
+  /** What the file holds is not known (another program has it open, say). Until it is, nothing is written over it. */
+  private unread = false;
 
   constructor(private readonly deps: DueRemindersDeps) {}
 
   async load(): Promise<void> {
-    let text: string;
+    await this.sweep();
+    await this.read();
+  }
+
+  /** What a crash in the middle of a write left beside the file: it can hold words that are long gone from the file itself. */
+  private async sweep(): Promise<void> {
+    const folder = dirname(this.deps.file);
+    const names = await readdir(folder).catch((): string[] => []);
+    for (const name of names) if (name.startsWith(`.${basename(this.deps.file)}.`) && name.endsWith('.tmp')) await rm(join(folder, name), { force: true }).catch(logFault);
+  }
+
+  private async read(): Promise<void> {
+    let text: string | null;
     try {
-      text = await readFile(this.deps.file, 'utf8');
-    } catch {
-      return; // None yet.
+      text = await readFileIfExists(this.deps.file);
+      this.unread = false;
+    } catch (err) {
+      logFault(err);
+      this.unread = true;
+      return;
     }
+    if (text === null) return;
     try {
       // One that cannot be read does not take the others with it.
-      this.due = File.parse(JSON.parse(text)).due.flatMap((entry) => {
+      const kept = File.parse(JSON.parse(text)).due.flatMap((entry) => {
         const read = DueReminder.safeParse(entry);
         return read.success ? [read.data] : [];
       });
+      this.due = [...kept.filter((entry) => !this.due.some((newer) => newer.routineId === entry.routineId)), ...this.due];
     } catch {
-      await quarantineFile(this.deps.file).catch(logFault);
+      await this.putAside(text);
+    }
+  }
+
+  /** Keeps a file that cannot be read for whoever wants to know why, without the words that were in it. */
+  private async putAside(text: string): Promise<void> {
+    try {
+      await writeFileAtomic(this.deps.file, withoutTexts(text));
+      await quarantineFile(this.deps.file);
+    } catch (err) {
+      logFault(err);
+      await rm(this.deps.file, { force: true }).catch(logFault);
     }
   }
 
@@ -58,10 +90,17 @@ export class DueReminders {
   onRunFinished(run: RoutineRun): void {
     const text = (run.summary ?? '').trim().slice(0, MAX_REMINDER_CHARS);
     if (run.reminder === undefined || run.status !== 'success' || text === '') return;
-    const entry: DueReminder = { id: run.id, text, by: run.reminder.by, botId: run.reminder.botId, dueAt: run.scheduledFor, late: (run.lateByMs ?? 0) >= REMINDER_LATE_MS };
+    const entry: DueReminder = { id: run.id, routineId: run.routineId, text, by: run.reminder.by, botId: run.reminder.botId, dueAt: run.scheduledFor, late: run.lateByMs !== undefined };
     void this.inOrder(async () => {
       if (this.due.some((other) => other.id === entry.id)) return;
-      await this.keep([...this.due, entry].slice(-MAX_SHOWN));
+      // One that repeats and was not dealt with is there once, with its newest time.
+      const due = [...this.due.filter((other) => other.routineId !== entry.routineId), entry];
+      while (due.length > MAX_SHOWN) {
+        // The owner's own words are the last to go: a bot that sets many must not push them out.
+        const bots = due.findIndex((other) => other.by === 'bot');
+        due.splice(Math.max(0, bots), 1);
+      }
+      await this.keep(due);
     }).catch(logFault);
   }
 
@@ -85,11 +124,16 @@ export class DueReminders {
   private async keep(due: DueReminder[]): Promise<void> {
     this.due = due;
     this.deps.onChanged(this.list());
+    if (this.unread) return;
     await writeFileAtomic(this.deps.file, `${JSON.stringify({ version: 1, due })}\n`).catch(logFault);
   }
 
   private inOrder<T>(task: () => Promise<T>): Promise<T> {
-    const run = this.work.then(task, task);
+    const next = async (): Promise<T> => {
+      if (this.unread) await this.read();
+      return task();
+    };
+    const run = this.work.then(next, next);
     this.work = run.catch(() => undefined);
     return run;
   }
