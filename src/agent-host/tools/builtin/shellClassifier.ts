@@ -112,6 +112,8 @@ interface Segment {
   end: number;
   /** It follows a pipe. */
   piped: boolean;
+  /** It follows `&&`, `||` or a `&`, and not the end of a statement. */
+  chained?: boolean;
   /** PowerShell: the segment starts with the call operator. */
   call: boolean;
   /** PowerShell: a bare `=` has stood in it, and as a word of its own. */
@@ -487,7 +489,8 @@ function tokenize(text: string, dialect: Dialect): Segment[] {
     while (at < text.length && (isBlank(text[at] as string, dialect) || isLineEnd(text[at], dialect))) at += 1;
     if (closer === ')') {
       // `if (…)` waits for its block. `param (…)` and the end of `do { } while (…)` do not.
-      if (text[at] === '{' || text[at] === '(' || text[at] === '#' || text.startsWith('<#', at)) return;
+      if (text[at] === '#' || text.startsWith('<#', at)) throw new Unparseable('comment');
+      if (text[at] === '{' || text[at] === '(') return;
     } else {
       const next = /^[a-z]*/i.exec(text.slice(at, at + 12))?.[0].toLowerCase() ?? '';
       if (goesOn.includes(next)) return;
@@ -512,6 +515,8 @@ function tokenize(text: string, dialect: Dialect): Segment[] {
     let end: number;
     let name: string;
     if (text[dollar + 1] === '{') {
+      // In the name of a parameter the bracket begins a block of code: `-a${ git push }`.
+      if (!sh && naming === 'name' && word !== null && !(word as Word).quoted) throw new Unparseable('variable');
       const close = text.indexOf('}', dollar + 2);
       if (close < 0) throw new Unparseable('variable');
       name = text.slice(dollar + 2, close);
@@ -589,11 +594,12 @@ function tokenize(text: string, dialect: Dialect): Segment[] {
       }
       // In the name of a parameter (`-a`) the sign is not an escape at all, so the `;` or the quote after it counts.
       if (!sh && (current?.text.startsWith('-') === true || (PS_AFTER_ESCAPE.test(next) && maybeValue()))) throw new Unparseable('escape');
+      // These stand for another character altogether (`t is a tab, `n a line end), which nobody writes into a bare word.
+      if (!sh && /[0abefnrtuv]/.test(next)) throw new Unparseable('escape');
       const escaped = open();
       (escaped.marks ??= []).push(escaped.text.length);
       escaped.text += next;
       named(next);
-      // PowerShell's escape can stand for another character altogether (a line end, a tab, nothing).
       if (!sh) escaped.uncertain = true;
       i += 1;
       continue;
@@ -693,7 +699,8 @@ function tokenize(text: string, dialect: Dialect): Segment[] {
       i = lineEnd(text, i, dialect) - 1;
       continue;
     }
-    if (!sh && (c === '#' || (c === '<' && next === '#')) && maybeValue() && commentMatters(i)) throw new Unparseable('comment');
+    // Right behind a value `<#` begins a comment, and what follows the comment is read as if it stood there: `$y<#x#>=git push`.
+    if (!sh && ((c === '#' && maybeValue() && commentMatters(i)) || (c === '<' && next === '#' && maybeValue()))) throw new Unparseable('comment');
     if (sh && (c === '<' || c === '>') && next === '(') {
       // Process substitution: a command whose output or input stands in for a file.
       i = nest(i + 1, '(', ')');
@@ -716,12 +723,16 @@ function tokenize(text: string, dialect: Dialect): Segment[] {
       continue;
     }
     if (isLineEnd(c, dialect) || c === ';') {
+      // A value that ends in a dot is asked for what the next line names: `$x.` and `y = git push`.
+      const last = (word as Word | null) ?? segment.words.at(-1);
+      if (!sh && c !== ';' && last !== undefined && /(\.|::)$/.test(last.text) && (last.variable || last.dynamic || maybeValue())) throw new Unparseable('member');
       endSegment(i + 1, false);
       continue;
     }
     if (c === '|') {
       if (next === '|') {
         endSegment(i + 2, false);
+        segment.chained = true;
         i += 1;
       } else {
         endSegment(i + 1, true);
@@ -732,6 +743,7 @@ function tokenize(text: string, dialect: Dialect): Segment[] {
     if (c === '&') {
       if (next === '&') {
         endSegment(i + 2, false);
+        segment.chained = true;
         i += 1;
         continue;
       }
@@ -749,9 +761,10 @@ function tokenize(text: string, dialect: Dialect): Segment[] {
       // Run in the background: the command ends here. Behind `=` or `return` the sign is PowerShell's call operator.
       endWord();
       const before = segment.words.at(-1)?.text.toLowerCase() ?? '';
-      const calls = !sh && (before.endsWith('=') || PS_LEADING_WORDS.has(before));
+      const calls = !sh && (before.endsWith('=') || PS_LEADING_WORDS.has(before) || /^(break|continue)$/i.test(segment.words[0]?.text ?? ''));
       endSegment(i + 1, false);
       segment.call = calls;
+      segment.chained = true;
       continue;
     }
     if (!sh && word === null && next === '>' && /[1-6*]/.test(c)) {
@@ -1319,7 +1332,16 @@ const PROGRAMS: Record<string, Rule> = {
 };
 
 /** PowerShell cmdlets, by canonical name in lower case. */
+/** What `ForEach-Object Name` may ask of each thing without more happening than another value. Any other name can be a method that acts (`Delete`). */
+const PS_PLAIN_MEMBERS = new Set('name fullname basename extension directoryname length count id value key line path tostring trim tolower toupper'.split(' '));
+/** `ForEach-Object` with its blocks, which are read on their own, or with one harmless name. */
+function forEachPlain(args: string[]): boolean {
+  const rest = args.filter((arg, at) => !/^-(process|begin|end|parallel)$/i.test(arg) && !/^-(throttlelimit|timeoutseconds)$/i.test(arg) && !(/^\d+$/.test(arg) && /^-(throttlelimit|timeoutseconds)$/i.test(args[at - 1] ?? '')));
+  return rest.length === 0 || (rest.length === 1 && PS_PLAIN_MEMBERS.has((rest[0] as string).toLowerCase()));
+}
+
 const CMDLETS: Record<string, Rule> = {
+  'foreach-object': { extra: (args) => (forEachPlain(args) ? NONE : OPAQUE) },
   'remove-item': { always: DESTROY, writer: true, recursive: true },
   'clear-content': { always: DESTROY, writer: true },
   'clear-recyclebin': { always: DESTROY },
@@ -1388,7 +1410,7 @@ const CMDLETS: Record<string, Rule> = {
   'set-executionpolicy': { always: ENV },
   'set-alias': { always: ENV },
   'new-alias': { always: ENV },
-  'set-item': { writer: true, extra: (args) => (args.some((arg) => /^env:/i.test(arg)) ? ENV : NONE) },
+  'set-item': { writer: true },
   'new-service': { always: ['opaque-shell', 'environment-injection'] },
   'set-service': { always: ENV },
   'start-service': { always: ENV },
@@ -1840,7 +1862,7 @@ function classifyText(text: string, scope: Scope, depth: number, pipelinePrefix:
   }
 }
 
-/** What PowerShell lets stand in front of a command without changing what the command does. `in` begins a line where the head of a `foreach` is broken in two. */
+/** What PowerShell lets stand in front of a command, once, without changing what the command does; and the `in` of a `foreach`. */
 const PS_LEADING_WORDS = new Set(['return', 'throw', 'exit', 'in']);
 
 /**
@@ -1851,10 +1873,20 @@ const PS_NUMBER = /^(0x[\da-f]+|(\d+(\.\d+)?|\.\d+)(e[+-]?\d+)?)[ld]?([kmgtp]b)?
 /** What one of the two could take for a number, some only in the newer one (`1u`, `0b1`). */
 const PS_PERHAPS_NUMBER = /^(0[xb][\da-f]*|(\d+(\.\d*)?|\.\d+)(e[+-]?\d*)?)(u?[lsynd]|u)?([kmgtp]b)?($|[^\w])/i;
 
+/** Operators that stand in front of a value. */
+const PS_SIGN_WORDS = /^[-\u2013-\u2015](not|bnot|join|[ic]?split)$/i;
+
 /** PowerShell: whether a value is a command that runs, and not something to be worked out. */
 function valueRuns(head: Word | undefined): boolean {
   if (head === undefined || beginsQuoted(head) || head.variable) return false;
-  if (/^[-+!,@[]/.test(head.text)) return false;
+  if (/^[,@[]/.test(head.text)) return false;
+  // A sign belongs to a value, but `-a/b` and `!a` are names of programs.
+  const signs = /^[-+!\u2013-\u2015]+/.exec(head.text)?.[0].length ?? 0;
+  if (signs > 0) {
+    if (PS_SIGN_WORDS.test(head.text)) return false;
+    const rest = restOf(head, signs);
+    return (rest.text !== '' || rest.quoted) && rest.marks?.[0] !== 0 && valueRuns(rest);
+  }
   const number = PS_NUMBER.exec(head.text);
   if (number === null) return true;
   // With a quote, an escape or a variable among the digits or right behind them it is a name again: `0x'a'`, `1$a`.
@@ -1877,12 +1909,79 @@ const PS_PLAIN_METHODS = new Set(
 /** Types whose own functions only work something out. */
 const PS_PLAIN_TYPES = new Set('math string char int int32 int64 long double decimal single float bool byte datetime datetimeoffset timespan guid regex version convert io.path'.split(' '));
 
+/** Types a value may be turned into without anything else happening. */
+const PS_VALUE_TYPES = new Set([...PS_PLAIN_TYPES, ...'array hashtable ordered pscustomobject psobject object void xml switch short ushort int16 uint uint16 uint32 uint64 ulong sbyte uri ipaddress mailaddress'.split(' ')]);
+
+/**
+ * PowerShell: a value turned into a type, which makes a thing of that type. For most types that is more than another
+ * value: `[IO.StreamWriter]'a.txt'` empties the file. Only asking (`-is`), and what a type itself holds (`[X]::Y`),
+ * makes nothing.
+ */
+function doubtfulType(words: Word[]): boolean {
+  return words.some((word, at) => {
+    if (/^-is(not)?$/i.test(words[at - 1]?.text ?? '')) return false;
+    let bare = '';
+    let from = 0;
+    for (const [start, end] of word.quotes ?? []) {
+      bare += `${word.text.slice(from, start)}"`;
+      from = end;
+    }
+    bare += word.text.slice(from);
+    for (const [, name = '', end] of bare.matchAll(/(?<![\w\])}"'$])\[([^\]]*)(\](?!::)|$)/g)) {
+      const type = name.replace(/\[$/, '').replace(/^system\./i, '').toLowerCase();
+      // `(…)[0]`: a place in a list.
+      if (end === ']' && /^(-?\d+(\.\.-?\d+)?)?$/.test(type)) continue;
+      if (!PS_VALUE_TYPES.has(type)) return true;
+    }
+    return false;
+  });
+}
+
+/** PowerShell: a value in a table that does nothing but stand there: one text, one number, one variable or what it holds. */
+function plainValue(value: Word[]): boolean {
+  const [only, more] = value;
+  if (only === undefined || more !== undefined || only.called || only.uncertain === true) return false;
+  if (only.quoted) return beginsQuoted(only) && isOneQuote(only);
+  if (only.variable) return only.unknownAfter !== true && /^\$(\w+:)?\w+(\.\w+)*$/.test(only.text);
+  return !only.dynamic && /^-?(0x[\da-f]+|\d+(\.\d+)?([kmgtp]b)?)$/i.test(only.text);
+}
+
+/**
+ * PowerShell: the words of the value in `name = value` inside `@{ }`, none when it is only a bracket, or null when the
+ * entry is anything but one plain name and what it is given. What is not understood here must not be passed over: a
+ * value can give a value to something else, write a file, or go on behind `&&` or on the next line.
+ */
+function entryValue(segment: Segment): Word[] | null {
+  const { words } = segment;
+  if (segment.call || segment.chained === true || segment.writes.length > 0 || segment.reads.length > 0) return null;
+  const at = words.findIndex((word) => signAt(word) >= 0);
+  const sign = words[at];
+  if (sign === undefined) return null;
+  const equals = signAt(sign);
+  // The name is what stands in front of the sign, in the same word or as one of its own; none where it is a bracket.
+  const [name, second] = equals === 0 ? words.slice(0, at) : words.slice(0, at + 1);
+  if (second !== undefined) return null;
+  if (name !== undefined) {
+    const known = name === sign ? !name.variable && !(name.marks ?? []).some((mark) => mark < equals) : !name.variable && !name.dynamic && !name.called;
+    if (!known || (!beginsQuoted(name) && !/^[\w-]/.test(name.text))) return null;
+  }
+  const behind = restOf(sign, equals + 1);
+  const value = [...(behind.text === '' && !behind.quoted && behind.marks === undefined ? [] : [behind]), ...words.slice(at + 1)];
+  if (value.length === 0) return segment.nested.length > 0 ? [] : null;
+  return valueRuns(value[0]) || plainValue(value) ? value : null;
+}
+
 /** PowerShell: a call on a value (`$x.Name(…)`, `[Type]::Name(…)`) that may do more than give another value. */
 function doubtfulCall(word: Word): boolean {
   if (!word.called) return false;
   const plain = word.text;
+  // Behind a `=` the bracket is a value: `E={$_.Length}`.
+  if (!word.quoted && plain.endsWith('=')) return false;
   // A name with a bracket behind it is no call on a value: `echo a(1)`.
   if (!word.variable && !word.dynamic && !beginsQuoted(word) && !/^[[.\])}]|::/.test(plain)) return false;
+  // `[ordered]@{ }`, `[int](…)`: no call, but a value of that type.
+  const cast = /^\[(?:system\.)?([\w.]+)(?:\[\])?\]$/i.exec(plain);
+  if (cast !== null) return !PS_VALUE_TYPES.has((cast[1] as string).toLowerCase());
   const type = /^\[(?:system\.)?([\w.]+)\]::\w+$/i.exec(plain);
   if (type !== null) return !PS_PLAIN_TYPES.has((type[1] as string).toLowerCase());
   if (plain.includes('::')) return true;
@@ -1928,19 +2027,35 @@ function classifySegment(segment: Segment, raw: string, scope: Scope, depth: num
     if (words.some(doubtfulCall)) labels.push('opaque-shell');
     if (entry && words.length > 0) {
       // `@{ name = value }`: the name says nothing, the value may be a command.
-      const at = words.findIndex((word) => signAt(word) >= 0);
-      const sign = at < 0 ? null : (words[at] as Word);
-      const behind = sign === null ? null : restOf(sign, signAt(sign) + 1);
-      const value = behind === null ? [] : [...(behind.text === '' && !behind.quoted ? [] : [behind]), ...words.slice(at + 1)];
-      if (sign === null || labels.length > 0) opaquePart(scope, text);
+      const value = labels.length > 0 ? null : entryValue(segment);
+      if (value === null) opaquePart(scope, text);
       else if (valueRuns(value[0])) classifySegment({ ...segment, words: value, nested: [], writes: [], reads: [], excerpt: true, group: false, groupFirst: false }, text, scope, depth + 1, pipeline);
       return;
     }
-    // `return git push` runs Git like `git push` does.
-    while (!segment.call && words.length > 1 && !(words[0] as Word).quoted && PS_LEADING_WORDS.has((words[0] as Word).text.toLowerCase())) words = words.slice(1);
-    const assigned = segment.call ? null : assignment(words);
+    const first = words[0];
+    if (first !== undefined && words.length > 1 && !segment.call && !segment.piped && !first.quoted && !first.dynamic && !first.called && PS_LEADING_WORDS.has(first.text.toLowerCase())) {
+      // The head of a `foreach` broken in two lines, or a program of that name.
+      if (first.text.toLowerCase() === 'in') {
+        opaquePart(scope, text);
+        return;
+      }
+      // `return git push` runs Git like `git push` does. A second such word is the name of a program.
+      words = words.slice(1);
+    }
+    // `break name`: PowerShell reads on behind the name, as if another command stood there.
+    if (first !== undefined && words.length > 2 && !first.quoted && /^(break|continue)$/i.test(first.text)) {
+      opaquePart(scope, text);
+      return;
+    }
+    // `$item in <command>`, the head of a `foreach`: a `=` further on belongs to the command.
+    const loop = words[0]?.variable === true && words[1]?.quoted === false && words[1].text.toLowerCase() === 'in';
+    const assigned = segment.call || loop ? null : assignment(words);
     if (assigned !== null) {
       if (assigned.names.some((name) => /^\$\{?env:/i.test(name) || SENSITIVE_VARIABLE.test(name.replace(/^\$(global:|script:)?/i, '')))) labels.push('environment-injection');
+      // `$function:git = …` and `$alias:git = …` say what a name means from then on.
+      if (assigned.names.some((name) => /^\$\{?(function|alias):/i.test(name))) labels.push('opaque-shell');
+      const value = assigned.head === undefined ? [] : [assigned.head, ...words.slice(assigned.rest)];
+      if (assigned.head !== undefined && !valueRuns(assigned.head) && (doubtfulType(value) || value.some((word) => signAt(word) >= 0))) labels.push('opaque-shell');
       labels.push(...pathLabels(segment, [], undefined, scope, ''));
       addPart(scope, { text: clip(text), program: 'set-variable', ruleKey: 'shell:set-variable', findings: unique(labels), grantable: false }, { fetcher: false, runsCode: false, pipeline });
       // The value may itself be a command: `$x = Remove-Item …`.
@@ -1970,7 +2085,8 @@ function classifySegment(segment: Segment, raw: string, scope: Scope, depth: num
   }
   const args = words.slice(1);
 
-  if (dialect === 'powershell' && !segment.call && !head.called && ((head.variable && !head.quoted) || (segment.group && !head.quoted && head.text.startsWith('.') && head.text.length > 1))) {
+  if (dialect === 'powershell' && !segment.call && !head.called && ((head.variable && !head.quoted) || (segment.groupFirst && !head.quoted && head.text.startsWith('.') && head.text.length > 1))) {
+    if (doubtfulType(args)) labels.push('opaque-shell');
     // A statement that begins with a variable or a group and calls nothing is a value being looked at
     // (`$_.Length -gt 100`, `(Get-Item x).Name`). PowerShell only runs a variable as a command after `&`.
     addPart(scope, { text: clip(text), program: 'expression', ruleKey: 'shell:expression', findings: unique([...labels, ...pathLabels(segment, [], undefined, scope, '')]), grantable: false }, { fetcher: false, runsCode: false, pipeline });
@@ -2055,6 +2171,11 @@ function classifySegment(segment: Segment, raw: string, scope: Scope, depth: num
   labels.push(...(rule?.always ?? NONE));
   if (rule?.extra !== undefined) labels.push(...rule.extra(argTexts, subcommand));
   labels.push(...pathLabels(segment, args, rule, scope, program));
+  // PowerShell keeps functions, other names and the environment like files: `Set-Content function:git …` says what `git` means from then on.
+  if (dialect === 'powershell' && /^(?!(get|test|select|where|sort|measure|format|write|split|join|resolve|convertto|convertfrom)-)[a-z]+-[a-z]+$/.test(program)) {
+    if (argTexts.some((arg) => /^([\w.]+\\)?(function|alias):/i.test(arg))) labels.push('opaque-shell');
+    if (argTexts.some((arg) => /^([\w.]+\\)?env(ironment)?:/i.test(arg))) labels.push('environment-injection');
+  }
 
   // Text that hides a command: PowerShell's -EncodedCommand in any of its short forms, or Base64 being decoded.
   if (dialect === 'powershell' || program === 'powershell' || program === 'pwsh') {

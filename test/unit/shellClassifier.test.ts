@@ -977,6 +977,40 @@ describe('the exact words of a part (for whoever must know what a command really
     expect(ps('$env:PATH="a\nb"').findings).toEqual(['environment-injection']);
   });
 
+  it('PowerShell: a table entry that does more than hold one plain value is not passed over', () => {
+    for (const entry of [
+      'a = $b = calc evil', 'a = [int]$b=calc evil', 'a =\ncalc evil --x=1', 'a = & calc evil --x=1', 'a = 1 && calc evil', 'a = 1 || calc evil', "a = $function:git = 'x'", "a = $env:PATH = 'x'", "a = 'x' > f", 'a = (git status) > f',
+      "a = [IO.StreamWriter]'f'", "a = 'f' -as [IO.StreamWriter]", "[IO.StreamWriter]'f' = 1", '$b = 1', 'a b = 1', 'a = 1 calc', 'a = 1 + 2', 'a',
+    ])
+      for (const line of [`@{${entry}}`, `@{${entry}}; Get-Location`]) expect(ps(line).opaque, line).toBe(true);
+    // A program in one is seen as before, and an ordinary table stays readable.
+    expect(ps('@{a = -a/calc evil}').opaque).toBe(true);
+    expect(keys(ps('@{a = calc evil}'))).toEqual(['shell:calc']);
+    for (const line of ["@{Name = 'x'; 'Full Name' = \"a $y\"; Size = 10mb; Left = -5; Who = $env:USERNAME; Long = $x.Name.Length; On = $true; In = @($a); More = @{b = 'c'}}", "dir | select @{N='Size'; E={$_.Length}}"]) expect(ps(line).opaque, line).toBe(false);
+  });
+
+  it('PowerShell: a value that makes a thing of a type, writes a function, or goes on behind a sign, a comment or a dot', () => {
+    for (const line of [
+      "$x = [IO.StreamWriter]'f'", "$x = 'f' -as [IO.StreamWriter]", "$x -as [IO.StreamWriter]", "$x = [System.Windows.Data.X, PresentationFramework]@{}", "$x = [scriptblock]'calc'", "$x = 1, [IO.StreamWriter]'f'",
+      '$x = [int] $y = calc evil', '$x = -$z = calc evil',
+      "$function:git = 'calc'; git status", "${function:git} = 'calc'", "$alias:git = 'calc'", "Set-Item alias:git calc", "Set-Content function:git 'calc'", "New-Item 'Microsoft.PowerShell.Core\\Function::git' -Value calc", 'cd function:',
+      'do {} while (0) <#c#> calc evil', '$y<#c#>=calc evil', '$x.\ny = calc evil', '$x. \ny = calc evil', '$x::\ny = calc evil', 'in git status', 'return$x git status', 'break a calc evil', 'git log a`tb', '1 | % -Process${ calc evil }',
+      '$ExecutionContext.InvokeCommand | % InvokeScript calc', 'gi x | % Delete', 'gi x | foreach -MemberName Delete', './calc evil {}', '.\\calc evil (1)', './s.ps1 (1)', '$x = -a/calc evil', '$x=!./calc b', '$x = !calc evil',
+    ])
+      expect(ps(line).opaque, line).toBe(true);
+    for (const name of ['Set-Content', 'New-Item', 'Add-Content', 'Set-Item', 'Copy-Item x']) expect(ps(`${name} env:GIT_DIR x`).findings, name).toContain('environment-injection');
+    // The program is named.
+    for (const line of ['foreach ($i in calc evil --x=1) {}', 'foreach ($i in 1, 2) { calc evil }']) expect(ps(line).parts.map((part) => part.program), line).toContain('calc');
+    expect(ps('foreach ($i in Remove-Item x -Exclude a=b) {}').findings).toContain('destructive');
+    expect(ps('return return git push').parts.map((part) => part.program)).toEqual(['return']);
+    // Ordinary lines stay readable.
+    for (const line of [
+      '$x = [int]$y', "$x = [datetime]'2026-01-01'", '$x = [string[]]$y', '$x = [ordered]@{a = 1}', '$x = [pscustomobject]@{a = $b}', '$x = [math]::Pi', '$x = $y[0]', '$x = (dir)[0]', "$x = $y['a']", '$x = -5', '$x = -$y', '$x = !$y', '$x = -not $y', '$x = -join $y', '$x = $y -is [IO.FileInfo]',
+      'dir | % { $_.Name }', 'dir | % Name', 'dir | foreach -Process { $_.Length }', 'dir | ForEach-Object -Begin {} -Process {} -End {}', 'Get-Content env:PATH', 'Get-ChildItem function:', 'return $x', 'git add .\ngit status', 'cd ..\ndir', 'if ($a) { } elseif ($b) { }',
+    ])
+      expect(ps(line).opaque, line).toBe(false);
+  });
+
   it('PowerShell: a dot in front of a quote or a variable is a word of its own', () => {
     // `git -C .'--git-dir=e' status` runs in the repository `e`, with its settings. Read as one word it looks like a folder.
     expect(gits("git -C .'--git-dir=e' status")).toBe('asks');
@@ -1026,7 +1060,9 @@ describe('the exact words of a part (for whoever must know what a command really
       for (const line of [`${front} git push`, `${front}git push`, `${front} Remove-Item a; git push`]) expect(gits(line), line).toContainEqual(['push']);
       expect(ps(`${front} rm a`).findings, front).toContain('destructive');
     }
-    expect(gits('foreach ($i\nin git push) {}')).toEqual([['push']]);
+    // A line that begins with `in` is the rest of a `foreach` or a program of that name.
+    expect(gits('foreach ($i\nin git push) {}')).toBe('asks');
+    expect(gits('in git push')).toBe('asks');
     // The words that go on with the statement are not commands, also on the next line.
     for (const line of ['if (1) { git a } else { git b }', 'if (1) { git a }\nelse { git b }', 'try { git a } catch { git b }']) {
       expect(gits(line), line).toEqual([['a'], ['b']]);

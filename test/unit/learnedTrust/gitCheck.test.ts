@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { classifyCommand } from '../../../src/agent-host/tools/builtin/shellClassifier';
-import { judgeGitRequest, REAL_GIT_FS } from '../../../src/main/approvals/gitCheck';
+import { judgeGitRequest, plainGitWords, REAL_GIT_FS } from '../../../src/main/approvals/gitCheck';
 import type { GitJudgement } from '../../../src/main/approvals/gitCheck';
 import type { ShellFinding } from '../../../src/shared/tools';
 import { NO_SYMLINKS, removeTempDirAsync, WINDOWS } from '../../fixtures/platform';
@@ -169,8 +169,58 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
       "$x['a']=git push",
       "g''it push",
       'git status ;&2',
+      // Beside it something is given to a name, a file is written, or a thing is made that writes one; in a table, where it does not show.
+      '@{a = $b = calc evil}; git status',
+      'git status; @{a = $b = calc evil}',
+      '@{a = [int]$b=calc evil}; git status',
+      '@{a =\ncalc evil --x=1}; git status',
+      '@{a = & calc evil --x=1}; git status',
+      '@{a = 1 && calc evil --x=1}; git status',
+      '@{a = -a/calc evil}; git status',
+      "@{a = $function:git = 'calc hidden $args'}; git status",
+      "@{a = $alias:git = 'calc'}; git status",
+      "@{a = $env:GIT_EXTERNAL_DIFF = 'calc'}; git diff",
+      "@{a = 'x' > .git/config}; git status",
+      "@{a=[IO.StreamWriter]'made.txt'}; git status",
+      '@{} | git status',
+      '@{}; git status',
+      // Programs of other names.
+      'in git status',
+      'return in git status',
+      'return return git status',
+      'return$x git status',
     ])
       expect((await inPowershell(line)).ok, JSON.stringify(line)).toBe(false);
+  });
+
+  it('in PowerShell a rule covers a line that is one plain Git command and nothing else, by a reading of its own', async () => {
+    const plain: [string, string[]][] = [
+      ['git status', ['status']],
+      [' git  status\t-s ; \r\n', ['status', '-s']],
+      ['git.exe log -5 --oneline HEAD~2..HEAD^ -- src/a.txt', ['log', '-5', '--oneline', 'HEAD~2..HEAD^', '--', 'src/a.txt']],
+      ['git commit -m "it\'s done: 3 of 4 (really)"', ['commit', '-m', "it's done: 3 of 4 (really)"]],
+      ["git commit -m 'costs $5; & more | less > never'", ['commit', '-m', 'costs $5; & more | less > never']],
+      ['git log --pretty=format:"%h %s"', ['log', '--pretty=format:%h %s']],
+      ['git fetch https://git.example.test/shop.git main:refs/x', ['fetch', 'https://git.example.test/shop.git', 'main:refs/x']],
+      ['C:\\Git\\cmd\\git.exe add a\\b.txt', ['add', 'a\\b.txt']],
+    ];
+    for (const [line, words] of plain) expect(plainGitWords(line)?.slice(1), line).toEqual(words);
+    for (const line of [
+      '', 'git status; git log', 'git status\ngit log', 'git status # x', 'git status &', '& git status', 'return git status', 'x/git2 status', 'gitk', '1/git status', './git status', '-a/git status',
+      'git $x', 'git "$x"', 'git "a`nb"', 'git a`b', 'git (a)', 'git {a}', 'git a,b', 'git a>b', 'git a 2>&1', 'git @x', "git '@x'", 'git ~/x', 'git *', 'git --%', "git '--%' a", 'git -C.x', 'git -a:b', 'git \u2013a', 'git a\u00a0b', 'git \u00e9',
+      "git 'a'b", "git a'b'", "git ''", "git 'a''b'", 'git "a""b"', "git 'a\u2019 b\u2018'", 'git "a\u201d b\u201c"', "git 'a\"b'", "git 'a\nb'", "git 'a\\'", 'git a\\', "git -m'x'",
+    ])
+      expect(plainGitWords(line), JSON.stringify(line)).toBeNull();
+    // Both readings have to see the same words.
+    const other = await judgeGitRequest({
+      request: { payload: { tool: 'run_command', shell: 'powershell', command: 'git log -5', cwd: repo, stdin: null, timeoutMs: 120000, network: { mode: 'off' }, outsideContainer: true } },
+      policy: policy(),
+      classify: (command, shell, context) => {
+        const read = classifyCommand(command, shell, context);
+        return { ...read, parts: read.parts.map((part) => ({ ...part, args: ['log'] })) };
+      },
+    });
+    expect(other).toEqual({ ok: false, why: 'not-one-plain-command' });
   });
 
   it('a very long command line asks: nobody types one, and the longest reach the shell another way', async () => {

@@ -1,7 +1,8 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { classifyCommand } from '../../src/agent-host/tools/builtin/shellClassifier';
+import { plainGitWords } from '../../src/main/approvals/gitCheck';
 import { makeTempDir, removeTempDir, WINDOWS } from '../fixtures/platform';
-import { framedLines, numberLines, ODD_LINES, pieceLines, randomLines, realPowershell } from '../fixtures/realPowershell';
+import { framedLines, gitLines, numberLines, ODD_LINES, pieceLines, randomLines, realPowershell } from '../fixtures/realPowershell';
 import type { Reading } from '../fixtures/realPowershell';
 
 /**
@@ -26,14 +27,44 @@ afterAll(async () => {
   for (const dir of dirs) await removeTempDir(dir);
 });
 
+/** The name the app has for a command PowerShell calls by this one: without `.exe`, and the long name for a short one. */
+const nameFor = (called: string): string => classifyCommand(`& '${called.replaceAll("'", "''")}'`, 'powershell', CONTEXT).parts[0]?.program ?? 'unknown';
+
+/**
+ * What is wrong with the second reading, the one a learned rule for Git rests on, or null: a line it accepts has to
+ * be this one command, which does nothing else and gets exactly these words.
+ */
+function plainDifference(line: string, real: Reading): string | null {
+  const words = plainGitWords(line);
+  if (words === null) return null;
+  const [name, ...args] = words;
+  if (real.names.length !== 1 || real.names[0] !== name?.toLowerCase() || real.calls.length > 0 || real.acts.length > 0) return `taken for one plain command, but PowerShell runs ${JSON.stringify([real.names, real.calls, real.acts])}`;
+  for (const gits of [real.gits, real.runs ?? []]) for (const git of gits) if (JSON.stringify(git) !== JSON.stringify(args)) return `taken for the words ${JSON.stringify(args)}, but PowerShell has ${JSON.stringify(git)}`;
+  return null;
+}
+
+/** What the app calls parts of a line that run nothing. */
+const NO_COMMAND = new Set(['set-variable', 'expression', 'value', 'redirect']);
+
 /** What the app got wrong about a line, or null. */
 function difference(line: string, real: Reading): string | null {
   if (real.refused) return null;
+  const plain = plainDifference(line, real);
+  if (plain !== null) return plain;
   const read = classifyCommand(line, 'powershell', CONTEXT);
   if (read.opaque) return null;
   const unread = real.names.find((called) => called === '(unknown)' || /\.ps1$/.test(called)) ?? real.calls.find((called) => called === '(unknown)' || called === 'delete');
   if (unread !== undefined) return `the app says it can read it, but PowerShell runs ${unread}`;
-  if (real.names.includes('remove-item') && !read.parts.some((part) => part.program === 'remove-item')) return 'PowerShell removes something, and the app did not see it';
+  // Every command by its name, as often as PowerShell runs it.
+  if (real.names.length > read.parts.filter((part) => !NO_COMMAND.has(part.program)).length) return `PowerShell runs ${JSON.stringify(real.names)}, and the app saw less`;
+  for (const name of new Set(real.names.map(nameFor))) {
+    // A name nobody has, which the app does not repeat. It is counted above.
+    if (name === 'unknown') continue;
+    const times = real.names.filter((called) => nameFor(called) === name).length;
+    if (read.parts.filter((part) => part.program === name).length < times) return `PowerShell runs ${name} ${String(times)} times, and the app did not see all of it`;
+  }
+  const made = real.acts.find((act) => act.startsWith('cast ') && act.includes('streamwriter'));
+  if (made !== undefined) return `the app says it can read it, but PowerShell makes a thing that writes: ${made}`;
   const digits = (name: string): boolean => /^\.?\d/.test(name);
   if (real.names.filter(digits).length > read.parts.filter((part) => digits(part.program)).length) return `PowerShell runs ${real.names.find(digits) as string}, and the app took it for a number`;
   const parts = read.parts.filter((part) => part.program === 'git');
@@ -71,9 +102,26 @@ for (const name of ['pwsh', 'powershell'] as const) {
       const real = await shell.read(ODD_LINES, { run: true });
       expect(differences(ODD_LINES, real), shell.version).toEqual([]);
       // The comparison is worth something only while these are read, run, and seen to have the right arguments.
-      expect(real[ODD_LINES.indexOf("git push 'origin'--force bot")]).toEqual({ refused: false, names: ['git'], calls: [], gits: [['push', 'origin', '--force', 'bot']], runs: [['push', 'origin', '--force', 'bot']] });
+      expect(real[ODD_LINES.indexOf("git push 'origin'--force bot")]).toEqual({ refused: false, names: ['git'], calls: [], acts: [], gits: [['push', 'origin', '--force', 'bot']], runs: [['push', 'origin', '--force', 'bot']] });
       expect(real[ODD_LINES.indexOf('git status\rgit evil')]?.runs).toEqual([['status'], ['evil']]);
       expect(real[ODD_LINES.indexOf("git commit -m 'x\u2019; git evil; \u2018y'")]?.runs).toEqual([['commit', '-m', 'x'], ['evil']]);
+    }, LONG);
+
+    it('lines the second reading takes for one plain Git command, carried out: Git gets exactly these words, and nothing else happens', async (context) => {
+      const dir = makeTempDir('wb-powershell-');
+      dirs.push(dir);
+      const shell = await realPowershell(name, dir);
+      if (shell === null) {
+        expect(ON_CI, `${name} was not found, and on CI it has to be there`).toBe(false);
+        context.skip();
+        return;
+      }
+      const lines = gitLines(12_000, 20_261_225).filter((line) => plainGitWords(line) !== null).slice(0, 1200);
+      expect(lines).toHaveLength(1200);
+      const real = await shell.read(lines, { run: true });
+      expect(real.filter((one) => one.refused), 'a line that is refused shows nothing').toEqual([]);
+      expect(lines.flatMap((line, at) => plainDifference(line, real[at] as Reading) ?? []), shell.version).toEqual([]);
+      expect(real.every((one) => one.runs?.length === 1)).toBe(true);
     }, LONG);
 
     it('every command of a list in every place a command can stand, every two pieces side by side, and every way to write a number', async (context) => {
