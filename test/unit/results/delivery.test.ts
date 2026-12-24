@@ -1037,9 +1037,15 @@ describe('the hourly limit', () => {
   it('counts one that was on its way when the app ended', async () => {
     const made = await rig();
     await made.save();
-    made.post = () => new Promise<DiscordResultPosted>(() => undefined);
+    let handedOver = false;
+    made.post = () => {
+      handedOver = true;
+      return new Promise<DiscordResultPosted>(() => undefined);
+    };
     void made.run();
-    await until(async () => ((await readFile(made.file, 'utf8')).includes('"posting":true') ? true : undefined), 'the mark on disk');
+    await until(() => (handedOver ? true : undefined), 'the message handed over');
+    // The mark was on disk before that.
+    expect(await readFile(made.file, 'utf8')).toContain('"posting":true');
     made.post = null;
     await made.restartMain();
     expect((await stateOf(made)).sentAt).toHaveLength(1);
