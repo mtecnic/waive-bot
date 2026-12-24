@@ -74,7 +74,8 @@ Comments in the code say why, not what.
 | Mail | `src/agent-host/mail/` |
 | Databases and other data | `src/agent-host/connectors/` |
 | Discord, Telegram, Slack | `src/agent-host/gateway/` |
-| Answering a request from Discord | `src/shared/discordApprovals.ts`, `src/main/approvals/discordApprovals.ts` |
+| Answering a request from Discord or Telegram | `src/main/approvals/ownerApprovals.ts` (the rules), `requestWords.ts` (the words), and `discordApprovals.ts` and `telegramApprovals.ts` beside them for what is different about each |
+| Results and reminders in the owner's direct messages | `src/main/results/delivery.ts` (the rules), `words.ts`, `places.ts` |
 | The lead bot and goals | `src/agent-host/goals/`, `src/shared/goals.ts` |
 | Scheduled tasks, and working with the window closed | `src/agent-host/scheduler/`, `src/main/background/` |
 | The Windows command container | `native/waivebot-run/`, `src/agent-host/sandbox/` |

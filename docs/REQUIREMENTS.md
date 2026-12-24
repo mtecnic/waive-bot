@@ -935,7 +935,7 @@ The owner answers a bot's requests in the app: in the chat, in the bar, or on th
 - **SEC4, SEC11.** The code is in no file, no log line and no audit row; every answer and one line per refused request are in the activity log.
 - **DC7 (built against a stand-in; unchanged).** A Discord turn is as it was. The approval messages are not part of any conversation a model is given.
 - **DC8.** The messages are sent only while the app is running and the bot is online.
-- **S4.** Telegram and Slack have no such buttons: Telegram's inline keyboards would need a second, separate path with its own checks, and it was left out.
+- **S4.** Telegram and Slack have no such buttons: Telegram's inline keyboards would need a second, separate path with its own checks, and it was left out. (Telegram has them since 2026-12-24: see "Telegram equal to Discord for the owner" below.)
 
 **Decisions where the request left room.**
 
@@ -1033,7 +1033,7 @@ A scheduled task's result stayed on the PC: in the app, and as a notification th
 
 **What was built.**
 
-- **The choice.** "Send me the result" on a task's form: "In the app only" or "In the app and in my Discord direct messages" (`Routine.alsoSendTo`, a list of places, so that Telegram can be added without changing what is stored). The form says beside it that the text goes through Discord and is kept there, and what is missing when it cannot be chosen: Discord not connected, or nobody marked "This is me". It does not depend on the switch for approval requests.
+- **The choice.** "Send me the result" on a task's form: "In the app only" or "In the app and in my Discord direct messages" (`Routine.alsoSendTo`, a list of places, so that Telegram can be added without changing what is stored; it was added the same day, see "Telegram equal to Discord for the owner" below). The form says beside it that the text goes through Discord and is kept there, and what is missing when it cannot be chosen: Discord not connected, or nobody marked "This is me". It does not depend on the switch for approval requests.
 - **Only the owner makes it.** The main process keeps the choice in a file of its own and never gives it to the agent host, which drops the field from any task. A bot's scheduling tool cannot set it.
 - **A task changed by anything but the owner's form loses it.** The main process compares the task with what the owner saved (bot, name, instructions, start, quiet or not) whenever a task changes and when a run ends. On a difference nothing is sent, the choice ends and the Activity page says why. Stopping was chosen over sending the changed task's result with a warning: the danger is a steered bot that rewrites a task whose output leaves the PC, and a warning would arrive together with the text.
 - **To whom.** The account marked as the owner's, still approved, through the one Discord connection of the app: the same code as for approval requests (`shared/discordOwner.ts`). Another account or another bot on Discord ends every choice.
@@ -1046,7 +1046,7 @@ A scheduled task's result stayed on the PC: in the app, and as a notification th
 
 **After a second look at those changes (the same day).** All of the above held. Fixed as well: a secret of 8 to 11 letters and digits was not found with a sign, a blank or a line break in it; one % sign that cannot be read kept the others in an address from being read; a very long address was shortened before secrets were looked for; an address in a link ran on when text followed its bracket; thousands of brackets behind an address held the app up for more than a second; a line that began with three backticks and went on was dropped without a word.
 
-**Left open, and risks that remain.** Never run against the real Discord; that it does not open a link when asked to draw no preview rests on its documentation. The text is kept by Discord. The bot's words may be false or steered, and a link in them is opened if the owner presses it. The agent host is believed about what the bot answered, what the task looks like, and that a message was posted. A waiting result lies in a plain file for at most a day (until the next start, if the app is closed for longer). Only secrets the app has saved or used since it was started are recognised, and not ones the bot encoded or spelled out. Telegram, Slack and mail are not built.
+**Left open, and risks that remain.** Never run against the real Discord; that it does not open a link when asked to draw no preview rests on its documentation. The text is kept by Discord. The bot's words may be false or steered, and a link in them is opened if the owner presses it. The agent host is believed about what the bot answered, what the task looks like, and that a message was posted. A waiting result lies in a plain file for at most a day (until the next start, if the app is closed for longer). Only secrets the app has saved or used since it was started are recognised, and not ones the bot encoded or spelled out. Slack and mail are not built. (Telegram was not either when this was written; see below.)
 
 **Tests.** Unit: `test/unit/results/delivery.test.ts` (81 tests: the delivery with the real scheduler, scheduling tool and Discord integration against the stand-in service), `test/unit/results/words.test.ts` (62 tests of the text alone), and additions to `agentHost.test.ts`, `hostSupervisor.test.ts`, `schedulerEngine.test.ts`, `discordRest.test.ts`, `discordMock.test.ts`, `routinesUi/form.test.ts` and `background/background.test.ts`. End to end: `resultsToYou.spec.ts`, two tests (the owner switches it on in the form and the result arrives, while a task a bot made with the same wish in its call sends nothing; a result that ended offline waits through a restart and is sent once). The stand-in (`test/fixtures/mockDiscord.ts`) gained the message flags and a record of the links it would have opened for a preview. No test from before this feature was changed in what it expects, skipped or removed. After the review two of the feature's own tests expect another row in the log: a message that may have arrived was recorded as not sent, and now has a status of its own.
 
@@ -1058,7 +1058,7 @@ A scheduled task's result stayed on the PC: in the app, and as a notification th
 
 - *Set* in a chat (tool `remind_me`: at a time, in so many minutes, or repeating) or on the Scheduled tasks page ("New reminder").
 - *Shown* in a bar with "Done" and "Remind me again", also after a restart; a notification says only that one is due.
-- *On Discord* by one switch for all reminders, off by default, in the owner's hands alone, under the same rules as results.
+- *On Discord* by one switch for all reminders, off by default, in the owner's hands alone, under the same rules as results. Telegram has the same switch of its own (see below).
 - *Whose words* is said wherever a bot wrote them.
 - *When the app was closed or paused* it comes afterwards, however long that was, marked as late, once.
 - *A bot cannot crowd out the owner:* where there is room for so many, in the bar, in the hour on Discord or in the queue, those a bot wrote go first.
@@ -1067,6 +1067,35 @@ A scheduled task's result stayed on the PC: in the app, and as a notification th
 
 **Requirement whose status changed:** none has a line for reminders; they serve the wish to use the app for daily living.
 
-**Left out.** A bot cannot list, change or cancel reminders. No reminder on a phone without Discord. No sound.
+**Left out.** A bot cannot list, change or cancel reminders. No reminder on a phone without Discord or Telegram. No sound.
 
 **Tests.** `test/unit/reminders.test.ts`, the part "reminders" of `test/unit/results/delivery.test.ts`, additions to `words.test.ts`, `background/*.test.ts`, `settings.test.ts` and `toolDescriptions.test.ts`, and `test/e2e/reminders.spec.ts` (three tests, against the stand-in for Discord). **Never tried against the real Discord, on Windows or with a real model.**
+
+## Telegram equal to Discord for the owner (2026-12-24)
+
+Three things reached the owner's own direct messages on Discord: approval requests with buttons that answer, results of scheduled tasks, and reminders. An owner who uses Telegram had none of them. Now all three work in the owner's own private chat with their bot on Telegram too. Each is switched on by itself and is off by default. Somebody may use Discord, Telegram, both or neither. Tested against the project's stand-in for Telegram only. It serves M6, M9 and S4.
+
+**What was decided, and is built.**
+
+- *The same rules, once.* Who may answer, what a message shows, when only "Decline" is offered, the limits, "sent once", the pause, the secrets and the log are the same code for both. What differs is described for each place. How it is cut is in ARCHITECTURE.md section 19.
+- *Each place by itself.* Its own switch, choice, account and bot, queue, hour, "may have arrived", held-back line and log rows. One that is slow, offline or refuses never holds up the other.
+- *Requests go to every place that is switched on.* The first answer wins. The other message then says where it was answered and loses its buttons.
+- *The form of a task* has a box for Discord and one for Telegram in place of a choice between two, because both can be on.
+- *A press carries only the answer and the code,* because Telegram gives a button 64 bytes. The main process finds the request by the code.
+- *A press made while the app was closed* arrives up to a day later and answers nothing, by the rule Discord has after a restart: a code from before it is not known.
+- *No text can act as the owner.* Telegram's apps make `/words`, `@names` and their own addresses pressable in any text, and a pressed `/word` is sent as the owner's message. In what a bot or a person wrote these get a gap that can be seen. A bot's words stand in a quotation that is given by position, so no character can end it.
+- *Reminders:* the request a bot makes before it sets one says "If you send your reminders to Discord or Telegram, the words go there too."
+
+**Written rules this changes.** Wherever this document or SECURITY.md names the owner's own direct messages on Discord as the one place besides the app where a request can be answered, their own private chat with the bot on Telegram is now a second one, with a switch of its own. "Nobody on a platform can stand in for you" and "typed words answer nothing" hold as before.
+
+**What stays as it was.** Nothing on Discord changed: not its words, not its behaviour, not its files. `results/state.json` keeps its format and is read as it is; Telegram has `results/telegram.json` beside it. The settings version stays 8.
+
+**Left out.** Slack and mail. A "learned trust" answer on Telegram, as on Discord. A picture of a message: the stand-in draws nothing. The pictures in `docs/screenshots` were not taken again and show the pages without the new boxes.
+
+**Left open, and risks that remain.** Never run against the real Telegram. Read in its documentation and not seen: how a press is reported, that an empty set of buttons takes them off, what the apps make pressable and where they end an address, and that a character without width stops them. Whoever controls the owner's Telegram account can answer what is sent there. The agent host's word is taken for who pressed. Telegram keeps what the messages say.
+
+**Existing tests changed.** Renamed calls only: `test/unit/results/delivery.test.ts` (`remindersToDiscord` is `reminders`, `setRemindersToDiscord` is `setReminders`, `onDiscordOnline` is `onOnline`) and `test/unit/discordApprovals.test.ts` (`onDiscordOnline` is `onOnline`). Changed in what they expect, because the brief asked for it: the test of a place this version does not know used `telegram-dm` as its example and now uses another name; the two tests that list which files may reach these paths name Telegram's as well; the sentence in `reminders.test.ts` names both services; `placeholders2.test.ts`, which lists the settings of Telegram in full, gained `approvalsInDm: false`; the pinned list of what the page can reach gained `reminders.toTelegram` and `reminders.setToTelegram`, and the count of refused payloads in `contract.spec.ts` is 100. None was skipped or removed.
+
+**Tests.** Unit: `test/unit/telegramApprovals.test.ts` (47 tests: the real inbox, check, learned-trust store and Telegram adapter against the stand-in, also with Discord beside it), `test/unit/telegramWords.test.ts` (24 tests of the text alone), `test/unit/results/telegramDelivery.test.ts` (34 tests: results and reminders with the real scheduler and both adapters), and additions to `gateway/mockTelegram.test.ts`, `hostSupervisor.test.ts`, `settings.test.ts`, `gateway/pageModel.test.ts`, `routinesUi/form.test.ts` and `background/background.test.ts`. End to end: `telegramOwner.spec.ts`, three tests (a request answered on Telegram with Discord on as well; the owner's own turn, and a press made while the app was closed; results and reminders by the form).
+
+**Runs on 2026-12-24**, on the build machine (a Linux container, as root), without the database test servers: both type checks and `npx eslint src test` clean; `npm run build` clean; the unit suite in two halves, 386 files (385 passed, 1 skipped), 9,555 tests passed, 72 skipped, 2 marked to do; `npm run evals` 11 passed; end to end the specs `gateway`, `discordApprovals`, `resultsToYou`, `reminders`, `contract`, `routines` and `telegramOwner`, 40 passed. The rest of the end-to-end suite was not run. None of it ran on Windows, and none of it met the real Telegram.

@@ -75,7 +75,8 @@ describe('real: settings version 4 (contract)', () => {
     expect(s.agent.localProfile).toBe('auto');
     // Version 6 added how the bot behaves there; its defaults are what the bot did before (pinned in gateway/behaviour.test.ts).
     const behaviour = { preset: 'custom', knows: 'nothing', answers: 'direct', conversations: { scope: 'channel', keepMessages: 20, remember: false }, replyLength: 'normal' };
-    expect(s.integrations.telegram).toEqual({ enabled: false, allowTools: false, chats: [], senders: [], respondInGroups: false, respondToDms: true, behaviour });
+    // `approvalsInDm` came later, as for Discord: no request is sent to anybody unless the owner switches that on.
+    expect(s.integrations.telegram).toEqual({ enabled: false, allowTools: false, chats: [], senders: [], respondInGroups: false, respondToDms: true, approvalsInDm: false, behaviour });
     expect(s.integrations.slack).toEqual({ enabled: false, allowTools: false, channels: [], senders: [], respondToMentions: true, respondToDms: true, behaviour });
     expect(s.integrations.discord).toMatchObject({ allowTools: false, userPolicies: {}, channelPolicies: {} });
     expect(s.runtime).toEqual({ enabled: false, contextTokens: 16_384, parallel: 1, backend: 'auto', autoStart: false });
