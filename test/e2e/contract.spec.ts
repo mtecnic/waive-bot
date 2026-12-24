@@ -245,6 +245,9 @@ test('every new channel refuses a malformed payload', async () => {
       'app.botFolder': () => w.app.botFolder({ botId: 'Bad Bot' }),
       'providers.contextFixOffer': () => w.providers.contextFixOffer('no-slash'),
       'providers.applyContextFix': () => w.providers.applyContextFix(7),
+      // Only a row of the app's own list can be asked for: no model by its name, and nothing beside the row.
+      'providers.startModelDownload': () => w.providers.startModelDownload({ offerId: 'qwen3.5:9b' }),
+      'providers.startModelDownload (address)': () => w.providers.startModelDownload({ offerId: 'qwen3.5-9b', rootUrl: 'http://127.0.0.1:1' }),
       'mail.connectOAuth': () => w.mail.connectOAuth({ provider: 'yahoo', features: { organise: false, send: false, calendar: false } }),
       'mail.setOAuthClient': () => w.mail.setOAuthClient('gmail', 42),
       'mail.hasOAuthClientSecret': () => w.mail.hasOAuthClientSecret('yahoo'),
@@ -317,7 +320,7 @@ test('every new channel refuses a malformed payload', async () => {
     return out;
   })()`)) as Record<string, string>;
   expect(Object.values(outcomes).filter((v) => v !== 'refused')).toEqual([]);
-  expect(Object.keys(outcomes)).toHaveLength(100);
+  expect(Object.keys(outcomes)).toHaveLength(102);
 
   // Connecting a mailbox with bad details is answered, not thrown: the form shows the sentence.
   const imap = (await page.evaluate(`window.waivebot.mail.connectImap({ label: '', address: 'nobody', imap: {}, password: '', features: {} })`)) as { ok: boolean; code?: string };
@@ -470,6 +473,8 @@ test('the mail, attachment and connector calls answer through the bridge, refuse
     out.signIn = await w.connectors.connectOAuth('crm', 'assistant');
     out.fixOffer = await w.providers.contextFixOffer('mock/mock-model');
     out.fix = await w.providers.applyContextFix('mock/mock-model');
+    out.download = await w.providers.modelDownload();
+    out.downloadCancel = await w.providers.cancelModelDownload();
     out.settings = await w.settings.get();
     await w.connectors.removeSecret('books', 'assistant');
     out.hasBooksAfter = await w.connectors.hasSecret('books', 'assistant');
@@ -502,6 +507,9 @@ test('the mail, attachment and connector calls answer through the bridge, refuse
   expect(answers.signIn).toMatchObject({ ok: false });
   expect(answers.fixOffer).toBeNull();
   expect(answers.fix).toMatchObject({ ok: false });
+  // Nothing is downloaded that was not asked for, and stopping nothing is no fault.
+  expect(answers.download).toEqual({ state: 'none' });
+  expect(answers.downloadCancel ?? null).toBeNull();
 
   // What is real already: secrets go in per connector and per bot, and only "is one saved" comes back.
   expect(answers.hasBooks).toBe(true);

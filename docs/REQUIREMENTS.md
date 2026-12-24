@@ -1198,3 +1198,38 @@ Left as it is and written down: a phone, a card and a bank account number, and t
 **Existing tests changed for this, because behaviour changed on purpose.** `telegramApprovals.test.ts`: the test of a 429 expected the host to wait; now the main process does, and the test moves the clock. `discordApprovals.test.ts`: the test that a message which could not be posted does not count for the hour used a fault of the service (500), which may have arrived and now counts; it uses a refusal (403). `agentHost.test.ts`: the answer of a bot that is not online now says why. `results/delivery.test.ts`: two tests of a pause during a wait move the test's clock along with the real one. No test was skipped or removed.
 
 **Runs after that, 2026-12-24,** on the same machine and in the same way: both type checks and `npx eslint src test` clean; `npm run build` clean; the unit suite in two halves, 391 files (390 passed, 1 skipped), 9,790 tests passed, 72 skipped, 2 marked to do; `npm run evals` 11 passed; end to end the same seven specs, 40 passed. The rest of the end-to-end suite was not run. None of it ran on Windows, and none of it met the real Telegram or the real Discord.
+
+## Having Ollama download a model (2026-12-24)
+
+Somebody who had never used Ollama got as far as an empty model list: the guide opened Ollama's download page and said "add a model there". Now the app shows the models that fit the computer, and one press has Ollama download the chosen one. The guide then takes it, checks it and offers the larger window, as it does for a model it finds. Tested against the project's stand-in for Ollama only, never against a real Ollama. It serves O1, O4 and the part of S1 that is about getting a model.
+
+**What it does.**
+
+- *A short list with a date* (24 December 2026): six models with Ollama's name, size, window, pictures or not. Only what fits this computer's memory is offered, each marked "fits this PC", the largest first. How many are too large is said in one line. When nothing fits, the app says so and points to an online service. The page says that the fit is an estimate and that none of these models was tried with the app.
+- *The estimate:* the size of the file, plus 64,000 tokens at 64 KiB each, plus 4 GiB for Windows. The 64 KiB is our own round figure. A computer with 8 GB is offered nothing, one with 16 GB three models.
+- *The download* shows how much has arrived, can be stopped, and goes on with one press after an interruption. There is one at a time. It goes on while the owner does something else, with one line below every page. Each way it can fail has a sentence of its own.
+- *Where:* in the guide wherever Ollama is there and empty, also after a look on the network that found nothing, and in Settings under "Download another model" while an Ollama on this computer is connected. Without Ollama the link to its page stays, with clearer words, and "Look again" leads to the list by itself.
+- *Never without a press.* The owner's own press on the button that names the model is the approval. No bot, tool, scheduled task, message or model answer can start a download, and none goes on by itself at the next start.
+
+**What was decided.**
+
+- Ollama downloads and checks the files. The app sends one name from its own list, only to an Ollama on this computer.
+- The page never names a model or an address. It sends the id of a row, and both the main process and the agent host check it.
+- Too little free space is said before the start and does not forbid it, because Ollama's models can lie on a drive the app does not know of.
+- "Best first" is "largest first". The page says that larger is also slower.
+- The health check now asks for the window again once a model on the owner's own computer or network has answered, if it was not known before. Without that, a model that was just downloaded would pass the check with a window of 4,096 tokens, and the fix would never be offered. This holds for every such model and not only for downloaded ones, so an owner may now see the warning where none was before.
+- The fix itself was not changed. It makes a copy with 32,768 tokens, which is under the 64,000 the check asks for, so the memory line stays a warning after it.
+
+**What it costs.** No new dependency. No new connection of the app to the internet. One more question to the local model server at the end of a health check when the window was unknown. The list has to be renewed by hand.
+
+**Left out.** Installing Ollama. Removing a model. More than one download at a time. Going on by itself after a restart. Keeping the computer awake during a download. A speed estimate. LM Studio. The catalogue of the built-in runner stays empty.
+
+**Left open, and risks that remain.** Never run against a real Ollama. Known from what Ollama sends and not from its description of the interface: the status lines after the files, the error texts, and how the parts are reported. Not known: whether Ollama keeps an unfinished download after Ollama itself was restarted. The memory formula was not measured with any model, and it does not know the graphics card: a computer with 32 GB and no strong graphics card is offered a 27B model first, which will be slow there. A name in Ollama's library can come to stand for another file, with another size.
+
+**Existing tests changed.** `guideMachine.test.ts`: the test "names a runtime that is running without any model" now also expects `ollamaHere: true`, because the guide has to know that it is Ollama on this PC. The pinned list of what the page can reach (`test/e2e/helpers.ts`) gained `cancelModelDownload`, `modelDownload`, `onModelDownload` and `startModelDownload`, and the count of refused payloads in `contract.spec.ts` is 102. None was skipped or removed.
+
+**Tests.** Unit: `modelOffers.test.ts`, `ollamaPull.test.ts`, `modelDownload.test.ts` and `modelDownloadWords.test.ts` are new; `guideMachine`, `onboardingCopy`, `health`, `hostSupervisor`, `testOverrides`, `egress` and `modelErrors` gained tests. End to end: `modelDownload.spec.ts`, five tests (from a new profile through the download, the check and the larger window to an answer; a full disk, going on and stopping; too little space, quitting and starting again; too little memory, and no Ollama at first; Settings). For 45 single changes that take one promise out of the code, a test was seen to fail.
+
+**Runs on 2026-12-24**, on the build machine (a Linux container, as root), without the database test servers: both type checks and `npx eslint src test` clean; `npm run build` clean; the unit suite in two halves, 396 files (395 passed, 1 skipped), 9,888 tests passed, 75 skipped, 2 marked to do; end to end the specs `modelDownload`, `onboarding`, `contract`, `workflows`, `firstWeek` and `runtime`, 53 passed. The rest of the end-to-end suite and `npm run evals` were not run. None of it ran on Windows, and none of it met a real Ollama.
+
+The first full run of the unit suite found one fault: the agent host read `OLLAMA_MODELS` from the environment itself, which a rule of the project forbids (`staticRules.test.ts`). The main process reads it now and hands it over.

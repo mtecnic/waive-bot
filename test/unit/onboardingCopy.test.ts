@@ -18,6 +18,8 @@ import {
 import { ROLE_COPY, settingsCopy, USE_MAIN } from '../../src/renderer/src/features/settings/settingsUi';
 import { UNTITLED } from '../../src/renderer/src/features/sessions/model';
 import { contextFixOffer } from '../../src/providers/local/contextFix';
+import { copy as downloadCopy } from '../../src/renderer/src/features/modelDownload/copy';
+import { MODEL_OFFERS } from '../../src/shared/modelOffers';
 import { WORKFLOW_TEMPLATES } from '../../src/shared/workflows';
 
 /** Every string the guide can show: plain strings, and each template filled with sample values. */
@@ -64,6 +66,18 @@ allStrings({ UNTITLED }, 'sessions', strings);
 allStrings(
   WORKFLOW_TEMPLATES.map((template) => ({ title: template.title, summary: template.summary, botName: template.botName })),
   'workflows',
+  strings,
+);
+// The model download is read in the guide and in Settings. Its templates take sizes and rows, not names.
+allStrings(
+  {
+    ...downloadCopy,
+    offerHint: MODEL_OFFERS.map(downloadCopy.offerHint),
+    lowDisk: downloadCopy.lowDisk(3_100_000_000, 7_100_000_000),
+    progress: downloadCopy.progress(2_100_000_000, 6_600_000_000),
+    tooLarge: [downloadCopy.tooLarge(1, '16 GB'), downloadCopy.tooLarge(3, '16 GB')],
+  },
+  'download',
   strings,
 );
 for (const kind of ['ollama', 'lmstudio'] as const) {
@@ -132,6 +146,24 @@ describe('guide wording', () => {
     expect(copy.picturesSent(1)).toBe('With 1 picture');
     expect(copy.picturesSent(3)).toBe('With 3 pictures');
     for (const type of ['png', 'jpeg', 'webp']) expect(copy.pictureWrongType('scan.tiff')).toContain(type);
+  });
+
+  it('says the true things about a model download', () => {
+    // Who downloads, from where, and that it takes a press.
+    expect(downloadCopy.intro).toMatch(/Ollama downloads it/);
+    expect(downloadCopy.intro).toMatch(/internet/);
+    expect(downloadCopy.intro).toMatch(/Nothing is downloaded until you press a button/);
+    // The list has a day, the fit is an estimate, and nobody tried the models.
+    expect(downloadCopy.untested).toMatch(/24 December 2026/);
+    expect(downloadCopy.untested).toMatch(/estimate/);
+    expect(downloadCopy.untested).toMatch(/not tried any of these models with waivebot/);
+    expect(downloadCopy.nothingFits('8 GB')).toMatch(/8 GB[^]*online/);
+    // Not promised: whether Ollama really goes on from there is up to Ollama.
+    expect(downloadCopy.goesOn).toMatch(/usually goes on/);
+    // The drive may be another one than the one that was looked at.
+    expect(downloadCopy.lowDisk(1e9, 7e9)).toMatch(/normally keeps[^]*1\.0 GB free[^]*7\.0 GB[^]*another drive/);
+    expect(copy.getModelCardHint).toMatch(/install Ollama/);
+    expect(copy.getModelNext).toMatch(/Look again/);
   });
 
   it('covers the helper goals, and says the true things about them', () => {

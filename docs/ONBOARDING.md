@@ -104,7 +104,9 @@ The ranking only chooses the default. The user can pick any model on the list, a
 
 ### 3.4 The nothing-found path
 
-Nothing found, nothing on the network and no online key is the one wall this slice cannot remove: the user has no model server and no account. The guide says so plainly, offers the three ways forward (install a model app such as Ollama or LM Studio, with a button to its site; use an online provider; come back later) and leaves the app open. It does not show an error. Section 13 records what would remove this wall.
+Nothing found, nothing on the network and no online key is the one wall this slice cannot remove: the user has no model server and no account. The guide says so plainly, offers the three ways forward (install a model app such as Ollama or LM Studio, with a button to its site; use an online provider; come back later) and leaves the app open. It does not show an error. Section 14 records what would remove this wall.
+
+Since 2026-12-24 the wall is lower. When Ollama runs on this PC and has no model, the guide lists the models that fit the PC's memory, and one press has Ollama download the chosen one; the guide then takes it as if the look had found it. Without Ollama the link to its download page stays: the owner installs it, comes back and presses "Look again", which leads to the list. How it works is in `ARCHITECTURE.md` section 23.
 
 ## 4. Looking on the network
 
@@ -338,7 +340,7 @@ None of this was tried on a Windows desktop; see `docs/REQUIREMENTS.md`, "Stage 
 
 ## 14. Open questions
 
-- **One-click local model download.** A user with no model server and no online account still hits a wall. A managed download ("Get a model for this PC", with progress) would remove it. That is requirement S1 (phase 2), and it depends on hardware detection good enough to choose a model that will actually run. Should a minimal version be pulled forward? (Since phase 2 the app can start and watch a `llama-server` the owner supplies; the download itself is switched off, because its catalogue is empty and nothing is pinned by hash. The wall is still there.)
+- **One-click local model download.** (Partly answered on 2026-12-24: with Ollama installed, the app has Ollama download a model; see section 3.4 and `ARCHITECTURE.md` section 23. Installing Ollama is still the owner's own step.) A user with no model server and no online account still hits a wall. A managed download ("Get a model for this PC", with progress) would remove it. That is requirement S1 (phase 2), and it depends on hardware detection good enough to choose a model that will actually run. Should a minimal version be pulled forward? (Since phase 2 the app can start and watch a `llama-server` the owner supplies; the download itself is switched off, because its catalogue is empty and nothing is pinned by hash. The wall is still there.)
 - **A hosted starter allowance.** A small amount of free hosted use would let anyone get a first reply with no setup at all. It conflicts with "no model resale" and "no account", costs money per install, and is a Pro decision, not an onboarding one.
 - **Cost guidance on the online path.** The plan says the app "explains what that costs". Prices change and none is researched here, so the guide currently says only that an account and key are needed. What can be said truthfully and kept current?
 - **Hardware advice.** The design research says a mainstream Windows laptop cannot run an agent model well. When should the guide recommend an online provider over a local model it found, and how firmly?

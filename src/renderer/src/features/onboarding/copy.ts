@@ -44,6 +44,10 @@ export const copy = {
     name === ''
       ? 'A model app is running on this PC but has no models yet. Add a model in it, then tap "Look again".'
       : `${name} is running on this PC but has no models yet. Add a model in ${name}, then tap "Look again".`,
+  /** Instead of the line above when the app can have Ollama download a model: the list follows right under it. */
+  emptyOllama: 'Ollama is running on this PC but has no models yet. I can have it download one for you.',
+  whenDownloaded: 'As soon as the model is here, I will set it up and check that it works.',
+  orElse: 'Or use a model from somewhere else.',
   keepCurrent: (model: string): string => `Keep using ${model}`,
   scanCard: 'Look on my network',
   scanCardHint: 'Finds models running on other computers in your home or office.',
@@ -55,9 +59,9 @@ export const copy = {
   onlineCardHint:
     'Such as OpenAI or Anthropic. You need an account with them and a secret key. I will show you where to get it.',
   getModelCard: 'Get a free model for this PC',
-  getModelCardHint: 'Opens the download page for Ollama, a free app that runs AI models on your own computer.',
+  getModelCardHint: 'First you install Ollama, a free app that runs AI models on your own computer. This opens its download page. After that I can have it download a model for you.',
   getModelNext:
-    'I opened the Ollama download page in your browser. Install it and add a model there, then come back and tap "Look again".',
+    'I opened the Ollama download page in your browser. Install Ollama and open it, then come back and tap "Look again". I will then show you the models that fit this PC, and Ollama downloads the one you choose.',
   /** `ranges` is a ready-made list such as "192.168.1.1 to 192.168.1.254". */
   scanWhere: (ranges: string): string => `Looking at the devices on your network: ${ranges}.`,
 

@@ -672,6 +672,8 @@ async function main(): Promise<void> {
     // The host uses it only if the file is there (and only after its self-test passed).
     ...(windowsHelper !== undefined ? { windowsHelperPath: windowsHelper } : {}),
     appVersion: app.getVersion(),
+    // Ollama's own variable, not one of this app's: only for the look at the free space before a model is downloaded.
+    ...(process.env.OLLAMA_MODELS !== undefined ? { ollamaModelsDir: process.env.OLLAMA_MODELS } : {}),
     // Keeping the computer awake follows what is really running; scheduled runs that end may be announced, and
     // their result sent to the owner where they chose that for the task.
     onRuns: (runs) => background?.onRuns(runs),

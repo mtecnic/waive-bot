@@ -13,6 +13,7 @@ Every line below is built. What kind of test stands behind it, and on which mach
 - Named bots, each with its own instructions, model, tools, folder and saved logins.
 - Five ready-made helpers: handle my inbox, morning briefing, sort invoices and documents, watch a site or price, ask my own data.
 - A first-run guide in the chat that looks for a model on this PC, checks it and offers six goals to start from.
+- With Ollama installed and no model in it, the guide lists the models that fit this PC and has Ollama download the one you choose, with progress and a Stop button; Settings has the same list under "Download another model". Nothing is downloaded until you press the button.
 - A chat in which every tool call is a card with one plain line, and a long task shows its to-do list.
 - A task can be stopped, added to while it runs, or asked to show a plan first.
 - A bot's file changes are kept, so one click undoes them, and a file opens beside the chat with its earlier versions.
@@ -104,7 +105,7 @@ Every line below is built. What kind of test stands behind it, and on which mach
 - Models on your own computer: Ollama, LM Studio, llama.cpp `llama-server`, vLLM and any OpenAI-compatible server.
 - Hosted models: OpenAI, Anthropic, Google Gemini, xAI and OpenRouter, and as advanced choices OpenAI's Responses API and AWS Bedrock.
 - Each bot has its own model, and four roles (main, planner, fast and vision) can each have one.
-- A health check sends a real test message and reports reachability, speed, context size and tool use, with a fix where one exists.
+- A health check sends a real test message and reports reachability, speed, context size and tool use, with a fix where one exists. For a model on your own computer or network it reads the context size again once the model has answered, so a model that was not loaded before is judged too.
 - For a small local model the app uses shorter instructions, at most twelve tools and one tool call at a time.
 - The app can start, watch and stop a `llama-server` program and a model file you already have.
 - A busy server is retried, a second key or a backup model can take over, and a model that stops answering is timed out.
@@ -153,7 +154,7 @@ Taken from the README, which gives the reason for each under [What is not built,
 
 - A signed installer, and auto-update.
 - A Windows service: nothing runs while the app is not running or before you sign in to Windows.
-- Downloading a model or a model runner for you.
+- Installing a model app such as Ollama for you, or downloading a model runner.
 - Text recognition (OCR) on this computer.
 - Desktop control, and driving your own signed-in browser.
 - A hosted relay for approvals and messages on a phone.

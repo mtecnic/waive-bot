@@ -15,6 +15,12 @@ export interface HealthCheckDeps {
   modelId: string;
   /** Context window when the caller already knows it (from detection or the model list). */
   knownContext?: number;
+  /**
+   * Asked once the model has answered, and only while the window is still unknown. A server that loads a model on
+   * its first request (Ollama) can say only then how large the window is that it gave it: without this second
+   * look, a model that was just downloaded would pass with a window far too small for a bot.
+   */
+  rereadContext?(): Promise<number | undefined>;
   /** How to enlarge the context on this particular runtime, shown when it is too small. */
   contextFix?: string;
   signal?: AbortSignal;
@@ -405,6 +411,21 @@ function judgeToolProbe(result: RunResult): 'yes' | 'no' | 'unknown' | 'as-text'
   return said.trim() !== '' ? 'no' : 'unknown';
 }
 
+function contextProblem(context: number, fix: string | undefined): HealthProblem {
+  return {
+    code: 'context-too-small',
+    message:
+      context < MIN_LOCAL_CONTEXT
+        ? // Below the least the careful way of working can use: say that tools will not work, not merely that long tasks suffer.
+          `This model can keep about ${context.toLocaleString('en-US')} tokens in mind at once. ` +
+          `That is too little for a bot that uses tools: it needs at least ${MIN_LOCAL_CONTEXT.toLocaleString('en-US')}, ` +
+          `and ${MIN_AGENT_CONTEXT.toLocaleString('en-US')} or more for longer tasks. Until then it can only answer in words.`
+        : `This model can keep about ${context.toLocaleString('en-US')} tokens in mind at once. ` +
+          `Longer tasks need at least ${MIN_AGENT_CONTEXT.toLocaleString('en-US')}, so it may lose track of them.`,
+    fix: fix ?? 'Load the model with a larger context length, or choose a model with a larger one.',
+  };
+}
+
 /**
  * Sends a short real prompt and reports, in terms a non-technical user can
  * act on, whether the model answers, how fast, how much it can remember and
@@ -419,25 +440,12 @@ export async function checkModelHealth(deps: HealthCheckDeps): Promise<HealthRep
   const now = deps.now ?? (() => performance.now());
   const report: HealthReport = { ok: false, reachable: false, toolCalls: 'unknown', problems: [] };
 
-  if (deps.knownContext !== undefined) {
-    report.contextLength = deps.knownContext;
-    report.contextOk = deps.knownContext >= MIN_AGENT_CONTEXT;
-  }
-  const contextProblem: HealthProblem | undefined =
-    report.contextOk === false && deps.knownContext !== undefined
-      ? {
-          code: 'context-too-small',
-          message:
-            deps.knownContext < MIN_LOCAL_CONTEXT
-              ? // Below the least the careful way of working can use: say that tools will not work, not merely that long tasks suffer.
-                `This model can keep about ${deps.knownContext.toLocaleString('en-US')} tokens in mind at once. ` +
-                `That is too little for a bot that uses tools: it needs at least ${MIN_LOCAL_CONTEXT.toLocaleString('en-US')}, ` +
-                `and ${MIN_AGENT_CONTEXT.toLocaleString('en-US')} or more for longer tasks. Until then it can only answer in words.`
-              : `This model can keep about ${deps.knownContext.toLocaleString('en-US')} tokens in mind at once. ` +
-                `Longer tasks need at least ${MIN_AGENT_CONTEXT.toLocaleString('en-US')}, so it may lose track of them.`,
-          fix: deps.contextFix ?? 'Load the model with a larger context length, or choose a model with a larger one.',
-        }
-      : undefined;
+  const noteContext = (context: number | undefined): void => {
+    if (context === undefined) return;
+    report.contextLength = context;
+    report.contextOk = context >= MIN_AGENT_CONTEXT;
+  };
+  noteContext(deps.knownContext);
 
   const deadline = new AbortController();
   let timedOut = false;
@@ -527,6 +535,7 @@ export async function checkModelHealth(deps: HealthCheckDeps): Promise<HealthRep
     }
 
     if (report.ok) {
+      if (report.contextLength === undefined) noteContext(await deps.rereadContext?.().catch(() => undefined));
       progress('tools');
       const probe = await run(
         deps,
@@ -572,7 +581,7 @@ export async function checkModelHealth(deps: HealthCheckDeps): Promise<HealthRep
     deadline.abort();
   }
 
-  if (contextProblem) report.problems.push(contextProblem);
+  if (report.contextOk === false && report.contextLength !== undefined) report.problems.push(contextProblem(report.contextLength, deps.contextFix));
   return report;
 }
 

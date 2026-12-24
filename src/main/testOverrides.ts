@@ -153,6 +153,7 @@ const HostJson = HostTestOverrides.pick({
   disableSqlite: true,
   healthColdLoadMs: true,
   healthLoadingHintMs: true,
+  modelDownload: true,
   subagentTimeoutMs: true,
   mailApiBases: true,
   mailTestHosts: true,

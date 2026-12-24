@@ -95,7 +95,7 @@ export interface ParentPortLike {
 }
 
 export interface MainLinkHandlers {
-  onInit(init: { userDataDir: string; settings: Settings; testOverrides: HostTestOverrides; windowsHelperPath?: string; appVersion?: string }): void;
+  onInit(init: { userDataDir: string; settings: Settings; testOverrides: HostTestOverrides; windowsHelperPath?: string; appVersion?: string; ollamaModelsDir?: string }): void;
   onSettingsChanged(settings: Settings): void;
   onClientPort(port: ClientPort): void;
   /** Resolves with a structured-cloneable value; a rejection is reported to main as ok:false. */
@@ -797,6 +797,7 @@ export class MainLink {
           testOverrides: overrides.success ? overrides.data : {},
           ...(typeof raw.windowsHelperPath === 'string' && raw.windowsHelperPath !== '' ? { windowsHelperPath: raw.windowsHelperPath } : {}),
           ...(typeof raw.appVersion === 'string' && raw.appVersion !== '' ? { appVersion: raw.appVersion.slice(0, 64) } : {}),
+          ...(typeof raw.ollamaModelsDir === 'string' && raw.ollamaModelsDir !== '' ? { ollamaModelsDir: raw.ollamaModelsDir } : {}),
         });
         return;
       }

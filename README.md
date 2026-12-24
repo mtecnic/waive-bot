@@ -51,7 +51,7 @@ npm run build:helper
 npm run dev
 ```
 
-`npm run build:helper` compiles the small Windows helper of the command container; on other systems it says "skipped". When the window opens, a guide in the chat looks for a model server on this PC (Ollama, LM Studio, llama.cpp or vLLM) and offers the one it finds, or takes a key for a hosted one. With a model already running, a first reply takes two clicks and no typing.
+`npm run build:helper` compiles the small Windows helper of the command container; on other systems it says "skipped". When the window opens, a guide in the chat looks for a model server on this PC (Ollama, LM Studio, llama.cpp or vLLM) and offers the one it finds, or takes a key for a hosted one. With a model already running, a first reply takes two clicks and no typing. If you have no model yet, install [Ollama](https://ollama.com/download) and open it: the guide then offers to have it download a model that fits your PC.
 
 This is a run from the source code, which is weaker than an installed app and is meant for trying it out. [Install and start on Windows](#install-and-start-on-windows) says why, has the installer, and says what to do when something does not start.
 
@@ -148,6 +148,7 @@ Two words that come up often: a **token** is the unit models count text in (roug
 ### First run
 
 - A guide appears in the chat on a fresh profile. It needs no model itself. It looks for a model server on this PC and offers the one it finds. A first reply takes two clicks and no typing.
+- If Ollama is running but empty, the guide lists the models that fit this PC's memory, and one press has Ollama download the one you choose, with progress and a Stop button. The model comes from Ollama's own library, and Ollama checks every file. Nothing is downloaded without that press. If you have no Ollama, the guide opens its download page; install it, come back and press "Look again". The list has a date, the fit is an estimate, and none of these models was tried with this app. In Settings the same list is under "Download another model".
 - If nothing is found, you can pick a hosted provider and paste a key, which is tested at once. A refused key is not saved. "Another server" takes any OpenAI-compatible server by its address, with no key, a key sent the usual way, or a key in a header you name.
 - "Look on my network" is opt-in. It asks only private addresses around this PC whether a model server answers, and sends no key and none of your text. Servers found once are asked again at each start, until you press Forget.
 - A health check sends a real test message and reports reachability, speed, memory (context size) and tool use, with a fix where one exists. For Ollama and LM Studio a too-small context can be fixed with one tap. The first check of a model on this computer or on a server of your own waits up to five minutes, because the model may still be loading, says so, and can be stopped.
@@ -613,6 +614,7 @@ This is the single reference for the state of every feature. The tour sections a
 |---|---|---|
 | First-run guide and health check | Tested against mock services only | Never ran with a real model server or on a real network |
 | Local runtimes | Tested against mock services only | No real Ollama, LM Studio, llama-server or vLLM was used |
+| Having Ollama download a model | Tested against a mock service only | No real Ollama was asked, and none of the offered models was tried |
 | Hosted APIs | Tested against mock services only | No real API was called |
 | Managed model runner | Off until you supply `llama-server` and a model file | Download is switched off; no real runner was used |
 | Small-model profile | Tested against mock services only | Design values; never run with a real small model, so nothing is known about how often one finishes a task |
@@ -728,7 +730,7 @@ Each line was checked against the code on 2026-12-07, and looked up in the code 
 
 **Not built**
 
-- **Downloading a model or a model runner for you.** The catalogue the download code reads is empty. You point the app at a `llama-server` program and a model file you already have, or at a model server that is already running.
+- **Installing a model app or a model runner for you.** You install Ollama or another model server yourself. Once Ollama runs, the app can have it download a model. For the built-in runner the catalogue the download code reads is empty: you point the app at a `llama-server` program and a model file you already have.
 - **A signed installer and auto-update.** The installer is built unsigned; no update feed is configured. The app has an icon of its own (`build/icon.ico` and `build/icon.png`, rendered from `build/icon.svg` by `node scripts/make-icons.mjs`).
 - **A Windows service.** Nothing runs while the app is not running or before you sign in to Windows. The app can wake a sleeping computer for a task, not start one that is switched off.
 - **Text recognition (OCR) on this computer.** A scanned page is read only when the PDF holds a picture of it, and then by the model you chose for pictures; if that model is online, the picture leaves your computer.

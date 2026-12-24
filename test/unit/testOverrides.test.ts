@@ -77,6 +77,17 @@ describe('readTestOverrides', () => {
     expect(readTestOverrides({ WAIVEBOT_TEST_HOST: JSON.stringify(HOST) }, false).host).toEqual(HOST);
   });
 
+  it('takes a pretended PC for the model download, and no address with it', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const read = (modelDownload: unknown): unknown => readTestOverrides({ WAIVEBOT_TEST_HOST: JSON.stringify({ modelDownload }) }, false).host;
+    const full = { modelDownload: { memoryBytes: 16 * 1024 ** 3, freeBytes: 5, stallMs: 50 } };
+    expect(read(full.modelDownload)).toEqual(full);
+    expect(read({ memoryBytes: -1 })).toEqual({});
+    expect(read({ rootUrl: 'http://127.0.0.1:1' })).toEqual({});
+    // An installed app takes none of it.
+    expect(readTestOverrides({ WAIVEBOT_TEST_HOST: JSON.stringify(full) }, true).host).toEqual({});
+  });
+
   it('drops the whole host document when any part of it is wrong', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const bad: unknown[] = [
