@@ -713,10 +713,13 @@ const REPOSITORY_SETTINGS: Readonly<Record<string, { named: boolean; check?: (va
   'user.name': { named: false },
   'user.email': { named: false },
   'init.defaultbranch': { named: false },
-  'remote.url': { named: true },
-  'remote.pushurl': { named: true },
+  // The name of the remote counts as much as its address. Git looks an address on the command line up among the
+  // names first: with a remote whose name is that very address, the command goes to whatever address the remote
+  // itself has. So only a plain name passes, one no address can be mistaken for.
+  'remote.url': { named: true, check: (_value, name) => looksLikeRemoteName(name) },
+  'remote.pushurl': { named: true, check: (_value, name) => looksLikeRemoteName(name) },
   // Only the mapping `git clone` and `git remote add` write: what is fetched lands under the remote's own name.
-  'remote.fetch': { named: true, check: (value, name) => value === `+refs/heads/*:refs/remotes/${name}/*` },
+  'remote.fetch': { named: true, check: (value, name) => looksLikeRemoteName(name) && value === `+refs/heads/*:refs/remotes/${name}/*` },
   'remote.pushdefault': { named: false, check: (value) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(value) },
   'branch.remote': { named: true, check: (value) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(value) },
   'branch.pushremote': { named: true, check: (value) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(value) },

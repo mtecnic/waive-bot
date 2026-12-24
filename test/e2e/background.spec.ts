@@ -34,6 +34,9 @@ interface Hook {
   notices(): Notice[];
   clickNotice(index: number): void;
   sleepBlocked(): boolean;
+  wakeSetFor(): number | null;
+  wakeNow(): void;
+  heldAwake(): boolean;
 }
 type WithHook = { __waivebotBackground: Hook };
 
@@ -383,4 +386,55 @@ test('the computer is kept awake only while a task is really running, and only w
   looks.push(await blocked());
   expect(looks).not.toContain(true);
   await turnOver(page, 30_000);
+});
+
+test('a task can wake the computer: ticked on its form, an alarm is set for it, the computer is kept awake while it works, and nothing is set once it is switched off', async () => {
+  const h = await launch({ background: { ...FAKE_TRAY, wake: 'fake' }, hostOverrides: TICK, server: { chunkDelayMs: 100, script: [{ text: 'Nothing new in the folder this morning, as far as I can see.', repeat: 2 }] } });
+  const { app, page } = h;
+  await waitForPicker(page, 'mock/mock-model');
+  const setFor = (): Promise<number | null> => app.evaluate(() => (globalThis as unknown as WithHook).__waivebotBackground.wakeSetFor());
+  const held = (): Promise<boolean> => app.evaluate(() => (globalThis as unknown as WithHook).__waivebotBackground.heldAwake());
+  // A task without the tick sets nothing, although it is the first one due.
+  await save(page, { id: 'plain', name: 'Stays asleep', trigger: { kind: 'once', at: new Date(Date.now() + 3_600_000).toISOString() }, prompt: 'Look at the workspace folder and say in one line whether anything is new.' });
+  expect(await setFor()).toBeNull();
+
+  await openPlace(page, 'routines');
+  await page.getByTestId('routine-new').click();
+  await page.getByTestId('routine-name').fill('Before anyone is up');
+  await page.getByTestId('routine-prompt').fill('Look at the workspace folder and say in one line whether anything is new.');
+  await page.getByTestId('routine-when').selectOption('cron');
+  // Six hours from now, whatever the time is when this runs.
+  await page.getByTestId('routine-cron').fill(`0 ${String((new Date().getHours() + 6) % 24)} * * *`);
+  await expect(page.getByTestId('routine-wake')).not.toBeChecked();
+  await page.getByTestId('routine-wake').check();
+  await expect(page.getByTestId('routine-wake-what')).toContainText('switched off stays off');
+  await page.getByTestId('routine-save').click();
+  const row = page.getByTestId('routine-row').filter({ hasText: 'Before anyone is up' });
+  await expect(row.getByTestId('routine-wakes')).toHaveText(' · wakes this computer');
+  await expect.poll(setFor).not.toBeNull();
+  expect(new Date((await setFor())!).getMinutes()).toBe(0);
+  expect(await held()).toBe(false);
+
+  // One that is due in a moment: too near for an alarm, but the computer is not to fall asleep over it.
+  await save(page, { id: 'soon', name: 'Due soon', wakeComputer: true, trigger: { kind: 'once', at: new Date(Date.now() + 1500).toISOString() }, prompt: 'Look at the workspace folder and say in one line whether anything is new.' });
+  await expect.poll(held).toBe(true);
+  await expect.poll(async () => (await history(page, 'soon')).some((r) => r.status === 'success'), { timeout: 20_000 }).toBe(true);
+  // It has had its turn: the alarm is for the other one again, and stays there through an edit that leaves the tick alone.
+  await expect.poll(setFor).not.toBeNull();
+
+  // The alarm goes off: awake.
+  await app.evaluate(() => (globalThis as unknown as WithHook).__waivebotBackground.wakeNow());
+  await expect.poll(setFor).toBeNull();
+  expect(await held()).toBe(true);
+
+  await row.getByTestId('routine-enabled').click();
+  await expect(row.getByTestId('routine-enabled')).not.toBeChecked();
+  expect(await setFor()).toBeNull();
+  await row.getByTestId('routine-enabled').click();
+  await expect.poll(setFor).not.toBeNull();
+  // With every bot paused nothing would run, so nothing is woken for.
+  await clickTray(app, 'pause');
+  await expect.poll(setFor).toBeNull();
+  await clickTray(app, 'resume');
+  await expect.poll(setFor).not.toBeNull();
 });

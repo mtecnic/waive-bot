@@ -288,6 +288,52 @@ describe('the supervisor and a button pressed on Discord', () => {
   });
 });
 
+describe('the supervisor and a button pressed on Telegram', () => {
+  const press = { userId: '1001', chatId: '1001', chatType: 'private', messageId: '55', data: 'wba:o:abcdefghijklmnopqrstuvwxyzABCDEF' };
+
+  it('hands the host\'s report to the check for Telegram, never to the one for Discord, and answers with its verdict and nothing else', async () => {
+    const seen: [string, unknown][] = [];
+    const check = (place: string) => ({ press: (reported: unknown) => (seen.push([place, reported]), Promise.resolve('accepted' as const)) });
+    const w = await start({}, { discordApprovals: check('discord'), telegramApprovals: check('telegram') });
+    w.child.say({ type: 'telegram.approvalPress', requestId: 'p1', press });
+    await settle();
+    expect(seen).toEqual([['telegram', press]]);
+    expect(w.child.of('telegram.approvalPressed')).toEqual([{ type: 'telegram.approvalPressed', requestId: 'p1', verdict: 'accepted' }]);
+    expect(w.child.of('discord.approvalPressed')).toEqual([]);
+    // A report that is not one never reaches the check.
+    for (const wrong of [{ userId: 'the owner' }, { chatId: '@somebody' }, { data: 'x'.repeat(65) }, { messageId: -1 }]) w.child.say({ type: 'telegram.approvalPress', requestId: 'p2', press: { ...press, ...wrong } });
+    await settle();
+    expect(seen).toHaveLength(1);
+    expect(w.child.of('telegram.approvalPressed')).toHaveLength(1);
+    w.stop();
+  });
+
+  it('answers "nothing" when there is no check to ask, or the check fails', async () => {
+    for (const options of [{}, { telegramApprovals: { press: () => Promise.reject(new Error('broken')) } }]) {
+      const w = await start({}, options);
+      w.child.say({ type: 'telegram.approvalPress', requestId: 'p1', press });
+      await settle();
+      expect(w.child.of('telegram.approvalPressed')).toEqual([{ type: 'telegram.approvalPressed', requestId: 'p1', verdict: 'ignored' }]);
+      w.stop();
+    }
+  });
+
+  it('tells whoever waits for the connection when Telegram is online, and not when another service is', async () => {
+    let online = 0;
+    let discord = 0;
+    const w = await start({}, { onTelegramOnline: () => void (online += 1), onDiscordOnline: () => void (discord += 1) });
+    const say = (platform: 'telegram' | 'slack', state: 'connecting' | 'online'): void => w.child.say({ type: 'event', event: 'gateway.status', status: { ...gatewayOff(platform), state } });
+    say('telegram', 'connecting');
+    say('slack', 'online');
+    await settle();
+    expect(online).toBe(0);
+    say('telegram', 'online');
+    await settle();
+    expect([online, discord]).toEqual([1, 0]);
+    w.stop();
+  });
+});
+
 describe('the supervisor and the credential broker', () => {
   it('answers a request for a handle with a handle, and nothing main posts to the host then holds the secret', async () => {
     const w = await start({ providers: [OPENAI], search: { providers: [{ id: 'brave', kind: 'brave', label: 'Brave' }] } });

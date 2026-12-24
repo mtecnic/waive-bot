@@ -18,6 +18,7 @@ import type { SkillContent, SkillIndexEntry, SkillInstallResult } from '../share
 import type { TrustAnswer } from '../shared/trust';
 import { DiscordApprovalVerdict } from '../shared/discordApprovals';
 import type { DiscordApprovalPress } from '../shared/discordApprovals';
+import type { TelegramApprovalPress } from '../shared/telegramDm';
 import { ApprovalResolved, HostRpcCall, HostTestOverrides } from '../shared/ipc';
 import type {
   BrokerFetchRequest,
@@ -350,6 +351,17 @@ export class MainLink {
     try {
       const response = await this.request((requestId) => ({ type: 'discord.approvalPress', requestId, press }), 'discord.approvalPressed');
       if (response.type === 'discord.approvalPressed') return response.verdict;
+    } catch {
+      /* answered below */
+    }
+    return 'ignored';
+  }
+
+  /** The same for a button in the owner's private chat with the bot on Telegram. */
+  async telegramApprovalPress(press: TelegramApprovalPress): Promise<DiscordApprovalVerdict> {
+    try {
+      const response = await this.request((requestId) => ({ type: 'telegram.approvalPress', requestId, press }), 'telegram.approvalPressed');
+      if (response.type === 'telegram.approvalPressed') return response.verdict;
     } catch {
       /* answered below */
     }
@@ -919,10 +931,11 @@ export class MainLink {
         this.settle(raw.requestId, { type: 'desktop.result', requestId: raw.requestId, result: readDesktopResult(raw.result) });
         return;
       }
-      case 'discord.approvalPressed': {
+      case 'discord.approvalPressed':
+      case 'telegram.approvalPressed': {
         if (typeof raw.requestId !== 'string') return;
         const verdict = DiscordApprovalVerdict.safeParse(raw.verdict);
-        this.settle(raw.requestId, { type: 'discord.approvalPressed', requestId: raw.requestId, verdict: verdict.success ? verdict.data : 'ignored' });
+        this.settle(raw.requestId, { type: raw.type, requestId: raw.requestId, verdict: verdict.success ? verdict.data : 'ignored' });
         return;
       }
       case 'browser.checked': {

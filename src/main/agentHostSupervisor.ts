@@ -69,7 +69,12 @@ const SLOW_RPC_TIMEOUT_MS: Partial<Record<HostRpcMethod, number>> = {
   'discord.checkToken': 30_000,
   'discord.start': 30_000,
   // Two requests to Discord, each with a time limit of its own. Giving up early would leave open whether it was posted.
+  'discord.approvalPost': 60_000,
   'discord.resultPost': 60_000,
+  'telegram.approvalPost': 60_000,
+  // Telegram may ask for a wait, up to three times 20 seconds: a message that is there already is brought up to date all the same.
+  'telegram.approvalEdit': 130_000,
+  'telegram.resultPost': 60_000,
   'providers.selfCheck': 120_000,
   'providers.identify': 30_000,
   'memory.exportTo': 60_000,
@@ -207,13 +212,26 @@ export interface AgentHostSupervisorOptions {
    * here and nowhere else. Absent means every such press is answered "nothing".
    */
   discordApprovals?: { press(press: unknown): Promise<DiscordApprovalVerdict> };
+  /** The same for one pressed in the owner's private chat on Telegram. */
+  telegramApprovals?: { press(press: unknown): Promise<DiscordApprovalVerdict> };
   /** The agent host reports the Discord bot as online. Called on every such report, also when it was online before. */
   onDiscordOnline?(): void;
+  /** The same for the Telegram bot. */
+  onTelegramOnline?(): void;
   /** A line the agent host had written to the activity log, after it was written. Read only; nothing is decided on it. */
   onHostRecord?(entry: AuditInput): void;
 }
 
 type HostEventIn = z.infer<typeof HostEvent>;
+
+async function verdictOf(ask: () => Promise<DiscordApprovalVerdict> | undefined): Promise<DiscordApprovalVerdict> {
+  try {
+    return (await ask()) ?? 'ignored';
+  } catch (err) {
+    console.error('[approvals] a pressed button could not be checked', err instanceof Error ? err.name : typeof err);
+    return 'ignored';
+  }
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -549,6 +567,15 @@ export class AgentHostSupervisor {
     else entry.reject(new Error(typeof message.error === 'string' ? message.error : 'Agent host error'));
   }
 
+  /** Whoever waits for a connection (requests and results that could not be sent to the owner's direct messages) is told when it is up. */
+  private tellOnline(name: string, listener: (() => void) | undefined): void {
+    try {
+      listener?.();
+    } catch (err) {
+      console.error(`[agent-host] a listener for the ${name} connection failed`, err instanceof Error ? err.name : typeof err);
+    }
+  }
+
   /** Host notifications go to every attached window; they carry no secrets by contract. */
   private onEvent(message: HostEventIn): void {
     switch (message.event) {
@@ -560,14 +587,7 @@ export class AgentHostSupervisor {
         return;
       case 'discord.status':
         this.broadcast(IPC.discordStatusChanged, message.status);
-        // Whoever waits for the connection (requests that could not be sent to the owner's direct messages) is told when it is up.
-        if (message.status['state'] === 'online') {
-          try {
-            this.options.onDiscordOnline?.();
-          } catch (err) {
-            console.error('[agent-host] a listener for the Discord connection failed', err instanceof Error ? err.name : typeof err);
-          }
-        }
+        if (message.status['state'] === 'online') this.tellOnline('Discord', this.options.onDiscordOnline);
         return;
       case 'runs.status':
         this.broadcast(IPC.runsStatus, message.runs);
@@ -607,6 +627,7 @@ export class AgentHostSupervisor {
         return;
       case 'gateway.status':
         this.broadcast(IPC.gatewayStatusChanged, message.status);
+        if (message.status['platform'] === 'telegram' && message.status['state'] === 'online') this.tellOnline('Telegram', this.options.onTelegramOnline);
         return;
       case 'mcp.status':
         this.broadcast(IPC.mcpStatusChanged, message.statuses);
@@ -801,16 +822,18 @@ export class AgentHostSupervisor {
         reply({ type: 'browser.checked', requestId: message.requestId, ok: checked.ok, ...(checked.ok ? {} : { reason: checked.detail.slice(0, 300) }) });
         return;
       }
+      // The host only reports the press. Whether it answers anything is decided by the main process's own
+      // check (approvals/ownerApprovals.ts); with nothing there to ask, or a fault, it answers nothing.
       case 'discord.approvalPress': {
-        // The host only reports the press. Whether it answers anything is decided by the main process's own
-        // check (approvals/discordApprovals.ts); with nothing there to ask, or a fault, it answers nothing.
-        let verdict: DiscordApprovalVerdict = 'ignored';
-        try {
-          if (this.options.discordApprovals !== undefined) verdict = await this.options.discordApprovals.press(message.press);
-        } catch (err) {
-          console.error('[approvals] a pressed button could not be checked', err instanceof Error ? err.name : typeof err);
-        }
+        const { discordApprovals } = this.options;
+        const verdict = await verdictOf(() => (discordApprovals === undefined ? undefined : discordApprovals.press(message.press)));
         reply({ type: 'discord.approvalPressed', requestId: message.requestId, verdict });
+        return;
+      }
+      case 'telegram.approvalPress': {
+        const { telegramApprovals } = this.options;
+        const verdict = await verdictOf(() => (telegramApprovals === undefined ? undefined : telegramApprovals.press(message.press)));
+        reply({ type: 'telegram.approvalPressed', requestId: message.requestId, verdict });
         return;
       }
       case 'skills.list': {

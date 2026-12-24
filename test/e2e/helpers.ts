@@ -246,7 +246,7 @@ export const BRIDGE_MEMBERS: Record<string, string[]> = {
     'search',
     'write',
   ],
-  reminders: ['done', 'due', 'later', 'onChanged', 'setToDiscord', 'toDiscord'],
+  reminders: ['done', 'due', 'later', 'onChanged', 'setToDiscord', 'setToTelegram', 'toDiscord', 'toTelegram'],
   routines: ['history', 'list', 'onChanged', 'onRunFinished', 'remove', 'runNow', 'save', 'status'],
   usage: ['onMeter', 'summary'],
   runs: ['list', 'onStatus', 'stop'],

@@ -285,6 +285,7 @@ function Connected({ settings, platform, status, onStatus, refresh }: { settings
       <ToolAccess settings={settings} platform={platform} status={status} />
 
       {platform === 'discord' && <ApprovalsInDm settings={settings} />}
+      {platform === 'telegram' && <ApprovalsInDm settings={settings} platform="telegram" scope="gateway-telegram" />}
 
       <Behaviour settings={settings} platform={platform} />
 

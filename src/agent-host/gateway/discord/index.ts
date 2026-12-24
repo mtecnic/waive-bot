@@ -48,7 +48,8 @@ export function createDiscordIntegrationWithTimers(deps: DiscordIntegrationDeps,
     const { background, integrations } = deps.getSettings();
     return !background.paused && integrations.discord.enabled && discordOwner(integrations.discord)?.userId === ownerUserId;
   };
-  const adapter = createDiscordAdapter({ random: clock.random, mayPostResult, ...(resolveIdentifyToken !== undefined ? { identifyToken: resolveIdentifyToken } : {}), ...(onApprovalPress !== undefined ? { onApprovalPress } : {}) });
+  const maySendRequest = (ownerUserId: string): boolean => mayPostResult(ownerUserId) && deps.getSettings().integrations.discord.approvalsInDm;
+  const adapter = createDiscordAdapter({ random: clock.random, mayPostResult, maySendRequest, ...(resolveIdentifyToken !== undefined ? { identifyToken: resolveIdentifyToken } : {}), ...(onApprovalPress !== undefined ? { onApprovalPress } : {}) });
   const tools = deps.gateway;
 
   let current: DiscordStatus = discordOff();

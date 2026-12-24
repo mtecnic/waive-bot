@@ -405,7 +405,7 @@ describe('startAgentHost', () => {
   it('carries an approval message for main only while the bot is online, and refuses a malformed one without echoing it', async () => {
     const message = { ownerUserId: '600000000000000001', content: 'Assistant wants to run a command.', buttons: [{ label: 'Decline', style: 'danger', customId: 'wba:d:ap-00000000-0000-4000-8000-000000000000:abcdefghijklmnopqrstuvwxyzABCDEF' }] };
     // No bot is connected in this test: nothing is posted and nothing is edited.
-    expect((await rpc({ method: 'discord.approvalPost', message })).value).toEqual({ ok: false });
+    expect((await rpc({ method: 'discord.approvalPost', message })).value).toEqual({ ok: false, why: 'later' });
     expect((await rpc({ method: 'discord.approvalEdit', edit: { channelId: '500000000000000001', messageId: '900000000000000001' } })).value).toEqual({ ok: false });
     // Not the direct messages of an account, more text than a message holds, more buttons than a row holds.
     const marker = 'SHOULD-NOT-COME-BACK';

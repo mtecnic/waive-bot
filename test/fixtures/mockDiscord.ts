@@ -689,7 +689,8 @@ export class MockDiscord {
     }
     const content = (): string =>
       String((body as { content?: unknown } | undefined)?.content ?? '');
-    const tooLong = (): boolean => content().length > 2000 || content().length === 0;
+    // Too long, empty, or with half of a character in it that has two halves (an emoji cut in the middle), which is not UTF-8 any more.
+    const unfit = (text = content()): boolean => text.length > 2000 || text.length === 0 || /\p{Cs}/u.test(text);
     const invalidForm = { message: 'Invalid Form Body', code: 50035 };
 
     if (method === 'GET' && path === '/users/@me') return reply(200, this.botUser);
@@ -758,7 +759,7 @@ export class MockDiscord {
       parts.length === 3 &&
       p1 !== undefined
     ) {
-      if (tooLong()) return reply(400, invalidForm);
+      if (unfit()) return reply(400, invalidForm);
       const b = body as { message_reference?: { message_id?: string }; allowed_mentions?: unknown; components?: unknown; flags?: unknown };
       const buttons = readButtons(b.components);
       if (buttons === null) return reply(400, invalidForm);
@@ -795,7 +796,7 @@ export class MockDiscord {
       if (message === undefined) return reply(404, { message: 'Unknown Message', code: 10008 });
       // A field left out of an edit stays as it is (resources/message.mdx, Edit Message).
       const edit = (body ?? {}) as { content?: unknown; components?: unknown };
-      if (edit.content !== undefined && tooLong()) return reply(400, invalidForm);
+      if (edit.content !== undefined && unfit()) return reply(400, invalidForm);
       if (edit.content === undefined && edit.components === undefined) return reply(400, invalidForm);
       if (edit.components !== undefined) {
         const buttons = readButtons(edit.components);
@@ -819,6 +820,7 @@ export class MockDiscord {
       p2 !== undefined
     ) {
       const b = body as { type?: number; data?: { content?: string; flags?: number } };
+      if (b.data?.content !== undefined && unfit(b.data.content)) return reply(400, invalidForm);
       this.interactionCallbacks.push({
         interactionId: p1,
         token: p2,
@@ -834,7 +836,7 @@ export class MockDiscord {
       if (!deferred) return reply(404, { message: 'Unknown Webhook', code: 10015 });
       const b = body as { allowed_mentions?: unknown; flags?: number };
       if (method === 'PATCH' && p3 === 'messages' && p4 !== undefined) {
-        if (tooLong()) return reply(400, invalidForm);
+        if (unfit()) return reply(400, invalidForm);
         let message = this.messages.find((m) => m.channelId === channelId && m.id === p4);
         if (message === undefined && p4 === '@original') {
           // The first edit of a deferred answer is what makes it appear.
@@ -857,7 +859,7 @@ export class MockDiscord {
         return reply(200, { id: message.id, content: message.content });
       }
       if (method === 'POST' && parts.length === 3) {
-        if (tooLong()) return reply(400, invalidForm);
+        if (unfit()) return reply(400, invalidForm);
         const message: BotMessage = {
           id: this.newId(),
           channelId,

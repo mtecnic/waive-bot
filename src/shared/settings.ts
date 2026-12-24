@@ -544,17 +544,22 @@ export function findBot(settings: Settings, id: string): BotDefinition | undefin
  * the switch was turned on. This is what a save may leave of it. The switch stays on only while that mark is
  * the same account as before the save and that account is on the approved list; a save that moves the mark,
  * takes it away, removes its person, or turns the switch on together with a new mark leaves it off. So nobody
- * comes to be sent the owner's requests by a change of the mark alone, whatever wrote the settings.
+ * comes to be sent the owner's requests by a change of the mark alone, whatever wrote the settings. The switch for
+ * Telegram is a switch of its own and is kept, or not, by the same rule.
  *
  * Applied by the main process to every save (main/settingsStore.ts). The page clears the switch in the same
  * cases, so that what it shows is what is saved; this is the rule itself.
  */
 export function keepApprovalsInDm(previous: Settings, next: Settings): Settings {
-  const discord = next.integrations.discord;
-  if (!discord.approvalsInDm) return next;
-  const owner = discord.ownerUserId;
-  if (owner !== undefined && owner === previous.integrations.discord.ownerUserId && discord.allowedUserIds.includes(owner)) return next;
-  return { ...next, integrations: { ...next.integrations, discord: { ...discord, approvalsInDm: false } } };
+  const { discord, telegram } = next.integrations;
+  const same = (owner: string | undefined, before: string | undefined, approved: readonly string[]): boolean => owner !== undefined && owner === before && approved.includes(owner);
+  const endDiscord = discord.approvalsInDm && !same(discord.ownerUserId, previous.integrations.discord.ownerUserId, discord.allowedUserIds);
+  const endTelegram = telegram.approvalsInDm && !same(telegram.ownerUserId, previous.integrations.telegram.ownerUserId, telegram.senders.map((sender) => sender.userId));
+  if (!endDiscord && !endTelegram) return next;
+  return {
+    ...next,
+    integrations: { ...next.integrations, ...(endDiscord ? { discord: { ...discord, approvalsInDm: false } } : {}), ...(endTelegram ? { telegram: { ...telegram, approvalsInDm: false } } : {}) },
+  };
 }
 
 /** The Discord bot's model: its own choice, else the main model. */

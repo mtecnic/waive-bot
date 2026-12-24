@@ -254,6 +254,27 @@ describe('mock buttons', () => {
   });
 });
 
+describe('half of a character', () => {
+  it('is refused like any other form the real service cannot read: it is not UTF-8', async () => {
+    const mock = await startMockDiscord();
+    try {
+      const call = async (method: string, path: string, body: unknown): Promise<number> =>
+        (await fetch(`${mock.apiBase}${path}`, { method, headers: { Authorization: `Bot ${MOCK_DISCORD_TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).status;
+      const messages = '/channels/500000000000000001/messages';
+      for (const content of ['a tree \ud83c', '\udf84 a tree']) {
+        expect(await call('POST', messages, { content })).toBe(400);
+        expect(await call('POST', '/interactions/1/token/callback', { type: 4, data: { content } })).toBe(400);
+      }
+      expect(mock.messages).toEqual([]);
+      expect(await call('POST', messages, { content: 'a tree \u{1f384}' })).toBe(200);
+      expect(await call('PATCH', `${messages}/${mock.messages[0]?.id ?? ''}`, { content: 'cut \ud83c' })).toBe(400);
+      expect(mock.messages[0]?.edits ?? []).not.toContain('cut \ud83c');
+    } finally {
+      await mock.stop();
+    }
+  });
+});
+
 describe('mock message flags', () => {
   it('keeps the flags, refuses one that cannot be set when a message is made, and fetches a link for its preview unless told not to', async () => {
     const mock = await startMockDiscord();

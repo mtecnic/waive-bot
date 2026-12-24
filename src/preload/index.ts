@@ -78,6 +78,8 @@ const IPC: typeof SharedIpc = {
   remindersLater: 'reminders:later',
   remindersToDiscord: 'reminders:toDiscord',
   remindersSetToDiscord: 'reminders:setToDiscord',
+  remindersToTelegram: 'reminders:toTelegram',
+  remindersSetToTelegram: 'reminders:setToTelegram',
   remindersChanged: 'reminders:changed',
   usageSummary: 'usage:summary',
   usageMeter: 'usage:meter',
@@ -439,6 +441,8 @@ const api: WaivebotApi = {
     },
     toDiscord: () => ipcRenderer.invoke(IPC.remindersToDiscord),
     setToDiscord: (on) => ipcRenderer.invoke(IPC.remindersSetToDiscord, { on }),
+    toTelegram: () => ipcRenderer.invoke(IPC.remindersToTelegram),
+    setToTelegram: (on) => ipcRenderer.invoke(IPC.remindersSetToTelegram, { on }),
     onChanged: (cb) => subscribe(IPC.remindersChanged, cb),
   },
   usage: {
