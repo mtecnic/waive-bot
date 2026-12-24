@@ -37,11 +37,6 @@ export interface FleetTask {
    * give it. The request waits on the Approvals page; the task has to be run again after it is answered.
    */
   needsOk?: boolean;
-  /**
-   * How many turns the app had started by itself, one after the other, when the bot handed this out: 0 (left
-   * out) when the owner's own message had it do so. See agent-host/fleet/carryOn.ts.
-   */
-  chain?: number;
   /** The owner ran a job again that a bot had handed out: its result goes to that bot like the first one's. */
   again?: boolean;
 }

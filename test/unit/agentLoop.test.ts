@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { PendingCall, TaskInboxDelivery, ToolRecord, ToolRunContext, TranscriptRecord } from '../../src/agent-host/contracts';
 import type { LoopProfile } from '../../src/agent-host/profile';
 import { repairCounts } from '../../src/agent-host/loop/toolCallRepair';
+import { APP_CLOSING_REASON, OWNER_WROTE_REASON } from '../../src/agent-host/runs/runRegistry';
 import type { StreamEvent } from '../../src/shared/events';
 import { createLoopHarness, fakeTool, manualTimers, requestText, TEST_MODEL } from '../fixtures/loopHarness';
 import type { HarnessOptions, LoopHarness, ScriptStep } from '../fixtures/loopHarness';
@@ -1467,7 +1468,6 @@ describe('P-237 per-chat controls apply from the next call', () => {
     expect(presets).toEqual(['ask', 'locked']);
   });
 
-  it('uses the app-wide thinking setting when the chat has no switch set', async () => {
   it('with nobody present a looser level chosen in the chat counts nowhere: not for the tools, not for a plan, not in what the model is told', async () => {
     /** The level in the three places that go by it, for one turn in a chat where `chosen` was picked. The bot is at "ask". */
     const levels = async (chosen: 'locked' | 'full', unattended: boolean): Promise<{ told: unknown; tools: string[]; plan: unknown }> => {
@@ -1495,6 +1495,7 @@ describe('P-237 per-chat controls apply from the next call', () => {
     expect(await levels('locked', true)).toEqual({ told: 'locked', tools: ['locked'], plan: 'locked' });
   });
 
+  it('uses the app-wide thinking setting when the chat has no switch set', async () => {
     const h = agent({ script: [{ text: 'Hi.' }], settings: { agent: { thinking: 'on' } } });
     await h.run();
     expect(h.requests[0]?.req.thinking).toBe('on');
@@ -1863,5 +1864,58 @@ describe('whose words a run was told (learned trust)', () => {
     expect(await seenBy({ unattended: true, runKind: 'scheduled', sessionId: 'routine-1' })).toBeUndefined();
     expect(await seenBy({ unattended: true, runKind: 'scheduled', sessionId: 'routine-2', outsideInput: true })).toBe(true);
     expect(await seenBy({ runKind: 'subagent', sessionId: 'sub-1', parent: { runId: 'run-parent', depth: 0, taskId: 'task-parent' } })).toBe(true);
+  });
+});
+
+describe('a turn the app starts by itself because a background job came back', () => {
+  const result: TaskInboxDelivery = { id: 'd1', kind: 'task-result', fromBotId: 'books', fromBotName: 'Books', title: 'Sort the invoices', text: 'March is missing.', ok: true };
+
+  it.each([
+    ['the owner’s Stop', undefined, 'stopped'],
+    ['the owner’s message', OWNER_WROTE_REASON, 'done'],
+    ['the closing app', APP_CLOSING_REASON, 'done'],
+  ])('ended by %s before it began, it leaves the result where it was and nothing in the conversation; only Stop is remembered', async (_what, reason, outcome) => {
+    const waiting: TaskInboxDelivery[] = [];
+    const h = agent({ script: [{ text: 'Handed over.' }, { text: 'never' }], extras: { taskInbox: { drain: () => waiting.splice(0) } } });
+    await h.run();
+    const records = h.recordsOf().length;
+    waiting.push(result);
+    const controller = new AbortController();
+    // While the turn is still finding out how much the model can read.
+    const { budgetFor } = h.deps.context;
+    h.deps.context.budgetFor = (...args) => {
+      controller.abort(reason === undefined ? undefined : new Error(reason));
+      return budgetFor(...args);
+    };
+    expect(await h.run({ turnId: 'turn-2', input: { carryOn: 1 }, unattended: true }, controller.signal)).toMatchObject({ exit: 'cancelled_pre_iteration', outcome: 'stopped' });
+    expect(waiting).toEqual([result]);
+    expect(h.recordsOf()).toHaveLength(records);
+    expect(h.requests).toHaveLength(1);
+    expect(h.state().checkpoint).toBeUndefined();
+    expect(h.state().last).toMatchObject({ outcome, turnId: outcome === 'stopped' ? 'turn-2' : 'turn-1' });
+  });
+
+  it('has its summary written by its own model, not by the one set for quick jobs', async () => {
+    const waiting: TaskInboxDelivery[] = [result];
+    const h: LoopHarness = agent({
+      script: [{ text: '## Active Task\nThe summary.' }, { text: 'March is missing.' }],
+      extras: { taskInbox: { drain: () => waiting.splice(0) } },
+      compaction: async (state) => {
+        const complete = h.compactionDeps.at(-1)?.complete;
+        if (complete === undefined) throw new Error('no completion was handed to the summary');
+        for await (const event of complete({ messages: [{ role: 'user', content: 'Summarise.' }] }, state.signal)) void event;
+        return { compacted: false };
+      },
+    });
+    Object.assign(h.budget, { pressure: () => 0.95 });
+    const planFor = h.deps.planFor;
+    h.deps.planFor = (input) => {
+      const plan = planFor(input);
+      const first = plan?.candidates[0];
+      return plan === undefined || first === undefined || input.role === 'main' ? plan : { ...plan, candidates: [{ ...first, ref: 'online/other-model', modelId: 'other-model' }] };
+    };
+    await h.run({ input: { carryOn: 1 }, unattended: true, pinModel: true });
+    expect(h.requests.map((request) => request.req.model)).toEqual(['test-model', 'test-model']);
+    expect(h.requests.map((request) => request.plan.pinned)).toEqual([true, true]);
   });
 });

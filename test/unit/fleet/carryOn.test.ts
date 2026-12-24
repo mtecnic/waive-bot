@@ -5,6 +5,7 @@ import type { CarryOnDeps, CarryOnFacts } from '../../../src/agent-host/fleet/ca
 import { STEPPED_ASIDE_NOTE } from '../../../src/agent-host/loop/notes';
 import { describeEntry } from '../../../src/renderer/src/features/activity/describe';
 import { memoryTurnStateHandle } from '../../../src/agent-host/runs/turnState';
+import type { TurnState } from '../../../src/agent-host/runs/turnState';
 import { emptyTotals } from '../../../src/shared/budgets';
 import type { BudgetVerdict } from '../../../src/shared/budgets';
 import type { CarryOnMark, FleetInboxItem, FleetTask } from '../../../src/shared/fleet';
@@ -26,9 +27,8 @@ const facts = (over: Partial<CarryOnFacts> = {}): CarryOnFacts => ({
   there: true,
   sinceTypingMs: Number.POSITIVE_INFINITY,
   now: T0,
-  state: { last: { exit: 'completed', outcome: 'done', resumable: false, turnId: 't1' }, carryOn: { ownerAt: at(-10 * MINUTE), model: 'mock/m', starts: [] } } as unknown as CarryOnFacts['state'],
+  state: { last: { exit: 'completed', outcome: 'done', resumable: false, turnId: 't1' }, carryOn: { model: 'mock/m', inARow: 0, starts: [] } } as unknown as CarryOnFacts['state'],
   due: [{ createdAt: at(-1000) }],
-  jobs: [{ handedOutAt: at(-9 * MINUTE), chain: 0 }],
   budget: () => ({ allowed: true }),
   modelReady: () => true,
   ...over,
@@ -78,22 +78,27 @@ describe('whether a turn is started for a result that came back', () => {
     expect(decideCarryOn(facts({ sinceTypingMs: CARRY_ON_WAITS.typingMs }))).toMatchObject({ do: 'start' });
   });
 
-  it('counts a chain from the job that is furthest along, and stops it at the bound', () => {
-    const jobs = (chain: number): CarryOnFacts['jobs'] => [
-      { handedOutAt: at(-MINUTE), chain: 0 },
-      { handedOutAt: at(-MINUTE), chain },
-    ];
-    expect(decideCarryOn(facts({ jobs: jobs(MAX_IN_A_ROW - 1) }))).toEqual({ do: 'start', inARow: MAX_IN_A_ROW });
-    expect(decideCarryOn(facts({ jobs: jobs(MAX_IN_A_ROW) }))).toEqual({ do: 'hold', say: 'row' });
+  it('counts the turns started since the owner wrote, and stops at the bound', () => {
+    const counted = (inARow: number): Partial<CarryOnFacts> => withState({ carryOn: { model: 'mock/m', inARow, starts: [] } });
+    expect(decideCarryOn(facts(counted(MAX_IN_A_ROW - 1)))).toEqual({ do: 'start', inARow: MAX_IN_A_ROW });
+    expect(decideCarryOn(facts(counted(MAX_IN_A_ROW)))).toEqual({ do: 'hold', say: 'row' });
+    // Whatever the clock says, set back or put forward: the count is a count.
+    for (const now of [T0 - 30 * 24 * HOUR, T0 + 6 * 24 * HOUR]) expect(decideCarryOn(facts({ now, ...counted(MAX_IN_A_ROW) }))).toEqual({ do: 'hold', say: 'row' });
   });
 
-  it('starts counting again for a job handed out before the owner last wrote', () => {
-    expect(decideCarryOn(facts({ jobs: [{ handedOutAt: at(-11 * MINUTE), chain: MAX_IN_A_ROW }] }))).toEqual({ do: 'start', inARow: 1 });
+  it('nothing sets the count back but a message of the owner’s', () => {
+    const state = memoryTurnStateHandle();
+    state.update((s) => {
+      s.carryOn = { model: 'mock/m', inARow: MAX_IN_A_ROW, starts: [at(0)], said: true };
+      noteOwnerWrote(s, { model: 'mock/other' });
+    });
+    // The hour goes on counting.
+    expect(state.get().carryOn).toEqual({ model: 'mock/other', inARow: 0, starts: [at(0)] });
   });
 
   it('stops at the hourly bound, which only time lifts', () => {
     const starts = (n: number, age: number): string[] => Array.from({ length: n }, () => at(-age));
-    const state = (list: string[]): Partial<CarryOnFacts> => withState({ carryOn: { ownerAt: at(0), model: 'mock/m', starts: list } });
+    const state = (list: string[]): Partial<CarryOnFacts> => withState({ carryOn: { model: 'mock/m', inARow: 0, starts: list } });
     expect(decideCarryOn(facts(state(starts(MAX_PER_HOUR, 59 * MINUTE))))).toEqual({ do: 'hold', say: 'hour' });
     expect(decideCarryOn(facts(state(starts(MAX_PER_HOUR - 1, MINUTE))))).toMatchObject({ do: 'start' });
     expect(decideCarryOn(facts(state(starts(MAX_PER_HOUR, HOUR))))).toMatchObject({ do: 'start' });
@@ -121,9 +126,12 @@ describe('whether a turn is started for a result that came back', () => {
 function clock() {
   let now = T0;
   let next = 1;
+  /** What the clock on the wall is off by: setting it moves no timer. */
+  let off = 0;
   const timers = new Map<number, { at: number; fn: () => void }>();
   return {
-    now: () => now,
+    now: () => now + off,
+    setBack: (ms: number): void => void (off -= ms),
     pending: () => timers.size,
     timers: {
       setTimeout: (fn: () => void, ms: number): unknown => {
@@ -155,8 +163,6 @@ interface Result {
   id: string;
   session?: string;
   mark?: CarryOnMark | 'none';
-  chain?: number;
-  handedOutAt?: string;
   botId?: string;
   noTask?: boolean;
 }
@@ -167,11 +173,15 @@ function world(options: { runTurn?: (request: AgentTurnRequest, signal: AbortSig
   const tasks: FleetTask[] = [];
   const states = new Map<string, TurnStateHandle>();
   const tails = new Map<string, Promise<void>>();
-  const turns: { request: AgentTurnRequest; signal: AbortSignal; read: string[] }[] = [];
+  const turns: { request: AgentTurnRequest; signal: AbortSignal; read: string[]; /** The count as it was on disk when the turn began. */ countOnDisk: number | undefined }[] = [];
+  /** The conversations' states as they were last written. */
+  const disk = new Map<string, TurnState>();
+  const asked: string[] = [];
+  const slots: number[] = [];
   const said: { sessionId: string; text: string; modelText?: string }[] = [];
   const audits: { action: string; status: string; detail?: string }[] = [];
   const order: string[] = [];
-  const on = { switched: true, paused: false, bots: new Set(['assistant']), model: true, verdict: { allowed: true } as BudgetVerdict, marking: undefined as (() => void) | undefined };
+  const on = { switched: true, paused: false, bots: new Set(['assistant']), model: true, answering: undefined as (() => void) | undefined, saying: undefined as (() => Promise<void>) | undefined, verdict: { allowed: true } as BudgetVerdict, marking: undefined as (() => void) | undefined };
 
   const handle = (sessionId: string): TurnStateHandle => {
     let found = states.get(sessionId);
@@ -187,7 +197,7 @@ function world(options: { runTurn?: (request: AgentTurnRequest, signal: AbortSig
       state.botId = botId;
       state.taskId = `task-of-${sessionId}`;
       state.last = { turnId: 't1', runId: 'r1', exit: 'completed', outcome, at: at(0) } as never;
-      noteOwnerWrote(state, { at: new Date(time.now()).toISOString(), model: 'mock/m', pinModel: true });
+      noteOwnerWrote(state, { model: 'mock/m' });
     });
   };
   const deps: CarryOnDeps = {
@@ -212,10 +222,21 @@ function world(options: { runTurn?: (request: AgentTurnRequest, signal: AbortSig
     busy: (sessionId) => tails.has(sessionId),
     open: (sessionId) => Promise.resolve(states.get(sessionId) ?? null),
     hasBot: (botId) => on.bots.has(botId),
-    modelReady: () => on.model,
+    modelAnswers: async (model) => {
+      asked.push(model);
+      on.answering?.();
+      await drained(1);
+      return on.model;
+    },
+    saved: async () => {
+      for (const [id, state] of states) disk.set(id, structuredClone(state.get()));
+    },
     meterReady: () => Promise.resolve(),
     budget: () => on.verdict,
-    takeTurn: () => Promise.resolve(() => undefined),
+    takeTurn: () => {
+      slots.push(time.now());
+      return Promise.resolve(() => undefined);
+    },
     hold: (sessionId, work) => {
       const settled: Promise<void> = (tails.get(sessionId) ?? Promise.resolve()).then(work).finally(() => {
         if (tails.get(sessionId) === settled) tails.delete(sessionId);
@@ -228,7 +249,7 @@ function world(options: { runTurn?: (request: AgentTurnRequest, signal: AbortSig
       const read = inbox.filter((item) => item.toSessionId === request.sessionId).map((item) => item.id);
       // The loop hands over everything that waits there.
       if (!signal.aborted) for (const id of read) inbox.splice(inbox.findIndex((item) => item.id === id), 1);
-      turns.push({ request, signal, read });
+      turns.push({ request, signal, read, countOnDisk: disk.get(request.sessionId)?.carryOn?.inARow });
       const result = await (options.runTurn ?? (() => Promise.resolve(DONE)))(request, signal);
       handle(request.sessionId).update((state) => {
         state.last = { turnId: request.turnId, runId: 'r', exit: result.exit, outcome: result.outcome, at: at(0) } as never;
@@ -236,9 +257,9 @@ function world(options: { runTurn?: (request: AgentTurnRequest, signal: AbortSig
       return result;
     },
     surfaceRules: () => Promise.resolve(undefined),
-    say: (sessionId, text, modelText) => {
+    say: async (sessionId, text, modelText) => {
+      await on.saying?.();
       said.push({ sessionId, text, ...(modelText !== undefined ? { modelText } : {}) });
-      return Promise.resolve();
     },
     audit: (entry) => void audits.push(entry),
     onChanged: () => undefined,
@@ -270,11 +291,10 @@ function world(options: { runTurn?: (request: AgentTurnRequest, signal: AbortSig
         title: 'Sort',
         prompt: 'Sort it.',
         state: 'done',
-        createdAt: result.handedOutAt ?? new Date(time.now()).toISOString(),
+        createdAt: new Date(time.now()).toISOString(),
         sessionId: `task-${taskId}`,
         origin: { sessionId, botId: result.botId ?? 'assistant' },
         delivered: false,
-        ...(result.chain !== undefined ? { chain: result.chain } : {}),
       });
   };
   /** A result comes back, as the fleet service would report it. */
@@ -282,7 +302,7 @@ function world(options: { runTurn?: (request: AgentTurnRequest, signal: AbortSig
     put(result);
     carryOn.arrived(result.session ?? 'chat-1');
   };
-  return { time, inbox, tasks, turns, said, audits, order, on, carryOn, talked, put, comesBack, handle, tails };
+  return { time, inbox, tasks, turns, said, audits, order, asked, slots, on, carryOn, talked, put, comesBack, handle, tails };
 }
 
 const { gatherMs, gatherMaxMs, startMs, typingMs, retryMs } = CARRY_ON_WAITS;
@@ -341,6 +361,45 @@ describe('the turn that is started', () => {
     expect(v.inbox).toHaveLength(1);
   });
 
+  it('is counted on disk before it starts, so that a crash in the middle of it has had its turn', async () => {
+    const w = world();
+    w.talked('chat-1');
+    w.comesBack({ id: 'r1' });
+    await w.time.advance(gatherMs);
+    w.comesBack({ id: 'r2' });
+    await w.time.advance(gatherMs);
+    expect(w.turns.map((turn) => turn.countOnDisk)).toEqual([1, 2]);
+  });
+
+  it('starts only when the owner’s model can be reached, and otherwise says so and leaves the result to the owner', async () => {
+    const w = world();
+    w.talked('chat-1');
+    w.on.model = false;
+    w.comesBack({ id: 'r1' });
+    await w.time.advance(HOUR);
+    expect(w.asked).toEqual(['mock/m']);
+    // It has not taken the place of other work for that.
+    expect(w.slots).toEqual([]);
+    expect(w.turns).toEqual([]);
+    expect(w.said).toEqual([{ sessionId: 'chat-1', text: NOT_CARRIED_ON.model }]);
+    expect(w.inbox.map((item) => item.carryOn)).toEqual(['held']);
+    expect(w.handle('chat-1').get().carryOn).toMatchObject({ inARow: 0 });
+  });
+
+  it('starts nothing when the owner writes while the model is being asked for', async () => {
+    const w = world();
+    w.talked('chat-1');
+    w.comesBack({ id: 'r1' });
+    w.on.answering = () => {
+      w.tails.set('chat-1', new Promise<void>(() => undefined));
+      w.carryOn.ownerWrote('chat-1');
+    };
+    await w.time.advance(HOUR);
+    expect(w.asked).toHaveLength(1);
+    expect(w.turns).toEqual([]);
+    expect(w.said).toEqual([]);
+  });
+
   it('picks up what came back during its own last step', async () => {
     let more: (() => void) | undefined;
     const w = world({
@@ -390,9 +449,9 @@ describe('it cannot run away', () => {
   function pingPong() {
     let n = 1;
     const w = world({
-      runTurn: (request) => {
+      runTurn: () => {
         n += 1;
-        w.comesBack({ id: `r${String(n)}`, chain: 'carryOn' in request.input ? request.input.carryOn : 0 });
+        w.comesBack({ id: `r${String(n)}` });
         return Promise.resolve(DONE);
       },
     });
@@ -409,10 +468,55 @@ describe('it cannot run away', () => {
     expect(w.inbox.map((item) => item.carryOn)).toEqual(['held']);
     expect(w.audits.at(-1)).toMatchObject({ action: 'carry-on.wait', status: 'waiting', detail: 'row' });
     // More of the same is not said again, however long it goes on.
-    w.comesBack({ id: 'more', chain: MAX_IN_A_ROW });
+    w.comesBack({ id: 'more' });
     await w.time.advance(24 * HOUR);
     expect(w.said).toHaveLength(1);
     expect(w.turns).toHaveLength(MAX_IN_A_ROW);
+  });
+
+  it('counts every turn: many jobs handed out for one message, whose results come back one by one, are not a turn each', async () => {
+    const w = world();
+    w.talked('chat-1');
+    for (let n = 1; n <= 8; n += 1) {
+      w.comesBack({ id: `r${String(n)}` });
+      await w.time.advance(20 * MINUTE);
+    }
+    expect(w.turns.map((turn) => turn.request.input)).toEqual(Array.from({ length: MAX_IN_A_ROW }, (_, i) => ({ carryOn: i + 1 })));
+    expect(w.said).toEqual([{ sessionId: 'chat-1', text: NOT_CARRIED_ON.row }]);
+    expect(w.inbox.map((item) => `${item.id} ${String(item.carryOn)}`)).toEqual(['r6 held', 'r7 held', 'r8 held']);
+  });
+
+  it('stops a bot that hands out three jobs in every turn, however far apart they come back', async () => {
+    let n = 0;
+    const later: string[] = [];
+    const handOut = (): void => {
+      for (let i = 0; i < 3; i += 1) later.push(`r${String((n += 1))}`);
+    };
+    const w = world({
+      runTurn: () => {
+        handOut();
+        return Promise.resolve(DONE);
+      },
+    });
+    w.talked('chat-1');
+    handOut();
+    // One of them comes back every seven minutes, for fourteen hours: never near the bound for one hour.
+    for (let minute = 0; minute < 14 * 60 && later.length > 0; minute += 7) {
+      w.comesBack({ id: later.shift()! });
+      await w.time.advance(7 * MINUTE);
+    }
+    expect(w.turns).toHaveLength(MAX_IN_A_ROW);
+    expect(w.said).toEqual([{ sessionId: 'chat-1', text: NOT_CARRIED_ON.row }]);
+  });
+
+  it('a clock that is set back does not start the count anew', async () => {
+    const w = pingPong();
+    await w.time.advance(gatherMs * 2);
+    expect(w.turns.length).toBeGreaterThan(0);
+    w.time.setBack(24 * HOUR);
+    await w.time.advance(HOUR);
+    expect(w.turns).toHaveLength(MAX_IN_A_ROW);
+    expect(w.said).toEqual([{ sessionId: 'chat-1', text: NOT_CARRIED_ON.row }]);
   });
 
   it('counts anew after the owner has written, but not past the bound for one hour', async () => {
@@ -433,7 +537,7 @@ describe('it cannot run away', () => {
     expect(w.said.map((line) => line.text)).toEqual([NOT_CARRIED_ON.row, NOT_CARRIED_ON.row, NOT_CARRIED_ON.hour]);
   });
 
-  it('takes a job it has no record of for the end of a long chain', async () => {
+  it('starts nothing for a job it has no record of', async () => {
     const w = world();
     w.talked('chat-1');
     w.comesBack({ id: 'r1', noTask: true, botId: 'assistant' });
@@ -542,6 +646,59 @@ describe('the owner goes first', () => {
     w.comesBack({ id: 'r2' });
     await w.time.advance(gatherMs);
     expect(w.turns.map((turn) => turn.read)).toEqual([['r1', 'r2']]);
+  });
+
+  it('is quiet about a turn the owner stopped before it had read anything: that did not fail', async () => {
+    const w = world({
+      runTurn: () => {
+        w.put({ id: 'r1', mark: 'started' });
+        return Promise.resolve({ ...DONE, exit: 'cancelled_pre_iteration', outcome: 'stopped' });
+      },
+    });
+    w.talked('chat-1');
+    w.comesBack({ id: 'r1' });
+    await w.time.advance(gatherMs);
+    expect(w.turns).toHaveLength(1);
+    expect(w.audits.at(-1)).toMatchObject({ action: 'carry-on.end', status: 'stopped' });
+    // What comes back later finds a conversation that was stopped.
+    w.comesBack({ id: 'r2' });
+    await w.time.advance(HOUR);
+    expect(w.turns).toHaveLength(1);
+    expect(w.said).toEqual([]);
+    expect(w.inbox.map((item) => item.carryOn)).toEqual(['started', 'held']);
+  });
+
+  it('a conversation that is deleted while the app writes there why nothing was started is only gone after that line', async () => {
+    const w = world();
+    w.talked('chat-1');
+    w.on.verdict = refused('perDayCostUsd');
+    let write: () => void = () => undefined;
+    w.on.saying = () => new Promise<void>((resolve) => (write = resolve));
+    w.comesBack({ id: 'r1' });
+    await w.time.advance(gatherMs);
+    expect(w.tails.has('chat-1')).toBe(true);
+    let gone = false;
+    const deleting = w.carryOn.deleting('chat-1').then(() => (gone = true));
+    await drained();
+    expect(gone).toBe(false);
+    write();
+    await deleting;
+    expect(w.said).toHaveLength(1);
+    expect(w.tails.has('chat-1')).toBe(false);
+  });
+
+  it('nothing is written or started in a conversation that was deleted while its result was being looked at', async () => {
+    for (const model of [true, false]) {
+      const w = world();
+      w.talked('chat-1');
+      w.on.model = model;
+      w.on.answering = () => void w.carryOn.deleting('chat-1');
+      w.comesBack({ id: 'r1' });
+      await w.time.advance(HOUR);
+      expect(w.asked).toHaveLength(1);
+      expect(w.turns).toEqual([]);
+      expect(w.said).toEqual([]);
+    }
   });
 
   it('stops for a conversation that is being deleted, and is over before the answer', async () => {

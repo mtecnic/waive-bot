@@ -21,6 +21,7 @@ import { discordModel, slackModel, telegramModel } from '../shared/settings';
 import type { ModelRef, ProviderConfig, Settings } from '../shared/settings';
 import { sameEndpoint } from '../shared/url';
 import { lookupModel, samplingFor } from '../providers/catalog';
+import { ProviderFailure } from '../providers/errors';
 import { createProviderHealth, streamCompletion } from '../providers/failover';
 import type { CompletionDeps } from '../providers/failover';
 import { getAdapter, findProvider } from '../providers/registry';
@@ -1604,10 +1605,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       busy: (sessionId) => sessionTail.has(sessionId),
       open: async (sessionId) => ((await transcripts.read(sessionId)).length === 0 ? null : turnStates.handle(sessionId)),
       hasBot: (botId) => roster.get(botId)?.chatOnly === false,
-      modelReady: ({ botId, model, pinModel }) => {
-        const bot = roster.get(botId);
-        return bot !== undefined && (buildCompletionPlan(getSettings(), { role: 'main', bot, model, ...(pinModel !== undefined ? { pinned: pinModel } : {}) })?.candidates.length ?? 0) > 0;
-      },
+      modelAnswers,
+      saved: () => turnStates.flush(),
       meterReady: () => meter.ready(),
       budget: ({ botId, taskId }) => meter.check({ runId: `carry-on-${botId}`, taskId: taskId ?? `carry-on-${botId}`, botId, depth: 0, activeWorkers: runs.activeWorkers() + 1 }),
       takeTurn: async (signal) => {
@@ -1702,6 +1701,27 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
     } catch {
       // No detail from the error: a server may echo the key back in its refusal.
       return { reachable: false, detail: `${provider.label} did not answer.` };
+    }
+  }
+
+  /**
+   * Whether a turn nobody asked for can count on this very model: the service it runs on is still set up, with
+   * its key, and something answers at its address. It asks for the list of models and sends nothing of a
+   * conversation. Never rejects.
+   */
+  async function modelAnswers(ref: ModelRef): Promise<boolean> {
+    const resolved = resolveModel(getSettings(), ref);
+    if (resolved === undefined) return false;
+    const { provider } = resolved;
+    try {
+      const access = await providerAccess(provider);
+      if (provider.auth !== 'none' && (access.apiKey === null || access.apiKey === '')) return false;
+      await getAdapter(provider.adapter).listModels({ config: provider, ...access }, AbortSignal.timeout(READINESS_REACH_TIMEOUT_MS));
+      return true;
+    } catch (err) {
+      // A server that has no list, or does not show it to this key, has answered all the same.
+      const status = err instanceof ProviderFailure ? err.status : undefined;
+      return status !== undefined && status < 500;
     }
   }
 
@@ -2100,7 +2120,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         }
         // From here a turn the app may start by itself later is measured, and on this model it would run.
         (await requireParts().turnStates.handle(sessionId)).update((state) =>
-          noteOwnerWrote(state, { at: new Date().toISOString(), model: message.model, ...(message.pinModel !== undefined ? { pinModel: message.pinModel } : {}) }),
+          noteOwnerWrote(state, { model: message.model }),
         );
         // A side chat remembers what it is about from its first message on; a later message cannot move it.
         if (message.sideOf !== undefined) await requireStore().writeMetaOnce(sessionId, { parent: { sessionId: message.sideOf.sessionId, ...(message.sideOf.taskId !== undefined ? { taskId: message.sideOf.taskId } : {}) } });

@@ -86,15 +86,15 @@ export const TurnState = z.object({
   takenIn: z.object({ other: z.boolean(), mailFrom: z.array(z.string().max(320)).max(200) }).optional(),
   /**
    * What decides whether the app may start a turn here by itself when a background job comes back
-   * (fleet/carryOn.ts). `ownerAt`, `model` and `pinModel` are from the owner's last message: such a turn runs on
-   * the model the owner was using here and never on another one. `starts` are the turns started this way in the
-   * last hour. `said` is set once the conversation has been told that no more are started.
+   * (fleet/carryOn.ts). `model` is from the owner's last message: such a turn runs on the model the owner was
+   * using here and never on another one. `inARow` counts the turns started this way since that message, and
+   * nothing but the owner's next one sets it back. `starts` are those of the last hour. `said` is set once the
+   * conversation has been told that no more are started.
    */
   carryOn: z
     .object({
-      ownerAt: z.string().max(64),
       model: z.string().max(400),
-      pinModel: z.boolean().optional(),
+      inARow: z.number().int().min(0).default(0),
       starts: z.array(z.string().max(64)).max(100).default([]),
       said: z.boolean().optional(),
     })

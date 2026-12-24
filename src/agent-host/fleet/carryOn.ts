@@ -23,8 +23,11 @@ import type { TurnState } from '../runs/turnState';
  * handed out and when it ended.
  *
  * **It cannot run away.** Two bots could hand work back and forth for ever,
- * each result starting the next turn. Two bounds end that, whatever the
- * bots do, on top of every spending limit (`MAX_IN_A_ROW`, `MAX_PER_HOUR`).
+ * each result starting the next turn, or one could hand out many jobs at once
+ * whose results come back one by one. Two bounds end that, whatever the bots
+ * do, on top of every spending limit (`MAX_IN_A_ROW`, `MAX_PER_HOUR`). The
+ * first counts turns, not steps of a chain, is kept with the conversation, and
+ * is set back by the owner's own message and by nothing else.
  *
  * **The owner goes first.** Nothing is started while a turn runs in the
  * conversation or the owner is typing there, and a turn that is running
@@ -37,16 +40,17 @@ import type { TurnState } from '../runs/turnState';
  */
 
 /**
- * How many turns in a row the app starts by itself in one conversation, each because of work the one before it
- * handed out, until the owner writes there. Real work seldom needs more than two or three such steps (collect,
- * draft, check); a chain that is still going after five is a loop, or something the owner should look at.
+ * How many turns the app starts by itself in one conversation until the owner writes there, however they came
+ * about: step after step of one piece of work, or the results of several jobs that came back one by one. Real
+ * work seldom needs more than two or three (collect, draft, check, with results that come back close together
+ * read in one turn); after five without a word from the owner it is a loop, or something they should look at.
  */
 export const MAX_IN_A_ROW = 5;
 
 /**
- * How many turns the app starts by itself in one conversation within an hour, however they came about. Several
- * jobs handed out together may come back one by one, each with a turn of its own, so this is larger than the
- * bound above; ten an hour is still few enough that nobody comes back to a conversation full of them.
+ * How many turns the app starts by itself in one conversation within an hour, also when the owner writes in
+ * between. Each message of the owner's gives the bound above anew; a few of them in a row must not add up to
+ * a bot that hardly stops.
  */
 export const MAX_PER_HOUR = 10;
 const HOUR_MS = 3_600_000;
@@ -95,8 +99,6 @@ export interface CarryOnFacts {
   state: Pick<TurnState, 'last' | 'checkpoint' | 'carryOn'>;
   /** Results marked `due` here. */
   due: readonly Pick<FleetInboxItem, 'createdAt'>[];
-  /** For every result waiting here, due or not (the turn reads all of them): when its job was handed out, and how many self-started turns in a row came before that. */
-  jobs: readonly { handedOutAt: string; chain: number }[];
   /** Asked last, and only when everything else says yes. */
   budget(): BudgetVerdict;
   modelReady(): boolean;
@@ -136,21 +138,15 @@ export function decideCarryOn(facts: CarryOnFacts, waits: Pick<CarryOnWaits, 'ty
   if (!fresh) return { do: 'hold' };
   if (facts.sinceTypingMs < waits.typingMs) return { do: 'later', ms: Math.max(1, waits.typingMs - facts.sinceTypingMs) };
 
-  // A job handed out before the owner's last message starts a new count: the owner has been here since.
-  const ownerAt = Date.parse(state.carryOn.ownerAt);
-  let before = 0;
-  for (const job of facts.jobs) {
-    const at = Date.parse(job.handedOutAt);
-    if (at < ownerAt) continue;
-    before = Math.max(before, job.chain);
-  }
-  if (before >= MAX_IN_A_ROW) return { do: 'hold', say: 'row' };
+  // Counted, not worked out from when things happened: no clock that is set back and no job that is run again
+  // starts the count anew.
+  if (state.carryOn.inARow >= MAX_IN_A_ROW) return { do: 'hold', say: 'row' };
   if (startsWithinHour(state.carryOn.starts, now).length >= MAX_PER_HOUR) return { do: 'hold', say: 'hour' };
 
   const verdict = facts.budget();
   if (!verdict.allowed) return verdict.limit === 'maxWorkers' ? { do: 'later', ms: waits.retryMs } : { do: 'hold', say: 'limit' };
   if (!facts.modelReady()) return { do: 'hold', say: 'model' };
-  return { do: 'start', inARow: before + 1 };
+  return { do: 'start', inARow: state.carryOn.inARow + 1 };
 }
 
 function startsWithinHour(starts: readonly string[], now: number): string[] {
@@ -173,8 +169,10 @@ export interface CarryOnDeps {
   open(sessionId: string): Promise<TurnStateHandle | null>;
   /** Whether this bot still exists and may work with tools. */
   hasBot(botId: string): boolean;
-  /** Whether the model can be used right now. Makes no call. */
-  modelReady(input: { botId: string; model: ModelRef; pinModel?: boolean }): boolean;
+  /** Whether this very model can be used right now: the service it runs on is still set up, and answers. Never rejects. */
+  modelAnswers(model: ModelRef): Promise<boolean>;
+  /** Resolves when every change made to a conversation's state so far has been written to disk. */
+  saved(): Promise<void>;
   /** Resolves when what was used today has been read from disk; a check made before would see nothing used. */
   meterReady(): Promise<void>;
   /** The owner's limits, for one more turn of this bot on this task. */
@@ -209,7 +207,7 @@ export interface CarryOn {
   typing(sessionId: string): void;
   /** The owner has sent a message in this conversation. A turn the app started there stops for it. */
   ownerWrote(sessionId: string): void;
-  /** The owner deletes the conversation: a turn the app started there stops. Resolves when it is over. */
+  /** The owner deletes the conversation: a turn the app started there stops. Resolves when nothing of the app's own is being written there any more. */
   deleting(sessionId: string): Promise<void>;
   /** The switch, the pause or anything else in the settings changed: what waits is looked at again. */
   settingsChanged(): void;
@@ -220,15 +218,15 @@ export interface CarryOn {
 }
 
 /**
- * Notes, in the conversation's state, that the owner wrote: with which model, and when. It is what a turn the
- * app starts by itself is measured from and runs on. Called for every message the owner sends in a
+ * Notes, in the conversation's state, that the owner wrote, and with which model. It is what the turns the app
+ * starts by itself are counted from and run on. Called for every message the owner sends in a
  * conversation of their own, and for "Continue".
  */
-export function noteOwnerWrote(state: TurnState, input: { at: string; model: string; pinModel?: boolean }): void {
+export function noteOwnerWrote(state: TurnState, input: { model: string }): void {
   state.carryOn = {
-    ownerAt: input.at,
     model: input.model,
-    ...(input.pinModel !== undefined ? { pinModel: input.pinModel } : {}),
+    // The only place where this is set back.
+    inARow: 0,
     // The hour goes on counting: a "go on" from the owner does not make ten more turns an hour reasonable.
     starts: state.carryOn?.starts ?? [],
   };
@@ -244,6 +242,10 @@ export function createCarryOn(deps: CarryOnDeps): CarryOn {
   /** The turns the app started by itself that are running, by conversation. */
   const running = new Map<string, { controller: AbortController; over: Promise<void> }>();
   const typedAt = new Map<string, number>();
+  /** Lines being written that say why nothing was started, by conversation. */
+  const telling = new Map<string, Promise<void>>();
+  /** Conversations the owner has deleted. A look that was under way when that happened finds nothing there. */
+  const deleted = new Set<string>();
 
   const nowMs = (): number => deps.now().getTime();
   const waitingFor = (sessionId: string): FleetInboxItem[] => deps.fleet.inbox().filter((item) => item.toSessionId === sessionId);
@@ -294,12 +296,14 @@ export function createCarryOn(deps: CarryOnDeps): CarryOn {
     if (closing.signal.aborted || dueFor(sessionId).length === 0) return;
     await deps.meterReady();
     let state = await deps.open(sessionId);
-    let decision = decideNow(sessionId, state);
+    let decision = decideNow(sessionId, state, () => true);
     if (decision.do === 'start') {
+      const model = state?.get().carryOn?.model ?? '';
+      const answers = await deps.modelAnswers(model);
       // Its turn among the background work may be a while in coming, and much can have happened by then.
-      let release: () => void;
+      let release = (): void => undefined;
       try {
-        release = await deps.takeTurn(closing.signal);
+        if (answers) release = await deps.takeTurn(closing.signal);
       } catch {
         // The app is closing. The results are still due, and are looked at when it starts again.
         return;
@@ -308,7 +312,7 @@ export function createCarryOn(deps: CarryOnDeps): CarryOn {
         state = await deps.open(sessionId);
         // Nothing is awaited between this look and taking hold of the conversation: a message the owner sends
         // from here on finds a turn it can stop, and one sent before was seen.
-        decision = closing.signal.aborted ? { do: 'nothing' } : decideNow(sessionId, state);
+        decision = closing.signal.aborted ? { do: 'nothing' } : decideNow(sessionId, state, (wanted) => answers || wanted !== model);
         if (decision.do === 'start' && state !== null) return await start(sessionId, state, decision.inARow);
       } finally {
         release();
@@ -318,35 +322,27 @@ export function createCarryOn(deps: CarryOnDeps): CarryOn {
     else if (decision.do === 'hold') await putOff(sessionId, state, decision.say);
   };
 
-  const decideNow = (sessionId: string, handle: TurnStateHandle | null): CarryOnDecision => {
+  const decideNow = (sessionId: string, handle: TurnStateHandle | null, modelReady: (model: ModelRef) => boolean): CarryOnDecision => {
     const state = handle?.get();
-    const waiting = waitingFor(sessionId);
     const tasks = deps.fleet.tasks();
     const taskOf = (id: string): FleetTask | undefined => tasks.find((task) => task.id === id);
     const botId = state?.botId;
     const typed = typedAt.get(sessionId);
-    const mine = waiting.filter((item) => item.carryOn === 'due');
+    const mine = dueFor(sessionId);
     return decideCarryOn(
       {
         switchedOn: deps.switchedOn(),
         paused: deps.paused(),
         busy: deps.busy(sessionId),
-        // The conversation belongs to the bot that handed the job out, and to nobody else by now.
-        there: botId !== undefined && deps.hasBot(botId) && mine.every((item) => (taskOf(item.taskId)?.origin?.botId ?? '') === botId),
+        // The conversation belongs to the bot that handed the job out, and to nobody else by now. A job the app no
+        // longer knows is nobody's.
+        there: !deleted.has(sessionId) && botId !== undefined && deps.hasBot(botId) && mine.every((item) => (taskOf(item.taskId)?.origin?.botId ?? '') === botId),
         sinceTypingMs: typed === undefined ? Number.POSITIVE_INFINITY : Math.max(0, nowMs() - typed),
         now: nowMs(),
         state: state ?? {},
         due: mine,
-        jobs: waiting.map((item) => {
-          const task = taskOf(item.taskId);
-          // A job the app no longer knows is taken for one at the end of a long chain.
-          return task === undefined ? { handedOutAt: item.createdAt, chain: MAX_IN_A_ROW } : { handedOutAt: task.createdAt, chain: task.chain ?? 0 };
-        }),
         budget: () => deps.budget({ botId: botId ?? '', taskId: state?.taskId }),
-        modelReady: () => {
-          const wanted = state?.carryOn;
-          return wanted !== undefined && botId !== undefined && deps.modelReady({ botId, model: wanted.model, ...(wanted.pinModel !== undefined ? { pinModel: wanted.pinModel } : {}) });
-        },
+        modelReady: () => modelReady(state?.carryOn?.model ?? ''),
       },
       waits,
     );
@@ -356,7 +352,8 @@ export function createCarryOn(deps: CarryOnDeps): CarryOn {
   const putOff = (sessionId: string, handle: TurnStateHandle | null, why: NotCarriedOn | undefined): Promise<void> => {
     const ids = dueFor(sessionId).map((item) => item.id);
     if (why === undefined || handle === null || handle.get().carryOn?.said === true) return deps.fleet.markCarryOn(ids, 'held').then(() => undefined);
-    return deps.hold(sessionId, async () => {
+    const told = deps.hold(sessionId, async () => {
+      if (deleted.has(sessionId)) return;
       handle.update((state) => {
         if (state.carryOn !== undefined) state.carryOn.said = true;
       });
@@ -366,6 +363,10 @@ export function createCarryOn(deps: CarryOnDeps): CarryOn {
       await deps.fleet.markCarryOn(ids, 'held');
       audit({ ...(botId !== undefined ? { botId } : {}), action: 'carry-on.wait', status: 'waiting', resource: sessionId, detail: why });
       deps.onChanged();
+    });
+    telling.set(sessionId, told);
+    return told.finally(() => {
+      if (telling.get(sessionId) === told) telling.delete(sessionId);
     });
   };
 
@@ -380,15 +381,18 @@ export function createCarryOn(deps: CarryOnDeps): CarryOn {
         const state = handle.get();
         const { botId, carryOn } = state;
         if (botId === undefined || carryOn === undefined) return;
-        const { model, pinModel } = carryOn;
+        const { model } = carryOn;
         const items = dueFor(sessionId);
         const ids = items.map((item) => item.id);
-        // Counted before it is started, like the mark below: what goes wrong from here on has had its turn.
+        // Counted, and on disk, before it is started, like the mark below: what goes wrong from here on, the app
+        // being cut off included, has had its turn.
         handle.update((next) => {
           if (next.carryOn === undefined) return;
+          next.carryOn.inARow = inARow;
           next.carryOn.starts = [...startsWithinHour(next.carryOn.starts, nowMs()), deps.now().toISOString()];
           delete next.carryOn.said;
         });
+        await deps.saved();
         if (!(await deps.fleet.markCarryOn(ids, 'started'))) {
           // Not on disk: a restart would find the results still due and start a second turn. Better none at all.
           deps.log('the results could not be marked as read, so no turn was started for them');
@@ -406,10 +410,11 @@ export function createCarryOn(deps: CarryOnDeps): CarryOn {
             sessionId,
             runKind: 'chat',
             botId,
-            // The model the owner was talking to here, picked by hand or not. Never another: a conversation kept
-            // on this computer must not move to an online service while nobody is looking.
+            // The model the owner was talking to here, picked by hand or not. Never another, a fallback the owner
+            // set up included: a conversation kept on this computer must not move to an online service while
+            // nobody is looking.
             model,
-            ...(pinModel !== undefined ? { pinModel } : {}),
+            pinModel: true,
             input: { carryOn: inARow },
             // Nobody is there: whatever needs a yes goes to the Approvals page and is not done.
             unattended: true,
@@ -422,7 +427,9 @@ export function createCarryOn(deps: CarryOnDeps): CarryOn {
         if (stoppedByOwnersMessage(controller.signal)) {
           // Only when the turn left anything behind; one that was stopped before it began has nothing to explain.
           if (waitingFor(sessionId).every((item) => !ids.includes(item.id))) await deps.say(sessionId, STEPPED_ASIDE, `${NOTE_PREFIX} ${STEPPED_ASIDE_NOTE}`);
-        } else if (!signal.aborted && waitingFor(sessionId).some((item) => ids.includes(item.id))) {
+        } else if (!signal.aborted && result.outcome !== 'stopped' && waitingFor(sessionId).some((item) => ids.includes(item.id))) {
+          // Not for a turn the owner stopped before it had read anything: that is what they wanted, and it is
+          // quiet from there on.
           await deps.say(sessionId, NOT_CARRIED_ON.failed);
         }
         audit({ botId, action: 'carry-on.end', status: result.outcome === 'done' ? 'done' : result.outcome === 'stopped' ? 'stopped' : 'failed', resource: sessionId });
@@ -454,12 +461,18 @@ export function createCarryOn(deps: CarryOnDeps): CarryOn {
     ownerWrote(sessionId) {
       // The message is what the owner was typing.
       typedAt.delete(sessionId);
+      // There after all: it could not be deleted.
+      deleted.delete(sessionId);
       running.get(sessionId)?.controller.abort(new Error(OWNER_WROTE_REASON));
     },
     async deleting(sessionId) {
+      deleted.add(sessionId);
       const entry = running.get(sessionId);
       entry?.controller.abort(new Error('The conversation was deleted.'));
       await entry?.over;
+      await telling.get(sessionId);
+      // What was noted there last is written by now, and nothing puts the file back once it is gone.
+      await deps.saved();
     },
     settingsChanged() {
       for (const sessionId of all()) gather(sessionId);

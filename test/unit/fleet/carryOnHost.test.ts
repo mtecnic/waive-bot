@@ -9,6 +9,7 @@ import type { ClientPort, ParentPortLike } from '../../../src/agent-host/mainLin
 import { payloadHash } from '../../../src/main/approvals/hash';
 import type { FleetBoard } from '../../../src/shared/fleet';
 import type { ChatHostMessage } from '../../../src/shared/ipc';
+import type { RunSummary } from '../../../src/shared/runs';
 import { sendSse, startMockLlmServer } from '../../fixtures/mockLlmServer';
 import type { MockLlmServer } from '../../fixtures/mockLlmServer';
 import { removeTempDirAsync } from '../../fixtures/platform';
@@ -25,7 +26,7 @@ const CARRIED_ON = 'A background job came back, so Assistant carried on by itsel
 const INSTRUCTION = 'Work you handed to another bot from this conversation has come back';
 
 type Message = { type?: string; requestId?: string } & Record<string, unknown>;
-type Body = { messages: { role: string; content: unknown }[]; tools?: { function: { name: string } }[] };
+type Body = { model?: string; messages: { role: string; content: unknown }[]; tools?: { function: { name: string } }[] };
 interface Reply {
   text?: string;
   call?: { name: string; args: Record<string, unknown> };
@@ -50,6 +51,8 @@ const lastUser = (body: Body): string => {
 class FakeMain implements ParentPortLike {
   sent: Message[] = [];
   asked: { action?: string; unattended?: boolean; sessionId?: string }[] = [];
+  /** While set, the rules for a bot's folder are only given once this has resolved: a turn hangs there before it begins. */
+  slowRules: Promise<void> | undefined;
   private listener: ((event: { data: unknown; ports: ClientPort[] }) => void) | null = null;
   constructor(private readonly root: string) {}
   on(_event: 'message', listener: (event: { data: unknown; ports: ClientPort[] }) => void): void {
@@ -61,26 +64,24 @@ class FakeMain implements ParentPortLike {
   postMessage(message: unknown): void {
     const m = message as Message;
     this.sent.push(m);
-    const reply = (data: Record<string, unknown>): void => queueMicrotask(() => this.deliver({ requestId: m.requestId, ...data }));
+    const reply = (data: Record<string, unknown>, after: Promise<void> = Promise.resolve()): void => void after.then(() => this.deliver({ requestId: m.requestId, ...data }));
     if (m.type === 'policy.sandbox') {
       const botId = String(m.botId);
-      reply({
-        type: 'policy.sandbox',
-        policy: {
-          botId,
-          workspaceRoot: join(this.root, 'workspace'),
-          readablePaths: [],
-          writablePaths: [],
-          deniedPaths: [],
-          readOnlyPaths: [],
-          scratchDir: join(this.root, 'scratch'),
-          stateDir: join(this.root, 'state'),
-          network: { mode: 'off' },
-          envAllowlist: [],
-          limits: { defaultTimeoutMs: 30_000, shellTimeoutMs: 120_000, maxTimeoutMs: 3_600_000, maxStdoutBytes: 2_000_000, maxStderrBytes: 512_000 },
-          preset: 'ask',
-        },
-      });
+      const policy = {
+        botId,
+        workspaceRoot: join(this.root, 'workspace'),
+        readablePaths: [],
+        writablePaths: [],
+        deniedPaths: [],
+        readOnlyPaths: [],
+        scratchDir: join(this.root, 'scratch'),
+        stateDir: join(this.root, 'state'),
+        network: { mode: 'off' },
+        envAllowlist: [],
+        limits: { defaultTimeoutMs: 30_000, shellTimeoutMs: 120_000, maxTimeoutMs: 3_600_000, maxStdoutBytes: 2_000_000, maxStderrBytes: 512_000 },
+        preset: 'ask',
+      };
+      reply({ type: 'policy.sandbox', policy }, this.slowRules);
     } else if (m.type === 'audit.append') reply({ type: 'audit.appended', seq: 1 });
     else if (m.type === 'approval.request') {
       const input = m.input as { action?: string; unattended?: boolean; botId: string; payload: unknown };
@@ -341,6 +342,55 @@ describe('a bot carries on by itself when a background job comes back', () => {
     expect(textOf(bodies.at(-1)!)).toContain(`Round ${String(jobs)}`);
   });
 
+  it('"Run again" does not start the count anew: at the bound that result waits as well', async () => {
+    let jobs = 0;
+    brain = (body) => {
+      if (isClerk(body)) return { text: 'Done. Now ask me again.' };
+      if (body.messages.at(-1)?.role === 'tool') return { text: 'Handed over again.' };
+      jobs += 1;
+      return { call: { name: 'hand_off', args: { to: 'clerk', title: `Round ${String(jobs)}`, task: `Round ${String(jobs)}: look once more and report back.` } } };
+    };
+    await boot();
+    say('t1', 'Ask the clerk to sort the invoices');
+    await until(() => main.audits('carry-on.wait').length === 1, 'the bound');
+    expect(((await saved()).carryOn as { inARow: number }).inARow).toBe(MAX_IN_A_ROW);
+
+    // The owner runs the last job once more from the Team page. It is still that bot's job, and still at the bound.
+    const last = (await board()).tasks.find((task) => task.title === `Round ${String(jobs)}`)!;
+    expect(await rpc({ method: 'fleet.startTask', req: { toBotId: last.toBotId, title: last.title, prompt: last.prompt, originSessionId: 'session-1' } })).toMatchObject({ ok: true });
+    await until(async () => (await board()).inbox.length === 2, 'the second result');
+    await until(async () => (await board()).inbox.every((item) => item.carryOn === 'held'), 'both left for the owner');
+    await quiet();
+    expect(main.audits('carry-on.start')).toHaveLength(MAX_IN_A_ROW);
+    expect((await shown()).filter((line) => line === `app: ${NOT_CARRIED_ON.row}`)).toHaveLength(1);
+  });
+
+  it.each([
+    ['has been switched off', { enabled: false }],
+    ['does not answer', { baseUrl: 'http://127.0.0.1:1/v1' }],
+  ])('starts nothing on another model when the service of the owner’s %s', async (_what, broken) => {
+    const clerk = gate();
+    brain = story({ text: 'March is missing.', after: clerk.promise });
+    await boot({ waits: { gatherMs: 300 } });
+    // The owner did not pick the model by hand, and has another one set up to fall back on.
+    say('t1', 'Ask the clerk to sort the invoices');
+    await page.over('t1');
+    await until(() => bodies.some(isClerk), 'the job');
+    const now = settings() as { providers: Record<string, unknown>[] };
+    const [own] = now.providers;
+    main.deliver({
+      type: 'settings.changed',
+      settings: { ...now, providers: [{ ...own, ...broken }, { ...own, id: 'spare', label: 'Spare' }], roles: { main: 'spare/spare-model' }, failover: { fallbacks: ['spare/spare-model'] } },
+    });
+    clerk.open();
+    await until(() => main.audits('carry-on.wait').length === 1, 'the refusal');
+    await quiet();
+    expect(main.audits('carry-on')).toEqual(['carry-on.wait:waiting']);
+    expect(bodies.map((body) => body.model)).not.toContain('spare-model');
+    expect((await shown()).at(-1)).toBe(`app: ${NOT_CARRIED_ON.model}`);
+    expect((await board()).inbox[0]?.carryOn).toBe('held');
+  });
+
   it('reads several results in one turn', async () => {
     const clerk = gate();
     let handed = 0;
@@ -408,6 +458,42 @@ describe('a bot carries on by itself when a background job comes back', () => {
     say('t3', 'What came back?');
     await page.over('t3');
     expect(textOf(bodies.at(-1)!)).toContain('March is missing.');
+  });
+
+  it('Stop also holds for a turn that was still being prepared: nothing says it failed, and nothing more is started', async () => {
+    const [first, second, rules] = [gate(), gate(), gate()];
+    let handed = 0;
+    brain = (body) => {
+      if (isClerk(body)) return { text: 'One part is ready.', after: (textOf(body).includes('Part 1 of') ? first : second).promise };
+      if (handed === 2) return { text: 'Handed over.' };
+      handed += 1;
+      return { call: { name: 'hand_off', args: { to: 'clerk', title: `Part ${String(handed)}`, task: `Part ${String(handed)} of the work, please do it now.` } } };
+    };
+    await boot();
+    say('t1', 'Split this in two');
+    await page.over('t1');
+    await until(() => bodies.filter(isClerk).length === 2, 'both jobs');
+    main.slowRules = rules.promise;
+    first.open();
+    const run = await until(async () => (await rpc<RunSummary[]>({ method: 'runs.list' })).find((entry) => entry.carryOn !== undefined), 'the turn the app started');
+    await rpc({ method: 'runs.stop', runId: run.id });
+    await until(() => main.audits('carry-on.end').length === 1, 'the end of the turn');
+    main.slowRules = undefined;
+    rules.open();
+    expect(main.audits('carry-on.end')).toEqual(['carry-on.end:stopped']);
+    expect((await saved()).last).toMatchObject({ outcome: 'stopped', exit: 'cancelled_pre_iteration' });
+
+    // The other job comes back later. The owner has said Stop: it waits, without a word.
+    second.open();
+    await until(async () => (await board()).inbox.some((item) => item.carryOn === 'held'), 'the second result, left alone');
+    await quiet();
+    expect(main.audits('carry-on.start')).toHaveLength(1);
+    expect(carriedOn()).toEqual([]);
+    expect((await shown()).filter((line) => line.startsWith('app:') && !line.includes('Part'))).toEqual([]);
+    // The owner's next message takes both along.
+    say('t2', 'What came back?');
+    await page.over('t2');
+    expect((await board()).inbox).toEqual([]);
   });
 
   it('waits while the owner is typing', async () => {

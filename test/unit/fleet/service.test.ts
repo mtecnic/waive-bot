@@ -414,8 +414,6 @@ describe('which results a bot may carry on with by itself', () => {
     await vi.waitFor(() => expect(w.due).toHaveLength(1), WAIT);
     expect(w.due).toEqual([{ sessionId: 'chat-1', onDisk: ['due'] }]);
     expect(w.fleet.inbox()[0]).toMatchObject({ carryOn: 'due', toSessionId: 'chat-1' });
-    // Handed out in a turn the owner had asked for: the chain has not begun.
-    expect(w.fleet.tasks()[0]?.chain).toBeUndefined();
   });
 
   it('also when the job did not work out, and never when the owner or the closing app stopped it', async () => {
@@ -474,15 +472,12 @@ describe('which results a bot may carry on with by itself', () => {
     expect(await w.fleet.markCarryOn(w.fleet.inbox().map((item) => item.id), 'started')).toBe(false);
   });
 
-  it('a job handed out in a turn the app had started carries the length of the chain with it', async () => {
+  it('also one handed out in a turn the app had started, and what became of each result survives a restart', async () => {
     const w = await world();
     const { id } = await handOut(w, 'chat-1', 3);
     await settled(w, id);
-    expect(w.fleet.tasks()[0]?.chain).toBe(3);
     await w.fleet.shutdown();
-    // The count, and what became of each result, survive a restart.
     const again = await world({ dir: w.dir });
-    expect(again.fleet.tasks()[0]?.chain).toBe(3);
     expect(again.fleet.inbox()[0]?.carryOn).toBe('due');
     expect(again.due).toEqual([]);
   });

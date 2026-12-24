@@ -95,7 +95,6 @@ const StoredTask = z.object({
   summary: z.string().max(20_000).optional(),
   delivered: z.boolean(),
   needsOk: z.boolean().optional(),
-  chain: z.number().int().min(0).max(1000).optional(),
   again: z.boolean().optional(),
 });
 const StoredInboxItem = z.object({
@@ -179,11 +178,10 @@ function readStored(file: string, log: Log): { tasks: FleetTask[]; inbox: FleetI
   for (const entry of parsed.data.tasks) {
     const task = StoredTask.safeParse(entry);
     if (!task.success) continue;
-    const { fromBotId, startedAt, finishedAt, origin, summary, needsOk, chain, again, ...rest } = task.data;
+    const { fromBotId, startedAt, finishedAt, origin, summary, needsOk, again, ...rest } = task.data;
     tasks.push({
       ...rest,
       ...(needsOk === true ? { needsOk: true } : {}),
-      ...(chain !== undefined ? { chain } : {}),
       ...(again === true ? { again: true } : {}),
       ...(fromBotId !== undefined ? { fromBotId } : {}),
       ...(startedAt !== undefined ? { startedAt } : {}),
@@ -556,7 +554,6 @@ export function createFleetService(deps: FleetServiceDeps): FleetService {
       let parent: AgentTurnRequest['parent'];
       let fromBotId: string | undefined;
       let back: FleetTask['origin'];
-      let chain = 0;
       let again = false;
       if (origin !== undefined) {
         // A bot is asking. Whom it may hand work to is the owner's setting, read now and never taken from the request.
@@ -569,7 +566,6 @@ export function createFleetService(deps: FleetServiceDeps): FleetService {
         parent = { runId: asking.id, depth: asking.depth, taskId: asking.taskId };
         fromBotId = asker.id;
         back = { sessionId: origin.sessionId, botId: asker.id };
-        chain = summary?.carryOn ?? 0;
       } else if (request.originSessionId !== undefined) {
         // The owner asked from a conversation; the result goes back to it. When it is a job a bot there had handed
         // out and the owner now runs again (after answering what it asked, or with "Run again"), it stays that
@@ -626,7 +622,6 @@ export function createFleetService(deps: FleetServiceDeps): FleetService {
         // The prefix is what marks the conversation as a background task's in the list of conversations.
         sessionId: `${SESSION_PREFIX.background}${id}`,
         ...(back !== undefined ? { origin: back } : {}),
-        ...(chain > 0 ? { chain } : {}),
         ...(again ? { again: true } : {}),
         delivered: false,
       };

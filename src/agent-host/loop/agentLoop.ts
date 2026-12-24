@@ -63,7 +63,7 @@ import type { LoopProfile } from '../profile';
 import { PAUSED_LIMIT, tightenLimits } from '../budgets/meter';
 import { progressed, progressSignature } from '../runs/ledger';
 import type { ProgressSignature } from '../runs/ledger';
-import { RunRefusedError, stoppedByAppClosing } from '../runs/runRegistry';
+import { RunRefusedError, stoppedByAppClosing, stoppedByOwnersMessage } from '../runs/runRegistry';
 import { interruptedWork, memoryTurnStateHandle } from '../runs/turnState';
 import { reshapedCount, useResultLimits } from '../tools/executor';
 import { dataNote, scrubSecrets } from '../tools/guardrails';
@@ -759,6 +759,16 @@ function trace(t: Pick<Turn, 'deps'>, what: string, tell: (traces: AgentLoopDeps
   }
 }
 
+/**
+ * Which model does a turn's mechanical calls: the one the owner set for quick jobs. A turn the app started by
+ * itself stays on its own model for these as well: it reads the whole conversation, and what the owner keeps on
+ * this computer must not go to another service while nobody is looking.
+ */
+function planForQuickJobs(t: Turn): CompletionPlan {
+  if ('carryOn' in t.req.input) return t.plan;
+  return t.deps.planFor({ role: 'fast', bot: t.bot }) ?? t.plan;
+}
+
 /** A mechanical call (a summary of the conversation): metered like any other, thinking off, nothing shown. */
 function mechanicalCall(t: Turn): (req: Pick<ChatRequest, 'messages' | 'maxOutputTokens'>, signal: AbortSignal) => AsyncIterable<StreamEvent> {
   return async function* (req, signal) {
@@ -768,7 +778,7 @@ function mechanicalCall(t: Turn): (req: Pick<ChatRequest, 'messages' | 'maxOutpu
       yield { type: 'finish', reason: 'error' };
       return;
     }
-    const plan = t.deps.planFor({ role: 'fast', bot: t.bot }) ?? t.plan;
+    const plan = planForQuickJobs(t);
     const started = t.deps.timers.now();
     const seen: Pick<Reply, 'usage' | 'servedBy' | 'finish' | 'text'> = { finish: 'error', text: '' };
     try {
@@ -811,9 +821,9 @@ async function compact(t: Turn, messages: StoredMessage[], measure: ContextMeasu
         ? undefined
         : t.deps.extras?.offerFacts?.({ bot: t.bot, sessionId: t.req.sessionId, runId: t.run.id, signal: t.signal, complete });
     // The summary is written by the fast-role model when one is set; its window sizes the pieces it is fed.
-    const fastPlan = t.deps.planFor({ role: 'fast', bot: t.bot });
+    const fastPlan = planForQuickJobs(t);
     let summariserWindow: number | undefined;
-    if (fastPlan !== undefined && fastPlan.candidates[0]?.ref !== t.plan.candidates[0]?.ref) {
+    if (fastPlan.candidates[0]?.ref !== t.plan.candidates[0]?.ref) {
       summariserWindow = await t.deps.context
         .budgetFor(fastPlan, { thinking: false }, t.signal)
         .then((budget) => budget.window, () => undefined);
@@ -2759,13 +2769,17 @@ export async function runAgentTurn(
         append(t, record);
         t.send({ type: 'status', kind: 'notice', text: line });
       };
-      // The owner wrote, or put the result aside, while the turn was being prepared: there is nothing to carry on
-      // with, or somebody who goes first. The conversation is left as it was, with no sign of a turn that never was.
+      // The owner wrote, pressed Stop or put the result aside while the turn was being prepared: there is nothing
+      // to carry on with, or somebody who goes first. The conversation is left as it was, with no sign of a turn
+      // that never was, but for one thing: Stop holds for what comes back later, as it does for any turn.
       if (live.signal.aborted || drainTaskInbox(t, say) === 0) {
+        const byOwner = live.signal.aborted && !stoppedByOwnersMessage(live.signal) && !stoppedByAppClosing(live.signal);
         state.settle(promptRow, 'cancelled');
         state.update((s) => {
           delete s.checkpoint;
+          if (byOwner) s.last = { turnId: req.turnId, exit: 'cancelled_pre_iteration', outcome: 'stopped', at: deps.now().toISOString() };
         });
+        await deps.turnState.flush().catch((err: unknown) => deps.log('turn state could not be saved', err));
         send({ type: 'turn-end', exit: 'cancelled_pre_iteration', outcome: 'stopped', resumable: false });
         send({ type: 'finish', reason: finishReasonOf('cancelled_pre_iteration') });
         t.endedAs = 'stopped';
