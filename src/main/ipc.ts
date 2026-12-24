@@ -137,6 +137,7 @@ import { missingScopes, shopPreset } from '../shared/shopPresets';
 import type { AgentHostSupervisor } from './agentHostSupervisor';
 import type { ApprovalInbox } from './approvals/inbox';
 import type { LearnedTrust } from './approvals/learned';
+import type { ResultDelivery } from './results/delivery';
 import type { AuditLog } from './audit/auditLog';
 import type { BotSecrets } from './botSecrets';
 import type { BrowserService } from './browser/browserService';
@@ -172,6 +173,8 @@ export interface IpcDeps {
   approvals: ApprovalInbox;
   /** The learned rules (approvals/learned.ts): read and taken back from the page, never made by it. */
   learned: Pick<LearnedTrust, 'rules' | 'revoke'>;
+  /** Where the results of scheduled tasks are sent (results/delivery.ts): the owner's choice comes in with a save and is kept there. */
+  results: Pick<ResultDelivery, 'list' | 'save' | 'removed'>;
   audit: AuditLog;
   botSecrets: BotSecrets;
   oauth: OAuthService;
@@ -258,7 +261,7 @@ function handle(channel: string, handler: (payload: unknown, event: IpcMainInvok
  * Returns a function that removes the handlers.
  */
 export function registerIpc(deps: IpcDeps): () => void {
-  const { store, vault, supervisor, approvals, audit, botSecrets, pickFolderOverride } = deps;
+  const { store, vault, supervisor, approvals, audit, results, botSecrets, pickFolderOverride } = deps;
   handle(IPC.settingsGet, () => store.get());
   handle(IPC.settingsSet, (payload) => {
     const req = SettingsSetReq.parse(payload);
@@ -672,17 +675,18 @@ export function registerIpc(deps: IpcDeps): () => void {
     await supervisor.rpc({ method: 'memory.rejectProposal', id: MemoryProposalReq.parse(payload).id });
   });
 
-  handle(IPC.routinesList, () => supervisor.rpc({ method: 'routines.list' }));
+  handle(IPC.routinesList, () => results.list(() => supervisor.rpc({ method: 'routines.list' })));
   handle(IPC.routinesSave, async (payload) => {
     const { routine } = RoutineSaveReq.parse(payload);
     // X-32: a task another app can start never exists without a secret to check the call against.
     const problem = await webhookSaveProblem(routine, (id) => vault.hasScopedSecret('webhook', id, webhookBinding(id)));
     if (problem !== null) throw new Error(problem);
-    return supervisor.rpc({ method: 'routines.save', routine });
+    return results.save(routine, (task) => supervisor.rpc({ method: 'routines.save', routine: task }));
   });
   handle(IPC.routinesRemove, async (payload) => {
     const { id } = RoutineIdReq.parse(payload);
     await supervisor.rpc({ method: 'routines.remove', id });
+    await results.removed(id);
     // The secret that signed its webhook has nothing left to sign for.
     await vault.deleteScopedSecret('webhook', id).catch(() => undefined);
   });

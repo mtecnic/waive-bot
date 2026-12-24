@@ -137,6 +137,7 @@ import { commandLineUsesGit, GIT_CHECK_REFUSED, gitNeedsOutside } from './tools/
 import { containProgram, createCommandRunner, createHostProbe, createHostWindowsContainer, RUNNER_TEXTS } from './sandbox/runner';
 import { containerOwners, setWindowsContainer, windowsContainer } from './sandbox/winContainer';
 import { createScheduler } from './scheduler/engine';
+import { routineOutcome } from './scheduler/outcome';
 import { openSchedulerStore } from './scheduler/store';
 import type { SchedulerStore } from './scheduler/store';
 import { createHostServices } from './services';
@@ -792,18 +793,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
           signal,
         );
         link.notify({ type: 'event', event: 'sessions.changed' });
-        const summary = (result.finalText.trim() !== '' ? result.finalText : (result.report ?? '')).slice(0, 4000);
-        const status =
-          result.exit === 'budget_stop'
-            ? 'over-budget'
-            : result.outcome === 'done'
-              ? 'success'
-              : result.outcome === 'paused'
-                ? 'partial'
-                : result.outcome === 'stopped'
-                  ? 'interrupted'
-                  : 'error';
-        return { status, sessionId, ...(summary !== '' ? { summary } : {}) };
+        return { ...routineOutcome(result), sessionId };
       },
       notify: (notice) =>
         notice.type === 'changed'
@@ -2163,6 +2153,12 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         return requireDiscord().postApproval(request.message);
       case 'discord.approvalEdit':
         return { ok: await requireDiscord().editApproval(request.edit) };
+      // The same for a scheduled task's result: main decided whether and to whom and wrote the text.
+      case 'discord.resultPost':
+        return requireDiscord().postResult(request.message);
+      case 'discord.resultWithdraw':
+        requireDiscord().withdrawResult();
+        return null;
       case 'providers.selfCheck':
         return selfCheck();
       case 'providers.identify':

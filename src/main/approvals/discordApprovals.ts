@@ -14,6 +14,7 @@ import {
   parseDiscordApprovalCustomId,
 } from '../../shared/discordApprovals';
 import type { DiscordApprovalAnswer, DiscordApprovalButton, DiscordApprovalEdit, DiscordApprovalPost, DiscordApprovalPosted, DiscordApprovalVerdict } from '../../shared/discordApprovals';
+import { discordOwner, discordOwnerProblem } from '../../shared/discordOwner';
 import { isMessagingSession, sessionKindOfId } from '../../shared/sessions';
 import type { Settings } from '../../shared/settings';
 import type { AuditLog } from '../audit/auditLog';
@@ -172,8 +173,9 @@ export class DiscordApprovals {
       return null;
     }
     const discord = settings.integrations.discord;
-    const owner = discord.ownerUserId;
-    if (!discord.enabled || !discord.approvalsInDm || owner === undefined || !discord.allowedUserIds.includes(owner)) return null;
+    const marked = discordOwner(discord);
+    if (!discord.approvalsInDm || discordOwnerProblem(discord) !== null || marked === null) return null;
+    const owner = marked.userId;
     // "Pause all bots": nothing is sent to Discord and nothing is answered from there until the owner resumes.
     if (settings.background.paused) return null;
     // The bot the owner put on Discord. Requests of every bot of the app arrive through its connection: it carries
@@ -184,7 +186,7 @@ export class DiscordApprovals {
     // What the switch was given for: this account, through this bot on Discord. A message is good only while
     // both are as they were when the message was made.
     const carrierName = settings.bots.find((bot) => bot.id === carrierBotId)?.name ?? discord.botName ?? 'your bot';
-    return { ownerUserId: owner, carrierBotId, carrierName, ownerBotId, key: JSON.stringify([owner, discord.applicationId ?? '', discord.botUserId ?? '']), bots: new Set(settings.bots.map((bot) => bot.id)) };
+    return { ownerUserId: owner, carrierBotId, carrierName, ownerBotId, key: marked.key, bots: new Set(settings.bots.map((bot) => bot.id)) };
   }
 
   /**

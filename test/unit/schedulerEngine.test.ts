@@ -152,6 +152,16 @@ describe('scheduler: saving', () => {
   });
 });
 
+describe('scheduler: where a result is sent is not its to say', () => {
+  it('drops the owner’s choice from whatever it is handed, so no task stored here has one', async () => {
+    const h = harness();
+    const saved = await h.scheduler.save({ ...routine('a'), alsoSendTo: ['discord-dm'] });
+    expect(saved).not.toHaveProperty('alsoSendTo');
+    expect((await h.scheduler.list())[0]).not.toHaveProperty('alsoSendTo');
+    expect(h.store.list()[0]?.routine).not.toHaveProperty('alsoSendTo');
+  });
+});
+
 describe('scheduler: running what is due', () => {
   it('runs a due routine as its standalone prompt with its token budget, records the outcome and moves it to its next time', async () => {
     const h = harness();
@@ -178,6 +188,27 @@ describe('scheduler: running what is due', () => {
     expect(h.notices).toHaveLength(1);
     expect(h.notices[0]).toMatchObject({ type: 'run-finished', routineName: 'Task a', run: { routineId: 'a', status: 'success' } });
     expect(h.notices.some((notice) => notice.type === 'changed')).toBe(false);
+  });
+
+  it('says once, when a run ends, that its words are the bot\'s own, and never of an error or a report of the app\'s', async () => {
+    const outcomes: [RoutineOutcome | Error, boolean][] = [
+      [{ status: 'success', summary: 'All done.', answered: true }, true],
+      [{ status: 'partial', summary: 'Half of it.', answered: true }, true],
+      [{ status: 'partial', summary: 'Changed: a.txt' }, false],
+      [new Error('the loop blew up'), false],
+    ];
+    for (const [outcome, answered] of outcomes) {
+      const h = harness();
+      await h.scheduler.save(routine('a'));
+      h.respond(() => {
+        if (outcome instanceof Error) throw outcome;
+        return outcome;
+      });
+      h.clock.t = T0 + HOUR;
+      await h.tick();
+      expect(h.finished().map((run) => run.answered)).toEqual([answered ? true : undefined]);
+      expect((await h.scheduler.history('a', 1))[0]).not.toHaveProperty('answered');
+    }
   });
 
   it('records every way a run can end: partial, error, over-budget, and a run that throws', async () => {

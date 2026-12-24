@@ -68,6 +68,8 @@ const SLOW_RPC_TIMEOUT_MS: Partial<Record<HostRpcMethod, number>> = {
   'providers.healthCheck': HEALTH_COLD_LOAD_MS + 90_000,
   'discord.checkToken': 30_000,
   'discord.start': 30_000,
+  // Two requests to Discord, each with a time limit of its own. Giving up early would leave open whether it was posted.
+  'discord.resultPost': 60_000,
   'providers.selfCheck': 120_000,
   'providers.identify': 30_000,
   'memory.exportTo': 60_000,
@@ -174,6 +176,8 @@ export interface AgentHostSupervisorOptions {
   onRuns?(runs: RunSummary[]): void;
   /** A scheduled run ended, was missed or was held back. */
   onRoutineRunFinished?(run: RoutineRun): void;
+  /** The set of scheduled tasks changed: one was saved or removed, by the page or by a bot, or its next time moved. */
+  onRoutinesChanged?(): void;
   /**
    * Test builds only: sees every message on its way to the host, so a test
    * can prove that none of them carries a secret the broker should have
@@ -567,6 +571,7 @@ export class AgentHostSupervisor {
         return;
       case 'routines.changed':
         this.broadcast(IPC.routinesChanged, null);
+        this.options.onRoutinesChanged?.();
         return;
       case 'routines.runFinished':
         this.broadcast(IPC.routinesRunFinished, { run: message.run, routineName: message.routineName });
