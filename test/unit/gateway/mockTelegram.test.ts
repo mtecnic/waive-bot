@@ -59,4 +59,43 @@ describe('mock Telegram', () => {
     expect((await call('getUpdates')).status).toBe(200);
     expect((await call('noSuchMethod')).status).toBe(404);
   });
+
+  it('gives out only the kinds of update that are asked for, and takes each press back once it is answered', async () => {
+    mock = await startMockTelegram();
+    const ana = { id: 7, first_name: 'Ana' };
+    const sent = (await call('sendMessage', { chat_id: 7, text: 'pick one', reply_markup: { inline_keyboard: [[{ text: 'Yes', callback_data: 'y', style: 'success' }, { text: 'No', callback_data: 'n' }]] } })).json.result as { message_id: number };
+    const message = mock.messages[0]!;
+    expect(message.keyboard).toEqual([[{ text: 'Yes', data: 'y', style: 'success' }, { text: 'No', data: 'n' }]]);
+    const id = mock.press(message, 'Yes', ana);
+    expect((await call('getUpdates', { offset: 0, allowed_updates: ['message'] })).json.result).toEqual([]);
+    expect((await call('getUpdates', { offset: 0, allowed_updates: ['message', 'callback_query'] })).json.result).toEqual([
+      { update_id: 1000, callback_query: { id, from: { is_bot: false, ...ana }, message: { message_id: sent.message_id, date: 1_700_000_000, from: mock.bot, chat: { id: 7, type: 'private' }, text: 'pick one' }, chat_instance: '1', data: 'y' } },
+    ]);
+    expect((await call('answerCallbackQuery', { callback_query_id: id, text: 'Done', show_alert: true })).status).toBe(200);
+    expect((await call('answerCallbackQuery', { callback_query_id: id })).status).toBe(400);
+    expect(mock.pressAnswers).toEqual([{ id, text: 'Done', alert: true }]);
+    // The buttons go with an edit that names none, and then cannot be pressed.
+    expect((await call('editMessageReplyMarkup', { chat_id: 7, message_id: sent.message_id, reply_markup: { inline_keyboard: [] } })).status).toBe(200);
+    expect(message).toMatchObject({ text: 'pick one', edits: [], sentButtons: [{ text: 'Yes' }, { text: 'No' }] });
+    expect(() => mock.press(message, 'Yes', ana)).toThrow(/no button/);
+    expect((await call('editMessageReplyMarkup', { chat_id: 7, message_id: sent.message_id })).json.description).toMatch(/not modified/);
+  });
+
+  it('refuses what the documentation rules out: entities that overlap, button data that is too long, a person who blocked the bot', async () => {
+    mock = await startMockTelegram();
+    const send = (over: object): Promise<number> => call('sendMessage', { chat_id: 7, text: 'one two three', ...over }).then((answer) => answer.status);
+    const entity = (type: string, offset: number, length: number): object => ({ type, offset, length });
+    expect(await send({ entities: [entity('blockquote', 0, 13), entity('bold', 4, 3)] })).toBe(200);
+    expect(await send({ entities: [entity('blockquote', 0, 7), entity('bold', 4, 9)] })).toBe(400);
+    expect(await send({ entities: [entity('blockquote', 0, 13), entity('code', 4, 3)] })).toBe(400);
+    expect(await send({ entities: [entity('bold', 0, 14)] })).toBe(400);
+    expect(await send({ entities: [entity('bold', 0, 0)] })).toBe(400);
+    const button = (data: string): object => ({ reply_markup: { inline_keyboard: [[{ text: 'Yes', callback_data: data }]] } });
+    expect(await send(button('x'.repeat(64)))).toBe(200);
+    expect(await send(button('x'.repeat(65)))).toBe(400);
+    expect(await send(button('é'.repeat(33)))).toBe(400);
+    mock.blockedBy.add(7);
+    expect(await send({})).toBe(403);
+    expect(mock.messages).toHaveLength(2);
+  });
 });
