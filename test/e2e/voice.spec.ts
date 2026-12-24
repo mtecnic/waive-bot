@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { startMockVoice, MOCK_TRANSCRIPT } from '../fixtures/mockVoice';
@@ -5,7 +6,7 @@ import { closeCurrent, launch, onClose } from './harness';
 import { assistantText, brokerStats, chatRequests, HOST_TAP_ENV, profileText, send, sentToHost, turnOver, waitForPicker } from './helpers';
 
 // A STAND-IN SPEECH SERVICE AND CHROMIUM'S FAKE MICROPHONE ONLY. No real speech service, microphone or loudspeaker
-// was used; that sound really comes out of a speaker has never been checked. The last test speaks with the voices of Windows.
+// was used; that sound really comes out of a speaker has never been checked. The last test uses the voices of Windows.
 
 test.afterEach(closeCurrent);
 
@@ -197,8 +198,26 @@ test('replies are read by the voice of the computer: with no address, by itself 
   expect(await spoken(page)).toEqual([]);
 });
 
-test('Windows: the voices that come with the system are there, and one of them speaks', async () => {
+/**
+ * Whether Windows can speak on this machine at all, asked without the app: its own speech program says one word
+ * to the sound output. A machine without a sound output (the hosted runners) refuses that, whoever asks.
+ */
+function windowsSpeaks(): { ok: boolean; said: string } {
+  const script = [
+    "$ErrorActionPreference = 'Stop';",
+    "try { Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.SetOutputToDefaultAudioDevice(); $s.Speak('One.'); 'SPOKE' } catch { 'refused: ' + $_.Exception.Message };",
+    "'sound devices: ' + @(Get-CimInstance Win32_SoundDevice).Count;",
+    "'sound service: ' + (Get-Service Audiosrv).Status",
+  ].join(' ');
+  const { stdout, stderr } = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', timeout: 60_000, windowsHide: true });
+  return { ok: /^SPOKE\r?$/m.test(stdout), said: `${stdout}${stderr}`.trim().replace(/\s*\r?\n\s*/g, '; ') };
+}
+
+test('Windows: the voices that come with the system are there; one of them speaks where Windows itself can, and elsewhere the app says that it could not', async () => {
   test.skip(process.platform !== 'win32', 'Needs the voices of Windows.');
+  test.setTimeout(150_000);
+  const windows = windowsSpeaks();
+  console.log(`speech of this Windows, without the app: ${windows.said}`);
   const { page } = await launch({ settings: { voice: { enabled: true } } });
   await waitForPicker(page, 'mock/mock-model');
   await page.getByTestId('open-settings').click();
@@ -206,10 +225,26 @@ test('Windows: the voices that come with the system are there, and one of them s
   const names = await page.getByTestId('voice-computer').locator('option').allTextContents();
   test.info().annotations.push({ type: 'voices', description: names.join(', ') });
   console.log(`voices of this Windows: ${names.join(', ')}`);
+  // What the system reports for each sentence, beside what the app makes of it.
+  await page.evaluate(`(() => {
+    const speak = speechSynthesis.speak.bind(speechSynthesis);
+    window.wbHeard = [];
+    speechSynthesis.speak = (words) => {
+      for (const what of ['start', 'end', 'error']) words.addEventListener(what, (event) => window.wbHeard.push(what + (event.error ? ':' + event.error : '')));
+      speak(words);
+    };
+  })()`);
+  const heard = (): Promise<string[]> => page.evaluate('window.wbHeard') as Promise<string[]>;
   const listen = page.getByTestId('voice-computer-try');
   await listen.click();
-  // It began, and it came to its end by itself, without a complaint.
-  await expect(listen).toHaveText('Stop');
+  // It comes to its end by itself, whichever it is.
+  await expect.poll(async () => (await heard()).some((what) => what === 'end' || what.startsWith('error')), { timeout: 30_000 }).toBe(true);
   await expect(listen).toHaveText('Listen to it', { timeout: 20_000 });
-  await expect(page.getByTestId('voice-computer-problem')).toHaveCount(0);
+  console.log(`speech of this Windows, in the app: ${(await heard()).join(', ')}`);
+  if (windows.ok) {
+    expect(await heard()).toEqual(['start', 'end']);
+    await expect(page.getByTestId('voice-computer-problem')).toHaveCount(0);
+  } else {
+    await expect(page.getByTestId('voice-computer-problem')).toHaveText('This computer’s voice did not speak. Check that sound works in other apps.');
+  }
 });

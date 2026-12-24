@@ -645,7 +645,7 @@ This is the single reference for the state of every feature. The tour sections a
 | Worktree review | Works (tested here) | Git on Windows: on the CI job only, never on a desktop |
 | Workflow mode | Works (tested here) | One ready-made workflow needs contained commands |
 | External engines | Off until you supply the coding program | Real programs never run; not contained; on Windows a `.cmd` program takes a one-line task only |
-| Voice | Read aloud works with the computer's own voice; talking is off until you supply a speech service | The voice of Windows spoke on the hosted Windows runner, which has no speaker to listen to; no real microphone or speech service |
+| Voice | Read aloud works with the computer's own voice; talking is off until you supply a speech service | Never heard: on the hosted Windows runner the app finds the voices of Windows, but none of them can speak there; no real microphone or speech service |
 | Sign in with ChatGPT | Off until you supply your own programme enrolment | Never met the real programme |
 | Relay client | Interface only | No relay service exists |
 | Desktop control | Interface only | No driver for any system |
