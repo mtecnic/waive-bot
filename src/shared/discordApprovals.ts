@@ -100,8 +100,22 @@ export const DiscordApprovalEdit = z.object({
 });
 export type DiscordApprovalEdit = z.infer<typeof DiscordApprovalEdit>;
 
-/** What the host answers: where the message is, or that it was not posted. Main reads it through this, like everything the host says. */
-export const DiscordApprovalPosted = z.union([z.object({ ok: z.literal(true), channelId: Snowflake, messageId: Snowflake }), z.object({ ok: z.literal(false) })]);
+/**
+ * What the host answers when a message is not known to have been posted. The main process does something else in each case:
+ * 'later': nothing was posted, and it may work another time (the bot is not online, the service asked it to slow down
+ * for `waitMs`, or the settings the host has do not allow it at this moment);
+ * 'refused': nothing was posted, and trying again will not help;
+ * 'unknown': it may have been posted (the connection broke before the service answered).
+ *
+ * The host never waits by itself before it posts: while it did, the owner could pause the bots, move the mark or
+ * switch this off, and the message would still go. Whoever waits is the main process, which looks at everything again
+ * afterwards.
+ */
+export const NotPosted = z.object({ ok: z.literal(false), why: z.enum(['later', 'refused', 'unknown']), waitMs: z.number().int().min(0).optional() });
+export type NotPosted = z.infer<typeof NotPosted>;
+
+/** What the host answers: where the message is, or why it is not there. Main reads it through this, like everything the host says. */
+export const DiscordApprovalPosted = z.union([z.object({ ok: z.literal(true), channelId: Snowflake, messageId: Snowflake }), NotPosted]);
 export type DiscordApprovalPosted = z.infer<typeof DiscordApprovalPosted>;
 
 /**

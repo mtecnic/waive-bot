@@ -229,13 +229,20 @@ async function main(): Promise<void> {
       return started?.ok === true ? 'started' : 'failed';
     },
   };
+  const hostRpc: AgentHostSupervisor['rpc'] = (call) => (supervisor === null ? Promise.reject(new Error('The app is still starting. Try again in a moment.')) : supervisor.rpc(call));
+  /** Whether a bot is connected to its service right now. Rejects while the agent host is not there, and then neither is the connection. */
+  const online = {
+    discord: async (): Promise<boolean> => ((await hostRpc({ method: 'discord.status' })) as { state?: unknown } | null)?.state === 'online',
+    telegram: async (): Promise<boolean> => ((await hostRpc({ method: 'gateway.status', platform: 'telegram' })) as Partial<GatewayStatus>[] | null)?.[0]?.state === 'online',
+  };
   const wasDone = (done: unknown): boolean => typeof done === 'object' && done !== null && (done as { ok?: unknown }).ok === true;
   const discordApprovals: DiscordApprovals = new DiscordApprovals({
     ...answerable,
+    // Asked first, so that an agent host that is not there means "later" and not "nobody knows what became of it".
     post: async (message) => {
-      if (supervisor === null) return { ok: false };
-      const posted = DiscordApprovalPosted.safeParse(await supervisor.rpc({ method: 'discord.approvalPost', message }));
-      return posted.success ? posted.data : { ok: false };
+      if (!(await online.discord().catch(() => false))) return { ok: false, why: 'later' };
+      const posted = DiscordApprovalPosted.safeParse(await hostRpc({ method: 'discord.approvalPost', message }));
+      return posted.success ? posted.data : { ok: false, why: 'unknown' };
     },
     edit: async (edit) => supervisor !== null && wasDone(await supervisor.rpc({ method: 'discord.approvalEdit', edit })),
     onNotTheOwners: (id) => telegramApprovals.withdraw(id),
@@ -243,9 +250,9 @@ async function main(): Promise<void> {
   const telegramApprovals: TelegramApprovals = new TelegramApprovals({
     ...answerable,
     post: async (message) => {
-      if (supervisor === null) return { ok: false };
-      const posted = TelegramApprovalPosted.safeParse(await supervisor.rpc({ method: 'telegram.approvalPost', message }));
-      return posted.success ? posted.data : { ok: false };
+      if (!(await online.telegram().catch(() => false))) return { ok: false, why: 'later' };
+      const posted = TelegramApprovalPosted.safeParse(await hostRpc({ method: 'telegram.approvalPost', message }));
+      return posted.success ? posted.data : { ok: false, why: 'unknown' };
     },
     edit: async (edit) => supervisor !== null && wasDone(await supervisor.rpc({ method: 'telegram.approvalEdit', edit })),
     onNotTheOwners: (id) => discordApprovals.withdraw(id),
@@ -407,7 +414,6 @@ async function main(): Promise<void> {
   plugins.onChanged(() => tellWindow(IPC.pluginsChanged, null));
   /** The check of installed packages made at every start; the startup notices wait for it. */
   let pluginsChecked: Promise<void> = Promise.resolve();
-  const hostRpc: AgentHostSupervisor['rpc'] = (call) => (supervisor === null ? Promise.reject(new Error('The app is still starting. Try again in a moment.')) : supervisor.rpc(call));
   // The results of scheduled tasks in the owner's own direct messages on Discord or Telegram, for the tasks the owner
   // chose. The choices, the decision and the text are this process's; the agent host is asked for the task and posts.
   const results = new OwnerResults({
@@ -417,7 +423,7 @@ async function main(): Promise<void> {
     routines: () => hostRpc({ method: 'routines.list' }),
     session: async (id) => (await hostRpc({ method: 'sessions.read', id })) as SessionView | null,
     discord: {
-      online: async () => ((await hostRpc({ method: 'discord.status' })) as { state?: unknown } | null)?.state === 'online',
+      online: online.discord,
       post: async (message) => {
         const posted = DiscordResultPosted.safeParse(await hostRpc({ method: 'discord.resultPost', message }));
         return posted.success ? posted.data : { ok: false, why: 'unknown' };
@@ -425,7 +431,7 @@ async function main(): Promise<void> {
       withdraw: () => void hostRpc({ method: 'discord.resultWithdraw' }).catch(() => undefined),
     },
     telegram: {
-      online: async () => ((await hostRpc({ method: 'gateway.status', platform: 'telegram' })) as Partial<GatewayStatus>[] | null)?.[0]?.state === 'online',
+      online: online.telegram,
       post: async (message) => {
         const posted = DiscordResultPosted.safeParse(await hostRpc({ method: 'telegram.resultPost', message }));
         return posted.success ? posted.data : { ok: false, why: 'unknown' };

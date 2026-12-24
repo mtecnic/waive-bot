@@ -544,6 +544,36 @@ describe('when one of them is slow, gone or says no', () => {
     expect(rows(made, 'telegram')).toEqual(['result-sending-on: routine brief', `result-sent: routine brief; ${WORDS.length} characters in 1 message`]);
   });
 
+  it('429: nothing that happens meanwhile shortens the wait, for this message or another, and Discord has no part in it', async () => {
+    const made = await rig();
+    await made.save({ alsoSendTo: ['discord-dm', 'telegram-dm'] });
+    await made.results.setReminders('telegram-dm', true);
+    const calls = (): number[] => made.telegram.calls('sendMessage').map(({ status }) => status);
+    made.telegram.rateLimitNext('sendMessage', 90);
+    await made.run();
+    expect(calls()).toEqual([429]);
+    // Somebody writes to the bot (each status it reports looks like this), a setting changes, more comes to be sent.
+    for (const happens of [() => made.results.onOnline('telegram-dm'), () => made.results.onSettingsChanged(), () => made.run({ summary: 'Another one' }), () => made.report(reminder('owner'))]) {
+      clock += 20_000;
+      await happens();
+      await made.results.settled();
+      expect(calls()).toEqual([429]);
+    }
+    expect(onDiscord(made)).toHaveLength(2);
+    // The clock is set back by a day: it is 90 seconds from then, and not a day more.
+    clock -= 24 * 60 * 60_000;
+    await wake(made);
+    made.results.onOnline('telegram-dm');
+    await made.results.settled();
+    clock += 89_000;
+    await wake(made);
+    expect(calls()).toEqual([429]);
+    clock += 1000;
+    await wake(made);
+    expect(calls()).toEqual([429, 200, 200, 200]);
+    expect(onTelegram(made)).toHaveLength(3);
+  });
+
   it('a connection that breaks before the answer, or a fault on their side: it may have arrived, is said so, and is never sent twice', async () => {
     const made = await rig();
     await made.save();

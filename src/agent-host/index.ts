@@ -1144,14 +1144,16 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       timers: REAL_TIMERS,
       log,
     });
+    // As for Discord: a pressed approval button goes straight to the main process, and a result or a request is posted
+    // only to the owner as the settings have them at that moment.
+    const mayPostResult = (ownerUserId: string): boolean => {
+      const { background, integrations } = getSettings();
+      return !background.paused && integrations.telegram.enabled && telegramOwner(integrations.telegram)?.userId === ownerUserId;
+    };
     const telegram = createTelegramAdapter({
-      // As for Discord: a pressed approval button goes straight to the main process, and a result is posted only to
-      // the owner as the settings have them at that moment.
       onApprovalPress: (press) => link.telegramApprovalPress(press),
-      mayPostResult: (ownerUserId) => {
-        const { background, integrations } = getSettings();
-        return !background.paused && integrations.telegram.enabled && telegramOwner(integrations.telegram)?.userId === ownerUserId;
-      },
+      mayPostResult,
+      maySendRequest: (ownerUserId) => mayPostResult(ownerUserId) && getSettings().integrations.telegram.approvalsInDm,
     });
     for (const adapter of [createDiscordAdapter(), telegram, createSlackAdapter()]) gateway.register(adapter);
 

@@ -69,9 +69,10 @@ const SLOW_RPC_TIMEOUT_MS: Partial<Record<HostRpcMethod, number>> = {
   'discord.checkToken': 30_000,
   'discord.start': 30_000,
   // Two requests to Discord, each with a time limit of its own. Giving up early would leave open whether it was posted.
+  'discord.approvalPost': 60_000,
   'discord.resultPost': 60_000,
-  // Telegram may ask for a wait, up to three times 20 seconds. Giving up early would leave a message with buttons that answer nothing.
-  'telegram.approvalPost': 130_000,
+  'telegram.approvalPost': 60_000,
+  // Telegram may ask for a wait, up to three times 20 seconds: a message that is there already is brought up to date all the same.
   'telegram.approvalEdit': 130_000,
   'telegram.resultPost': 60_000,
   'providers.selfCheck': 120_000,

@@ -1485,9 +1485,9 @@ describe('after the third review', () => {
     expect(next.content).toContain('notes/waited-on.txt');
     expect(next.sentButtons?.some((b) => b.customId.includes(waitingOn.item.id))).toBe(true);
 
-    // Posting fails twenty times over (the service answers with an error): none of those count, and the next request is still sent.
+    // Posting fails twenty times over (the service will not take the message): none of those count, and the next request is still sent.
     const failing = await rig();
-    failing.mock.failNext('POST /channels', 500, DISCORD_APPROVAL_MAX_PER_HOUR);
+    failing.mock.failNext('POST /channels', 403, DISCORD_APPROVAL_MAX_PER_HOUR);
     for (let n = 0; n < DISCORD_APPROVAL_MAX_PER_HOUR; n += 1) {
       await failing.inbox.request(request({ unattended: true, sessionId: `routine-f-${n}`, payload: { tool: 'write_file', path: `notes/f-${n}.txt`, content: 'x' } }), `f${n}`);
       await failing.desk.settled();

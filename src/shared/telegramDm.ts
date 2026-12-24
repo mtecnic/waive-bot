@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ANSWER_BY_LETTER, ANSWER_LETTERS, DISCORD_APPROVAL_PREFIX } from './discordApprovals';
+import { ANSWER_BY_LETTER, ANSWER_LETTERS, DISCORD_APPROVAL_PREFIX, NotPosted } from './discordApprovals';
 import type { DiscordApprovalAnswer } from './discordApprovals';
 
 /**
@@ -71,8 +71,8 @@ export type TelegramApprovalPost = z.infer<typeof TelegramApprovalPost>;
 export const TelegramApprovalEdit = z.object({ channelId: AccountId, messageId: MessageId, content: TelegramText.optional() });
 export type TelegramApprovalEdit = z.infer<typeof TelegramApprovalEdit>;
 
-/** What the host answers: where the message is, or that it was not posted. */
-export const TelegramApprovalPosted = z.union([z.object({ ok: z.literal(true), channelId: AccountId, messageId: MessageId }), z.object({ ok: z.literal(false) })]);
+/** What the host answers: where the message is, or why it is not there. */
+export const TelegramApprovalPosted = z.union([z.object({ ok: z.literal(true), channelId: AccountId, messageId: MessageId }), NotPosted]);
 export type TelegramApprovalPosted = z.infer<typeof TelegramApprovalPosted>;
 
 /** host -> main: a button was pressed. Everything in it is what Telegram reported for the press. */

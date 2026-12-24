@@ -6,6 +6,7 @@ import { createGatewayCore } from '../../src/agent-host/gateway/core/index';
 import { createDiscordIntegrationWithTimers } from '../../src/agent-host/gateway/discord/index';
 import type { DiscordIntegration } from '../../src/agent-host/gateway/discord/index';
 import { createTelegramAdapter } from '../../src/agent-host/gateway/telegram/index';
+import type { OwnerDm } from '../../src/agent-host/gateway/telegram/ownerDm';
 import type { GatewayCore } from '../../src/agent-host/gateway/types';
 import { DiscordApprovals } from '../../src/main/approvals/discordApprovals';
 import { ApprovalInbox } from '../../src/main/approvals/inbox';
@@ -22,6 +23,7 @@ import { textOf } from '../../src/shared/events';
 import { LEARN_MIN_GAP_MS } from '../../src/shared/learnedTrust';
 import { Settings } from '../../src/shared/settings';
 import { parseTelegramApprovalData, telegramApprovalData } from '../../src/shared/telegramDm';
+import { telegramOwner } from '../../src/shared/telegramOwner';
 import { MOCK_DISCORD_TOKEN, startMockDiscord } from '../fixtures/mockDiscord';
 import type { BotMessage, MockDiscord } from '../fixtures/mockDiscord';
 import { MOCK_TELEGRAM_TOKEN, startMockTelegram } from '../fixtures/mockTelegram';
@@ -60,8 +62,12 @@ interface Rig {
   core: GatewayCore;
   inbox: ApprovalInbox;
   desk: TelegramApprovals;
+  /** The agent host's part for Telegram, asked directly. */
+  hostPosts: OwnerDm['postApproval'];
   /** Only with `both`. */
   discord: { mock: MockDiscord; link: DiscordIntegration; desk: DiscordApprovals } | null;
+  /** Called with every request to Discord before it leaves. */
+  onDiscordRequest: ((request: string) => void) | null;
   audit: AuditInput[];
   /** Every list of waiting requests the page would have been sent, as text. */
   shown: string[];
@@ -132,6 +138,7 @@ async function rig(opts: RigOptions = {}): Promise<Rig> {
   const deferred: string[] = [];
   const timers: Rig['timers'] = [];
   const heard = new Set<string>();
+  const leaving: { discord: Rig['onDiscordRequest'] } = { discord: null };
   let calls = 0;
   const cross = <T>(value: T): T => {
     const text = JSON.stringify(value);
@@ -142,7 +149,11 @@ async function rig(opts: RigOptions = {}): Promise<Rig> {
   const auditLog = { append: (entry: AuditInput) => (audit.push(entry), Promise.resolve({ ...entry, seq: audit.length, at: '', prevHash: '', hash: '' })) };
   const main = {} as { inbox: ApprovalInbox; telegram: TelegramApprovals; discord: DiscordApprovals; learned: LearnedTrust };
 
-  const adapter = createTelegramAdapter({ onApprovalPress: (press) => main.telegram.press(cross(press)).then(cross) });
+  const adapter = createTelegramAdapter({
+    onApprovalPress: (press) => main.telegram.press(cross(press)).then(cross),
+    // As agent-host/index.ts has it.
+    maySendRequest: (ownerUserId) => !settings.background.paused && settings.integrations.telegram.enabled && settings.integrations.telegram.approvalsInDm && telegramOwner(settings.integrations.telegram)?.userId === ownerUserId,
+  });
   const core = createGatewayCore({
     settings: () => settings,
     resolveToken: () => Promise.resolve(MOCK_TELEGRAM_TOKEN),
@@ -194,6 +205,10 @@ async function rig(opts: RigOptions = {}): Promise<Rig> {
             runTurn: () => Promise.reject(new Error('nobody writes on Discord in these tests')),
             onStatus: () => undefined,
             apiBase: discordMock.apiBase,
+            fetch: (input, init) => {
+              leaving.discord?.(`${init?.method ?? 'GET'} ${new URL(input as string).pathname.replace(/^\/api\/v10/, '')}`);
+              return fetch(input, init);
+            },
             log,
             onApprovalPress: (press) => main.discord.press(JSON.parse(JSON.stringify(press))),
           },
@@ -206,7 +221,7 @@ async function rig(opts: RigOptions = {}): Promise<Rig> {
     await learned.load();
     const shared = { settings: () => settings, audit: auditLog, inbox: () => main.inbox, now: () => deskNow, later: (run: () => void, ms: number) => void timers.push({ ms, run }) };
     main.telegram = new TelegramApprovals({ ...shared, post: (message) => adapter.postApproval(cross(message)).then(cross), edit: (edit) => adapter.editApproval(cross(edit)).then(cross), onNotTheOwners: (id) => main.discord.withdraw(id) });
-    main.discord = new DiscordApprovals({ ...shared, post: (message) => (link === null ? Promise.resolve({ ok: false }) : link.postApproval(message)), edit: (edit) => (link === null ? Promise.resolve(false) : link.editApproval(edit)), onNotTheOwners: (id) => main.telegram.withdraw(id) });
+    main.discord = new DiscordApprovals({ ...shared, post: (message) => (link === null ? Promise.resolve({ ok: false, why: 'later' }) : link.postApproval(message)), edit: (edit) => (link === null ? Promise.resolve(false) : link.editApproval(edit)), onNotTheOwners: (id) => main.telegram.withdraw(id) });
     // As main/index.ts does it.
     const places = [main.discord, main.telegram];
     main.learned = learned;
@@ -261,6 +276,13 @@ async function rig(opts: RigOptions = {}): Promise<Rig> {
   const made: Rig = {
     mock,
     core,
+    hostPosts: (message) => adapter.postApproval(message),
+    get onDiscordRequest() {
+      return leaving.discord;
+    },
+    set onDiscordRequest(hear) {
+      leaving.discord = hear;
+    },
     get inbox() {
       return main.inbox;
     },
@@ -974,14 +996,31 @@ describe('when Telegram says no', () => {
     await messageWith(made, 'next.txt');
   });
 
-  it('429: waits as long as it is told to and posts once', async () => {
+  it('429: it waits here as long as it is told to, whatever happens meanwhile, and the message then goes once', async () => {
     const made = await rig();
-    made.mock.rateLimitNext('sendMessage', 0.05, 2);
+    made.mock.rateLimitNext('sendMessage', 30);
     await ask(made, request());
-    await messageWith(made, 'notes/plan.txt');
     await settled(made);
-    expect(made.mock.calls('sendMessage').map(({ status }) => status)).toEqual([429, 429, 200]);
-    expect(withButtons(made)).toHaveLength(1);
+    expect(made.timers.map(({ ms }) => ms)).toEqual([30_000]);
+    // Somebody writes to the bot, the owner saves a setting, another request comes: none of it posts before the time.
+    await ask(made, file('second.txt'));
+    made.setTelegram({ tier: 'chat' });
+    deskNow += 29_000;
+    made.desk.onOnline();
+    await settled(made);
+    expect(statuses(made, 'Telegram')).toEqual([429]);
+    // Asked to wait once more: that goes for both, although both had their turn at the same moment.
+    deskNow += 1000;
+    made.mock.rateLimitNext('sendMessage', 5);
+    await look(made);
+    expect(statuses(made, 'Telegram')).toEqual([429, 429]);
+    deskNow += 5000;
+    await look(made);
+    expect(statuses(made, 'Telegram')).toEqual([429, 429, 200, 200]);
+    expect(withButtons(made).map(({ text }) => /notes\/plan|second/.exec(text)?.[0])).toEqual(['notes/plan', 'second']);
+    await look(made);
+    expect(withButtons(made)).toHaveLength(2);
+    expect(made.timers).toEqual([]);
   });
 
   it('nothing is posted while the bot is offline; when it is back, what waits is sent', async () => {
@@ -1003,6 +1042,207 @@ describe('when Telegram says no', () => {
     expect(await answerTo(made, press)).toEqual({ id: press, ...SILENT });
     expect(made.logs.join('\n')).toContain('telegram could not hand on a pressed button');
     expect(made.logs.join('\n')).not.toContain('wba:');
+  });
+});
+
+/** One service alone, with what a test asks of its stand-in. */
+type Service = 'Telegram' | 'Discord';
+const only = (service: Service, opts: RigOptions = {}): Promise<Rig> => rig(service === 'Telegram' ? opts : { ...opts, both: true, telegram: { approvalsInDm: false } });
+/** How each request to post a message was answered. */
+const statuses = (made: Rig, service: Service): number[] =>
+  service === 'Telegram' ? made.mock.calls('sendMessage').map(({ status }) => status) : (made.discord?.mock.requests ?? []).filter(({ method, path }) => method === 'POST' && path === `/channels/${D_OWNER_DM}/messages`).map(({ status }) => status);
+const nextPosts = (made: Rig, service: Service, status: number, times = 1): void => (service === 'Telegram' ? made.mock.failNext('sendMessage', status, times) : made.discord?.mock.failNext(`POST /channels/${D_OWNER_DM}/messages`, status, times));
+const limitNext = (made: Rig, service: Service, seconds: number): void => (service === 'Telegram' ? made.mock.rateLimitNext('sendMessage', seconds) : made.discord?.mock.rateLimitNext(`POST /channels/${D_OWNER_DM}/messages`, seconds));
+const change = (made: Rig, service: Service, patch: Record<string, unknown>): void => (service === 'Telegram' ? made.setTelegram(patch) : made.setDiscord(patch));
+const heardOnline = async (made: Rig, service: Service): Promise<void> => {
+  (service === 'Telegram' ? made.desk : made.discord?.desk)?.onOnline();
+  await settled(made);
+};
+/** Every look again that was asked for so far is made now. */
+const look = async (made: Rig): Promise<void> => {
+  for (const timer of made.timers.splice(0)) timer.run();
+  await settled(made);
+};
+
+describe.each(['Telegram', 'Discord'] as const)('a message that could not be posted on %s', (service) => {
+  it.each([
+    ['switches this off', (made: Rig) => change(made, service, { approvalsInDm: false })],
+    ['takes the mark away', (made: Rig) => change(made, service, { ownerUserId: undefined })],
+    ['pauses all bots', (made: Rig) => made.setPaused(true)],
+  ])('is not posted after a wait the service asked for when the owner %s meanwhile', async (_what, act) => {
+    const made = await only(service);
+    limitNext(made, service, 0.4);
+    await ask(made, request());
+    await until(() => statuses(made, service).includes(429), 'the service to ask for a wait');
+    act(made);
+    // Whoever still waited would post before this is over.
+    await settled(made);
+    deskNow += 60_000;
+    await look(made);
+    expect(statuses(made, service)).toEqual([429]);
+  });
+
+  it('may have arrived: it counts for the hour, is never sent again, and answers nothing should it be there', async () => {
+    const made = await only(service);
+    nextPosts(made, service, 500, DISCORD_APPROVAL_MAX_PER_HOUR);
+    for (let n = 0; n < DISCORD_APPROVAL_MAX_PER_HOUR; n += 1) {
+      await ask(made, file(`f-${n}.txt`));
+      await settled(made);
+    }
+    expect(statuses(made, service)).toHaveLength(DISCORD_APPROVAL_MAX_PER_HOUR);
+    await heardOnline(made, service);
+    deskNow += 5 * 60_000;
+    await look(made);
+    await heardOnline(made, service);
+    expect(statuses(made, service)).toHaveLength(DISCORD_APPROVAL_MAX_PER_HOUR);
+    // The hour is used up: the next request is only counted, and gets its message when the hour is over.
+    await ask(made, file('next.txt'));
+    await settled(made);
+    const texts = (): string[] => (service === 'Telegram' ? made.mock.messages.map(({ text }) => text) : (made.discord?.mock.messagesIn(D_OWNER_DM) ?? []).map(({ content }) => content));
+    expect(texts()).toEqual(['1 more is waiting in waivebot.']);
+    deskNow += 60 * 60_000;
+    await look(made);
+    expect(texts()).toHaveLength(2);
+    expect(texts()[1]).toContain('next.txt');
+    expect(made.inbox.list()).toHaveLength(DISCORD_APPROVAL_MAX_PER_HOUR + 1);
+  });
+
+  it('was put off: it is made again when the time is over, and not at the next sign of life', async () => {
+    const made = await only(service);
+    limitNext(made, service, 20);
+    await ask(made, request());
+    await settled(made);
+    expect(made.timers.map(({ ms }) => ms)).toEqual([20_000]);
+    await heardOnline(made, service);
+    await heardOnline(made, service);
+    expect(statuses(made, service)).toEqual([429]);
+    expect(made.timers).toHaveLength(1);
+    // The clock is set back by a day meanwhile: it is still twenty seconds.
+    deskNow -= 24 * 60 * 60_000;
+    await heardOnline(made, service);
+    expect(statuses(made, service)).toEqual([429]);
+    deskNow += 20_000;
+    // For Discord the host keeps the time too, by the real clock; its limit is lifted here with a new connection.
+    if (service === 'Discord') {
+      await made.discord?.link.stop();
+      await made.discord?.link.start();
+    }
+    await look(made);
+    expect(statuses(made, service)).toEqual([429, 200]);
+  });
+
+  it('was refused: it is not tried again until what this is switched on for changes', async () => {
+    const made = await only(service);
+    nextPosts(made, service, 403);
+    await ask(made, request());
+    await settled(made);
+    expect(statuses(made, service)).toEqual([403]);
+    await heardOnline(made, service);
+    await look(made);
+    await heardOnline(made, service);
+    expect(statuses(made, service)).toEqual([403]);
+    expect(made.timers).toEqual([]);
+    change(made, service, { approvalsInDm: false });
+    change(made, service, { approvalsInDm: true });
+    await heardOnline(made, service);
+    expect(statuses(made, service)).toEqual([403, 200]);
+  });
+
+  it('with a count of what waits: one that may have arrived has no second one beside it, one that was put off comes later', async () => {
+    for (const [prepare, before, after] of [
+      [(made: Rig) => nextPosts(made, service, 500), [500], [500]],
+      [(made: Rig) => nextPosts(made, service, 403), [403], [403]],
+      [(made: Rig) => limitNext(made, service, 0.01), [429], [429, 200]],
+    ] as const) {
+      const made = await only(service);
+      for (let n = 0; n < DISCORD_APPROVAL_MAX_OPEN; n += 1) await ask(made, file(`f-${n}.txt`));
+      await settled(made);
+      const sent = (): number[] => statuses(made, service).slice(DISCORD_APPROVAL_MAX_OPEN);
+      prepare(made);
+      await ask(made, file('six.txt'));
+      await settled(made);
+      expect(sent()).toEqual(before);
+      if (before[0] !== 429) {
+        await ask(made, file('seven.txt'));
+        await settled(made);
+      } else deskNow += 1000;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await look(made);
+      expect(sent()).toEqual(after);
+    }
+  });
+});
+
+describe('what the agent host looks at for itself before it posts a request', () => {
+  it('on Telegram: its own settings, whatever it is handed', async () => {
+    const made = await rig();
+    const message = { ownerUserId: String(OWNER.id), content: { text: 'x', entities: [] }, buttons: [] };
+    expect(await made.hostPosts({ ...message, ownerUserId: String(OTHER.id) })).toEqual({ ok: false, why: 'later' });
+    for (const [on, off] of [
+      [() => made.setTelegram({ approvalsInDm: true }), () => made.setTelegram({ approvalsInDm: false })],
+      [() => made.setPaused(false), () => made.setPaused(true)],
+      [() => made.setTelegram({ ownerUserId: String(OWNER.id) }), () => made.setTelegram({ ownerUserId: undefined })],
+    ] as const) {
+      off();
+      expect(await made.hostPosts(message)).toEqual({ ok: false, why: 'later' });
+      on();
+    }
+    expect(made.mock.messages).toEqual([]);
+    expect(await made.hostPosts(message)).toMatchObject({ ok: true });
+  });
+
+  it.each([
+    ['switched off', (made: Rig) => made.setDiscord({ approvalsInDm: false })],
+    ['the mark moved', (made: Rig) => made.setDiscord({ ownerUserId: undefined })],
+    ['all bots paused', (made: Rig) => made.setPaused(true)],
+  ])('on Discord also while the conversation is being opened: %s', async (_what, act) => {
+    const made = await only('Discord');
+    made.onDiscordRequest = (what) => {
+      if (what !== 'POST /users/@me/channels') return;
+      made.onDiscordRequest = null;
+      act(made);
+    };
+    await ask(made, request());
+    await settled(made);
+    expect(made.onDiscordRequest).toBeNull();
+    expect(statuses(made, 'Discord')).toEqual([]);
+  });
+});
+
+describe('a message nobody knows of', () => {
+  it('that arrived all the same: a press on it is told where to answer, answers nothing, and its buttons go', async () => {
+    const made = await rig();
+    made.mock.breakAfter = 'sendMessage';
+    const { item } = await ask(made, request());
+    await settled(made);
+    const [message] = withButtons(made) as [TelegramBotMessage];
+    const press = made.mock.press(message, 'Approve', OWNER);
+    expect(await answerTo(made, press)).toEqual({ id: press, text: DISCORD_APPROVAL_TEXT.inApp, alert: true });
+    await vi.waitFor(() => expect(message.keyboard).toBeUndefined(), WAIT);
+    expect(made.inbox.list()).toMatchObject([{ id: item.id, state: 'pending' }]);
+    expect(allowed(made)).toEqual([]);
+    expect(withButtons(made)).toHaveLength(1);
+  });
+
+  it('the count of what waits, sent while the mark moved: it says its last words to the former owner and is not kept', async () => {
+    const made = await rig();
+    for (let n = 0; n < DISCORD_APPROVAL_MAX_OPEN; n += 1) await ask(made, file(`f-${n}.txt`));
+    await settled(made);
+    made.mock.onRequest = (method) => {
+      if (method !== 'sendMessage') return;
+      made.mock.onRequest = null;
+      made.setTelegram({ ownerUserId: String(OTHER.id) });
+    };
+    await ask(made, file('six.txt'));
+    await settled(made);
+    const note = chat(made).at(-1) as TelegramBotMessage;
+    expect(note.edits).toEqual(['What is waiting has to be answered in waivebot.']);
+    // Whoever is the owner now has a count of their own, and the former one hears nothing more.
+    for (let n = 0; n < DISCORD_APPROVAL_MAX_OPEN + 2; n += 1) await ask(made, file(`g-${n}.txt`));
+    await settled(made);
+    expect(chat(made, OTHER).filter((message) => message.sentButtons === undefined).map(({ text }) => text)).toEqual(['2 more are waiting in waivebot.']);
+    expect(note.edits).toHaveLength(1);
+    expect(chat(made)).toHaveLength(DISCORD_APPROVAL_MAX_OPEN + 1);
   });
 });
 

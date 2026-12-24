@@ -1,5 +1,5 @@
 import { DISCORD_APPROVAL_TEXT } from '../../../shared/discordApprovals';
-import type { DiscordApprovalVerdict } from '../../../shared/discordApprovals';
+import type { DiscordApprovalVerdict, NotPosted } from '../../../shared/discordApprovals';
 import { RESULT_KEEP_MS } from '../../../shared/discordResults';
 import type { DiscordResultPosted } from '../../../shared/discordResults';
 import { isTelegramApprovalData } from '../../../shared/telegramDm';
@@ -19,6 +19,8 @@ export interface OwnerDmOptions {
   onApprovalPress?(press: TelegramApprovalPress): Promise<DiscordApprovalVerdict>;
   /** Looked at in the moment of posting a result: may this account be sent one, by the settings as they are now? Absent means no. */
   mayPostResult?(ownerUserId: string): boolean;
+  /** The same for a request to answer, for which the owner has a switch of its own. */
+  maySendRequest?(ownerUserId: string): boolean;
 }
 
 export interface OwnerDm {
@@ -64,7 +66,8 @@ function whereSent(sent: unknown, ownerUserId: string): TelegramApprovalPosted {
   const message = asRecord(sent);
   const chat = asRecord(message?.chat);
   const messageId = idOf(message?.message_id);
-  return chat?.type === 'private' && idOf(chat.id) === ownerUserId && messageId !== null ? { ok: true, channelId: ownerUserId, messageId } : { ok: false };
+  // Anything else is a message somewhere that nothing here can answer or bring up to date.
+  return chat?.type === 'private' && idOf(chat.id) === ownerUserId && messageId !== null ? { ok: true, channelId: ownerUserId, messageId } : { ok: false, why: 'unknown' };
 }
 
 /**
@@ -114,19 +117,28 @@ export function createOwnerDm(options: OwnerDmOptions, connected: () => Connecti
     return known;
   };
 
+  /**
+   * Posts one message into the private chat with one account: now, or not at all. Only while updates arrive: a message
+   * whose buttons nobody would hear is worse than none. The main process looked before it handed this over; the owner
+   * may have paused the bots, moved the mark, switched this off or disconnected the bot since.
+   */
+  const post = async <T extends { ok: boolean }>(ownerUserId: string, what: string, may: ((ownerUserId: string) => boolean) | undefined, body: Record<string, unknown>, sent: (answer: unknown) => T): Promise<T | NotPosted> => {
+    const mine = connected();
+    if (mine === null || !mine.online || may?.(ownerUserId) !== true) return { ok: false, why: 'later' };
+    try {
+      return sent(await mine.api.call('sendMessage', { chat_id: Number(ownerUserId), ...body }));
+    } catch (err) {
+      const { kind, retryAfterMs } = failed(mine, `send ${what}`, err);
+      // Told to slow down: Telegram did not take it. Longer than a day is as good as never: by then the main process has let go of the message.
+      if (kind === 'rate_limit') return { ok: false, why: 'later', ...(retryAfterMs !== undefined ? { waitMs: Math.min(retryAfterMs, RESULT_KEEP_MS) } : {}) };
+      // A broken connection or a fault on their side: it may have been posted. Anything else is a no (403: the owner blocked the bot).
+      return { ok: false, why: kind === 'network' || kind === 'server' ? 'unknown' : 'refused' };
+    }
+  };
+
   return {
-    async postApproval(message) {
-      const mine = connected();
-      // Only while updates arrive: a message whose buttons nobody would hear is worse than none.
-      if (mine === null || !mine.online) return { ok: false };
-      try {
-        const sent = await mine.api.call('sendMessage', { chat_id: Number(message.ownerUserId), ...written(message.content), ...(message.buttons.length > 0 ? keyboard(message.buttons) : {}) }, { obeyRateLimit: true });
-        return whereSent(sent, message.ownerUserId);
-      } catch (err) {
-        failed(mine, 'send an approval message', err);
-        return { ok: false };
-      }
-    },
+    postApproval: ({ ownerUserId, content, buttons }) =>
+      post<TelegramApprovalPosted>(ownerUserId, 'an approval message', options.maySendRequest, { ...written(content), ...(buttons.length > 0 ? keyboard(buttons) : {}) }, (sent) => whereSent(sent, ownerUserId)),
 
     async editApproval({ channelId, messageId, content }) {
       const mine = connected();
@@ -144,22 +156,6 @@ export function createOwnerDm(options: OwnerDmOptions, connected: () => Connecti
       }
     },
 
-    async postResult(message) {
-      const mine = connected();
-      if (mine === null || !mine.online) return { ok: false, why: 'later' };
-      // The main process looked before it handed this over; the owner may have paused the bots, moved the mark or
-      // disconnected the bot since. Nothing waits between here and the post, so there is nothing to call off either.
-      if (options.mayPostResult?.(message.ownerUserId) !== true) return { ok: false, why: 'later' };
-      try {
-        await mine.api.call('sendMessage', { chat_id: Number(message.ownerUserId), ...written(message.content) });
-        return { ok: true };
-      } catch (err) {
-        const { kind, retryAfterMs } = failed(mine, 'send a result', err);
-        // Told to slow down: Telegram did not take it. Longer than a day is as good as never: by then the main process has let go of the message.
-        if (kind === 'rate_limit') return { ok: false, why: 'later', ...(retryAfterMs !== undefined ? { waitMs: Math.min(retryAfterMs, RESULT_KEEP_MS) } : {}) };
-        // A broken connection or a fault on their side: it may have been posted. Anything else is a no (403: the owner blocked the bot).
-        return { ok: false, why: kind === 'network' || kind === 'server' ? 'unknown' : 'refused' };
-      }
-    },
+    postResult: ({ ownerUserId, content }) => post<DiscordResultPosted>(ownerUserId, 'a result', options.mayPostResult, written(content), () => ({ ok: true })),
   };
 }

@@ -14,6 +14,7 @@ import type { Settings } from '../../shared/settings';
 import { DISCORD_STYLE } from '../approvals/discordWords';
 import type { DmStyle } from '../approvals/dmStyle';
 import { payloadHash } from '../approvals/hash';
+import { QuietTime } from '../approvals/quietTime';
 import type { AuditLog } from '../audit/auditLog';
 import { quarantineFile, writeFileAtomic } from '../settingsStore';
 import { reminderMessage, RESULT_WORDS, resultLine, resultMessages, wholeAnswer } from './words';
@@ -44,7 +45,8 @@ import type { ResultLine } from './words';
  *   choice was made for (shared/ownerPlaces.ts, the same look as for approvals). Moving or removing the mark, or
  *   another bot there, ends every choice at once; it is never carried over to another account.
  * - *When.* While the connection is up and "Pause all bots" is off. All waiting is done here, where it can end:
- *   the host posts at once or says "not now", and before every message all of the above is looked at again. What
+ *   the host posts at once or says "not now", and before every message all of the above is looked at again. Where
+ *   the service named a time to wait, nothing is sent there before that is over (quietTime.ts). What
  *   cannot be sent stays on disk for a day at most, also while the bots are paused or the connection is down.
  * - *Once.* A run's id is written down before anything is posted, and so is "this message is being posted now".
  *   If the app ends, or the connection breaks, before it is known what became of that message, it is never sent
@@ -208,6 +210,8 @@ export class ResultDelivery {
   private ownerSeen: string | null | undefined;
   /** The time a look again was asked for, so that not every pass asks for one of its own. */
   private wakeAt = Number.POSITIVE_INFINITY;
+  /** Set when the service asks for a wait. */
+  private readonly quiet = new QuietTime(() => this.now());
 
   constructor(
     private readonly deps: ResultDeliveryDeps,
@@ -626,6 +630,9 @@ export class ResultDelivery {
   private wakeForNext(): void {
     const due = this.state.waiting.map((entry) => entry.at + RESULT_KEEP_MS);
     if (this.state.heldBack !== null) due.push(this.state.heldBack.since + HOUR_MS);
+    const first = this.state.waiting[0];
+    const quiet = first === undefined ? 0 : this.quiet.left(first.key);
+    if (quiet > 0) due.push(this.now() + quiet);
     if (due.length > 0) this.wakeIn(Math.min(...due) - this.now());
   }
 
@@ -644,7 +651,8 @@ export class ResultDelivery {
       // Paused: everything stays where it is, a message half sent included, until the owner resumes (`onSettingsChanged`).
       if (this.paused() !== false) return;
       const entry = this.state.waiting[0];
-      if (entry === undefined) return;
+      // The service asked to be left alone, and that is not over yet, whoever called. `wakeForNext` comes back then.
+      if (entry === undefined || this.quiet.left(entry.key) > 0) return;
       let online = false;
       try {
         online = await this.deps.online();
@@ -704,9 +712,11 @@ export class ResultDelivery {
       else if (ended !== undefined) this.giveUp(entry, ended);
       else if (answer.why === 'refused') this.giveUp(entry, this.place.refused);
       await this.persist();
-      if (!answer.ok && answer.why === 'later' && ended === undefined) {
-        this.wakeIn(answer.waitMs ?? RETRY_MS);
-        return;
+      if (!answer.ok && answer.why === 'later') {
+        // For everything that waits here, and also when this one was taken back meanwhile.
+        if (answer.waitMs !== undefined) this.quiet.ask(entry.key, answer.waitMs);
+        else if (ended === undefined) this.wakeIn(RETRY_MS);
+        if (ended === undefined) return;
       }
     }
   }

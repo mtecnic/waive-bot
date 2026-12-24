@@ -1245,6 +1245,8 @@ describe('what the owner takes back while a message is already on its way', () =
     meanwhile(made, request, 'answered', () => made.setPaused(true));
     await made.run();
     await new Promise((resolve) => setTimeout(resolve, limited ? 1300 : 0));
+    // The host's clock is the real one; the main process's is the test's.
+    if (limited) clock += 1300;
     for (const timer of made.timers.splice(0)) timer.run();
     await made.results.settled();
     expect(made.mock.messages).toEqual([]);

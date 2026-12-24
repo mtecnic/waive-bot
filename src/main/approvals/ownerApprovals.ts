@@ -10,13 +10,14 @@ import {
   DISCORD_APPROVAL_OTHERS_MAX_PER_HOUR,
   OWNER_DM_WAITS_PER_TURN,
 } from '../../shared/discordApprovals';
-import type { DiscordApprovalAnswer, DiscordApprovalButton, DiscordApprovalEdit, DiscordApprovalPosted, DiscordApprovalVerdict } from '../../shared/discordApprovals';
+import type { DiscordApprovalAnswer, DiscordApprovalButton, DiscordApprovalEdit, DiscordApprovalPosted, DiscordApprovalVerdict, NotPosted } from '../../shared/discordApprovals';
 import type { OwnerPlace } from '../../shared/ownerPlaces';
 import { isMessagingSession, sessionKindOfId } from '../../shared/sessions';
 import type { Settings } from '../../shared/settings';
 import type { AuditLog } from '../audit/auditLog';
 import type { DmStyle } from './dmStyle';
 import type { AnswerOrigin, Settled } from './inbox';
+import { QuietTime } from './quietTime';
 import { BUTTON_LABELS, REQUEST_WORDS, approvalMessage, fromOthers, queuedApprovedWords, withOutcome } from './requestWords';
 
 /**
@@ -52,6 +53,11 @@ import { BUTTON_LABELS, REQUEST_WORDS, approvalMessage, fromOthers, queuedApprov
  * there, and only with an answer that was offered there. Nothing a person types there, nothing a
  * model writes and nothing a tool returns reaches this file: there is one way in, `press`, and the only thing
  * that calls it is the supervisor's handler for the host's report of a pressed button.
+ *
+ * A message that could not be posted leaves its request waiting in the app, as it would without this. What is done
+ * then depends on why (`notPosted`): one that may have arrived all the same is never sent again and counts for the
+ * hour; one that was put off is made again when the time is over that the service asked for; one that was refused is
+ * not tried again until the owner's settings for this change.
  *
  * Nothing here survives a restart. After one, an old button is answered "This request has to be answered in
  * waivebot" and its message loses its buttons.
@@ -105,7 +111,7 @@ export interface OwnerApprovalsDeps {
   inbox(): { list(): ApprovalItem[]; grants(): { scope: string; payloadHash?: string }[] };
   /** Gives the inbox an answer, marked with where it came from. The mark is written where the place is described, and nowhere here. */
   decide(id: string, choice: ApprovalChoice): Promise<boolean>;
-  /** Has the agent host post one message into the direct messages of one account. Rejecting counts as not posted. */
+  /** Has the agent host post one message into the direct messages of one account. Rejecting counts as "it may have been posted". */
   post(message: { ownerUserId: string; content: string; buttons: OfferedButton[] }): Promise<DiscordApprovalPosted>;
   /** Has the agent host take the buttons off one of the bot's messages. False or rejecting counts as not done. */
   edit(edit: DiscordApprovalEdit): Promise<boolean>;
@@ -145,6 +151,8 @@ interface Sent {
   content: string;
   /** Where the message is. Null until the host has said it was posted. */
   place: { channelId: string; messageId: string } | null;
+  /** Nobody could say whether the message was posted. It is not sent again, and one that is there all the same answers nothing. */
+  uncertain: boolean;
   /** The answer that was taken from here, if one was. */
   taken: DiscordApprovalAnswer | null;
   /** The line that says how the request ended, once it has. */
@@ -166,6 +174,10 @@ const SEND_WATCH_MS = 15 * 60 * 1000;
 const MAX_TURNS_COUNTED = 200;
 
 const HOUR_MS = 60 * 60 * 1000;
+/** When a message that was put off is made again, where the service named no time. */
+const RETRY_MS = 60 * 1000;
+/** The shortest time a look again is asked for. */
+const MIN_LOOK_MS = 1000;
 
 /** How many ended requests are remembered, so that a second press on one is not mistaken for a button from before a restart. */
 const MAX_REMEMBERED = 200;
@@ -197,7 +209,10 @@ export class OwnerApprovals {
   private readonly ended = new Map<string, Sent>();
   /** Waiting requests beyond the limit, oldest first. They are counted in one message and get their own when there is room. */
   private readonly over: string[] = [];
-  private note: { channelId: string; messageId: string; count: number } | null = null;
+  /** The message that counts them. Without a place: one that may have arrived or was refused, so there is nothing to bring up to date and no second one is sent. */
+  private note: { place: { channelId: string; messageId: string } | null; count: number } | null = null;
+  /** Requests the service would not take a message for. Not tried again until what this is switched on for changes. */
+  private readonly refused = new Set<string>();
   /** Requests for which a refused press is already in the activity log ('' stands for every request that is not open). */
   private readonly recorded = new Set<string>();
   /** One call to the service at a time, in the order they were asked for. */
@@ -209,6 +224,12 @@ export class OwnerApprovals {
   /** Messages that waited and were allowed from here, by the hash of what was allowed, until the app knows whether they went out. */
   private readonly watched = new Map<string, { sent: Sent; since: number }>();
   private retrying = false;
+  /** Set when the service asks for a wait. */
+  private readonly quiet = new QuietTime(() => this.now());
+  /** The time a look at everything that waits was asked for (`lookAgain`). */
+  private lookAt: number | null = null;
+  /** Goes up whenever what this was switched on for changes. */
+  private changes = 0;
   /** What the switch was given for when something was last sent or counted (`target().key`); null while it is off. */
   private keyInForce: string | null = null;
   /** The direct-message channel with the owner, once the service has named it for a message that was posted. */
@@ -269,12 +290,19 @@ export class OwnerApprovals {
     const changed = this.keyInForce !== null && this.keyInForce !== key;
     this.keyInForce = key;
     if (changed) {
+      this.changes += 1;
+      this.refused.clear();
       // What was only counted was counted for the settings as they were.
       this.over.length = 0;
-      const note = this.note;
+      const place = this.note?.place ?? null;
       this.note = null;
-      if (note !== null) this.enqueue(() => this.deps.edit({ channelId: note.channelId, messageId: note.messageId, content: REQUEST_WORDS.restInApp }).catch(this.logFault));
+      if (place !== null) this.enqueue(() => this.restNote(place));
     }
+  }
+
+  /** The last words of the message that counts, once it counts nothing any more for whoever has it. */
+  private restNote(place: { channelId: string; messageId: string }): Promise<unknown> {
+    return this.deps.edit({ ...place, content: REQUEST_WORDS.restInApp }).catch(this.logFault);
   }
 
   /** Nothing here answers this request any more: its code is dropped, and its message says that the app is where to answer. */
@@ -367,6 +395,8 @@ export class OwnerApprovals {
     this.followUp(item);
     // Not a bot asking in a conversation (see above): looked at for what it says about an allowed message, and no further.
     if (item.sessionId === undefined) return;
+    // The service asked to be left alone: what waits then is looked at when that is over (`lookAgain`), and not before.
+    if (this.refused.has(item.id) || this.quiet.left(target.key) > 0) return;
     if (!this.room(fromOthers(item))) {
       this.over.push(item.id);
       this.enqueue(() => this.syncNote());
@@ -382,8 +412,8 @@ export class OwnerApprovals {
   /**
    * Whether one more approval message may be made now. Two limits, each with a part that requests set in motion
    * by other people may use: fewer than five open, of which two for them; fewer than twenty posted in the last
-   * hour, of which five for them. A message counts toward the hour once it was posted (one that is on its way
-   * counts meanwhile; one that could not be posted does not). Where the hour is what stands in the way, the
+   * hour, of which five for them. A message counts toward the hour once it was posted, or may have been (one that is
+   * on its way counts meanwhile; one that was certainly not posted does not). Where the hour is what stands in the way, the
    * counted requests are looked at again when the message that holds the place is an hour old.
    */
   private room(others: boolean): boolean {
@@ -403,12 +433,55 @@ export class OwnerApprovals {
         this.enqueue(() => this.fillUp());
       };
       const holds = hourAll ? this.made[0] : this.made.find((entry) => entry.others);
-      const wait = Math.max(1000, (holds?.at ?? now) + HOUR_MS - now);
-      if (this.deps.later !== undefined) this.deps.later(again, wait);
-      // A counted request must not keep the app from closing.
-      else setTimeout(again, wait).unref();
+      this.after(again, (holds?.at ?? now) + HOUR_MS - now);
     }
     return false;
+  }
+
+  private after(run: () => void, ms: number): void {
+    const wait = Math.max(MIN_LOOK_MS, ms);
+    if (this.deps.later !== undefined) this.deps.later(run, wait);
+    // A request that waits for its message must not keep the app from closing.
+    else setTimeout(run, wait).unref();
+  }
+
+  /** Has everything that waits looked at again after `ms`. One that is asked for already and comes sooner will do. */
+  private lookAgain(ms: number): void {
+    const now = this.now();
+    const at = now + Math.max(MIN_LOOK_MS, ms);
+    if (this.lookAt !== null && this.lookAt > now && this.lookAt <= at) return;
+    this.lookAt = at;
+    this.after(() => {
+      if (this.lookAt === at) this.lookAt = null;
+      const key = this.target()?.key;
+      const quiet = key === undefined ? 0 : this.quiet.left(key);
+      if (quiet > 0) return this.lookAgain(quiet);
+      this.onOnline();
+      this.enqueue(() => this.fillUp());
+    }, ms);
+  }
+
+  /** The service, or the host, said "not now". */
+  private putOff(key: string, waitMs: number | undefined): void {
+    if (waitMs !== undefined) this.quiet.ask(key, waitMs);
+    this.lookAgain(waitMs ?? RETRY_MS);
+  }
+
+  /** What is done about a request whose message is not known to have been posted. It waits in the app in any case. */
+  private notPosted(sent: Sent, { why, waitMs }: NotPosted): void {
+    sent.code = null;
+    if (this.open.get(sent.approvalId) === sent) this.open.delete(sent.approvalId);
+    if (why === 'later') return this.putOff(sent.key, waitMs);
+    if (why === 'refused') {
+      if (sent.ended === null) this.refused.add(sent.approvalId);
+      return;
+    }
+    // It may be there, with buttons. It counts as sent, is not sent a second time, and answers nothing.
+    this.made.push({ at: this.now(), others: sent.others });
+    sent.uncertain = true;
+    if (sent.ended !== null) return;
+    sent.ended = REQUEST_WORDS.answerInApp;
+    this.remember(sent);
   }
 
   /**
@@ -472,6 +545,7 @@ export class OwnerApprovals {
 
   /** A request left the inbox (the inbox's `onSettled`): its code is dropped now, and its message is brought up to date. */
   onSettled(item: ApprovalItem, how: Settled): void {
+    this.refused.delete(item.id);
     const sent = this.open.get(item.id);
     if (sent === undefined) {
       const at = this.over.indexOf(item.id);
@@ -518,6 +592,11 @@ export class OwnerApprovals {
     }
     if (named === null) return this.refuse(undefined, 'not a button of this app', 'ignored');
     if (sent === undefined) {
+      if (before?.uncertain === true) {
+        // It was not known to have arrived, and here it is. Nothing was kept to answer it with.
+        this.tidyStale(press);
+        return this.refuse(undefined, 'a button of a message that was not known to have arrived', 'in-app');
+      }
       if (before !== undefined) {
         // A second press: the request is already answered. Its message is put right again in case that did not arrive.
         if (before.place !== null && press.channelId === before.place.channelId && press.messageId === before.place.messageId) this.enqueue(() => this.finish(before));
@@ -613,6 +692,7 @@ export class OwnerApprovals {
       answers: new Set(message.answers),
       content: message.content,
       place: null,
+      uncertain: false,
       taken: null,
       ended: null,
       item: { state: item.state, kind: item.kind, action: item.action, ...(item.sessionId !== undefined ? { sessionId: item.sessionId } : {}) },
@@ -624,25 +704,21 @@ export class OwnerApprovals {
     this.open.set(item.id, sent);
     const buttons = message.answers.map((answer): OfferedButton => ({ label: BUTTON_LABELS[answer], style: BUTTON_STYLES[answer], data: this.place.data(answer, item.id, code) }));
     this.enqueue(async () => {
-      // Looked at again at the moment of posting: the request may have ended while this waited its turn, and the
-      // settings may no longer be the ones it was made for. Then nothing is posted at all.
-      if (sent.ended !== null || this.target()?.key !== sent.key) {
+      // Looked at again at the moment of posting: the request may have ended while this waited its turn, the
+      // settings may no longer be the ones it was made for, and the service may have asked for a wait to the message
+      // before this one. Then nothing is posted at all.
+      if (sent.ended !== null || this.target()?.key !== sent.key || this.quiet.left(sent.key) > 0) {
         sent.code = null;
         if (this.open.get(item.id) === sent) this.open.delete(item.id);
         return;
       }
-      let posted: DiscordApprovalPosted = { ok: false };
+      let posted: DiscordApprovalPosted = { ok: false, why: 'unknown' };
       try {
         posted = await this.deps.post({ ownerUserId, content: message.content, buttons });
       } catch (err) {
         this.logFault(err);
       }
-      if (!posted.ok) {
-        // It is not there, so nothing there can answer it: the request waits in the app as it always did.
-        sent.code = null;
-        if (this.open.get(item.id) === sent) this.open.delete(item.id);
-        return;
-      }
+      if (!posted.ok) return this.notPosted(sent, posted);
       sent.place = { channelId: posted.channelId, messageId: posted.messageId };
       // Posted: from now on it counts toward the hour.
       this.made.push({ at: this.now(), others: sent.others });
@@ -707,7 +783,7 @@ export class OwnerApprovals {
   /** Room became free: the requests that were only counted get a message of their own, oldest first. */
   private async fillUp(): Promise<void> {
     const target = this.target();
-    if (target !== null && this.over.length > 0) {
+    if (target !== null && this.over.length > 0 && this.quiet.left(target.key) === 0) {
       let list: ApprovalItem[] = [];
       try {
         list = this.deps.inbox().list();
@@ -736,23 +812,33 @@ export class OwnerApprovals {
   /** The one message that counts what is waiting beyond the limit. */
   private async syncNote(): Promise<void> {
     const count = this.over.length;
-    if (this.note === null) {
+    const { note, changes } = this;
+    if (note === null) {
       const target = this.target();
-      if (count === 0 || target === null) return;
-      let posted: DiscordApprovalPosted = { ok: false };
+      if (count === 0 || target === null || this.quiet.left(target.key) > 0) return;
+      let posted: DiscordApprovalPosted = { ok: false, why: 'unknown' };
       try {
         posted = await this.deps.post({ ownerUserId: target.ownerUserId, content: REQUEST_WORDS.waiting(count), buttons: [] });
       } catch (err) {
         this.logFault(err);
       }
-      if (posted.ok) this.note = { channelId: posted.channelId, messageId: posted.messageId, count };
+      if (!posted.ok && posted.why === 'later') return this.putOff(target.key, posted.waitMs);
+      const place = posted.ok ? { channelId: posted.channelId, messageId: posted.messageId } : null;
+      // The mark moved, or this was switched off, while the message was on its way: it went to whoever was the owner
+      // then. It is not kept as the owner's now, and it says that there is nothing more to hear from it.
+      if (this.changes !== changes || this.target()?.key !== target.key) {
+        if (place !== null) await this.restNote(place);
+        return;
+      }
+      this.note = { place, count };
       return;
     }
-    if (this.note.count === count) return;
-    const { channelId, messageId } = this.note;
-    const done = await this.deps.edit({ channelId, messageId, content: count === 0 ? REQUEST_WORDS.noMore : REQUEST_WORDS.waiting(count) }).catch(() => false);
+    if (note.count === count) return;
+    const done = note.place !== null && (await this.deps.edit({ ...note.place, content: count === 0 ? REQUEST_WORDS.noMore : REQUEST_WORDS.waiting(count) }).catch(() => false));
+    // Given its last words meanwhile (`onSettingsChanged`).
+    if (this.note !== note) return;
     if (count === 0) this.note = null;
-    else if (done) this.note.count = count;
+    else if (done) note.count = count;
   }
 
   /**
