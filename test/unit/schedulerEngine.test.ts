@@ -152,6 +152,16 @@ describe('scheduler: saving', () => {
   });
 });
 
+describe('scheduler: where a result is sent is not its to say', () => {
+  it('drops the owner’s choice from whatever it is handed, so no task stored here has one', async () => {
+    const h = harness();
+    const saved = await h.scheduler.save({ ...routine('a'), alsoSendTo: ['discord-dm'] });
+    expect(saved).not.toHaveProperty('alsoSendTo');
+    expect((await h.scheduler.list())[0]).not.toHaveProperty('alsoSendTo');
+    expect(h.store.list()[0]?.routine).not.toHaveProperty('alsoSendTo');
+  });
+});
+
 describe('scheduler: running what is due', () => {
   it('runs a due routine as its standalone prompt with its token budget, records the outcome and moves it to its next time', async () => {
     const h = harness();

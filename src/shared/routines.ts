@@ -91,6 +91,24 @@ export const DEFAULT_CATCH_UP_LATE_MINUTES = 24 * 60;
 export const MIN_CATCH_UP_LATE_MINUTES = 10;
 export const MAX_CATCH_UP_LATE_MINUTES = 31 * 24 * 60;
 
+/**
+ * How much of a run's answer its row in the history holds. The whole answer is in the run's own conversation.
+ */
+export const RUN_SUMMARY_CHARS = 4000;
+
+/**
+ * A place outside the app a run's result can also be sent to. 'discord-dm': the owner's own direct messages on
+ * Discord. A new place is a new name here and needs no change to what is stored.
+ */
+export const ResultPlace = z.enum(['discord-dm']);
+export type ResultPlace = z.infer<typeof ResultPlace>;
+
+/** A name this version does not know (written by a newer one) is dropped, so the task itself still loads and runs. */
+const ResultPlaces = z
+  .array(z.string().max(40))
+  .max(8)
+  .transform((names): ResultPlace[] => ResultPlace.options.filter((place) => names.includes(place)));
+
 export const Routine = z.object({
   id: OpaqueId,
   botId: BotId,
@@ -122,6 +140,15 @@ export const Routine = z.object({
       maxLateMinutes: z.number().int().min(MIN_CATCH_UP_LATE_MINUTES).max(MAX_CATCH_UP_LATE_MINUTES).default(DEFAULT_CATCH_UP_LATE_MINUTES),
     })
     .optional(),
+  /**
+   * Where the result goes besides the app. Left out or empty: in the app only.
+   *
+   * This is the owner's choice and theirs alone. The page's form sends it with the task, the main process keeps
+   * it in a file of its own (main/results/delivery.ts) and adds it to the list it gives the page. The agent
+   * host, where the bots and their tools are, is never sent it, and drops it if it is handed one: what the host
+   * stores or says about it counts for nothing.
+   */
+  alsoSendTo: ResultPlaces.optional(),
 });
 export type Routine = z.infer<typeof Routine>;
 

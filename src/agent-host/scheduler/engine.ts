@@ -465,7 +465,9 @@ export function createScheduler(options: SchedulerOptions): SchedulerApi {
   };
 
   const validate = (input: Routine): Routine => {
-    const routine = Routine.parse(input);
+    // Where a result also goes is the owner's choice and is kept by the main process (main/results/delivery.ts).
+    // Dropped here whoever asks, so that nothing in this process, a bot's scheduling tool included, holds or sets it.
+    const { alsoSendTo: _ownersChoice, ...routine } = Routine.parse(input);
     if (routine.trigger.kind === 'cron') {
       if (!isValidTimezone(routine.trigger.timezone)) throw new CronError('That time zone is not known. Use a name like "Europe/Berlin" or "America/New_York".');
       parseCron(routine.trigger.expression);
