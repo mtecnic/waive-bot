@@ -1142,6 +1142,27 @@ A gap in the check a learned Git rule for fetching goes through, found while rea
 
 **Tests.** `test/unit/learnedTrust/gitReal.test.ts` (real Git goes to the other place, and the check asks) and `gitConfig.test.ts` (names that pass and names that do not); both fail without the change.
 
+## A PowerShell line, read the way PowerShell reads it (2026-12-24)
+
+Before a command runs, the app splits its line into commands and words: for the labels on the card, and to decide whether a learned Git rule covers it. PowerShell splits some lines differently than the app did. An independent review showed that a tricked bot could use this: a line could look like one harmless Git command and run a second one, which the card did not label and a learned rule let through.
+
+The app's reading was then compared with the real PowerShell 7.5.5. Of 1,063 random lines the app took to be readable, it had read 29 wrongly. Of 14,244 it takes to be readable now, none.
+
+- **Quotes.** The curly quotes a text program writes are quotes to PowerShell, and any single one closes any other. In `git commit -m 'x’; git push; ‘y'` the push is a command of its own.
+- **Line ends and blanks.** A lone carriage return ends a line, and with it a comment. A no-break space and other rare blanks part two words.
+- **Where a word ends.** A word that begins with a quoted text ends with it, so `'main'--output=x` is two arguments. The name of a parameter ends at a dot or a bracket and has no escapes (`-C.x`, ``-a`;``).
+- **Comments** begin only where a word could begin. After a value the same sign may begin one or not; where that changes what runs, the app says it cannot read the line.
+- **Redirections glued to a word** belong to the word, but `&` after them still ends the command (`git log a>&git push`).
+- **A command behind `return`, `throw`, `$y=` or `$a, $b =`** is seen and labelled like any other.
+
+What the app cannot follow it calls unreadable, which always asks. A few unusual lines that ran without asking may ask now.
+
+**What stays as a limit.** The comparison is a test, not a proof: a form nobody thought of and 12,000 random lines did not hit could still be read wrongly.
+
+**Requirement whose status changed:** none.
+
+**Tests.** `test/unit/powershellReading.test.ts` (needs a PowerShell: in CI on both systems, skipped on a computer without one), and the lines it found as fixed examples in `shellClassifier.test.ts` and `learnedTrust/gitCheck.test.ts`; eight of these fail with the earlier reading. **Existing tests changed:** none.
+
 ## Waking the computer for a scheduled task (2026-12-24)
 
 Serves D7 (wake timers) and M6. D7 stays "Built (partial)": there is still no Windows Service.
