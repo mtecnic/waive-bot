@@ -836,6 +836,59 @@ namespace Waivebot
         /// </summary>
         public static bool Ensure(string path, SecurityIdentifier sid, FileSystemRights rights, AccessControlType type)
         {
+            // Nearly every start finds its entries there and waits for nobody. An entry that is there stays there
+            // whatever another helper is writing: that one read the list with the entry in it.
+            if (!Change(path, sid, rights, type, false)) return false;
+            Mutex mutex = Enter();
+            try
+            {
+                return Change(path, sid, rights, type, true);
+            }
+            finally
+            {
+                Leave(mutex);
+            }
+        }
+
+        /// <summary>
+        /// A list is read, changed and written back as a whole. Two helpers that do so on one folder at the same
+        /// moment (two bots that share it, or a start beside the taking away of an older container's rights) would
+        /// each write back what they read, and the entry of the one that was first would be gone, or back again.
+        /// </summary>
+        private static Mutex Enter()
+        {
+            Mutex mutex = new Mutex(false, "waivebot-run-grants");
+            try
+            {
+                if (!mutex.WaitOne(110000))
+                {
+                    mutex.Dispose();
+                    throw new InvalidOperationException("another start is still busy with the rights of a folder");
+                }
+            }
+            catch (AbandonedMutexException)
+            {
+                // The helper that held it was ended. The lists it did not come to are as they were.
+            }
+            return mutex;
+        }
+
+        private static void Leave(Mutex mutex)
+        {
+            try
+            {
+                mutex.ReleaseMutex();
+            }
+            catch (Exception)
+            {
+                // Not held any more; closing it is all that is left.
+            }
+            mutex.Dispose();
+        }
+
+        /// <summary>Whether an entry is missing; with `write` it is also added.</summary>
+        private static bool Change(string path, SecurityIdentifier sid, FileSystemRights rights, AccessControlType type, bool write)
+        {
             bool isDirectory = Directory.Exists(path);
             if (!isDirectory && !File.Exists(path)) throw new FileNotFoundException("it does not exist", path);
 
@@ -852,6 +905,7 @@ namespace Waivebot
                 if (isDirectory && (rule.InheritanceFlags & Inherit) != Inherit) continue;
                 return false;
             }
+            if (!write) return true;
 
             FileSystemAccessRule added = isDirectory
                 ? new FileSystemAccessRule(sid, rights, Inherit, PropagationFlags.None, type)
@@ -867,6 +921,19 @@ namespace Waivebot
         /// one. An entry that names anybody else is never touched. A path that is gone needs nothing.
         /// </summary>
         public static bool Revoke(string path, SecurityIdentifier sid)
+        {
+            Mutex mutex = Enter();
+            try
+            {
+                return Remove(path, sid);
+            }
+            finally
+            {
+                Leave(mutex);
+            }
+        }
+
+        private static bool Remove(string path, SecurityIdentifier sid)
         {
             bool isDirectory = Directory.Exists(path);
             if (!isDirectory && !File.Exists(path)) return false;

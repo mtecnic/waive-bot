@@ -1342,3 +1342,19 @@ Somebody who had never used Ollama got as far as an empty model list: the guide 
 **Runs on 2026-12-24**, on the build machine (a Linux container, as root), without the database test servers: both type checks and `npx eslint src test` clean; `npm run build` clean; the unit suite in two halves, 396 files (395 passed, 1 skipped), 9,888 tests passed, 75 skipped, 2 marked to do; end to end the specs `modelDownload`, `onboarding`, `contract`, `workflows`, `firstWeek` and `runtime`, 53 passed. The rest of the end-to-end suite and `npm run evals` were not run. None of it ran on Windows, and none of it met a real Ollama.
 
 The first full run of the unit suite found one fault: the agent host read `OLLAMA_MODELS` from the environment itself, which a rule of the project forbids (`staticRules.test.ts`). The main process reads it now and hands it over.
+
+## A folder taken away from a bot is really closed to it (2026-12-24)
+
+On Windows a bot's commands run in a container, and a folder is opened to it by an entry in the folder's access list. That entry stays on the disk. When the owner took an extra folder away from a bot, or changed it from "may change" to "may read", the app's own file tools obeyed at once, but the entry stayed. So a command of the bot could still write there, without asking at the level "Auto inside its folder". The same held for a task that may use fewer folders than its bot. An independent review of another change found it.
+
+- **Each set of folders has a container of its own.** The rights of the next command are exactly what the settings say, whatever an earlier one had.
+- **The old entries are taken off** when the owner changes the setting. A command that is running then loses its rights.
+- **Two starts at the same folder no longer undo each other.** The helper read a folder's access list, changed it and wrote it back without a lock. Two bots that share a folder could lose an entry that way, and with this change it would have happened more often.
+
+**What it costs.** After the update the first command of each bot opens its folder once more, which takes a moment in a folder with many files. The entries of the earlier version are taken off at the first start.
+
+**What stays as a limit.** A command that is still running when the owner takes a folder away can use it until the removing is done. Linux and macOS are not concerned: nothing is kept on the disk there.
+
+**Requirement whose status changed:** none.
+
+**Tests.** `winContainer.test.ts`, and `winContainerReal.test.ts` with the real helper, which only the Windows job runs: a bot writes in an extra folder, then may only read it, then may not enter it, and the entries go while another command of the same bot is running. **Existing tests changed:** the calls of `containerNameFor` name the further folders.

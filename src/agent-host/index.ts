@@ -148,7 +148,7 @@ import { createTurnStateStore } from './runs/turnState';
 import { detectTools } from './sandbox/interpreters';
 import { commandLineUsesGit, GIT_CHECK_REFUSED, gitNeedsOutside } from './tools/builtin/gitRoute';
 import { containProgram, createCommandRunner, createHostProbe, createHostWindowsContainer, RUNNER_TEXTS } from './sandbox/runner';
-import { containerOwners, setWindowsContainer, windowsContainer } from './sandbox/winContainer';
+import { containerOwners, lostFolders, setWindowsContainer, windowsContainer } from './sandbox/winContainer';
 import { createScheduler } from './scheduler/engine';
 import { routineOutcome } from './scheduler/outcome';
 import { openSchedulerStore } from './scheduler/store';
@@ -636,10 +636,12 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         settings = withTestEndpoints(next);
         const container = windowsContainer();
         if (container !== null) {
-          // A bot that was deleted, or given another folder, keeps no rights in the old one.
+          // A bot that was deleted, or given another folder, keeps no rights in the old one; nor does one in a further folder the owner took from it.
           const moved = before === null ? [] : before.bots.filter((bot) => next.bots.some((now) => now.id === bot.id && now.workspaceRoot !== bot.workspaceRoot)).map((bot) => bot.id);
+          const lost = before === null ? [] : lostFolders(before.bots, next.bots);
           const live = containerOwners(next);
           void (async () => {
+            await container.takeBack(lost);
             for (const owner of moved) await container.revokeOwner(owner);
             await container.reconcile(live);
           })().catch((err: unknown) => log('windows container: old access rights could not be tidied', err));

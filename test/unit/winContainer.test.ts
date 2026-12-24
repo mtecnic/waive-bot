@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -18,6 +18,7 @@ import {
   containerNameFor,
   containerOwners,
   containersOf,
+  containersWith,
   createWindowsContainer,
   forgetContainer,
   grantRefusal,
@@ -26,6 +27,9 @@ import {
   nulClosedInside,
   helperFailure,
   isHelperExit,
+  lostFolders,
+  moreFolders,
+  olderContainers,
   parseRegistry,
   parseRemembered,
   parseSelfTest,
@@ -77,6 +81,7 @@ function disk(dirs: readonly string[], files: readonly string[] = [], links: Rec
 
 const WORKSPACE = 'C:\\Users\\Sam\\Documents\\waivebot\\assistant';
 const SCRATCH = 'C:\\Users\\Sam\\AppData\\Roaming\\waivebot\\scratch\\assistant';
+const NO_MORE = { write: [], read: [] };
 const grants = (over: Partial<GrantInput> = {}): GrantInput => ({ workspaceRoot: WORKSPACE, scratchDir: SCRATCH, writablePaths: [], readablePaths: [], deniedPaths: [], readOnlyPaths: [], toolDirs: [], ...over });
 
 describe('the command line handed to the helper', () => {
@@ -211,7 +216,7 @@ describe('the request file', () => {
   const plan = { readWrite: [WORKSPACE, SCRATCH], readOnly: [], denyAll: [], denyWrite: [] };
   const input = (over: Partial<Parameters<typeof buildHelperRequest>[0]> = {}): Parameters<typeof buildHelperRequest>[0] => ({
     nonce: 'ab12cd34ef56ab12cd34ef56',
-    container: containerNameFor('C:\\Data', 'assistant', WORKSPACE),
+    container: containerNameFor('C:\\Data', 'assistant', WORKSPACE, NO_MORE),
     how: resolveSpawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', 'Get-ChildItem | Select-Object -First 3'], 'win32', lookup),
     cwd: WORKSPACE,
     env: { PATH: lookup.path, USERPROFILE: `${SCRATCH}\\home` },
@@ -275,13 +280,23 @@ describe('the request file', () => {
   });
 
   it('names one container per owner and folder, in the form the helper accepts', () => {
-    const a = containerNameFor('C:\\Data', 'assistant', WORKSPACE);
+    const a = containerNameFor('C:\\Data', 'assistant', WORKSPACE, NO_MORE);
     expect(a).toMatch(/^waivebot\.[a-z0-9.-]{1,54}$/);
     expect(a.length).toBeLessThanOrEqual(63);
-    expect(containerNameFor('c:\\data\\', 'assistant', WORKSPACE.toUpperCase())).toBe(a);
-    expect(containerNameFor('C:\\Data', 'assistant', `${WORKSPACE}\\.git\\waivebot-worktrees\\r1`)).not.toBe(a);
-    expect(containerNameFor('C:\\Data', 'other', WORKSPACE)).not.toBe(a);
-    expect(containerNameFor('C:\\Data2', 'assistant', WORKSPACE)).not.toBe(a);
+    expect(containerNameFor('c:\\data\\', 'assistant', WORKSPACE.toUpperCase(), NO_MORE)).toBe(a);
+    expect(containerNameFor('C:\\Data', 'assistant', `${WORKSPACE}\\.git\\waivebot-worktrees\\r1`, NO_MORE)).not.toBe(a);
+    expect(containerNameFor('C:\\Data', 'other', WORKSPACE, NO_MORE)).not.toBe(a);
+    expect(containerNameFor('C:\\Data2', 'assistant', WORKSPACE, NO_MORE)).not.toBe(a);
+  });
+
+  it('names another container for every other set of further folders, so that no start finds rights it was not given', () => {
+    const name = (writablePaths: string[], readablePaths: string[]): string => containerNameFor('C:\\Data', 'assistant', WORKSPACE, moreFolders({ writablePaths, readablePaths }));
+    const [shop, books] = ['D:\\Shop', 'D:\\Books'];
+    const all = [name([], []), name([shop], []), name([], [shop]), name([books], []), name([shop, books], []), name([shop], [books]), name([books], [shop]), name([], [shop, books]), name(['D:\\Shop","D:\\Books'], [])];
+    expect(new Set(all).size).toBe(all.length);
+    // The order, the letter case, a separator at the end and a folder named twice make no difference.
+    expect(name(['d:\\books\\', 'D:\\SHOP', shop], [shop])).toBe(name([shop, books], []));
+    expect(moreFolders({ writablePaths: [shop], readablePaths: ['d:\\shop', books] })).toEqual({ write: [shop], read: [books] });
   });
 });
 
@@ -456,6 +471,38 @@ describe('the record of what was granted', () => {
     expect(reopenedFor(planOf(), data, A)).toEqual({ readWrite: [], readOnly: [] });
   });
 
+  it('knows what the owner took away from a bot, and which containers can still do it', () => {
+    const bot = (id: string, ...folders: [string, boolean][]) => ({ id, extraFolders: folders.map(([path, write]) => ({ path, write })) });
+    const [shop, books] = ['D:\\Shop', 'D:\\Books'];
+    expect(lostFolders([bot('a', [shop, true], [books, false])], [bot('a', ['d:\\shop\\', true], [books, true])])).toEqual([]);
+    expect(lostFolders([bot('a', [shop, true])], [bot('a', [shop, false])])).toEqual([{ owner: 'a', path: shop, lost: 'write' }]);
+    expect(lostFolders([bot('a', [shop, true], [books, false]), bot('b', [shop, true])], [bot('a'), bot('b', [shop, true])])).toEqual([
+      { owner: 'a', path: shop, lost: 'all' },
+      { owner: 'a', path: books, lost: 'all' },
+    ]);
+    // A bot that is gone is not looked at here: all of its containers go (`staleContainers`).
+    expect(lostFolders([bot('a', [shop, true])], [])).toEqual([]);
+
+    const more = (write: string[], read: string[] = []) => ({ write, read });
+    let data = recordGrants(start, 'waivebot.write', 'a', WORKSPACE, [WORKSPACE, shop], [], more([shop]));
+    data = recordGrants(data, 'waivebot.read', 'a', WORKSPACE, [WORKSPACE, shop], [], more([], [shop]));
+    data = recordGrants(data, 'waivebot.none', 'a', WORKSPACE, [WORKSPACE], [], more([]));
+    data = recordGrants(data, 'waivebot.other', 'b', WORKSPACE, [WORKSPACE, shop], [], more([shop]));
+    data = recordGrants(data, 'waivebot.older', 'a', WORKSPACE, [WORKSPACE, shop]);
+    const same = (path: string): string => path;
+    expect(containersWith(data, [{ owner: 'a', path: 'd:\\shop\\', lost: 'all' }], same).sort()).toEqual(['waivebot.read', 'waivebot.write']);
+    expect(containersWith(data, [{ owner: 'a', path: shop, lost: 'write' }], same)).toEqual(['waivebot.write']);
+    // The settings may name a link; the container was opened to the folder it leads to.
+    expect(containersWith(data, [{ owner: 'a', path: 'D:\\link', lost: 'write' }], (path) => (path === 'D:\\link' ? shop : path))).toEqual(['waivebot.write']);
+    expect(containersWith(data, [], same)).toEqual([]);
+    // From before a container's name stood for its folders.
+    expect(olderContainers(data)).toEqual(['waivebot.older']);
+    expect(parseRegistry(JSON.stringify(data))).toEqual(data);
+    // A start by that name again keeps what the name stands for, and an old record that is used again gets it.
+    expect(recordGrants(data, 'waivebot.write', 'a', WORKSPACE, [SCRATCH]).containers['waivebot.write']?.more).toEqual(more([shop]));
+    expect(olderContainers(recordGrants(data, 'waivebot.older', 'a', WORKSPACE, [WORKSPACE], [], more([])))).toEqual([]);
+  });
+
   it('reads back what it wrote, and treats anything else as an empty record', () => {
     const data = recordGrants(start, A, 'assistant', WORKSPACE, [WORKSPACE]);
     expect(parseRegistry(JSON.stringify(data))).toEqual(data);
@@ -487,6 +534,7 @@ function fakeContainer(capabilities: RunnerCapabilities, launch?: (start: Contai
       return Promise.resolve(launch !== undefined ? launch(start) : { ok: false, reason: 'not in this test' });
     },
     revokeOwner: () => Promise.resolve(),
+    takeBack: () => Promise.resolve(),
     reconcile: () => Promise.resolve(),
   };
 }
@@ -789,6 +837,40 @@ describe('the check that is remembered between starts', () => {
       createWindowsContainer({ helperPath, dataDir: join(dir, 'data'), homeDir: join(dir, 'home'), env: { SystemRoot: 'C:\\Windows' }, appVersion: '0.1.0', windowsBuild: '10.0.26100', rememberedFile, ...over, log: (message) => void logged.push(message) }, []);
     return { dir, helperPath, rememberedFile, logged, make };
   };
+  // The stand-in is a shell script, which Windows cannot start; there the real helper is asked (winContainerReal.test.ts).
+  it.runIf(process.platform !== 'win32')('takes back exactly the containers that can still do what the owner took away, and at a start those of an earlier version', async () => {
+    const rig = containerIn('take-back');
+    const asked = join(rig.dir, 'asked.txt');
+    writeFileSync(rig.helperPath, `#!/bin/sh\n[ "$1" = "--revoke" ] && cat "$2" >> '${asked}' && echo >> '${asked}'\nexit 0\n`, { mode: 0o755 });
+    chmodSync(rig.helperPath, 0o755);
+    const [folder, shop] = [join(rig.dir, 'work'), join(rig.dir, 'shop')];
+    mkdirSync(folder);
+    mkdirSync(shop);
+    let data: GrantRegistryData = { version: 1, containers: {} };
+    const add = (name: string, owner: string, more?: { write: string[]; read: string[] }): void => {
+      data = recordGrants(data, name, owner, folder, [folder, ...(more?.write ?? []), ...(more?.read ?? [])], [], more);
+    };
+    add('waivebot.write', 'a', { write: [shop], read: [] });
+    add('waivebot.read', 'a', { write: [], read: [shop] });
+    add('waivebot.none', 'a', { write: [], read: [] });
+    add('waivebot.other', 'b', { write: [shop], read: [] });
+    add('waivebot.older', 'b');
+    const registry = join(rig.dir, 'data', 'win-container', 'grants.json');
+    mkdirSync(join(rig.dir, 'data', 'win-container'), { recursive: true });
+    writeFileSync(registry, JSON.stringify(data));
+    const left = (): string[] => Object.keys(parseRegistry(readFileSync(registry, 'utf8')).containers).sort();
+    const container = rig.make();
+    await container.takeBack([]);
+    expect(existsSync(asked)).toBe(false);
+    await container.takeBack([{ owner: 'a', path: shop, lost: 'write' }]);
+    expect(left(), rig.logged.join('\n')).toEqual(['waivebot.none', 'waivebot.older', 'waivebot.other', 'waivebot.read']);
+    expect(JSON.parse(readFileSync(asked, 'utf8'))).toMatchObject({ container: 'waivebot.write', paths: [folder, shop], deleteProfile: true });
+    await container.takeBack([{ owner: 'a', path: shop, lost: 'all' }]);
+    expect(left()).toEqual(['waivebot.none', 'waivebot.older', 'waivebot.other']);
+    await container.reconcile(new Set(['a', 'b']));
+    expect(left()).toEqual(['waivebot.none', 'waivebot.other']);
+  });
+
   /** A remembered "in force" for the helper file of `rig`, as an earlier start would have written it. */
   const rememberOk = async (rig: ReturnType<typeof containerIn>): Promise<ContainerAnswer> => {
     const { createHash } = await import('node:crypto');

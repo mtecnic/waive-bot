@@ -381,14 +381,28 @@ export function planGrants(input: GrantInput, folders: WindowsFolders, disk: Dis
   return { ok: true, plan: { readWrite: rw, readOnly: ro, denyAll, denyWrite } };
 }
 
+/** The folders a container was opened to beside its own: what the owner added for the bot, or an add-on's. */
+export interface MoreFolders {
+  write: string[];
+  read: string[];
+}
+
+export function moreFolders(grants: Pick<GrantInput, 'writablePaths' | 'readablePaths'>): MoreFolders {
+  const write = uniqueWin(grants.writablePaths.map(normalize));
+  return { write, read: uniqueWin(grants.readablePaths.map(normalize)).filter((path) => !write.some((other) => lower(other) === lower(path))) };
+}
+
 /**
  * The name of the AppContainer profile for one owner (a bot, an add-on server, a coding program) working in one
- * folder under one installation of the app. A different folder gives a different container, so a container
- * made for a bot's review copy never carries the rights of the container made for its real folder, and a bot
- * moved to a new folder does not take its old rights along.
+ * folder, with these further folders, under one installation of the app. A right stays on the disk under the
+ * container's name until it is taken off, so a start that may do less must not go by the same name: a container
+ * made for a bot's review copy never carries the rights of the container made for its real folder, a bot
+ * moved to a new folder does not take its old rights along, and one that lost a folder, or may only read it now,
+ * has no way into it from its next command on. The same holds for a task that may use fewer folders than its bot.
  */
-export function containerNameFor(dataDir: string, owner: string, workspaceRoot: string): string {
-  const key = [lower(normalize(dataDir)), owner, lower(normalize(workspaceRoot))].join('\n');
+export function containerNameFor(dataDir: string, owner: string, workspaceRoot: string, more: MoreFolders): string {
+  const names = (paths: readonly string[]): string => JSON.stringify(paths.map((path) => lower(normalize(path))).sort());
+  const key = [lower(normalize(dataDir)), owner, lower(normalize(workspaceRoot)), names(more.write), names(more.read)].join('\n');
   return `waivebot.${createHash('sha256').update(key, 'utf8').digest('hex').slice(0, 40)}`;
 }
 
@@ -453,6 +467,11 @@ export interface GrantRecord {
   paths: string[];
   /** Every protected place inside a granted folder that was ever closed for this container. Left out when there is none. */
   sealed?: string[];
+  /**
+   * The further folders its name stands for. Missing in a record of an earlier version of the app, which used one
+   * container whatever the folders were: nothing starts under such a name any more.
+   */
+  more?: MoreFolders;
 }
 
 export interface GrantRegistryData {
@@ -469,12 +488,13 @@ export function parseRegistry(text: string): GrantRegistryData {
     if (raw.version !== 1 || typeof raw.containers !== 'object' || raw.containers === null) return { version: 1, containers: {} };
     const containers: Record<string, GrantRecord> = {};
     for (const [name, value] of Object.entries(raw.containers as Record<string, unknown>)) {
-      const entry = value as { owner?: unknown; workspaceRoot?: unknown; paths?: unknown; sealed?: unknown } | null;
+      const entry = value as { owner?: unknown; workspaceRoot?: unknown; paths?: unknown; sealed?: unknown; more?: { write?: unknown; read?: unknown } | null } | null;
       if (!/^waivebot\.[a-z0-9.-]{1,54}$/.test(name) || entry === null || typeof entry !== 'object') continue;
       if (typeof entry.owner !== 'string' || typeof entry.workspaceRoot !== 'string' || !Array.isArray(entry.paths)) continue;
       const text = (list: unknown[]): string[] => list.filter((path): path is string => typeof path === 'string' && path !== '');
       const closed = Array.isArray(entry.sealed) ? text(entry.sealed) : [];
-      containers[name] = { owner: entry.owner, workspaceRoot: entry.workspaceRoot, paths: text(entry.paths), ...(closed.length > 0 ? { sealed: closed } : {}) };
+      const more = Array.isArray(entry.more?.write) && Array.isArray(entry.more.read) ? { write: text(entry.more.write), read: text(entry.more.read) } : undefined;
+      containers[name] = { owner: entry.owner, workspaceRoot: entry.workspaceRoot, paths: text(entry.paths), ...(closed.length > 0 ? { sealed: closed } : {}), ...(more !== undefined ? { more } : {}) };
     }
     return { version: 1, containers };
   } catch {
@@ -486,15 +506,16 @@ export function parseRegistry(text: string): GrantRegistryData {
  * The record with these places added for this container: `paths` carry an entry for it, `sealed` are protected
  * places closed for it. Returns the same object when nothing is new.
  */
-export function recordGrants(data: GrantRegistryData, container: string, owner: string, workspaceRoot: string, paths: readonly string[], sealed: readonly string[] = []): GrantRegistryData {
+export function recordGrants(data: GrantRegistryData, container: string, owner: string, workspaceRoot: string, paths: readonly string[], sealed: readonly string[] = [], more?: MoreFolders): GrantRegistryData {
   const existing = data.containers[container];
   const known = existing?.paths ?? [];
   const knownSealed = existing?.sealed ?? [];
   const added = uniqueWin(paths).filter((path) => !known.some((seen) => lower(seen) === lower(path)));
   const addedSealed = uniqueWin(sealed).filter((path) => !knownSealed.some((seen) => lower(seen) === lower(path)));
-  if (existing !== undefined && added.length === 0 && addedSealed.length === 0 && existing.owner === owner) return data;
+  if (existing !== undefined && added.length === 0 && addedSealed.length === 0 && existing.owner === owner && (more === undefined || existing.more !== undefined)) return data;
   const allSealed = [...knownSealed, ...addedSealed];
-  return { version: 1, containers: { ...data.containers, [container]: { owner, workspaceRoot, paths: [...known, ...added], ...(allSealed.length > 0 ? { sealed: allSealed } : {}) } } };
+  const standsFor = more ?? existing?.more;
+  return { version: 1, containers: { ...data.containers, [container]: { owner, workspaceRoot, paths: [...known, ...added], ...(allSealed.length > 0 ? { sealed: allSealed } : {}), ...(standsFor !== undefined ? { more: standsFor } : {}) } } };
 }
 
 /**
@@ -561,6 +582,44 @@ export function staleContainers(data: GrantRegistryData, liveOwners: ReadonlySet
  */
 export function containerOwners(settings: { bots: readonly { id: string }[]; mcp: { servers: readonly { id: string }[] } }): Set<string> {
   return new Set([...settings.bots.map((bot) => bot.id), ...settings.mcp.servers.map((server) => `mcp-${server.id}`), ...EngineId.options.map((id) => `engine-${id}`)]);
+}
+
+/** The containers of an earlier version of the app, whose names no start uses any more. */
+export function olderContainers(data: GrantRegistryData): string[] {
+  return Object.entries(data.containers)
+    .filter(([, record]) => record.more === undefined)
+    .map(([name]) => name);
+}
+
+type BotFolders = readonly { id: string; extraFolders: readonly { path: string; write: boolean }[] }[];
+
+/** One folder the owner took away from a bot: `all` of it, or only the right to change what is in it. */
+export interface LostFolder {
+  owner: string;
+  path: string;
+  lost: 'all' | 'write';
+}
+
+/** What bots that are still there may use less of than before. */
+export function lostFolders(before: BotFolders, next: BotFolders): LostFolder[] {
+  const same = (a: string, b: string): boolean => lower(normalize(a)) === lower(normalize(b));
+  return before.flatMap((bot) => {
+    const now = next.find((other) => other.id === bot.id);
+    if (now === undefined) return [];
+    return bot.extraFolders.flatMap((folder): LostFolder[] => {
+      const left = now.extraFolders.filter((other) => same(other.path, folder.path));
+      if (left.length === 0) return [{ owner: bot.id, path: folder.path, lost: 'all' }];
+      return folder.write && !left.some((other) => other.write) ? [{ owner: bot.id, path: folder.path, lost: 'write' }] : [];
+    });
+  });
+}
+
+/** The containers that may do what the owner took away. `real` gives a folder as it is on the disk, which is how a start names it. */
+export function containersWith(data: GrantRegistryData, lost: readonly LostFolder[], real: (path: string) => string): string[] {
+  const holds = (paths: readonly string[], folder: LostFolder): boolean => paths.some((path) => [folder.path, real(folder.path)].some((one) => lower(normalize(one)) === lower(normalize(path))));
+  return Object.entries(data.containers)
+    .filter(([, record]) => lost.some((folder) => folder.owner === record.owner && (holds(record.more?.write ?? [], folder) || (folder.lost === 'all' && holds(record.more?.read ?? [], folder)))))
+    .map(([name]) => name);
 }
 
 /** The containers of one owner (every folder it ever worked in). */
@@ -973,7 +1032,9 @@ export interface WindowsContainer {
   prepare(start: ContainedStart, tools: readonly string[]): Promise<ContainedLaunch>;
   /** Takes every recorded right of this owner's containers off the disk and deletes their profiles. */
   revokeOwner(owner: string): Promise<void>;
-  /** Does the same for every container whose owner is not in `liveOwners` or whose folder is gone. */
+  /** Does the same for the containers that were opened to a folder the owner has now taken away; a command that is running in one loses its rights. */
+  takeBack(lost: readonly LostFolder[]): Promise<void>;
+  /** Does the same for every container whose owner is not in `liveOwners` or whose folder is gone, and for those of an earlier version of the app. */
   reconcile(liveOwners: ReadonlySet<string>): Promise<void>;
 }
 
@@ -1156,7 +1217,8 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
     const toolDirs = collectToolDirs([program, how.file, ...tools], folders, HOST_DISK);
     const planned = planGrants({ ...start.grants, toolDirs: [...start.grants.toolDirs, ...toolDirs] }, folders, HOST_DISK);
     if (!planned.ok) return { ok: false, reason: planned.reason };
-    const container = containerNameFor(dataDir, start.owner, start.grants.workspaceRoot);
+    const more = moreFolders(start.grants);
+    const container = containerNameFor(dataDir, start.owner, start.grants.workspaceRoot, more);
     const nonce = randomBytes(12).toString('hex');
     // A place closed for another container in the same folder, which this one may enter, is named for it.
     await registryQueue;
@@ -1181,7 +1243,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
     // Written down BEFORE the helper touches the disk: a grant that was made and not recorded could never be
     // taken off again, while a record of a grant that was never made costs nothing to revoke.
     // The same holds for a protected place that is about to be closed: the record is what lets `revoke` put it back.
-    await changeRegistry((data) => recordGrants(data, container, start.owner, start.grants.workspaceRoot, [...plan.readWrite, ...plan.readOnly], [...plan.denyAll, ...plan.denyWrite]));
+    await changeRegistry((data) => recordGrants(data, container, start.owner, start.grants.workspaceRoot, [...plan.readWrite, ...plan.readOnly], [...plan.denyAll, ...plan.denyWrite], more));
     const requestDir = join(stateDir, 'requests');
     await mkdir(requestDir, { recursive: true });
     const file = join(requestDir, `${nonce}.json`);
@@ -1548,7 +1610,12 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
     },
     prepare,
     revokeOwner: (owner) => exclusive(async () => revokeRecorded(containersOf(await readRegistry(), owner))),
-    reconcile: (liveOwners) => exclusive(async () => revokeRecorded(staleContainers(await readRegistry(), liveOwners, (path) => HOST_DISK.exists(path)))),
+    takeBack: (lost) => exclusive(async () => revokeRecorded(lost.length === 0 ? [] : containersWith(await readRegistry(), lost, (path) => HOST_DISK.real(path)))),
+    reconcile: (liveOwners) =>
+      exclusive(async () => {
+        const data = await readRegistry();
+        await revokeRecorded([...new Set([...staleContainers(data, liveOwners, (path) => HOST_DISK.exists(path)), ...olderContainers(data)])]);
+      }),
   };
 }
 

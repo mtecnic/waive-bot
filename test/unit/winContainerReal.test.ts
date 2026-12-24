@@ -823,6 +823,35 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     expect(result, told(result)).toMatchObject({ timedOut: true, exitCode: null });
   });
 
+  it('a further folder the owner takes away, or allows only to be read, is closed from the next command on; its rights are taken off when the app says so', async (ctx) => {
+    if (!available()) return ctx.skip();
+    const shop = join(base, 'took-away', 'shop');
+    mkdirSync(shop, { recursive: true });
+    writeFileSync(join(shop, 'list.txt'), 'seen');
+    const write = (name: string): string => `try { Set-Content -Path '${join(shop, name)}' -Value 'x' -ErrorAction Stop; Write-Output 'WROTE' } catch { Write-Output 'WRITE-REFUSED' }; try { Get-Content -Path '${join(shop, 'list.txt')}' -ErrorAction Stop } catch { Write-Output 'READ-REFUSED' }`;
+    const first = await ps(write('one.txt'), policyIn('took-away', { writablePaths: [shop] }));
+    expect(first.stdout, told(first)).toContain('WROTE');
+    expect(first.stdout, told(first)).toContain('seen');
+    // The rights of the first command are still on the disk: nothing has been taken back yet.
+    expect(await icacls(shop)).toMatch(CONTAINER_MARK);
+    const reads = await ps(write('two.txt'), policyIn('took-away', { readablePaths: [shop] }));
+    expect(reads.stdout, told(reads)).toContain('WRITE-REFUSED');
+    expect(reads.stdout, told(reads)).toContain('seen');
+    const none = await ps(write('three.txt'), policyIn('took-away'));
+    expect(none.stdout, told(none)).toContain('WRITE-REFUSED');
+    expect(none.stdout, told(none)).toContain('READ-REFUSED');
+    expect([existsSync(join(shop, 'one.txt')), existsSync(join(shop, 'two.txt')), existsSync(join(shop, 'three.txt'))]).toEqual([true, false, false]);
+    // At the same moment as a command of the same bot in the same folder: the two do not undo each other.
+    const policy = policyIn('took-away');
+    const [, beside] = await Promise.all([container.takeBack([{ owner: policy.botId, path: shop, lost: 'all' }]), ps("Set-Content -Path 'beside.txt' -Value 'ok' -ErrorAction Stop; Write-Output 'done'", policy)]);
+    expect(beside.stdout, told(beside)).toContain('done');
+    const after = await icacls(shop);
+    expect(after, `icacls of the folder that was taken away:\n${after}${told()}`).not.toMatch(CONTAINER_MARK);
+    expect(await icacls(policy.workspaceRoot)).toMatch(CONTAINER_MARK);
+    await container.revokeOwner(policy.botId);
+    expect(await icacls(policy.workspaceRoot)).not.toMatch(CONTAINER_MARK);
+  });
+
   it('revoke takes the container’s entries off the folder again (as icacls shows them)', async (ctx) => {
     if (!available()) return ctx.skip();
     const policy = policyIn('revoke');
