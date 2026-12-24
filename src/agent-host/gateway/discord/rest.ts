@@ -74,6 +74,9 @@ export interface OutgoingButton {
 /** Primary (1), Secondary (2), Success (3) and Danger (4): the button styles that carry a `custom_id`. */
 const BUTTON_STYLES: Record<OutgoingButton['style'], number> = { primary: 1, secondary: 2, success: 3, danger: 4 };
 
+/** 1 << 2, "do not include any embeds when serializing this message" (resources/message.mdx, Message Flags). */
+export const SUPPRESS_EMBEDS = 1 << 2;
+
 /** One action row (type 1) of buttons (type 2), or no components at all, which on an edit takes the old ones away. */
 function componentsBody(buttons: readonly OutgoingButton[]): unknown[] {
   if (buttons.length === 0) return [];
@@ -269,6 +272,17 @@ export class DiscordRest {
   async createMessageWithButtons(channelId: string, content: string, buttons: readonly OutgoingButton[]): Promise<DiscordMessageRef> {
     return this.request<DiscordMessageRef>('POST', `/channels/${id(channelId)}/messages`, {
       body: { ...messageBody({ content }), components: componentsBody(buttons) },
+    });
+  }
+
+  /**
+   * A scheduled task's result, whose words a model wrote. Mentions are switched off as for every message, and
+   * so are link previews (flag 1 << 2, SUPPRESS_EMBEDS; resources/message.mdx, Create Message, allows it when a
+   * message is made): Discord fetches a link to draw its preview, and an address can carry something in it.
+   */
+  async createResultMessage(channelId: string, content: string): Promise<DiscordMessageRef> {
+    return this.request<DiscordMessageRef>('POST', `/channels/${id(channelId)}/messages`, {
+      body: { ...messageBody({ content }), flags: SUPPRESS_EMBEDS },
     });
   }
 

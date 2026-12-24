@@ -2,6 +2,7 @@ import { DISCORD_API_BASE } from '../../../shared/discord';
 import type { DiscordGuildSummary, DiscordTokenCheck } from '../../../shared/discord';
 import { DISCORD_APPROVAL_TEXT, isDiscordApprovalCustomId } from '../../../shared/discordApprovals';
 import type { DiscordApprovalEdit, DiscordApprovalPost, DiscordApprovalPosted, DiscordApprovalPress, DiscordApprovalVerdict } from '../../../shared/discordApprovals';
+import type { DiscordResultPost, DiscordResultPosted } from '../../../shared/discordResults';
 import type { GatewayTokenCheck } from '../../../shared/gateway';
 import type { GatewayAdapter, GatewayAdapterContext, GatewayInbound, GatewayTarget } from '../types';
 import { createGatewayClient, GATEWAY_INTENTS, MESSAGE_CONTENT_INTENT } from './gatewayClient';
@@ -160,6 +161,12 @@ export interface DiscordAdapter extends GatewayAdapter {
   postApproval(message: DiscordApprovalPost): Promise<DiscordApprovalPosted>;
   /** Takes the buttons off one of the bot's own messages and, when a text is given, replaces its text. */
   editApproval(edit: DiscordApprovalEdit): Promise<boolean>;
+  /**
+   * Posts one message of a scheduled task's result, written by the main process, into the direct-message
+   * conversation with one account and nowhere else. Says whether it was posted, was certainly not posted, or
+   * may have been: the main process must not send it a second time. Nothing of it is kept or logged here.
+   */
+  postResult(message: DiscordResultPost): Promise<DiscordResultPosted>;
 }
 
 export function createDiscordAdapter(options: DiscordAdapterOptions = {}): DiscordAdapter {
@@ -541,6 +548,35 @@ export function createDiscordAdapter(options: DiscordAdapterOptions = {}): Disco
       } catch (err) {
         if (run === mine) mine.ctx.log('discord could not update an approval message', err);
         return false;
+      }
+    },
+
+    async postResult(message): Promise<DiscordResultPosted> {
+      const mine = run;
+      if (mine === null || !mine.online) return { ok: false, why: 'later' };
+      const failed = (err: unknown): DiscordRestError['kind'] => {
+        // The error is one of the client's own fixed sentences; the message itself is never logged.
+        if (run === mine) mine.ctx.log('discord could not send a result', err);
+        return err instanceof DiscordRestError ? err.kind : 'network';
+      };
+      let channelId: string | null;
+      try {
+        // Asked for by the account's id each time, and only a direct message (type 1) will do, as for an approval message.
+        const dm = await mine.rest.createDm(message.ownerUserId);
+        if (run !== mine) return { ok: false, why: 'later' };
+        channelId = dm.type === 1 ? snowflake(dm.id) : null;
+      } catch (err) {
+        // Nothing has been posted yet, whatever went wrong here.
+        return { ok: false, why: ['network', 'server', 'rate_limit'].includes(failed(err)) ? 'later' : 'refused' };
+      }
+      if (channelId === null) return { ok: false, why: 'refused' };
+      try {
+        await mine.rest.createResultMessage(channelId, message.content);
+        return { ok: true };
+      } catch (err) {
+        const kind = failed(err);
+        // Told to slow down: Discord did not take it. A broken connection or a fault on their side: it may have.
+        return { ok: false, why: kind === 'rate_limit' ? 'later' : kind === 'network' || kind === 'server' ? 'unknown' : 'refused' };
       }
     },
 

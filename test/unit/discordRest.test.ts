@@ -4,6 +4,7 @@ import {
   DiscordRest,
   DiscordRestError,
   INVITE_PERMISSIONS,
+  SUPPRESS_EMBEDS,
 } from '../../src/agent-host/gateway/discord/rest';
 import { MOCK_DISCORD_TOKEN, startMockDiscord } from '../fixtures/mockDiscord';
 import type { MockDiscord } from '../fixtures/mockDiscord';
@@ -103,6 +104,14 @@ describe('DiscordRest', () => {
       replyTo: '400000000000000001',
       allowedMentions: { parse: [] },
     });
+  });
+
+  it('sends a result with mentions and link previews switched off and with nothing to press', async () => {
+    await client().createResultMessage(CHANNEL, 'hello @everyone, see https://shop.test/?q=1');
+    expect(mock.messagesIn(CHANNEL)[0]).toMatchObject({ allowedMentions: { parse: [] }, flags: SUPPRESS_EMBEDS, buttons: [] });
+    expect(SUPPRESS_EMBEDS).toBe(4);
+    expect(mock.requests.at(-1)?.body).toEqual({ content: 'hello @everyone, see https://shop.test/?q=1', allowed_mentions: { parse: [] }, flags: 4 });
+    expect(mock.fetchedForPreview).toEqual([]);
   });
 
   it('opens a DM, shows typing and registers /ask with a "question" option', async () => {

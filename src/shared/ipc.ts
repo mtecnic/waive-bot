@@ -29,6 +29,7 @@ import type { StreamEvent } from './events';
 import type { DiscordStatus, DiscordTokenCheck } from './discord';
 import { DiscordApprovalEdit, DiscordApprovalPost, DiscordApprovalPress } from './discordApprovals';
 import type { DiscordApprovalVerdict } from './discordApprovals';
+import { DiscordResultPost } from './discordResults';
 import type { DeletedFile, FileChange, RestoreResult, UndoTaskResult } from './files';
 import { FleetTaskRequest } from './fleet';
 import type { FleetBoard, FleetStartResult } from './fleet';
@@ -1642,6 +1643,11 @@ export const HostRpcCall = z.discriminatedUnion('method', [
    */
   z.object({ method: z.literal('discord.approvalPost'), message: DiscordApprovalPost }),
   z.object({ method: z.literal('discord.approvalEdit'), edit: DiscordApprovalEdit }),
+  /**
+   * Post one message of a scheduled task's result into the owner's direct messages (shared/discordResults.ts).
+   * Main decided that it may go and wrote the text. Answered with `DiscordResultPosted`.
+   */
+  z.object({ method: z.literal('discord.resultPost'), message: DiscordResultPost }),
   z.object({ method: z.literal('providers.selfCheck') }),
   z.object({ method: z.literal('providers.identify'), input: IdentifyReq.shape.input }),
   z.object({ method: z.literal('sessions.list') }),

@@ -421,6 +421,25 @@ describe('startAgentHost', () => {
     }
   });
 
+  it('carries a scheduled task\'s result for main: "not now" while the bot is offline, and a malformed one is refused without echoing it', async () => {
+    const message = { ownerUserId: '600000000000000001', content: 'Result of a scheduled task' };
+    expect((await rpc({ method: 'discord.resultPost', message })).value).toEqual({ ok: false, why: 'later' });
+    // Not an account, more text than a message holds, a channel instead of a person, something to press or to attach.
+    const marker = 'SHOULD-NOT-COME-BACK';
+    for (const bad of [
+      { ...message, ownerUserId: '#general' },
+      { ...message, content: `${marker}${'x'.repeat(2001)}` },
+      { ...message, content: '' },
+      { ...message, channelId: '200000000000000001' },
+      { ...message, buttons: [{ label: marker, style: 'success', customId: 'wba:o:1' }] },
+      { ...message, attachments: [{ filename: marker }] },
+    ]) {
+      const refused = await rpc({ method: 'discord.resultPost', message: bad });
+      expect(refused).toMatchObject({ ok: false, error: 'Unknown agent host request.' });
+      expect(JSON.stringify(refused)).not.toContain(marker);
+    }
+  });
+
   const chatBodies = (): { messages: { role: string; content: unknown }[] }[] =>
     server.requests
       .filter((r) => r.method === 'POST' && r.path.endsWith('/chat/completions'))

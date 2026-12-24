@@ -68,6 +68,8 @@ const SLOW_RPC_TIMEOUT_MS: Partial<Record<HostRpcMethod, number>> = {
   'providers.healthCheck': HEALTH_COLD_LOAD_MS + 90_000,
   'discord.checkToken': 30_000,
   'discord.start': 30_000,
+  // Discord may ask the bot to slow down several times. Giving up early would leave open whether it was posted.
+  'discord.resultPost': 180_000,
   'providers.selfCheck': 120_000,
   'providers.identify': 30_000,
   'memory.exportTo': 60_000,

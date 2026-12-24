@@ -2161,6 +2161,9 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         return requireDiscord().postApproval(request.message);
       case 'discord.approvalEdit':
         return { ok: await requireDiscord().editApproval(request.edit) };
+      // The same for a scheduled task's result: main decided whether and to whom and wrote the text.
+      case 'discord.resultPost':
+        return requireDiscord().postResult(request.message);
       case 'providers.selfCheck':
         return selfCheck();
       case 'providers.identify':

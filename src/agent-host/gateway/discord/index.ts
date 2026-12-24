@@ -111,5 +111,6 @@ export function createDiscordIntegrationWithTimers(deps: DiscordIntegrationDeps,
     onSettingsChanged: (settings: Settings) => runner.onSettingsChanged(settings),
     postApproval: (message) => adapter.postApproval(message),
     editApproval: (edit) => adapter.editApproval(edit),
+    postResult: (message) => adapter.postResult(message),
   };
 }
