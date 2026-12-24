@@ -568,12 +568,15 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
     await writeFile(join(other, 'secret.txt'), 'OUTSIDE-CONTENT\n');
     git(other, ['add', 'secret.txt'], setup);
     git(other, ['commit', '-q', '-m', 'secret'], setup);
-    const commit = git(other, ['rev-parse', 'HEAD'], setup).out.trim();
+    // The folder of a loose object is named by the first two characters of its name, which nobody chooses. One this
+    // repository has already cannot be replaced by a link here, so commits are made until there is one it has not.
+    const nameOf = (): string => git(other, ['rev-parse', 'HEAD'], setup).out.trim();
+    while (existsSync(join(repo, '.git', 'objects', nameOf().slice(0, 2)))) expect(git(other, ['commit', '-q', '--amend', '-m', `secret ${nameOf()}`], setup).code).toBe(0);
+    const commit = nameOf();
     expect(git(repo, ['cat-file', '-e', commit]).code).not.toBe(0);
 
     // A loose-object folder that is really the other repository's.
     const two = commit.slice(0, 2);
-    expect(existsSync(join(repo, '.git', 'objects', two))).toBe(false);
     await symlink(join(other, '.git', 'objects', two), join(repo, '.git', 'objects', two));
     expect(git(repo, ['cat-file', '-t', commit]).out.trim()).toBe('commit');
     expect(await judge('git log')).toEqual({ ok: false, why: 'link-in-git-folder', repository: true, kind: 'read' });

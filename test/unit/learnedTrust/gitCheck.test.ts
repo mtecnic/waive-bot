@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { classifyCommand } from '../../../src/agent-host/tools/builtin/shellClassifier';
-import { judgeGitRequest, REAL_GIT_FS } from '../../../src/main/approvals/gitCheck';
+import { judgeGitRequest, plainGitWords, REAL_GIT_FS } from '../../../src/main/approvals/gitCheck';
 import type { GitJudgement } from '../../../src/main/approvals/gitCheck';
 import type { ShellFinding } from '../../../src/shared/tools';
 import { NO_SYMLINKS, removeTempDirAsync, WINDOWS } from '../../fixtures/platform';
@@ -139,6 +139,98 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     for (const line of ['git log $BRANCH', 'git add *', 'git add src/*.ts', 'git log "a\\nb"', 'git show HEAD:{a,b}', 'git status > out.txt', 'git commit -F - < msg.txt', 'git log ~/x', "git commit -m $'a\\nb'"]) {
       expect(await why(line), line).toBe('words-not-certain');
     }
+  });
+
+  it('a PowerShell line that holds more than it seems to asks: other quotes, other line ends, an argument glued to a quoted one', async () => {
+    const inPowershell = (command: string): Promise<GitJudgement> =>
+      judgeGitRequest({ request: { payload: { tool: 'run_command', shell: 'powershell', command, cwd: repo, stdin: null, timeoutMs: 120000, network: { mode: 'off' }, outsideContainer: true } }, policy: policy() });
+    expect(await inPowershell("git commit -m 'done'")).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'local' } });
+    // Each of these runs a second command, or hands Git a word that is not the one the line seems to hold.
+    for (const line of [
+      "git commit -m 'x\u2019; git push; \u2018y'",
+      'git commit -m \u201cx"; git push; "y\u201d',
+      'git status\rgit push',
+      'git status # x\rgit push',
+      "git log 'main'--output=notes.txt",
+      "git log $(1)#'\n; git push #'",
+      'git log a>&git push',
+      'git log -a$HOME',
+      'git log -a`; git push',
+      '$y=git push',
+      'return git push',
+      // A dot in front of a quote is a word of its own: Git gets `-C .` and then an option, or another command.
+      "git -C .'--git-dir=e' status",
+      "git -C .'push' status",
+      "git log .'--output=out.txt'",
+      // What stands behind a block, in a table, behind a name with brackets, or in a name with quotes.
+      'if (1) {} git push',
+      'git status; if (1) {} git push',
+      '@{a = git push}',
+      "$x['a']=git push",
+      "g''it push",
+      'git status ;&2',
+      // Beside it something is given to a name, a file is written, or a thing is made that writes one; in a table, where it does not show.
+      '@{a = $b = calc evil}; git status',
+      'git status; @{a = $b = calc evil}',
+      '@{a = [int]$b=calc evil}; git status',
+      '@{a =\ncalc evil --x=1}; git status',
+      '@{a = & calc evil --x=1}; git status',
+      '@{a = 1 && calc evil --x=1}; git status',
+      '@{a = -a/calc evil}; git status',
+      "@{a = $function:git = 'calc hidden $args'}; git status",
+      "@{a = $alias:git = 'calc'}; git status",
+      "@{a = $env:GIT_EXTERNAL_DIFF = 'calc'}; git diff",
+      "@{a = 'x' > .git/config}; git status",
+      "@{a=[IO.StreamWriter]'made.txt'}; git status",
+      '@{} | git status',
+      '@{}; git status',
+      // Programs of other names.
+      'in git status',
+      'return in git status',
+      'return return git status',
+      'return$x git status',
+    ])
+      expect((await inPowershell(line)).ok, JSON.stringify(line)).toBe(false);
+  });
+
+  it('in PowerShell a rule covers a line that is one plain Git command and nothing else, by a reading of its own', async () => {
+    const plain: [string, string[]][] = [
+      ['git status', ['status']],
+      [' git  status\t-s ; \r\n', ['status', '-s']],
+      ['git.exe log -5 --oneline HEAD~2..HEAD^ -- src/a.txt', ['log', '-5', '--oneline', 'HEAD~2..HEAD^', '--', 'src/a.txt']],
+      ['git commit -m "it\'s done: 3 of 4 (really)"', ['commit', '-m', "it's done: 3 of 4 (really)"]],
+      ["git commit -m 'costs $5; & more | less > never'", ['commit', '-m', 'costs $5; & more | less > never']],
+      ['git log --pretty=format:"%h %s"', ['log', '--pretty=format:%h %s']],
+      ['git fetch https://git.example.test/shop.git main:refs/x', ['fetch', 'https://git.example.test/shop.git', 'main:refs/x']],
+      ['C:\\Git\\cmd\\git.exe add a\\b.txt', ['add', 'a\\b.txt']],
+    ];
+    for (const [line, words] of plain) expect(plainGitWords(line)?.slice(1), line).toEqual(words);
+    for (const line of [
+      '', 'git status; git log', 'git status\ngit log', 'git status # x', 'git status &', '& git status', 'return git status', 'x/git2 status', 'gitk', '1/git status', './git status', '-a/git status',
+      'git $x', 'git "$x"', 'git "a`nb"', 'git a`b', 'git (a)', 'git {a}', 'git a,b', 'git a>b', 'git a 2>&1', 'git @x', "git '@x'", 'git ~/x', 'git *', 'git --%', "git '--%' a", 'git -C.x', 'git -a:b', 'git \u2013a', 'git a\u00a0b', 'git \u00e9',
+      "git 'a'b", "git a'b'", "git ''", "git 'a''b'", 'git "a""b"', "git 'a\u2019 b\u2018'", 'git "a\u201d b\u201c"', "git 'a\"b'", "git 'a\nb'", "git 'a\\'", 'git a\\', "git -m'x'",
+    ])
+      expect(plainGitWords(line), JSON.stringify(line)).toBeNull();
+    // Both readings have to see the same words.
+    const other = await judgeGitRequest({
+      request: { payload: { tool: 'run_command', shell: 'powershell', command: 'git log -5', cwd: repo, stdin: null, timeoutMs: 120000, network: { mode: 'off' }, outsideContainer: true } },
+      policy: policy(),
+      classify: (command, shell, context) => {
+        const read = classifyCommand(command, shell, context);
+        return { ...read, parts: read.parts.map((part) => ({ ...part, args: ['log'] })) };
+      },
+    });
+    expect(other).toEqual({ ok: false, why: 'not-one-plain-command' });
+  });
+
+  it('a very long command line asks: nobody types one, and the longest reach the shell another way', async () => {
+    // A hundred names of files, together as long as the test wants the line to be.
+    const add = (length: number): string => {
+      const line = `git add ${`${'x'.repeat(70)} `.repeat(100)}`;
+      return line + 'y'.repeat(length - line.length);
+    };
+    expect(await judge(add(8000))).toMatchObject({ ok: true, atom: { kind: 'local' } });
+    expect(await why(add(8001))).toBe('command-too-long');
   });
 
   it('asks for every kind of Git command that is never learned', async () => {
