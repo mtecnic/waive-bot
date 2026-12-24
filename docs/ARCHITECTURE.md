@@ -190,6 +190,7 @@ src/agent-host/   index.ts (utilityProcess entry and composition root), contract
                   sanitize.ts, reader.ts, threading.ts, authResults.ts, triggers.ts, outbox.ts, payload.ts,
                   send.ts, outgoingAttachments.ts, tools/, mime/, net/transport.ts, imap/, smtp/,
                   connectors/ (gmail, graph, imapSmtp)
+  documents/      xlsxWriter.ts (makes an Excel file from columns and rows; no package, pure)
   attachments/    types.ts (seams), service.ts, quarantine.ts, cache.ts, vision.ts, imageRefs.ts,
                   describeCache.ts
   calendar/       types.ts (seams), service.ts, restClient.ts (also used by the Gmail and Graph mail

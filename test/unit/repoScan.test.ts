@@ -134,6 +134,12 @@ const DOCUMENTED_HOSTS: ReadonlySet<string> = new Set([
   'my-server',
 ]);
 
+/**
+ * Names in the shape of an address that say which format a file is in. They stand inside every Excel file, and
+ * nothing ever connects to them. Allowed in the one file that writes such a file, and nowhere else.
+ */
+const FORMAT_NAMES: Readonly<Record<string, string>> = { 'schemas.openxmlformats.org': 'src/agent-host/documents/xlsxWriter.ts' };
+
 function hostFindings(source: Source, allowed: ReadonlySet<string> = DOCUMENTED_HOSTS): Finding[] {
   const found: Finding[] = [];
   for (const match of source.text.matchAll(URL_HOST)) {
@@ -145,6 +151,7 @@ function hostFindings(source: Source, allowed: ReadonlySet<string> = DOCUMENTED_
       continue;
     }
     if (allowed.has(host) || RESERVED_EXAMPLE.test(host)) continue;
+    if (FORMAT_NAMES[host] === source.path) continue;
     // Private addresses are the first rule's business; other bare addresses and names are this one's.
     if (/^(10|127|192\.168|172\.(1[6-9]|2\d|3[01])|169\.254)\./.test(host)) continue;
     found.push({ path: source.path, line: lineOf(source.text, match.index), what: `built-in address for ${host}, which is not a documented origin` });

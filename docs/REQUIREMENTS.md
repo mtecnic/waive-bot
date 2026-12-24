@@ -986,3 +986,15 @@ The owner answers a bot's requests in the app: in the chat, in the bar, or on th
 **Existing tests changed, because behaviour changed on purpose.** `settings.test.ts` ("starts a new profile in first run with Discord off"): the Discord settings it lists in full gained `approvalsInDm: false`. The pinned list of what the page can reach (`BRIDGE_MEMBERS` in `test/e2e/helpers.ts`) gained `approvals.onAnsweredElsewhere`. No other existing test was changed, and none was skipped or removed.
 
 **Runs on 2026-12-16**, on the build machine (a Linux container, as root, Git 2.43, no Git LFS), without the database test servers, on this tree with `main` (the new look) and learned trust's second round merged in and the three points from the confirming review done: `npm run typecheck` clean; `npx eslint .` clean; `npm run build` clean; `npm test` 376 files (375 passed, 1 skipped), 9,140 tests passed, 72 skipped, 2 marked to do; `npm run evals` 11 passed; `xvfb-run -a npm run test:e2e -- --trace off` 272 passed and 7 skipped (the six that regenerate the pictures and the one that needs a Windows desktop), 279 tests in 53 files, none run a second time. Before the merges this section's own tree had 8,962 unit tests passed in 370 files and the same end-to-end numbers. Not run: the hosted Linux and Windows jobs (so nothing ran on Windows, where alone the Git part does its whole run and where a learned Git rule now also depends on the window being shown), and anything against the real Discord. The pictures in `docs/screenshots` were not taken again.
+
+## Writing Excel files (2026-12-24)
+
+Serves C4 and the document jobs of D8. A bot that may use `write_spreadsheet` sends sheets of columns and rows; the app writes the workbook (`src/agent-host/documents/xlsxWriter.ts`, no package added).
+
+- *What a file can hold.* Text, numbers, amounts, dates, percentages, yes and no; a bold heading row that stays in view, filters, and a total below a number or money column. A value that does not fit its column is written as the text it is, and the bot is told which ones, because a total leaves them out.
+- *What it cannot hold.* A formula from the bot (text that begins like one is marked as text), links, macros, references to other files.
+- *What it never does.* Replace a workbook that another program saved last. Its own files it replaces whole, with the earlier version kept for undo.
+- *Asking.* It is a write like `write_file`: the same folders, levels and answers. The card shows every cell as a table; the message on Discord names the file only.
+- *Who has it.* A Paperwork helper made from now on. No bot that exists already gets it by an update; the owner ticks it on the Bots page.
+
+**Tests.** `test/unit/documents/writeSpreadsheet.test.ts`: read back with the app's own reader, which shares no code with the writer; the formula traps; dates; names; the refusals; undo; the card. By hand on 2026-12-24 a file was opened with openpyxl and with LibreOffice. **Never opened with Microsoft Excel.**

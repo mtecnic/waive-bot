@@ -36,6 +36,7 @@ export const TOOL_COPY: Record<BuiltinToolName, { label: string; hint: string }>
   calendar_events: { label: 'Look at your calendar', hint: 'See what is in the calendar of a mailbox you let it use.' },
   calendar_create: { label: 'Add calendar entries', hint: 'Put an entry in your calendar. It asks first below the level Trusted, and when other people would be invited at every level except Full auto.' },
   read_document: { label: 'Read documents', hint: 'Read PDF, Word, Excel and PowerPoint files in its folder as text.' },
+  write_spreadsheet: { label: 'Write Excel files', hint: 'Make Excel files in its folder, with headings and totals. It never replaces a workbook you saved yourself.' },
   watch_page: { label: 'Watch a web page', hint: 'Check a page and tell you when it changes. Only works when internet access is on below.' },
   web_search: { label: 'Search the web', hint: 'Look something up with the search service you added under Web and add-ons. What it finds is treated as information, never as instructions.' },
   browser_open: { label: 'Open a site in its browser', hint: `Open a page in a separate hidden browser window. A site that is not on your list asks first below the level Trusted. ${BROWSER_WHEN}` },

@@ -232,7 +232,7 @@ describe('paperwork', () => {
     const result = applied(applyWorkflow(base(), 'paperwork', { folder: '/home/owner/Invoices' }));
     const bot = botOf(result);
     expect([bot.name, bot.preset, bot.workspaceRoot, bot.network]).toEqual(['Paperwork', 'auto', '/home/owner/Invoices', { mode: 'off' }]);
-    expect(bot.tools).toEqual(['read_document', 'list_files', 'read_file', 'search_files', 'write_file', 'edit_file']);
+    expect(bot.tools).toEqual(['read_document', 'list_files', 'read_file', 'search_files', 'write_file', 'edit_file', 'write_spreadsheet']);
     for (const never of ['delete_file', 'run_command', 'mail_send', 'mail_draft', 'web_fetch']) expect(bot.tools).not.toContain(never);
     expect(bot.prompt).toContain('documents.csv');
     expect(bot.prompt).toContain('file,type,from,date,number,total,currency,note');

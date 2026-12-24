@@ -146,6 +146,20 @@ function internetWords(network: unknown): string | null {
   return null;
 }
 
+/** One sheet of a workbook as a table in fixed-width type: every cell whole, a line break in one shown as a sign. */
+function sheetWords(sheet: Record<string, unknown>, total: number): ActionField {
+  const columns = (Array.isArray(sheet['columns']) ? sheet['columns'] : []).map(asRecord);
+  const rows = (Array.isArray(sheet['rows']) ? sheet['rows'] : []).filter((row): row is unknown[] => Array.isArray(row));
+  const cell = (value: unknown): string => (value === null || value === undefined ? '' : typeof value === 'boolean' ? (value ? 'TRUE' : 'FALSE') : String(value as string | number).replace(/\r?\n/g, ' \u21b5 '));
+  const table = [columns.map((column) => cell(column?.['header'])), ...rows.map((row) => columns.map((_column, c) => cell(row[c])))];
+  const width = columns.map((_column, c) => Math.min(32, Math.max(...table.map((line) => (line[c] ?? '').length))));
+  const summed = columns.filter((column) => column?.['total'] === true).map((column) => cell(column?.['header']));
+  const lines = table.map((line) => line.map((text, c) => (c === line.length - 1 ? text : text.padEnd(width[c] ?? 0))).join('  ').trimEnd());
+  if (summed.length > 0) lines.push('', `Below it, a total of: ${summed.join(', ')}`);
+  const name = asText(sheet['name']) ?? '';
+  return { label: `${total === 1 ? 'What will be written' : 'Sheet'}: \u201c${name}\u201d, ${rows.length} ${rows.length === 1 ? 'row' : 'rows'}`, text: lines.join('\n'), exact: true };
+}
+
 function editWords(edit: Record<string, unknown>, index: number, total: number): ActionField[] {
   const n = total === 1 ? '' : ` ${index + 1}`;
   const fields: ActionField[] = [];
@@ -218,6 +232,13 @@ export function actionFields(item: Pick<ApprovalItem, 'payload' | 'kind'>, conte
       add('File', asText(payload['path']), true);
       add('Size', sizeWords(payload['bytes']));
       fields.push({ label: 'What will be written', text: payload['content'] === '' ? '(an empty file)' : payload['content'], exact: payload['content'] !== '' });
+      return fields;
+    }
+    case 'write_spreadsheet': {
+      const sheets = Array.isArray(payload['sheets']) ? payload['sheets'].map(asRecord).filter((sheet): sheet is Record<string, unknown> => sheet !== null) : [];
+      if (asText(payload['path']) === null || sheets.length === 0) return null;
+      add('File', asText(payload['path']), true);
+      for (const sheet of sheets) fields.push(sheetWords(sheet, sheets.length));
       return fields;
     }
     case 'edit_file': {
