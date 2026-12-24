@@ -75,7 +75,7 @@ Where a requirement spans phases, the phases are listed with the part each deliv
 | S8 | Implement Sign in with ChatGPT as a remotely disable-able provider plugin, subject to OpenAI's programme terms. | 0 (programme application), 3 (implementation) | Built against a mock sign-in service; off until the owner enters their own programme details; never run against OpenAI's programme, and not remotely disable-able yet (a local file switches it off) |
 | S9 | Drive external coding agents (Claude Code, Codex, Grok Build, Gemini CLI) as worker engines over ACP or headless mode. | 3 | Built against stand-in programs: Claude Code, Codex CLI and GitHub Copilot CLI as subprocesses, headless and (Copilot) ACP, each run approved; none of the real programs was run. Grok Build and Gemini CLI are not built |
 | S10 | Implement two-stage failover (rotate credentials within a provider, then advance along a fallback list) with cooldowns, and assign cheaper auxiliary models for titles, compaction and summaries. Semantics are in the design research's hosted provider layer. | 1b | Built (partial) |
-| S11 | Add voice dictation, read-aloud and a global quick-entry hotkey. | 3 | Built against a mock speech service and a fake microphone: push-to-talk into a draft, read-aloud, a quick-entry key; real speakers, a real microphone and the quick-entry window were not exercised |
+| S11 | Add voice dictation, read-aloud and a global quick-entry hotkey. | 3 | Built against a mock speech service and a fake microphone: push-to-talk into a draft, read-aloud, a quick-entry key; read-aloud also with the computer's own voices, which were found on the hosted Windows runner and did not speak there; real speakers, a real microphone and the quick-entry window were not exercised |
 | S12 | Offer execution backends per bot: sandboxed local by default, Docker or WSL2 when present, and SSH to a user-defined host. Workspace scope runs from a single folder up to user-approved additional folders; system-wide reach needs an explicit grant. | 2 | Interface only: a Docker backend with the hardening flags, tested against a stand-in program and never run against a real Docker; it can be chosen only by editing the settings file (no page has the two fields) and applies to all bots, not per bot; no WSL2 or SSH backend; additional folders are per bot (built, with D1), a system-wide grant is not built |
 | S13 | Trace every user task: one trace per task with child spans per worker, recording tokens (input, cached, output), cost and model per span, with OTLP export optional and off by default. | 2 | Built (partial): one trace per task with spans per run, model call and tool call in local files; sending is off by default and was tried against a stand-in collector only |
 
@@ -95,7 +95,7 @@ Notes:
 | D4 | **Release-blocking.** Assign credentials per bot, not per fleet, so one bot's logins are unusable by another. | 1b | Built |
 | D5 | Ship a "local profile" with a trimmed prompt and small tool list that runs in 16-32K of context, with tool-call repair, loop detection and sequential calls. The design research calls this a design bet, not a proven result. | 2 | Built (partial): design values, shown with a scripted model only |
 | D6 | Require review of diffs for new skills and curated-memory writes, with provenance and expiry on skills. | 1b (memory writes), 2 (skills) | Built (partial): memory writes and skills (provenance, pin, expiry, proposals); an expiry and a withdrawn state are shown, but no page sets an expiry or withdraws a skill |
-| D7 | Install as a tray agent or real Windows Service with wake timers and keep-awake handling for scheduled jobs. | 1b | Built (partial), against stand-ins (stage 4): the app stays in the notification area, can start with Windows, makes up missed times and can keep the computer awake while a task runs; no Windows Service, no wake timers; the icon, the notifications and the start-up entry have never been run on a Windows desktop |
+| D7 | Install as a tray agent or real Windows Service with wake timers and keep-awake handling for scheduled jobs. | 1b | Built (partial), against stand-ins (stage 4; waking the computer for a task: 2026-12-24, see the end of this file): the app stays in the notification area, can start with Windows, makes up missed times and can keep the computer awake while a task runs; no Windows Service; on Windows a sleeping computer can be woken for a task the owner ticked, never tried on one that slept; the icon, the notifications and the start-up entry have never been run on a Windows desktop |
 | D8 | Keep the default surface small: five-minute onboarding, six named and tested launch workflows that double as the release regression suite, no default skills beyond a core set, and curated signed releases. | 1c (four workflows), 3 (remaining two) | Built (partial): the four 1c workflows and, since phase 3, the two that need workflow mode, all against stand-ins and scripted turns; no real model was graded; "Check my code changes" cannot run its commands where commands are not contained (macOS, and Linux or Windows where the container is not in force), and not on Windows at all, because its steps run Git commands and a workflow may not run Git outside the container; it has unit tests only; the two phase 3 workflows have no eval task; signed releases are not built (M1); the five-minute onboarding was never timed |
 | D9 | Execute commands with native PowerShell semantics and work out of the box on AMD GPUs: the Vulkan build of the managed llama-server for Radeon, and Lemonade for Ryzen AI NPU machines. | 1b (PowerShell), 2 (AMD) | Built (partial): commands run in PowerShell in the tests on the hosted Windows CI runner, never on a Windows desktop; no model runner build (Vulkan or any other) is shipped or can be downloaded in this version, so the AMD backend chooser (table-tested only) only sets launch options for a runner the owner supplies; NPU path not built |
 | D10 | Provide a deterministic workflow mode: scripts that fan a batch out to many workers, verify results and report once, under an agent budget; specified under fleet design. | 3 | Built against a scripted model: flows as data with fan-out, checks, retries, budgets, stop and resume, a goal loop, two ready-made workflows |
@@ -456,7 +456,7 @@ Runs at the integration, before the review fixes, all on Linux on 2026-12-05: `n
 - **Claude Code, Codex CLI and GitHub Copilot CLI.** External engines ran only against the stand-in scripts in `test/fixtures/engines/`. The command lines, output shapes and ACP behaviour were written from public documentation. (Claude Code happens to be installed on the build computer; the tests never start it.)
 - **Any desktop.** Desktop control ran only against a scripted list of windows. No driver exists for Windows or any other system, so the tools are not offered on a real computer at all.
 - **The owner's own browser.** An interface; nothing attaches to a browser.
-- **A microphone, a speaker, a speech service.** Voice ran with Chromium's made-up sound source and a mock speech service. Whether sound comes out of a speaker was never checked. The quick-entry window was never opened; only its key registration was exercised.
+- **A microphone, a speaker, a speech service.** Voice ran with Chromium's made-up sound source and a mock speech service. Whether sound comes out of a speaker was never checked, for the computer's own voice either: on the hosted Windows runner the app finds the voices, and speaking ends with an error. The quick-entry window was never opened; only its key registration was exercised.
 - **A relay.** No relay service exists and the build has no address for one. Pairing, sealed messages and the plan limits ran against a mock on this computer, written by the same hands as the client. The cryptography was not reviewed by a cryptographer.
 - **Docker.** The Docker backend ran against a stand-in program and never against a Docker daemon.
 - **A real MCP server with sign-in, a real OAuth service for a connector, a real IMAP server with IDLE, Google's and Microsoft's calendars.** Mocks only, as in the earlier phases.
@@ -1121,6 +1121,38 @@ Not one of the numbered requirements. It uses the ready-made form of C8 for dail
 **Requirement whose status changed:** none.
 
 **Tests.** `test/unit/connectors/homeAssistant.test.ts`, "the owner's home" in `test/unit/approvalInbox.test.ts`, "plain http and where a name leads at that moment" in `test/unit/broker/credentialBroker.test.ts` and the last test of `test/e2e/connectors.spec.ts`, against `test/fixtures/mockHome.ts`, whose answers follow the code of Home Assistant 2026.12.3. **Never tried against a real Home Assistant.**
+
+## Spoken replies with the computer's own voice
+
+A reply can be read aloud without any service: the page asks the voices the system brings along (on Windows, those under Settings, Time & language, Speech).
+
+- **When.** With voice switched on, "Read aloud" is under each reply. A second switch, off by default, reads each reply by itself when it is finished in the conversation that is open: the answer, not what the bot said on the way to it. A conversation that is opened later is not read. Two replies that finish one after the other are read one after the other. Stop, a new message and the talk button all end it.
+- **What is read.** The same cleaned text as with a service (no code, marks or addresses), up to 20,000 characters.
+- **Which voice.** Only voices that say they work on this computer; the owner picks one and how fast it reads, and can listen to it first. When that voice is gone, the system's usual one is used.
+- **With a service.** An address entered for text to speech is used instead, as before.
+- *Left out.* Choosing the voice by the language of the reply, and reading aloud a message that arrives through Discord or Telegram.
+
+**Requirement whose status changed:** none (S11 keeps its status).
+
+**Tests.** "read aloud with the voice of the computer" in `test/unit/voice/page.test.ts` and `test/e2e/voice.spec.ts`: one run with scripted voices, and one that is run on Windows only. There the voices of the system have to be in the list, and Windows itself is asked first, without the app, whether it can speak on that machine: where it can, the app has to as well; where it cannot, the app has to say so. **On the hosted runner Windows could not, so no voice has spoken in the app yet.** A machine without voices (a bare Linux) shows no button and says why in Settings.
+
+## Learned trust: the name of a remote (2026-12-24)
+
+A gap in the check a learned Git rule for fetching goes through, found while reading it again and shown with real Git. Git looks an address on the command line up among the names of the repository's remotes before it takes it for an address. A bot can write its repository's settings, so it could name a remote after the address a rule was learned for and point that remote somewhere else: `git fetch <the learned address>` then went to the other place, and the check read the address off the command line. Now a remote's settings pass only where the remote has a plain name (letters, digits, dot, underscore and dash), which no address can be mistaken for; any other name makes every Git command in that repository ask, and the card says so. Nothing else changes, and no rule has to be learned again.
+
+**Tests.** `test/unit/learnedTrust/gitReal.test.ts` (real Git goes to the other place, and the check asks) and `gitConfig.test.ts` (names that pass and names that do not); both fail without the change.
+
+## Waking the computer for a scheduled task (2026-12-24)
+
+Serves D7 (wake timers) and M6. D7 stays "Built (partial)": there is still no Windows Service.
+
+- *What it does.* On Windows, a task or reminder with a time can be ticked "If this computer is asleep, wake it for this". The computer is woken a minute before, kept awake until the task has begun and while a bot works on it, and may then sleep again. It is off for every task until the owner ticks it, and a bot cannot.
+- *The power plan.* Windows lets timers wake a computer only where the power plan allows it. The form reads that and says so when it is in the way, plugged in or on battery. The app does not change the setting.
+- *Left out.* Starting a computer that is switched off, running before anyone signs in, macOS and Linux, and waking for work that is not a scheduled task.
+
+**Not proven.** No computer that was really asleep has been woken by it.
+
+**Tests.** `test/unit/background/waker.test.ts` (the rules with a clock of the test's own; the talk with the helper against a stand-in; on Windows the helper itself), additions to `schedulerEngine.test.ts` and `scheduleTool.test.ts`, and the last test of `test/e2e/background.spec.ts`. No existing test was changed.
 
 ## Telegram equal to Discord for the owner (2026-12-24)
 

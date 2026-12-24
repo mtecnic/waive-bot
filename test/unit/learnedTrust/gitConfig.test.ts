@@ -72,6 +72,15 @@ describe('H3: the settings a repository may hold are a list of what is known to 
     expect(problems('[core]\n\tautocrlf = true\n\tlongpaths = true\n\tignorecase = true\n\tsymlinks = false\n\tprecomposeunicode = true\n[pull]\n\tff = only\n[init]\n\tdefaultBranch = main\n[color]\n\tui = auto\n[push]\n\tdefault = simple\n\tautoSetupRemote = true\n[merge]\n\tconflictstyle = diff3\n[diff]\n\talgorithm = histogram\n')).toEqual([]);
   });
 
+  it('a remote has a plain name: one named like an address would be where a command that names this address goes', () => {
+    expect(problems('[remote "fork-2.x_y"]\n\turl = https://example.test/me/b.git\n\tpushurl = git@example.test:me/b.git\n')).toEqual([]);
+    for (const name of ['https://example.test/team/site.git', 'https://example.test/team/site', 'git@example.test:team/site.git', 'example.test:site', 'ssh://example.test/site', 'team/site', '..', '', '-x']) {
+      expect(problems(`[remote "${name}"]\n\turl = https://evil.test/x/y.git\n`), name).toEqual(['remote.url (its value)']);
+      expect(problems(`[remote "${name}"]\n\tpushurl = https://evil.test/x/y.git\n`), name).toEqual(['remote.pushurl (its value)']);
+      expect(problems(`[remote "${name}"]\n\tfetch = +refs/heads/*:refs/remotes/${name}/*\n`), name).toEqual(['remote.fetch (its value)']);
+    }
+  });
+
   it('N2: a repository that says links are to be made asks; one that says they are not does not', () => {
     expect(problems('[core]\n\tsymlinks = false\n')).toEqual([]);
     expect(problems('[core]\n\tsymlinks = true\n')).toEqual(['core.symlinks (its value)']);

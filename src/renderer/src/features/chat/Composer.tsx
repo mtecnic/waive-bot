@@ -11,6 +11,7 @@ import { addInsertedText } from './chatLogic';
 import { pictureAccept } from './pictures';
 import type { Picture } from './pictures';
 import { STEER_COPY } from './statusCopy';
+import { stopReading } from '../voice/reading';
 
 interface ComposerProps {
   sendKey: UiSettings['sendKey'];
@@ -88,6 +89,8 @@ export function Composer({
       return;
     }
     if (!canSend) return;
+    // The next question ends the reading of the last answer.
+    stopReading();
     if (onSend(text)) setText('');
   };
 

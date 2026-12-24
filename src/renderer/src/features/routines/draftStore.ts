@@ -27,6 +27,8 @@ export interface Draft {
   toDiscord?: boolean;
   /** The same for the owner's private chat with their bot on Telegram. */
   toTelegram?: boolean;
+  /** For a task with a time, on Windows: end the computer's sleep for it. Unset means no. */
+  wake?: boolean;
 }
 
 type DraftUpdate = Draft | null | ((current: Draft | null) => Draft | null);

@@ -43,6 +43,10 @@
 //   - An AppContainer is not a virtual machine. It shares the kernel, the user account and the session with
 //     everything else; a flaw in Windows can lead out of it.
 //
+// THE OTHER THING IT DOES
+//   "--wake-at" and "--wake-policy" have nothing to do with the container: the app cannot set a timer that ends
+//   the computer's sleep, so this program holds one for a scheduled task (see "WakeTimer").
+//
 // ACCESS RIGHTS STAY ON THE DISK
 //   An ACL entry outlives the process. The app records, before each start, which folders it is about to list,
 //   and uses "--revoke" to take the container's entries off again and delete the profile when a bot is removed
@@ -2323,10 +2327,118 @@ namespace Waivebot
         }
     }
 
+    // -----------------------------------------------------------------------------------------------------------
+    // Waking the computer for a scheduled task
+    // -----------------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Has nothing to do with the container: it holds one timer of Windows that may end the computer's sleep. It
+    /// starts no program, reads no file and takes one number, a moment. The other end of its standard input is the
+    /// app: when the app lets go of it, or is gone, this ends and the timer with it, so nothing is left behind that
+    /// would wake the computer later.
+    /// </summary>
+    internal static class WakeTimer
+    {
+        private const uint ErrorNotSupported = 50;
+        private const uint EsContinuous = 0x80000000;
+        private const uint EsSystemRequired = 0x00000001;
+        /// <summary>How long the computer is kept awake from here once the moment has come: until the app does so itself.</summary>
+        private const int HandoverMs = 30000;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateWaitableTimerW(IntPtr attributes, [MarshalAs(UnmanagedType.Bool)] bool manualReset, string name);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetWaitableTimer(IntPtr timer, ref long dueTime, int period, IntPtr completion, IntPtr argument, [MarshalAs(UnmanagedType.Bool)] bool resume);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+
+        [DllImport("kernel32.dll")]
+        private static extern uint SetThreadExecutionState(uint flags);
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr LocalFree(IntPtr memory);
+
+        [DllImport("powrprof.dll")]
+        private static extern uint PowerGetActiveScheme(IntPtr root, out IntPtr scheme);
+
+        [DllImport("powrprof.dll")]
+        private static extern uint PowerReadACValueIndex(IntPtr root, IntPtr scheme, ref Guid group, ref Guid setting, out uint value);
+
+        [DllImport("powrprof.dll")]
+        private static extern uint PowerReadDCValueIndex(IntPtr root, IntPtr scheme, ref Guid group, ref Guid setting, out uint value);
+
+        /// <summary>"--wake-at &lt;milliseconds since 1970, UTC&gt;": says "wake:armed" or "wake:no-resume", and "wake:due" at that moment.</summary>
+        public static int Run(string argument)
+        {
+            long at;
+            if (!long.TryParse(argument, NumberStyles.None, CultureInfo.InvariantCulture, out at) || at > 253402300799000L)
+            {
+                throw new HelperException(ExitCodes.Usage, "usage", "usage: waivebot-run --wake-at <milliseconds since 1970>");
+            }
+            Thread watch = new Thread(EndWithTheApp);
+            watch.IsBackground = true;
+            watch.Start();
+
+            IntPtr timer = CreateWaitableTimerW(IntPtr.Zero, true, null);
+            if (timer == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+            // A positive time is a moment and not a span: it stays right across a sleep, and when the clock is set.
+            long due = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMilliseconds(at).ToFileTimeUtc();
+            if (!SetWaitableTimer(timer, ref due, 0, IntPtr.Zero, IntPtr.Zero, true)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            // The call succeeds on a computer that cannot be woken by a timer, and says so only here.
+            Output.Line(Marshal.GetLastWin32Error() == ErrorNotSupported ? "wake:no-resume" : "wake:armed");
+            WaitForSingleObject(timer, 0xFFFFFFFF);
+            // Woken by a timer, Windows goes back to sleep after two minutes at most unless something asks it not to.
+            SetThreadExecutionState(EsContinuous | EsSystemRequired);
+            Output.Line("wake:due");
+            Thread.Sleep(HandoverMs);
+            return 0;
+        }
+
+        /// <summary>
+        /// "--wake-policy": whether the power plan in use lets a timer wake the computer, plugged in and on battery.
+        /// 0: no. 1: yes. 2: only what Windows itself counts as important, which this is not. -1: not known.
+        /// </summary>
+        public static int Policy()
+        {
+            Guid sleep = new Guid("238c9fa8-0aad-41ed-83f4-97be242c8f20");
+            Guid allow = new Guid("bd3b718a-0680-4d9d-8ab2-e1d2b4ac806d");
+            long plugged = -1;
+            long battery = -1;
+            IntPtr scheme;
+            if (PowerGetActiveScheme(IntPtr.Zero, out scheme) == 0)
+            {
+                uint value;
+                if (PowerReadACValueIndex(IntPtr.Zero, scheme, ref sleep, ref allow, out value) == 0) plugged = value;
+                if (PowerReadDCValueIndex(IntPtr.Zero, scheme, ref sleep, ref allow, out value) == 0) battery = value;
+                LocalFree(scheme);
+            }
+            Output.Line("wake:policy:" + plugged.ToString(CultureInfo.InvariantCulture) + ":" + battery.ToString(CultureInfo.InvariantCulture));
+            return 0;
+        }
+
+        private static void EndWithTheApp()
+        {
+            try
+            {
+                Stream app = Console.OpenStandardInput();
+                byte[] nothing = new byte[16];
+                while (app.Read(nothing, 0, nothing.Length) > 0) { }
+            }
+            catch (Exception)
+            {
+                // A broken pipe says the same as a closed one.
+            }
+            Environment.Exit(0);
+        }
+    }
+
     internal static class Program
     {
         /// <summary>Raised with every change to the request format or to what a mode prints. The app compares it.</summary>
-        public const string Version = "waivebot-run 4";
+        public const string Version = "waivebot-run 5";
 
         private static int Main(string[] args)
         {
@@ -2342,9 +2454,11 @@ namespace Waivebot
                 if (args.Length >= 1 && args[0] == "--selftest-child") return SelfTest.Child(args);
                 if (args.Length >= 1 && args[0] == "--selftest-sleep") return SelfTest.Sleep(args);
                 if (args.Length == 2 && args[0] == "--revoke") return Revoker.Run(args[1]);
+                if (args.Length == 2 && args[0] == "--wake-at") return WakeTimer.Run(args[1]);
+                if (args.Length == 1 && args[0] == "--wake-policy") return WakeTimer.Policy();
                 if (args.Length != 1 || args[0].StartsWith("--", StringComparison.Ordinal))
                 {
-                    throw new HelperException(ExitCodes.Usage, "usage", "usage: waivebot-run <request.json> | --revoke <file.json> | --selftest <dir> ... | --version");
+                    throw new HelperException(ExitCodes.Usage, "usage", "usage: waivebot-run <request.json> | --revoke <file.json> | --wake-at <ms> | --wake-policy | --selftest <dir> ... | --version");
                 }
                 Request request = Request.FromFile(args[0], out nonce);
                 return Launcher.Run(request);

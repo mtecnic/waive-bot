@@ -127,6 +127,26 @@ describe('scheduler: saying what it is', () => {
     await h.scheduler.save(routine('b', { trigger: { kind: 'cron', expression: '30 8 * * *', timezone: 'UTC' } }));
     await h.scheduler.save(routine('c', { enabled: false, trigger: { kind: 'cron', expression: '1 8 * * *', timezone: 'UTC' } }));
     expect(h.scheduler.status().nextRunAt).toBe('2026-10-05T08:30:00.000Z');
+    expect(h.scheduler.status()).not.toHaveProperty('nextWakeAt');
+  });
+
+  it('reports the next time the computer is to be woken for, which is another than the next time when an earlier task does not ask for it', async () => {
+    const h = harness();
+    const at = (expression: string): Routine['trigger'] => ({ kind: 'cron', expression, timezone: 'UTC' });
+    await h.scheduler.save(routine('early', { trigger: at('30 8 * * *') }));
+    await h.scheduler.save(routine('off', { enabled: false, wakeComputer: true, trigger: at('40 8 * * *') }));
+    await h.scheduler.save(routine('later', { wakeComputer: true, trigger: at('0 11 * * *') }));
+    await h.scheduler.save(routine('wake', { wakeComputer: true, trigger: at('0 10 * * *') }));
+    expect(h.scheduler.status()).toMatchObject({ nextRunAt: '2026-10-05T08:30:00.000Z', nextWakeAt: '2026-10-05T10:00:00.000Z' });
+    await h.scheduler.save(routine('wake', { trigger: at('0 10 * * *') }));
+    expect(h.scheduler.status().nextWakeAt).toBe('2026-10-05T11:00:00.000Z');
+  });
+
+  it('a task that something happening starts wakes nothing, whatever it was saved with', async () => {
+    const h = harness();
+    const saved = await h.scheduler.save(routine('hook', { wakeComputer: true, trigger: { kind: 'webhook', hookId: 'hook-1234567890' } }));
+    expect(saved).not.toHaveProperty('wakeComputer');
+    expect(h.scheduler.status()).not.toHaveProperty('nextWakeAt');
   });
 });
 

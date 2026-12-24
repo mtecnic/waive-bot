@@ -548,7 +548,7 @@ describe('settings version 5: review, engines, workflows, desktop, voice, the re
     // Every new section is off, with no address and no program in it.
     expect(s.engines).toEqual({ entries: {}, requireReview: true });
     expect(s.desktop).toEqual({ enabled: false, apps: [] });
-    expect(s.voice).toEqual({ enabled: false, stt: { flavor: 'auto' }, tts: { flavor: 'auto' }, pushToTalkKey: 'F9', quickEntry: { enabled: false, accelerator: 'Alt+Space' } });
+    expect(s.voice).toEqual({ enabled: false, stt: { flavor: 'auto' }, tts: { flavor: 'auto' }, computerVoice: { rate: 1 }, readReplies: false, pushToTalkKey: 'F9', quickEntry: { enabled: false, accelerator: 'Alt+Space' } });
     expect(s.relay).toEqual({ enabled: false, features: { push: false, mailPush: false, inboundWebhooks: false, remoteApprovals: false } });
     expect(s.flows).toEqual([]);
     expect(s.integrations.signIn).toEqual({ chatgpt: { enabled: false, adapter: 'openai-responses', scopes: [] } });

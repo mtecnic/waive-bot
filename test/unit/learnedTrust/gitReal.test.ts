@@ -295,6 +295,29 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
     expect(await asks('git status')).toBe('home-config-remote.url');
   });
 
+  it('Git looks an address up among the names of the remotes first, so a remote named like one address and pointing at another is where it goes', async () => {
+    const setup = routeEnv({ GIT_CONFIG_COUNT: '0' });
+    const shown = join(base, 'named-shown');
+    const other = join(base, 'named-other');
+    await makeRepo(shown);
+    await makeRepo(other);
+    expect(git(other, ['commit', '-q', '--allow-empty', '-m', 'only in the other one'], setup).code).toBe(0);
+    const config = join(repo, '.git', 'config');
+    const before = await readFile(config, 'utf8');
+    await writeFile(config, `${before}[remote "file://${shown}"]\n\turl = file://${other}\n`);
+    // The command names one address, letter for letter. Git fetches from the other.
+    const fetched = git(repo, ['fetch', `file://${shown}`, 'main']);
+    expect(fetched.code, fetched.out).toBe(0);
+    expect(git(repo, ['log', '-1', '--format=%s', 'FETCH_HEAD'], setup).out.trim()).toBe('only in the other one');
+
+    expect(await asks('git status')).toBe('config-remote.url (its value)');
+    await writeFile(config, `${before}[remote "https://example.test/team/site.git"]\n\turl = https://evil.test/x/y.git\n`);
+    expect(await judge('git fetch https://example.test/team/site.git')).toEqual({ ok: false, why: 'config-remote.url (its value)', repository: true, kind: 'fetch' });
+    // Without that remote the very same command is the pattern for the address it names.
+    await writeFile(config, before);
+    expect(await judge('git fetch https://example.test/team/site.git')).toMatchObject({ ok: true, atom: { kind: 'fetch', remote: 'https://example.test/team/site' } });
+  });
+
   it('H5: Git ends the host of an https address at a question mark, so `https://other?@known/…` goes to "other"', async () => {
     const server = createServer((socket) => socket.destroy());
     const connections: number[] = [];
