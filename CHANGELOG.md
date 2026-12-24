@@ -62,6 +62,7 @@ Every line below is built. What kind of test stands behind it, and on which mach
 - Through the same Google or Microsoft sign-in a bot can read your calendar and add, move, change or cancel an entry.
 - A mailbox connected with a password can have a calendar and contacts too (iCloud, Fastmail, Nextcloud and others that speak CalDAV and CardDAV): you enter the address, check it, and choose which calendars and address books bots may be allowed to use. Nobody can be invited through these calendars, and an entry that repeats is not changed. The question names the calendar an entry goes into, and an "Always" is for that one. Never tried against a real provider.
 - A bot you allow can look somebody up in those contacts by name, organisation, email or phone. It cannot change them.
+- Entries of any calendar, Google and Microsoft included, count as something other people wrote. A bot at Full auto that reads and writes a calendar is therefore held back by the rule on risky combinations until you tick its page.
 - On Windows a mail server is also trusted through the certificate authorities in the computer's own store.
 
 ### Your data

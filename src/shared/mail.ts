@@ -100,6 +100,18 @@ export const MailboxConfig = z.object({
 export type MailboxConfig = z.infer<typeof MailboxConfig>;
 
 /**
+ * A mailbox after the owner connected the same account again: what the sign-in brings with it is new, and
+ * everything the owner set on the mailbox before stays (what each bot may do, the folders kept, how mail is
+ * looked for, the limits). Written this way round, so that a setting added later stays by itself.
+ */
+export function reconnectedMailbox(existing: MailboxConfig, signedIn: MailboxConfig): MailboxConfig {
+  const { id, label, provider, address, enabled, imap } = signedIn;
+  // The calendar of a password mailbox is set up beside the mail (`dav`) and is not part of the sign-in's form.
+  const features = existing.dav === undefined ? signedIn.features : { ...signedIn.features, calendar: existing.features.calendar };
+  return { ...existing, id, label, provider, address, enabled, imap, features };
+}
+
+/**
  * A standing rule that lets one bot send from one mailbox without asking.
  * Every condition switched on must hold, and the conditions are checked by
  * code in the main process against the exact message about to be sent.

@@ -15,6 +15,7 @@ import {
   ownDomainsOf,
   pruneMailReferences,
   ReaderSummary,
+  reconnectedMailbox,
   sendCapsFor,
   SendRule,
   sendRuleCovers,
@@ -22,6 +23,7 @@ import {
 } from '../../src/shared/mail';
 import type { SendRuleFacts } from '../../src/shared/mail';
 import { CalendarEventInput } from '../../src/shared/calendar';
+import { MailboxDav } from '../../src/shared/dav';
 import { OAUTH_ENDPOINTS, OAuthSettings, scopesFor } from '../../src/shared/oauth';
 import { applyWorkflow, GOALS_BUILT, WORKFLOW_TEMPLATES } from '../../src/shared/workflows';
 import { Settings } from '../../src/shared/settings';
@@ -300,5 +302,41 @@ describe('calendar, sign-in and workflow contracts', () => {
     expect(GOALS_BUILT).toEqual(['chat', 'discord', 'inbox', 'documents', 'monitor', 'data']);
     const result = applyWorkflow(Settings.parse({}), 'inbox-triage', {});
     expect(result.ok).toBe(false);
+  });
+});
+
+describe('connecting the same mailbox again', () => {
+  const kept = {
+    retentionDays: 90,
+    pollMinutes: 20,
+    maxSendsPerDay: 7,
+    ownDomains: ['example.test'],
+    grants: [{ botId: 'assistant', read: true }],
+    folders: ['Archive', 'Orders 2026'],
+    idle: false,
+  };
+  const before = MailboxConfig.parse({ id: 'shop', label: 'Shop', provider: 'imap', address: 'shop@example.test', enabled: false, imap: IMAP, features: { organise: false, send: true }, ...kept });
+  const signedIn = MailboxConfig.parse({ id: 'shop', label: 'Shop mail', provider: 'imap', address: 'shop@example.test', imap: { ...IMAP, host: 'new.example.test' }, features: { organise: true, send: false } });
+
+  it('keeps everything the owner had set on it, the folders and the way new mail is looked for among it', () => {
+    expect(reconnectedMailbox(before, signedIn)).toMatchObject(MailboxConfig.pick({ retentionDays: true, pollMinutes: true, maxSendsPerDay: true, ownDomains: true, grants: true, folders: true, idle: true }).parse(before));
+    expect(reconnectedMailbox(before, signedIn)).toMatchObject({ folders: ['Archive', 'Orders 2026'], idle: false });
+  });
+
+  it('takes the server, the name, what was allowed and that it is switched on from the new sign-in', () => {
+    expect(reconnectedMailbox(before, signedIn)).toMatchObject({ label: 'Shop mail', enabled: true, imap: { host: 'new.example.test' }, features: { organise: true, send: false } });
+  });
+
+  it('keeps the calendar and contacts set up beside the mail, and whether the calendar is on, whatever the form says', () => {
+    const dav = MailboxDav.parse({ calendarUrl: 'https://dav.example.test/', ownPassword: true });
+    const withCalendar: MailboxConfig = { ...before, dav, features: { ...before.features, calendar: true } };
+    expect(reconnectedMailbox(withCalendar, signedIn)).toMatchObject({ dav, features: { organise: true, send: false, calendar: true } });
+    // Without one there is nothing to keep: the form decides.
+    expect(reconnectedMailbox({ ...before, features: { ...before.features, calendar: true } }, signedIn).features.calendar).toBe(false);
+  });
+
+  it('keeps a setting this test does not know of', () => {
+    const later = { ...before, addedLater: 'the owner chose this' };
+    expect(reconnectedMailbox(later, signedIn)).toMatchObject({ addedLater: 'the owner chose this' });
   });
 });

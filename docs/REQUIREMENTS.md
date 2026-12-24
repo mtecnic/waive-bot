@@ -1154,6 +1154,12 @@ Serves D7 (wake timers) and M6. D7 stays "Built (partial)": there is still no Wi
 
 **Tests.** `test/unit/background/waker.test.ts` (the rules with a clock of the test's own; the talk with the helper against a stand-in; on Windows the helper itself), additions to `schedulerEngine.test.ts` and `scheduleTool.test.ts`, and the last test of `test/e2e/background.spec.ts`. No existing test was changed.
 
+## A mailbox connected again keeps its settings (2026-12-24)
+
+A mailbox with a password that was connected a second time, after a change of the password for example, forgot two settings of the owner: the folders ticked besides the inbox, and the switch that waits on the server for new mail. Mail in those folders was then no longer fetched, without a word about it. The code named each setting to keep, and these two had been added later. It now names what a new sign-in brings (the server, the name, what was allowed, that the mailbox is switched on) and keeps everything else, so a setting added later stays by itself (`reconnectedMailbox` in `src/shared/mail.ts`). Gmail and Microsoft 365 were not affected. Settings that were lost this way do not come back by themselves: tick the folders again.
+
+**Requirement whose status changed:** none. **Tests.** `test/unit/sharedMail.test.ts`, and in `test/e2e/mail.spec.ts` the folder test connects the mailbox a second time.
+
 ## Telegram equal to Discord for the owner (2026-12-24)
 
 Three things reached the owner's own direct messages on Discord: approval requests with buttons that answer, results of scheduled tasks, and reminders. An owner who uses Telegram had none of them. Now all three work in the owner's own private chat with their bot on Telegram too. Each is switched on by itself and is off by default. Somebody may use Discord, Telegram, both or neither. Tested against the project's stand-in for Telegram only. It serves M6, M9 and S4.

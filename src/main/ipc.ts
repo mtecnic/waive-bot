@@ -127,7 +127,7 @@ import type { McpAuth } from './oauth/mcpAuth';
 import type { SignInRoutes } from './oauth/signInRoutes';
 import type { RelayClient } from './relay/client';
 import type { ConnectorPickFilePurpose, ExportBotResult, IntegrationId, OkMessage, PickedFile, PickFolderPurpose, PrepareImageResult } from '../shared/ipc';
-import { MailboxConfig } from '../shared/mail';
+import { MailboxConfig, reconnectedMailbox } from '../shared/mail';
 import { domainOfAddress } from '../shared/mailPresets';
 import type { MailAutodetectResult } from '../shared/mailPresets';
 import { autodetectMail, systemSrvResolver } from './mail/autodetect';
@@ -773,19 +773,7 @@ function registerDataIpc({ store, vault, supervisor, oauth, mailboxSecrets, conn
     // same moment must not be undone by this one, nor undo it.
     store.update((current) => {
       const existing = current.mail.mailboxes.find((entry) => entry.id === mailbox.id);
-      const next: MailboxConfig =
-        existing === undefined
-          ? mailbox
-          : {
-              ...mailbox,
-              // Set up beside the mail and not part of its form: signing in again leaves the calendar and contacts as they are.
-              ...(existing.dav !== undefined ? { dav: existing.dav, features: { ...mailbox.features, calendar: existing.features.calendar } } : {}),
-              grants: existing.grants,
-              ownDomains: existing.ownDomains,
-              retentionDays: existing.retentionDays,
-              pollMinutes: existing.pollMinutes,
-              maxSendsPerDay: existing.maxSendsPerDay,
-            };
+      const next = existing === undefined ? mailbox : reconnectedMailbox(existing, mailbox);
       const mailboxes = existing === undefined ? [...current.mail.mailboxes, next] : current.mail.mailboxes.map((entry) => (entry.id === next.id ? next : entry));
       return { ...current, mail: { ...current.mail, mailboxes } };
     });
