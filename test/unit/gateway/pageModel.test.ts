@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { effectivePolicy } from '../../../src/agent-host/gateway/policy';
-import { ALL_MESSAGES_STEPS, APPROVALS_IN_DM_COPY, BEHAVIOUR_COPY, PLATFORM_COPY, gatewayCopy } from '../../../src/renderer/src/features/gateway/gatewayCopy';
+import { ALL_MESSAGES_STEPS, APPROVALS_IN_DM_COPY, APPROVALS_ON_TELEGRAM_COPY, BEHAVIOUR_COPY, PLATFORM_COPY, gatewayCopy } from '../../../src/renderer/src/features/gateway/gatewayCopy';
 import {
   allowToolsOf,
   approvalsInDmOf,
@@ -290,6 +290,32 @@ describe('"Send approval requests from all my bots to my Discord DMs" on Discord
     expect(APPROVALS_IN_DM_COPY.limits).toContain('never shows the text of a mail or of a file');
     expect(APPROVALS_IN_DM_COPY.limits).toContain('only the buttons do');
     expect(APPROVALS_IN_DM_COPY.onFor('Olivia')).toContain('only that account');
+  });
+
+  it('is a switch of its own on Telegram, by the same rules', () => {
+    const approved = (userId: string, name: string): Record<string, unknown> => ({ userId, name, approvedAt: '2026-01-01T00:00:00.000Z' });
+    const both = Settings.parse({ integrations: { ...two().integrations, telegram: { enabled: true, senders: [approved('1001', 'Olivia'), approved('2002', 'Sam')] } } });
+    expect(approvalsInDmOf(both, 'telegram')).toBe(false);
+    expect(withApprovalsInDm(both, true, 'telegram')).toEqual(both);
+    const marked = withOwner(withOwner(both, 'telegram', '1001'), 'discord', PERSON);
+    const on = withApprovalsInDm(marked, true, 'telegram');
+    expect([approvalsInDmOf(on, 'telegram'), approvalsInDmOf(on)]).toEqual([true, false]);
+    expect(Settings.parse(JSON.parse(JSON.stringify(on)))).toEqual(on);
+    expect(approvalsInDmOf(withOwner(on, 'telegram', '1001'), 'telegram')).toBe(true);
+    for (const ended of [withOwner(on, 'telegram', '2002'), withOwner(on, 'telegram', undefined), withoutPerson(on, 'telegram', '1001'), withApprovalsInDm(on, false, 'telegram')]) expect(approvalsInDmOf(ended, 'telegram')).toBe(false);
+    // What happens to the mark on one of them does not touch the other.
+    const twice = withApprovalsInDm(on, true);
+    expect(approvalsInDmOf(withOwner(twice, 'discord', undefined), 'telegram')).toBe(true);
+    expect(approvalsInDmOf(withOwner(twice, 'telegram', undefined))).toBe(true);
+  });
+
+  it('says for Telegram what it says for Discord', () => {
+    expect(APPROVALS_ON_TELEGRAM_COPY.label).toBe('Send approval requests from all my bots to my Telegram');
+    expect(APPROVALS_ON_TELEGRAM_COPY.needsOwner).toContain('This is me');
+    expect(APPROVALS_ON_TELEGRAM_COPY.limits).toContain('never shows the text of a mail or of a file');
+    expect(APPROVALS_ON_TELEGRAM_COPY.limits).toContain('Telegram keeps the messages of this chat');
+    expect(APPROVALS_ON_TELEGRAM_COPY.limits).toContain('only the buttons do');
+    expect(APPROVALS_ON_TELEGRAM_COPY.onFor('Olivia')).toContain('only that account');
   });
 });
 
