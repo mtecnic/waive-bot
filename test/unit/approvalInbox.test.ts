@@ -237,6 +237,60 @@ describe('ApprovalInbox', () => {
       expect(await inbox.request(clean({ ...night, ruleKey: 'shell:outside-container:git push', facts: { outsideContainer: true } }), 'f')).toEqual({ outcome: 'denied', by: 'policy', reasonCode: 'outside-container-unattended' });
     });
 
+    describe('the owner\'s home', () => {
+      const act = (action: 'home-control' | 'home-switch' | 'home-secure', over: Partial<ApprovalRequestInput> = {}): ApprovalRequestInput => {
+        const [ruleKey, id] = { 'home-control': ['connector:home:set_light', 'light.hall'], 'home-switch': ['connector:home:set_switch:switch.heater', 'switch.heater'], 'home-secure': ['connector:home:set_lock', 'lock.front_door'] }[action] as [string, string];
+        return request({ kind: 'connector-call', action, ruleKey, summary: id, payload: { body: { entity_id: id } }, alwaysAllowOffered: action !== 'home-secure', ...over });
+      };
+
+      it('lights run from "Trusted" on, a plug asks at every level, and a lock asks at every level', async () => {
+        const { inbox, state } = await rig(dir);
+        const seen: Record<string, boolean[]> = {};
+        for (const level of ['ask', 'auto', 'trusted', 'full']) {
+          state.settings = at(level);
+          seen[level] = [await runs(inbox, act('home-control')), await runs(inbox, act('home-switch')), await runs(inbox, act('home-secure'))];
+        }
+        expect(seen).toEqual({ ask: [false, false, false], auto: [false, false, false], trusted: [true, false, false], full: [true, false, false] });
+        state.settings = at('locked');
+        for (const action of ['home-control', 'home-switch', 'home-secure'] as const) expect(await inbox.request(act(action), action)).toMatchObject({ outcome: 'denied' });
+      });
+
+      it('"always" for one plug covers that plug and no other, also at night; a lock takes no "always" and no "for this task"', async () => {
+        const { inbox, state } = await rig(dir);
+        state.settings = at('full');
+        expect((await ask(inbox, act('home-switch'), { decision: 'allow', scope: 'always-allow' })).decision).toMatchObject({ outcome: 'approved', token: { scope: 'always-allow' } });
+        const night = { unattended: true, runId: 'routine-run-1' } as const;
+        expect(await inbox.request(act('home-switch', night), 'same')).toMatchObject({ outcome: 'approved', via: 'grant' });
+        expect(await inbox.request(act('home-switch', { ...night, ruleKey: 'connector:home:set_switch:switch.pump' }), 'other')).toMatchObject({ outcome: 'queued' });
+        for (const scope of ['always-allow', 'allow-for-task'] as const) {
+          await ask(inbox, act('home-secure'), { decision: 'allow', scope }, scope);
+          expect(await runs(inbox, act('home-secure'))).toBe(false);
+        }
+      });
+
+      it('a lock is never left waiting for later: with nobody there it is refused', async () => {
+        const { inbox, state, audit } = await rig(dir, { ownerAtMessaging: () => false });
+        state.settings = at('full');
+        expect(await inbox.request(act('home-secure', { unattended: true }), 'night')).toEqual({ outcome: 'denied', by: 'policy', reasonCode: 'home-secure-unattended' });
+        expect(await inbox.request(act('home-secure', { sessionId: 'discord-123' }), 'chat')).toEqual({ outcome: 'denied', by: 'policy', reasonCode: 'home-secure-unattended' });
+        expect(inbox.list()).toEqual([]);
+        expect(audit.at(-1)).toMatchObject({ status: 'denied-by-policy', detail: 'home-secure-unattended', resource: 'connector:home:set_lock' });
+      });
+
+      it('people on a messaging platform cannot use the owner\'s "always"; the owner in their own messages can, and is asked about a lock there', async () => {
+        let owner = false;
+        const { inbox, state } = await rig(dir, { ownerAtMessaging: () => owner });
+        state.settings = at('trusted');
+        await ask(inbox, act('home-switch'), { decision: 'allow', scope: 'always-allow' });
+        const chat = { sessionId: 'discord-123', runId: 'run-chat' } as const;
+        expect(await inbox.request(act('home-switch', chat), 'stranger')).toMatchObject({ outcome: 'queued' });
+        expect(await inbox.request(act('home-control', chat), 'stranger-light')).toMatchObject({ outcome: 'queued' });
+        owner = true;
+        expect(await inbox.request(act('home-switch', chat), 'owner')).toMatchObject({ outcome: 'approved', via: 'grant' });
+        expect(await runs(inbox, act('home-secure', chat))).toBe(false);
+      });
+    });
+
     it('a level gives a turn on a messaging platform nothing it did not have before', async () => {
       const { inbox, state, audit } = await rig(dir);
       state.settings = at('full');

@@ -1025,4 +1025,17 @@ Adds the third service to C8. Shopify no longer hands out a key to copy: the own
 
 **Requirement whose status changed:** none; C8 stays "Built (partial), against a stand-in".
 
-**Tests.** `test/unit/connectors/shopify.test.ts`, `test/unit/connectors/shopPresets.test.ts` and the last test of `test/e2e/connectors.spec.ts`, against `test/fixtures/mockShop.ts`. Each question was checked by hand against the schema Shopify publishes for 2026-10. **Never tried against a real shop.**
+**Tests.** `test/unit/connectors/shopify.test.ts`, `test/unit/connectors/shopPresets.test.ts` and the Shopify test of `test/e2e/connectors.spec.ts`, against `test/fixtures/mockShop.ts`. Each question was checked by hand against the schema Shopify publishes for 2026-10. **Never tried against a real shop.**
+
+## Smart home through Home Assistant (2026-12-24)
+
+Not one of the numbered requirements. It uses the ready-made form of C8 for daily living: a home that already runs on Home Assistant, reached at its address in the owner's network with a token the owner makes there.
+
+- *Reading.* All devices or those of a kind or with a word in the name, one device, and what a device did over a time.
+- *Working devices, only if the owner ticks it.* Lights, music, fans, a robot vacuum, plugs, thermostats, scenes, locks, blinds and garage doors, switching the alarm on, and scripts.
+- *How often it asks* depends on what can go wrong (three kinds of action, see "A smart home" in `SECURITY.md`). Locks, doors, garages, blinds, alarms and scripts ask every single time at every level and are refused while nobody is present.
+- *Left out.* Switching an alarm off, camera pictures, several devices or a room in one action, changing Home Assistant's own settings or automations, and a task that starts when something happens at home.
+
+**Requirement whose status changed:** none.
+
+**Tests.** `test/unit/connectors/homeAssistant.test.ts`, "the owner's home" in `test/unit/approvalInbox.test.ts` and the last test of `test/e2e/connectors.spec.ts`, against `test/fixtures/mockHome.ts`, whose answers follow the code of Home Assistant 2026.12.3. **Never tried against a real Home Assistant.**

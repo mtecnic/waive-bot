@@ -22,7 +22,6 @@ import {
   connectorIdFrom,
   hostEntryFrom,
   keepRaised,
-  looksPrivate,
   operationFromHand,
   removeConnector,
   saveConnector,
@@ -32,6 +31,7 @@ import {
   testFields,
   uniqueConnectorId,
 } from '../../../src/renderer/src/features/connectors/model';
+import { looksPrivate } from '../../../src/shared/homeAssistant';
 import { HttpApiConnector } from '../../../src/shared/connectors';
 import type { HttpOperation } from '../../../src/shared/connectors';
 import { connectorsForBot, operationAccess } from '../../../src/shared/connectorTools';

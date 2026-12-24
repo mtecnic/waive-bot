@@ -21,7 +21,7 @@ import { payloadHash } from './hash';
 import type { LearnedNotice, LearnedRule, LearnProgress } from '../../shared/learnedTrust';
 import { patternKey } from './learnedGate';
 import type { Judged, LearnedGate, LearnPlace } from './learnedGate';
-import { GATE_HELD_CLASSES, grantCovers, LEARNED_TRUST_REASONS, levelUnderGate, mustAlwaysAsk, resolveRequest, ruleFor, runsOutsideContainer } from './rules';
+import { GATE_HELD_CLASSES, grantCovers, HOME_CLASSES, LEARNED_TRUST_REASONS, levelUnderGate, mustAlwaysAsk, resolveRequest, ruleFor, runsOutsideContainer } from './rules';
 
 /**
  * The standing send rules (see sendRules.ts). Deterministic code in the main
@@ -374,7 +374,8 @@ export class ApprovalInbox {
         ...(this.deps.commandsFullyContained !== undefined ? { commandsFullyContained: this.deps.commandsContained() && this.deps.commandsFullyContained() } : {}),
         messaging,
         // A strictly held request can be let through only by a yes to this exact payload.
-        grants: strictlyHeld ? this.grantList.filter((grant) => grant.scope === 'next-run') : holders.length > 0 ? this.grantList.filter(standing) : this.grantList,
+        // The same for the owner's home when other people on a messaging platform ask: "always" was said to the bot, not to them.
+        grants: strictlyHeld || (messaging && asked.unattended && HOME_CLASSES.has(asked.action)) ? this.grantList.filter((grant) => grant.scope === 'next-run') : holders.length > 0 ? this.grantList.filter(standing) : this.grantList,
         nowMs: now.getTime(),
       });
 
@@ -435,6 +436,8 @@ export class ApprovalInbox {
       // answers for a Git command only while the owner is at the app. The host refuses it before asking; this
       // is the same rule held here, where the decision is made.
       if (request.unattended && runsOutsideContainer(request)) return this.refuse(request, hash, 'outside-container-unattended');
+      // Nor is a lock, a door or a script of the owner's home: a yes given hours later would open it hours later.
+      if (request.unattended && request.action === 'home-secure') return this.refuse(request, hash, 'home-secure-unattended');
 
       // Learned trust: a send, or a Git command outside the container, that the owner has allowed the same way
       // several times in a row and then chose to stop being asked about (learned.ts). Consulted here and nowhere

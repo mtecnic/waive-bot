@@ -305,6 +305,9 @@ export async function checkDestination(url: URL, options: CheckDestinationOption
   } catch {
     return { ok: false, reason: 'no-address' };
   }
+  // A machine on the owner's network that answers for its own name (homeassistant.local) also gives its link-local
+  // IPv6 address, which never leaves the cable it is on. It is not used, and it says nothing about the others.
+  if (options.allowPrivate === true && addresses.some((entry) => isLocalNetworkAddress(entry.address))) addresses = addresses.filter((entry) => !/^fe[89ab][0-9a-f]:/i.test(entry.address));
   if (addresses.length === 0) return { ok: false, reason: 'no-address' };
   // Every address, not only the one that will be used: a name that also resolves to a private address is one
   // whose owner can choose which answer comes first next time.

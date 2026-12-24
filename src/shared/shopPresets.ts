@@ -1,5 +1,6 @@
 import type { HttpApiConnector, HttpOperation, HttpParameter } from './connectors';
 import { operationAccess } from './connectorTools';
+import { HOME_ASSISTANT, homeAddress } from './homeAssistant';
 
 /**
  * Ready-made connections: the shop systems whose actions the app already
@@ -16,6 +17,7 @@ import { operationAccess } from './connectorTools';
 
 export type ShopPresetId = NonNullable<HttpApiConnector['preset']>;
 
+/** One ready-made connection. The first three are shops, which gave the form its name. */
 export interface ShopPreset {
   id: ShopPresetId;
   name: string;
@@ -32,6 +34,14 @@ export interface ShopPreset {
   changesNote?: string;
   /** What an address looks like, in the empty box. */
   addressHint?: string;
+  /** What the box for the address is called. "Address of the shop" when absent. */
+  addressLabel?: string;
+  /** Said under that box. */
+  addressNote?: string;
+  /** What the owner calls the place this leads to, after "your". "shop" when absent. */
+  place?: string;
+  /** The words beside the box that lets bots change things. */
+  changesLabel?: string;
   /** The rights the key needs, where the service says which it has: to look things up, and on top of that for changes. */
   scopes?: { read: readonly string[]; changes: readonly string[] };
   operations: readonly HttpOperation[];
@@ -235,7 +245,7 @@ const SHOPIFY: ShopPreset = {
   ],
 };
 
-export const SHOP_PRESETS: readonly ShopPreset[] = [WOOCOMMERCE, SHOPIFY, STRIPE];
+export const SHOP_PRESETS: readonly ShopPreset[] = [WOOCOMMERCE, SHOPIFY, STRIPE, HOME_ASSISTANT];
 
 export function shopPreset(preset: ShopPresetId): ShopPreset {
   const found = SHOP_PRESETS.find((entry) => entry.id === preset);
@@ -248,7 +258,8 @@ export function presetOperations(preset: ShopPreset, changes: boolean): HttpOper
   return preset.operations.filter((operation) => changes || operationAccess(operation) === 'read').map((operation) => structuredClone(operation));
 }
 
-export type AddressCheck = { ok: true; baseUrl: string } | { ok: false; message: string };
+/** `allowedHosts` where the address has to be on the connection's list to be reached: one inside the owner's own network. */
+export type AddressCheck = { ok: true; baseUrl: string; allowedHosts?: string[] } | { ok: false; message: string };
 
 /** Shopify answers under the shop's own name at myshopify.com only, whatever address customers use. */
 function shopifyAddress(typed: string): AddressCheck {
@@ -263,6 +274,7 @@ export function shopAddress(preset: ShopPreset, typed: string): AddressCheck {
   if (preset.baseUrl !== undefined) return { ok: true, baseUrl: preset.baseUrl };
   const trimmed = typed.trim();
   if (preset.id === 'shopify') return shopifyAddress(trimmed);
+  if (preset.id === 'home-assistant') return homeAddress(trimmed);
   if (trimmed === '') return { ok: false, message: 'Enter the address of your shop, such as https://shop.example.com.' };
   let url: URL;
   try {
@@ -278,7 +290,7 @@ export function shopAddress(preset: ShopPreset, typed: string): AddressCheck {
 }
 
 /** The shop's address as the owner knows it, from the saved one. */
-export const shopAddressShown = (baseUrl: string): string => baseUrl.replace(/\/(wp-json\/wc\/v\d+|admin\/api\/\d{4}-\d{2})$/, '');
+export const shopAddressShown = (baseUrl: string): string => baseUrl.replace(/\/(wp-json\/wc\/v\d+|admin\/api\/\d{4}-\d{2}|api)$/, '');
 
 /**
  * What is wrong with a key as typed, or null. A Stripe key that can do
@@ -299,13 +311,14 @@ export function keyProblem(preset: ShopPreset, key: { username: string; secret: 
     if (/^\d+$/.test(key.username.trim())) return 'That is the number of the app, from the address of its page. The Client ID is on the app\'s Settings page, beside the Client secret.';
     return /^[A-Za-z0-9]{10,100}$/.test(key.username.trim()) && /^[A-Za-z0-9_-]{10,200}$/.test(secret) ? null : 'Those do not look like the Client ID and Client secret of a Shopify app.';
   }
+  if (preset.id === 'home-assistant') return /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(secret) ? null : 'That does not look like a long-lived access token of Home Assistant. It is a long line that starts with eyJ; copy it whole.';
   if (/^cs_/.test(key.username.trim()) && /^ck_/.test(secret)) return 'The two keys are the wrong way round.';
   return /^ck_[A-Za-z0-9]+$/.test(key.username.trim()) && /^cs_[A-Za-z0-9]+$/.test(secret) ? null : 'Those do not look like WooCommerce keys. The first starts with ck_ and the second with cs_.';
 }
 
 /** The connection to save. */
-export function presetConnector(preset: ShopPreset, choice: { id: string; name: string; baseUrl: string; changes: boolean }): HttpApiConnector {
-  return { kind: 'http-api', id: choice.id, name: choice.name, enabled: true, baseUrl: choice.baseUrl, allowedHosts: [], auth: preset.auth, operations: presetOperations(preset, choice.changes), preset: preset.id };
+export function presetConnector(preset: ShopPreset, choice: { id: string; name: string; baseUrl: string; allowedHosts?: readonly string[]; changes: boolean }): HttpApiConnector {
+  return { kind: 'http-api', id: choice.id, name: choice.name, enabled: true, baseUrl: choice.baseUrl, allowedHosts: [...(choice.allowedHosts ?? [])], auth: preset.auth, operations: presetOperations(preset, choice.changes), preset: preset.id };
 }
 
 /** Whether bots may ask for changes through a saved connection. */

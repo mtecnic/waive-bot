@@ -43,6 +43,8 @@ export type CallOutcome =
       unusable?: 'too-large' | 'not-data';
       /** What a service that says "200 OK" to everything said in the answer itself (./graphql); set by the handler. */
       meant?: 400 | 403 | 404 | 429 | 500;
+      /** Why the service could not do it, in its own words; set by the handler where an answer is known to hold that. */
+      reason?: string;
       retryAfterSeconds?: number;
       durationMs: number;
     }
@@ -70,6 +72,8 @@ export interface CallOptions {
    * credential still arrives as itself.
    */
   brokerFetch?: typeof fetch;
+  /** For the one kind of answer that is larger and is cut down before anyone reads it. Left out: `MAX_RESPONSE_BYTES`. */
+  maxBytes?: number;
   /** Tests: a resolver, a shorter wait. */
   fetchOptions?: Partial<Pick<SafeFetchOptions, 'lookup' | 'testHosts' | 'timeoutMs' | 'maxBytes'>>;
 }
@@ -224,7 +228,7 @@ export async function executeCall(connector: HttpApiConnector, planned: PlannedR
           {
             // The bot's web setting is about the public web. A connector's reach is its own list, checked on every hop.
             network: { mode: 'unrestricted' },
-            maxBytes: MAX_RESPONSE_BYTES,
+            maxBytes: options.maxBytes ?? MAX_RESPONSE_BYTES,
             maxRedirects: 0,
             testHosts: ssrfTestHosts(),
             ...options.fetchOptions,

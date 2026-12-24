@@ -143,6 +143,8 @@ function serverIsNetworked(server: McpServerConfig, facts: TrifectaFacts): { net
 function connectorWriteTools(connector: ConnectorConfig, tools: ReadonlySet<string>): string[] {
   if (connector.kind === 'database') return connector.allowWrites && tools.has(connectorToolName(connector.id, DB_TOOL_EXECUTE)) ? [DB_TOOL_EXECUTE] : [];
   if (connector.kind === 'files') return filesAllowAppend(connector) && tools.has(connectorToolName(connector.id, FILES_TOOL_APPEND)) ? [FILES_TOOL_APPEND] : [];
+  // A smart home sends nothing to anybody, and what could do harm there asks at every level (./homeAssistant).
+  if (connector.preset === 'home-assistant') return [];
   return connector.operations.filter((operation) => operationAccess(operation) === 'write' && tools.has(connectorToolName(connector.id, operation.name))).map((operation) => operation.name);
 }
 

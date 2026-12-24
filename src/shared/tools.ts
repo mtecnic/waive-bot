@@ -55,6 +55,12 @@ export const ActionClass = z.enum([
   'calendar-write',
   /** A connector operation that changes something on the owner's own API. */
   'connector-write',
+  /** Something in the owner's home that does no harm: a light, music, a fan, a robot vacuum (shared/homeAssistant.ts). */
+  'home-control',
+  /** A plug, a scene or the heating. What it sets in motion only the owner knows: allowed for good one by one. */
+  'home-switch',
+  /** A lock, a door, a blind, an alarm, a script, and every kind the app does not know. Always asked. */
+  'home-secure',
   /** A database statement that is not a plain read. */
   'db-write',
   // Phase 2. Each has a row in every preset (main/approvals/rules.ts).

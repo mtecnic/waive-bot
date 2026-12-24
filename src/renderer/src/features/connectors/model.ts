@@ -2,6 +2,7 @@ import type { BotDefinition } from '../../../../shared/bots';
 import { HttpApiConnector } from '../../../../shared/connectors';
 import type { ConnectorAuth, ConnectorConfig, ConnectorSecretInput, HttpOperation, HttpParameter } from '../../../../shared/connectors';
 import { connectorOfTool, connectorToolNames, operationAccess } from '../../../../shared/connectorTools';
+import { looksPrivate } from '../../../../shared/homeAssistant';
 import type { Settings } from '../../../../shared/settings';
 
 /**
@@ -216,24 +217,6 @@ export function entryForBaseUrl(baseUrl: string): string | null {
   } catch {
     return null;
   }
-}
-
-/**
- * Whether a host looks like it is on the owner's own computer or network,
- * judged from how it is written. This only decides which warning the page
- * shows; what may really be reached is decided where the connection is
- * made, from the address the name resolves to.
- */
-export function looksPrivate(entry: string): boolean {
-  const host = (entry.split(':')[0] ?? '').toLowerCase();
-  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.lan') || host.endsWith('.internal') || host.endsWith('.home.arpa')) return true;
-  const quad = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (quad !== null) {
-    const [a, b] = [Number(quad[1]), Number(quad[2])];
-    return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
-  }
-  // A single word without a dot is a machine on the local network.
-  return !host.includes('.');
 }
 
 function entryMatches(entry: string, url: URL): boolean {
@@ -479,7 +462,7 @@ function kindOf(schema: Record<string, unknown>): TestField['kind'] {
   return 'json';
 }
 
-const PLACE_WORDS: Record<HttpParameter['in'], string> = { path: 'in the address', query: 'after the "?"', header: 'as a header', body: 'in the content' };
+const PLACE_WORDS: Record<HttpParameter['in'], string> = { path: 'in the address', query: 'after the "?"', header: 'as a header', body: 'in the content', answer: 'not sent, picks from the answer' };
 
 /** The boxes of the test panel for one action: one per value, plus the content when the action takes a described one. */
 export function testFields(operation: Pick<HttpOperation, 'path' | 'parameters' | 'bodySchema'>): TestField[] {
