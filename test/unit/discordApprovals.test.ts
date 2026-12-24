@@ -1545,7 +1545,7 @@ describe('after the third review', () => {
     expect(withButtons(made)).toHaveLength(1);
     // Resumed: the withdrawn message stays withdrawn; what waits without a message is sent when the connection is looked at again.
     made.setPaused(false);
-    made.desk.onDiscordOnline();
+    made.desk.onOnline();
     await vi.waitFor(() => expect(withButtons(made)).toHaveLength(3), WAIT);
     expect(message.buttons).toEqual([]);
     expect(await made.inbox.decide(item.id, { decision: 'deny' })).toBe(true);
@@ -1562,21 +1562,21 @@ describe('when the connection to Discord comes up', () => {
     expect(made.mock.messages).toEqual([]);
     // The bot connects; the main process hears that it is online, as it does from the agent host.
     await made.discord.start();
-    made.desk.onDiscordOnline();
+    made.desk.onOnline();
     const queued = made.inbox.list().find((entry) => entry.state === 'queued') as ApprovalItem;
     const first = await messageFor(made, queued);
     expect(labels(first)).toEqual(['Approve', 'Decline']);
     expect(labels(await messageFor(made, waitingOne.item))).toEqual(['Approve', 'Always', 'Auto for this task', 'Decline']);
     // Hearing it again sends nothing twice.
-    made.desk.onDiscordOnline();
-    made.desk.onDiscordOnline();
+    made.desk.onOnline();
+    made.desk.onOnline();
     await made.desk.settled();
     expect(withButtons(made)).toHaveLength(2);
 
     // The app is closed and opened: what a run was waiting on is gone, what was left for later is still in the inbox.
     await made.restartMain();
     expect(made.inbox.list().map((entry) => entry.state)).toEqual(['queued']);
-    made.desk.onDiscordOnline();
+    made.desk.onOnline();
     const again = await made.mock.waitFor(() => withButtons(made).find((m) => m !== first && m.sentButtons?.some((b) => b.customId.includes(queued.id))), undefined, 'the request sent again after the restart');
     // A new message with a new code; the one from before the restart answers nothing and loses its buttons when pressed.
     expect(codeOf(again)).not.toBe(codeOf(first));
@@ -1590,7 +1590,7 @@ describe('when the connection to Discord comes up', () => {
     made.setDiscord({ approvalsInDm: false });
     await ended(made, again, '**This request has to be answered in waivebot.**');
     made.setDiscord({ approvalsInDm: true });
-    made.desk.onDiscordOnline();
+    made.desk.onOnline();
     await made.desk.settled();
     expect(withButtons(made)).toHaveLength(3);
     expect(made.inbox.list()).toHaveLength(1);
@@ -1756,11 +1756,11 @@ describe('who can reach this path, read from the source', () => {
     expect(using(/approvalPress|approvalPost|approvalEdit|postApproval|editApproval/).filter((path) => path.startsWith('renderer/') || path.startsWith('preload/'))).toEqual([]);
   });
 
-  it('in the agent host only the Discord connection and the link to the main process know of it: no tool, loop, session or prompt does', () => {
+  it('in the agent host only the Discord and Telegram connections and the link to the main process know of it: no tool, loop, session or prompt does', () => {
     const inHost = using(/approvalPress|ApprovalPress|approvalPost|approvalEdit|postApproval|editApproval|discordApprovals/).filter((path) => path.startsWith('agent-host/'));
-    expect(inHost).toEqual(['agent-host/gateway/discord/adapter.ts', 'agent-host/gateway/discord/index.ts', 'agent-host/gateway/discord/types.ts', 'agent-host/index.ts', 'agent-host/mainLink.ts']);
-    // In the host's own index it appears as the two calls from main and the one report to main, and nowhere near a tool.
+    expect(inHost).toEqual(['agent-host/gateway/discord/adapter.ts', 'agent-host/gateway/discord/index.ts', 'agent-host/gateway/discord/types.ts', 'agent-host/gateway/telegram/index.ts', 'agent-host/gateway/telegram/ownerDm.ts', 'agent-host/index.ts', 'agent-host/mainLink.ts']);
+    // In the host's own index it appears, for each of the two, as the two calls from main and the one report to main, and nowhere near a tool.
     const index = sources.find((file) => file.path === 'agent-host/index.ts')?.text ?? '';
-    expect(index.match(/\w*approval(?:Press|Post|Edit)\w*|(?:post|edit)Approval\w*/gi)).toEqual(['onApprovalPress', 'discordApprovalPress', 'approvalPost', 'postApproval', 'approvalEdit', 'editApproval']);
+    expect(index.match(/\w*approval(?:Press|Post|Edit)\w*|(?:post|edit)Approval\w*/gi)).toEqual(['onApprovalPress', 'telegramApprovalPress', 'onApprovalPress', 'discordApprovalPress', 'approvalPost', 'postApproval', 'approvalEdit', 'editApproval', 'approvalPost', 'postApproval', 'approvalEdit', 'editApproval']);
   });
 });

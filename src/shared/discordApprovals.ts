@@ -50,8 +50,9 @@ export const DISCORD_CONTENT_MAX = 2000;
 /** Discord's limit for a button's `custom_id` (components/reference.mdx, Button). */
 export const DISCORD_CUSTOM_ID_MAX = 100;
 
-const LETTER: Record<DiscordApprovalAnswer, string> = { once: 'o', always: 'a', task: 't', deny: 'd' };
-const BY_LETTER: Record<string, DiscordApprovalAnswer> = { o: 'once', a: 'always', t: 'task', d: 'deny' };
+/** How a button says which answer it is. The same letters on Telegram (telegramDm.ts). */
+export const ANSWER_LETTERS: Record<DiscordApprovalAnswer, string> = { once: 'o', always: 'a', task: 't', deny: 'd' };
+export const ANSWER_BY_LETTER: Record<string, DiscordApprovalAnswer> = { o: 'once', a: 'always', t: 'task', d: 'deny' };
 /** `wba:<answer>:<request id>:<code>`. The request id is the inbox's own (`ap-` and a UUID); the code is base64url. */
 const CUSTOM_ID = /^wba:([oatd]):(ap-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):([A-Za-z0-9_-]{22,64})$/;
 
@@ -61,14 +62,14 @@ export function isDiscordApprovalCustomId(customId: string): boolean {
 }
 
 export function discordApprovalCustomId(answer: DiscordApprovalAnswer, approvalId: string, code: string): string {
-  return `${DISCORD_APPROVAL_PREFIX}:${LETTER[answer]}:${approvalId}:${code}`;
+  return `${DISCORD_APPROVAL_PREFIX}:${ANSWER_LETTERS[answer]}:${approvalId}:${code}`;
 }
 
 /** The three parts of a button's id, or null when it is not one this app could have made. */
 export function parseDiscordApprovalCustomId(customId: string): { answer: DiscordApprovalAnswer; approvalId: string; code: string } | null {
   if (customId.length > DISCORD_CUSTOM_ID_MAX) return null;
   const match = CUSTOM_ID.exec(customId);
-  const answer = match === null ? undefined : BY_LETTER[match[1] ?? ''];
+  const answer = match === null ? undefined : ANSWER_BY_LETTER[match[1] ?? ''];
   if (match === null || answer === undefined) return null;
   return { answer, approvalId: match[2] ?? '', code: match[3] ?? '' };
 }

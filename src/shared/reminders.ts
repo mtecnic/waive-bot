@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import type { DiscordOwnerProblem } from './discordOwner';
 import { OpaqueId } from './ids';
+import type { OwnerProblem } from './ownerPlaces';
 
 /**
  * Reminders that came due and that the owner has not dealt with yet: what the bar in the window shows. The
@@ -26,10 +26,11 @@ export const REMINDER_LATE_MS = 5 * 60_000;
 export const MAX_SNOOZE_MINUTES = 7 * 24 * 60;
 export const ReminderIdReq = z.strictObject({ id: OpaqueId });
 export const ReminderLaterReq = z.strictObject({ id: OpaqueId, minutes: z.number().int().min(1).max(MAX_SNOOZE_MINUTES) });
-export const RemindersToDiscordReq = z.strictObject({ on: z.boolean() });
+/** The switch for one of the two places. */
+export const RemindersToOwnerReq = z.strictObject({ on: z.boolean() });
 
-/** Whether reminders also go to the owner's direct messages on Discord, and what is in the way if they cannot. */
-export interface RemindersToDiscord {
+/** Whether reminders also go to the owner's direct messages on Discord, or on Telegram, and what is in the way if they cannot. */
+export interface RemindersToOwner {
   on: boolean;
-  problem: DiscordOwnerProblem | null;
+  problem: OwnerProblem | null;
 }

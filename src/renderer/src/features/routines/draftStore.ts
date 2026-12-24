@@ -25,6 +25,8 @@ export interface Draft {
   catchUpHours?: number;
   /** "Send me the result": also to the owner's direct messages on Discord. Unset means in the app only. */
   toDiscord?: boolean;
+  /** The same for the owner's private chat with their bot on Telegram. */
+  toTelegram?: boolean;
 }
 
 type DraftUpdate = Draft | null | ((current: Draft | null) => Draft | null);

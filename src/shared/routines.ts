@@ -101,9 +101,10 @@ export const RUN_SUMMARY_CHARS = 4000;
 
 /**
  * A place outside the app a run's result can also be sent to. 'discord-dm': the owner's own direct messages on
- * Discord. A new place is a new name here and needs no change to what is stored.
+ * Discord; 'telegram-dm': their own private chat with the bot on Telegram (shared/ownerPlaces.ts). A new place is a
+ * new name here and needs no change to what is stored.
  */
-export const ResultPlace = z.enum(['discord-dm']);
+export const ResultPlace = z.enum(['discord-dm', 'telegram-dm']);
 export type ResultPlace = z.infer<typeof ResultPlace>;
 
 /** A name this version does not know (written by a newer one) is dropped, so the task itself still loads and runs. */

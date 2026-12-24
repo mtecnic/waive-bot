@@ -5,8 +5,8 @@ export const REMINDER_COPY = {
   done: 'Done',
   later: 'Remind me again…',
   failed: 'That did not work.',
-  toDiscord: 'Also send my reminders to my Discord direct messages',
-  toDiscordHint: 'For every reminder, whoever set it. The words then go through Discord, and Discord keeps them. They go only to the account you marked “This is me”.',
+  sendTo: { discord: 'Also send my reminders to my Discord direct messages', telegram: 'Also send my reminders to my Telegram chat with my bot' },
+  keptBy: (name: string): string => `For every reminder, whoever set it. The words then go through ${name}, and ${name} keeps them. They go only to the account you marked “This is me”.`,
   waits: 'Until then no reminder is sent there.',
 } as const;
 

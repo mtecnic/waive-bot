@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { catchUpPolicy, DEFAULT_CATCH_UP_LATE_MINUTES, MAX_CATCH_UP_LATE_MINUTES, MAX_REMINDER_CHARS, MIN_CATCH_UP_LATE_MINUTES, reminderName } from '../../../../shared/routines';
-import type { Routine, RoutineRun, SchedulerStatus } from '../../../../shared/routines';
+import type { ResultPlace, Routine, RoutineRun, SchedulerStatus } from '../../../../shared/routines';
 import type { RunnerCapabilities } from '../../../../shared/sandbox';
 import { EmptyHint } from '../../shell/EmptyHint';
 import { useAppStore } from '../../state/appStore';
 import { watchRunnerStatus } from '../../state/runnerStatus';
 import { discordOwnerProblem } from '../../../../shared/discordOwner';
 import { grantFor } from '../../../../shared/mailAccess';
+import { OWNER_PLACES } from '../../../../shared/ownerPlaces';
+import { telegramOwnerProblem } from '../../../../shared/telegramOwner';
 import { ownerOf } from '../gateway/model';
 import { withGrant } from '../mailboxes/mailboxCopy';
 import { updateMailbox } from '../mailboxes/settingsActions';
-import { RemindersToDiscordField } from '../reminders/RemindersToDiscordField';
+import { RemindersToYouField } from '../reminders/RemindersToYouField';
 import { WebhookFields } from '../webhooks/WebhookFields';
 import { WEBHOOK_COPY } from '../webhooks/webhookCopy';
 import { useRoutineDraft } from './draftStore';
@@ -160,7 +162,7 @@ export function RoutinesView() {
     const botId = botOf(routine.botId) === undefined ? (bots?.[0]?.id ?? routine.botId) : routine.botId;
     const perHour = routine.rateCap.perMs === 3_600_000 ? routine.rateCap.maxRuns : DEFAULT_MAX_RUNS;
     const policy = catchUpPolicy(routine);
-    setDraft({ id: routine.id, saveId: routine.id, name: routine.name, prompt: routine.prompt, botId, heartbeat: routine.heartbeat, when: fromTrigger(routine.trigger), maxRunsPerHour: perHour, catchUp: policy.enabled, catchUpHours: Math.max(1, Math.round(policy.maxLateMs / 3_600_000)), toDiscord: routine.alsoSendTo?.includes('discord-dm') === true, ...(routine.remind !== undefined ? { remind: true } : {}) });
+    setDraft({ id: routine.id, saveId: routine.id, name: routine.name, prompt: routine.prompt, botId, heartbeat: routine.heartbeat, when: fromTrigger(routine.trigger), maxRunsPerHour: perHour, catchUp: policy.enabled, catchUpHours: Math.max(1, Math.round(policy.maxLateMs / 3_600_000)), toDiscord: routine.alsoSendTo?.includes('discord-dm') === true, toTelegram: routine.alsoSendTo?.includes('telegram-dm') === true, ...(routine.remind !== undefined ? { remind: true } : {}) });
   };
 
   const patchWhen = (patch: Partial<WhenForm>): void => setDraft((current) => (current === null ? current : { ...current, when: { ...current.when, ...patch } }));
@@ -224,6 +226,7 @@ export function RoutinesView() {
       if (!has) return setError(WEBHOOK_COPY.needsSecret);
     }
     const maxRuns = Math.max(1, Math.min(Math.floor(draft.maxRunsPerHour) || DEFAULT_MAX_RUNS, 1000));
+    const alsoSendTo: ResultPlace[] = [...(draft.toDiscord === true ? ['discord-dm' as const] : []), ...(draft.toTelegram === true ? ['telegram-dm' as const] : [])];
     setBusy(true);
     setError(null);
     try {
@@ -243,7 +246,7 @@ export function RoutinesView() {
         // Only a task with a time can miss one, and a reminder is always told late.
         ...(byMail || remind ? {} : { catchUp: { enabled: draft.catchUp ?? true, maxLateMinutes: catchUpMinutes(draft.catchUpHours) } }),
         // The main process keeps this one and refuses it when it cannot be done.
-        ...(!remind && draft.toDiscord === true ? { alsoSendTo: ['discord-dm'] } : {}),
+        ...(!remind && alsoSendTo.length > 0 ? { alsoSendTo } : {}),
       };
       const saved = await window.waivebot.routines.save(routine);
       if (!alive.current) return;
@@ -401,7 +404,7 @@ export function RoutinesView() {
                     {describeTrigger(routine.trigger, timezone, mailboxName, foldersName)}
                     {routine.remind !== undefined ? ` · only reminds you${routine.remind === 'bot' ? `, set by ${bot ?? 'a bot that was deleted'}` : ''}` : bot !== undefined ? ` · ${bot}` : ''}
                     {routine.heartbeat ? ' · quiet when there is nothing to report' : ''}
-                    {routine.alsoSendTo?.includes('discord-dm') === true ? <span data-testid="routine-sends">{` · ${SEND_RESULT_COPY.inList}`}</span> : null}
+                    {routine.alsoSendTo !== undefined && routine.alsoSendTo.length > 0 ? <span data-testid="routine-sends">{` · ${SEND_RESULT_COPY.inList(routine.alsoSendTo.map((place) => OWNER_PLACES[place].name))}`}</span> : null}
                   </span>
                   {bot === undefined && routine.remind === undefined && (
                     <span className="routine-orphan" data-testid="routine-orphan">
@@ -594,7 +597,7 @@ export function RoutinesView() {
           )}
           {draft.when.kind !== 'once' && draft.when.kind !== 'mail' && draft.when.kind !== 'folder' && draft.when.kind !== 'webhook' && <p className="muted">Times are in this computer’s time zone ({timezone}).</p>}
           {draft.remind === true ? (
-            <RemindersToDiscordField onOpenMessaging={() => setView('gateway')} />
+            <RemindersToYouField onOpenMessaging={() => setView('gateway')} />
           ) : (
             <>
               <label>
@@ -635,9 +638,15 @@ export function RoutinesView() {
               </label>
               <SendResultField
                 toDiscord={draft.toDiscord === true}
-                onChange={(toDiscord) => setDraft({ ...draft, toDiscord })}
+                onChange={(toDiscord) => setDraft((current) => current && { ...current, toDiscord })}
                 problem={settings === null ? 'not-connected' : discordOwnerProblem(settings.integrations.discord)}
                 ownerName={settings === null ? undefined : ownerOf(settings, 'discord')?.name}
+                telegram={{
+                  on: draft.toTelegram === true,
+                  onChange: (toTelegram) => setDraft((current) => current && { ...current, toTelegram }),
+                  problem: settings === null ? 'not-connected' : telegramOwnerProblem(settings.integrations.telegram),
+                  ownerName: settings === null ? undefined : ownerOf(settings, 'telegram')?.name,
+                }}
                 onOpenMessaging={() => setView('gateway')}
               />
             </>
