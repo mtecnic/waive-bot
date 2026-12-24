@@ -24,6 +24,8 @@ export interface DmStyle {
   /** What in a value would end a span or a block early, so that a value with it cannot be shown whole. Null: nothing can. */
   endsSpan: string | null;
   endsBlock: string | null;
+  /** Characters the service is believed to take out of a text, so that a value with one cannot be shown exactly. Null: none are known. */
+  takenOut: RegExp | null;
   /** A bot's name inside one of the app's own sentences. */
   botName(name: string): string;
   /** One of the app's own sentences that has something in it which was found and not written by the app. */

@@ -420,6 +420,13 @@ describe('reminders that came due', () => {
     expect((await store()).due.list().map((entry) => entry.id)).toEqual(['b']);
   });
 
+  it('are cut whole when they are too long: no half of an emoji is kept or shown', async () => {
+    const h = await store();
+    h.due.onRunFinished(run('long', { summary: `${'x'.repeat(MAX_REMINDER_CHARS - 1)}\u{1f384}` }));
+    await h.due.settled();
+    expect(h.due.list()[0]?.text).toBe('x'.repeat(MAX_REMINDER_CHARS - 1));
+  });
+
   it('one that repeats is there once, with its newest time; “Done” on the older one does not take the newer away', async () => {
     const h = await store();
     h.due.onRunFinished(run('monday', { routineId: 'weekly' }));

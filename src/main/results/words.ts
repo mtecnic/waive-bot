@@ -1,5 +1,5 @@
 import { RESULT_MAX_MESSAGES, RESULT_MAX_PER_HOUR, RESULT_MAX_PER_HOUR_OUTSIDE } from '../../shared/discordResults';
-import { withoutHidden } from '../../shared/plainText';
+import { clip, wholeEnd, withoutHidden } from '../../shared/plainText';
 import { MAX_REMINDER_CHARS } from '../../shared/routines';
 import type { SessionItem } from '../../shared/sessions';
 import { DISCORD_STYLE } from '../approvals/discordWords';
@@ -167,10 +167,8 @@ function linesOf(style: DmStyle, text: string, secrets: readonly string[], cut: 
 
 /** Where a piece longer than a whole message may be cut: never inside an emoji, and never where the service says not to. */
 function cutAt(style: DmStyle, piece: string, room: number): number {
-  let end = Math.max(1, room);
-  const code = piece.charCodeAt(end - 1);
-  if (end > 1 && code >= 0xd800 && code <= 0xdbff) end -= 1;
-  return style.cutAt(piece, end);
+  // The service may move the cut back, and that can be into an emoji again. Never nothing at all: the rest would never get shorter.
+  return wholeEnd(piece, style.cutAt(piece, wholeEnd(piece, Math.max(1, room)))) || 2;
 }
 
 /**
@@ -263,7 +261,7 @@ const botName = (style: DmStyle, input: ResultWords): string => style.botName(wi
 export function resultMessages(input: ResultWords & { text: string; finished: boolean; more?: boolean }, style: DmStyle = DISCORD_STYLE): { messages: string[]; characters: number; cut: boolean } {
   const clean = withoutHidden(input.text).trim();
   const partial = input.more === true || clean.length > style.maxWords;
-  const lines = linesOf(style, clean.slice(0, style.maxWords), input.secrets ?? [], partial);
+  const lines = linesOf(style, clip(clean, style.maxWords), input.secrets ?? [], partial);
   if (lines.length === 0) return { messages: [], characters: 0, cut: false };
   const title = style.bold(RESULT_WORDS.title);
   const task = `Task: ${taskName(style, input)}`;
@@ -284,7 +282,7 @@ export function resultMessages(input: ResultWords & { text: string; finished: bo
  * so by itself. Words a bot wrote are marked as the bot's, like a result's: they are not a message from waivebot.
  */
 export function reminderMessage(input: Omit<ResultWords, 'task'> & { text: string; by: 'owner' | 'bot'; late: boolean }, style: DmStyle = DISCORD_STYLE): { message: string; characters: number } | null {
-  const clean = withoutHidden(input.text).trim().slice(0, MAX_REMINDER_CHARS);
+  const clean = clip(withoutHidden(input.text).trim(), MAX_REMINDER_CHARS);
   const lines = linesOf(style, clean, input.secrets ?? [], false);
   if (lines.length === 0) return null;
   const head = [

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { MOCK_TELEGRAM_TOKEN, startMockTelegram } from '../../fixtures/mockTelegram';
-import type { MockTelegram } from '../../fixtures/mockTelegram';
+import type { MockTelegram, TelegramBotMessage } from '../../fixtures/mockTelegram';
 
 /** The stand-in itself: what it records and how it answers, so adapter tests can rely on it. */
 
@@ -97,5 +97,22 @@ describe('mock Telegram', () => {
     mock.blockedBy.add(7);
     expect(await send({})).toBe(403);
     expect(mock.messages).toHaveLength(2);
+  });
+
+  it('refuses half of an emoji, which is not UTF-8: in a message, in an edit, and in the answer to a press', async () => {
+    mock = await startMockTelegram();
+    const keyboard = { inline_keyboard: [[{ text: 'Yes', callback_data: 'y' }]] };
+    const whole = { chat_id: 7, text: 'a tree \u{1f384}', reply_markup: keyboard };
+    for (const text of ['a tree \ud83c', '\udf84 a tree', '\udf84\ud83c']) {
+      const answer = await call('sendMessage', { ...whole, text });
+      expect([answer.status, answer.json.description]).toEqual([400, 'Bad Request: strings must be encoded in UTF-8']);
+    }
+    expect(mock.messages).toEqual([]);
+    expect((await call('sendMessage', whole)).status).toBe(200);
+    const [message] = mock.messages as [TelegramBotMessage];
+    expect((await call('editMessageText', { chat_id: 7, message_id: message.messageId, text: 'cut \ud83c' })).json.description).toMatch(/UTF-8/);
+    const press = mock.press(message, 'Yes', { id: 7, first_name: 'Ana' });
+    expect((await call('answerCallbackQuery', { callback_query_id: press, text: 'cut \ud83c' })).status).toBe(400);
+    expect([message.edits, mock.pressAnswers]).toEqual([[], []]);
   });
 });

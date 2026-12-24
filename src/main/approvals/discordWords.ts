@@ -36,6 +36,7 @@ export const DISCORD_STYLE: DmStyle = {
   block: (text) => `\`\`\`\n${text}\n\`\`\``,
   endsSpan: '`',
   endsBlock: '```',
+  takenOut: null,
   botName: plainName,
   sentence: (text) => text,
   quote: { line: '> ', cost: 3, whole: (lines) => lines },

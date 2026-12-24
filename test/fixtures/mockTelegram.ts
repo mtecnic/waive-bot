@@ -79,6 +79,9 @@ export interface MockTelegramUser {
   is_bot?: boolean;
 }
 
+/** Half of a character that has two halves (an emoji cut in the middle): not UTF-8 any more, which the documentation asks for in all requests. */
+const HALF = /\p{Cs}/u;
+
 const recordsIn = (value: unknown): Record<string, unknown>[] => (Array.isArray(value) ? value.filter((entry): entry is Record<string, unknown> => typeof entry === 'object' && entry !== null) : []);
 
 function entitiesOf(body: Record<string, unknown>): TelegramEntity[] {
@@ -98,6 +101,7 @@ const shown = (entities: TelegramEntity[], keyboard: TelegramButton[][]): Pick<T
 function whatIsWrong(body: Record<string, unknown>): string | null {
   if (typeof body.text !== 'string' || body.text === '') return 'message text is empty';
   if (body.text.length > 4096) return 'message is too long';
+  if (HALF.test(body.text)) return 'strings must be encoded in UTF-8';
   if (body.parse_mode !== undefined && body.entities !== undefined) return 'parse_mode and entities cannot be used together';
   const entities = entitiesOf(body);
   for (const { type, offset, length } of entities) {
@@ -327,7 +331,7 @@ export class MockTelegram {
       case 'answerCallbackQuery': {
         const id = body.callback_query_id;
         if (typeof id !== 'string' || !this.pressed.delete(id)) return fail(400, 'Bad Request: query is too old and response timeout expired or query ID is invalid');
-        if (body.text !== undefined && (typeof body.text !== 'string' || body.text.length > 200)) return fail(400, 'Bad Request: MESSAGE_TOO_LONG');
+        if (body.text !== undefined && (typeof body.text !== 'string' || body.text.length > 200 || HALF.test(body.text))) return fail(400, 'Bad Request: MESSAGE_TOO_LONG');
         this.pressAnswers.push({ id, ...(typeof body.text === 'string' ? { text: body.text } : {}), alert: body.show_alert === true });
         return reply(200, { ok: true, result: true });
       }

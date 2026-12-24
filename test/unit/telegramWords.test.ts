@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { discordApprovalMessage } from '../../src/main/approvals/discordWords';
-import { withOutcome } from '../../src/main/approvals/requestWords';
+import { DISCORD_STYLE, discordApprovalMessage } from '../../src/main/approvals/discordWords';
+import { approvalMessage, exact, inline, plainName, withOutcome } from '../../src/main/approvals/requestWords';
 import { TELEGRAM_STYLE, telegramApprovalMessage, telegramText, unpressable } from '../../src/main/approvals/telegramWords';
 import { reminderMessage, RESULT_WORDS, resultLine, resultMessages, whenWords } from '../../src/main/results/words';
 import { ApprovalRequestInput } from '../../src/shared/approvals';
 import type { ApprovalItem } from '../../src/shared/approvals';
+import { clip } from '../../src/shared/plainText';
 import { MAX_REMINDER_CHARS } from '../../src/shared/routines';
 import { TELEGRAM_CONTENT_MAX } from '../../src/shared/telegramDm';
 import type { TelegramText } from '../../src/shared/telegramDm';
@@ -18,6 +19,8 @@ import type { TelegramText } from '../../src/shared/telegramDm';
 const AT = Date.parse('2026-12-24T08:02:00.000Z');
 const NAMED = { task: 'Morning briefing', bot: 'Assistant', at: AT };
 const UNSEEN = '\u200b';
+/** The ring, the double line under and the double line over a letter. */
+const TAKEN_OUT = ['\u030a', '\u0333', '\u033f'];
 const messages = (text: string, over: Partial<Parameters<typeof resultMessages>[0]> = {}): TelegramText[] => resultMessages({ ...NAMED, text, finished: true, ...over }, TELEGRAM_STYLE).messages.map(telegramText);
 /** The parts of a message of one kind, as a reader sees them. */
 const parts = ({ text, entities }: TelegramText, type: string): string[] => entities.filter((entity) => entity.type === type).map(({ offset, length }) => text.slice(offset, offset + length));
@@ -32,13 +35,15 @@ const own = ({ text, entities }: TelegramText): string => entities.filter(({ typ
  * What Telegram's apps could make pressable in a message, read more widely than the documentation's examples
  * (MessageEntity) ask for. Ordinary web addresses are looked at by themselves: each has to be one that leads where
  * it says. What a value (`code`, `pre`) holds is left out: the documentation says that nothing else can be in one.
+ * It is looked at without any accent or other mark on a letter, because Telegram is believed to take some of them
+ * out first, and what it does with the rest is not known.
  */
 function pressable({ text, entities }: TelegramText): string[] {
   // By UTF-16 unit, as the positions are.
   const units = text.split('');
   for (const { type, offset, length } of entities) if (type === 'code' || type === 'pre') units.fill(' ', offset, offset + length);
   const found: string[] = [];
-  const words = units.join('').replace(/https?:\/\/\S+/gi, (address) => {
+  const words = units.join('').replace(/\p{M}/gu, '').replace(/https?:\/\/\S+/gi, (address) => {
     let url: URL;
     try {
       url = new URL(address);
@@ -247,11 +252,23 @@ describe('what Telegram’s apps would make pressable', () => {
     expect(seen(`https://evil.test/collect?d=${'a'.repeat(600)}`)).toBe('evil.test/collect … (a very long address, not shown whole)');
   });
 
+  it('a mark on the sign or behind it changes nothing: Telegram is believed to take some of them out before it looks', () => {
+    for (const mark of [...TAKEN_OUT, '\u0301', '\u0333\u033f', '\u0301\u0333\u0302'])
+      for (const text of [`/${mark}start`, `tg:${mark}//resolve?domain=x`, `tg:/${mark}/x`, `ton:${mark}/${mark}/${mark}transfer/x`, `@${mark}ada_bot`, `t.${mark}me/abc`, `t${mark}.me/abc`, `#${mark}tag $${mark}AAPL`, `shop.${mark}test`, `10.${mark}0.0.${mark}1`, `https:${mark}//t.me/abc`, `/${mark}`])
+        expect(pressable({ text: quoted(`See ${text} now`), entities: [] }), JSON.stringify(text)).toEqual([]);
+    expect(quoted(`/\u0333start tg:\u0333//\u0333resolve?domain=x`)).toBe('/ start tg: // resolve?domain=x');
+    // None of the three is left anywhere in a bot's words, and an ordinary letter written with one stays that letter.
+    expect(quoted('u\u0333n\u033fd\u0333er')).toBe('under');
+    expect(quoted('A\u030argang 2026, u\u030a and o\u0301')).toBe('\u00c5rgang 2026, \u016f and \u00f3');
+    expect(TELEGRAM_STYLE.botName('/\u0333yes A\u030asa')).toBe('/ yes \u00c5sa');
+    expect(messages('\u0333\u030a')).toEqual([]);
+  });
+
   it('nothing at all, whatever marks stand in the middle of it', () => {
     // Always the same row of choices, so that a failure can be looked at again.
     let seed = 20261224;
     const pick = (count: number): number => (seed = (seed * 1103515245 + 12345) % 2147483648) % count;
-    const marks = ['`', '``', '**', '*', '_', '__', '~~', '||', '\\', UNSEEN, '\u00ad', '[', ']', '(', ')', '<', '>', ' ', '#', '@', '/', '//', ':', '.', '\u3002', '$', '\n', '\u0301', '\ue100', '\ue103', '\ue107', '\u202e', 't.me', '/x', '@ada', 'https://', '![', ']('];
+    const marks = ['`', '``', '**', '*', '_', '__', '~~', '||', '\\', UNSEEN, '\u00ad', '[', ']', '(', ')', '<', '>', ' ', '#', '@', '/', '//', ':', '.', '\u3002', '$', '\n', '\u0301', ...TAKEN_OUT, '\ufe0f', '\u034f', '\ue100', '\ue103', '\ue107', '\u202e', 't.me', '/x', '@ada', 'https://', '![', ']('];
     const whole = ['https://t.me/+abc123', 't.me/abc123', 'see telegram.me/x now', 'https://user:pw@evil.test/?d=1&e=a_b', 'tg://resolve?domain=ada', '/start@some_bot x', 'ask @ada_bot, or/and #tag $USD', 'x https://evil.test/a and ton://y z', 'ada@shop.test 10.0.0.1 shop.test'];
     for (let round = 0; round < 4000; round += 1) {
       let text = whole[pick(whole.length)] as string;
@@ -267,11 +284,19 @@ describe('what Telegram’s apps would make pressable', () => {
       }
       // As words in one of the app's own sentences, and as the name of a bot.
       expect(pressable({ text: `Bot: ${TELEGRAM_STYLE.botName(text)}, today`, entities: [] }), JSON.stringify(text)).toEqual([]);
+      const once = unpressable(text);
+      expect(unpressable(once), JSON.stringify(text)).toBe(once);
     }
   });
 
   it('breaking a text up twice is the same as once, as far as pressing goes', () => {
     for (const text of ['/start', '@ada', 't.me/x', 'a.b', 'tg://x']) expect(pressable({ text: unpressable(unpressable(text)), entities: [] })).toEqual([]);
+    // To the letter, also where letters and marks come together anew once some are taken out.
+    for (const text of ['/\u0333start', 'tg:\u0333//x', 'o\u030a\u0301', 'A\u0333\u030a', '\u00c5\u0323', '\u00c5\u030a\u0323', 'e\u033f\u0301\u0302\u0303\u0304\u0305', 'a.\u0333b@\u0301c']) {
+      const once = unpressable(text);
+      expect(once, JSON.stringify(text)).not.toMatch(/[\u030a\u0333\u033f]/u);
+      expect(unpressable(once), JSON.stringify(text)).toBe(once);
+    }
   });
 });
 
@@ -329,6 +354,47 @@ describe('a request', () => {
     expect(telegramApprovalMessage(command('echo safe\u202erm')).answers).toEqual(['deny']);
     expect(parts(request(command('echo safe\u202erm')), 'pre')).toEqual(['echo safe … (cut)']);
     expect(telegramApprovalMessage(command('x'.repeat(5000))).answers).toEqual(['deny']);
+  });
+
+  it('a value with a mark Telegram is believed to take out cannot be shown exactly: it is cut there, and only "Decline" is left', () => {
+    for (const mark of TAKEN_OUT) {
+      expect(telegramApprovalMessage(command(`rm a${mark}b`)).answers).toEqual(['deny']);
+      expect(parts(request(command(`rm a${mark}b`)), 'pre')).toEqual(['rm a … (cut)']);
+      expect(telegramApprovalMessage(command('ls', { payload: { tool: 'run_command', shell: 'sh', command: 'ls', cwd: `/work/A${mark}`, stdin: null } })).answers).toEqual(['deny']);
+      expect(telegramApprovalMessage(item({ payload: { tool: 'write_file', path: `a${mark}.txt`, content: 'x' } })).answers).toEqual(['deny']);
+      // Said, and not changed in silence.
+      expect(inline(TELEGRAM_STYLE, `A${mark}rhus`, 100, true)).toEqual({ text: TELEGRAM_STYLE.span('A … (cut)'), whole: false });
+      // Discord is not known to do that.
+      expect(discordApprovalMessage(command(`rm a${mark}b`)).answers).toContain('once');
+    }
+    expect(telegramApprovalMessage(command('mkdir \u00c5rhus')).answers).toContain('once');
+  });
+
+  it.each([TELEGRAM_STYLE, DISCORD_STYLE])('for $name: no cut leaves half of an emoji, wherever it falls', (style) => {
+    const HALF = /\p{Cs}/u;
+    const emoji = '\u{1f384}'.repeat(60);
+    for (let limit = 1; limit < 12; limit += 1)
+      for (const text of [emoji, `x${emoji}`]) {
+        expect(exact(style, text, limit).text, `${limit}`).not.toMatch(HALF);
+        for (const strict of [true, false]) expect(inline(style, text, limit, strict).text, `${limit}`).not.toMatch(HALF);
+      }
+    for (const name of [emoji, `x${emoji}`, 'half \ud83c of one']) {
+      expect(plainName(name)).not.toMatch(HALF);
+      expect(plainName(name).length).toBeLessThanOrEqual(80);
+      expect(plainName(name).length).toBeGreaterThan(5);
+    }
+    for (let extra = 0; extra < 4; extra += 1) expect(withOutcome(style, `${'x'.repeat(style.maxChars - 6 + extra)}${emoji}`, 'Declined')).not.toMatch(HALF);
+    // Whole messages, with an emoji across every place where something is cut: the slash that goes with what stands before it as well.
+    for (let before = 0; before < 6; before += 1) {
+      const long = `${'x'.repeat(before)}${'\u{1f384}/'.repeat(9000)}`;
+      const made = [
+        ...resultMessages({ ...NAMED, text: long, finished: true, task: long, bot: long }, style).messages,
+        reminderMessage({ bot: long, at: AT, by: 'bot', late: false, text: long }, style)?.message ?? '\ud83c',
+        approvalMessage(style, { ...command(long), botName: long }, { carrierName: long }).content,
+        approvalMessage(style, item({ kind: 'mcp-call', payload: { tool: 'x' }, summary: clip(long, 2000) })).content,
+      ];
+      for (const message of made) expect(message, `${before}`).not.toMatch(HALF);
+    }
   });
 
   it('says how long a lock waits, and what a yes is for where the bot had carried on by itself', () => {

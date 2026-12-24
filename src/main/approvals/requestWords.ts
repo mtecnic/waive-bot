@@ -4,7 +4,7 @@ import type { ApprovalItem } from '../../shared/approvals';
 import type { DiscordApprovalAnswer } from '../../shared/discordApprovals';
 import { HOME_SECURE_WAIT_WORDS } from '../../shared/homeAssistant';
 import { MailSendPayload } from '../../shared/mail';
-import { HIDDEN } from '../../shared/plainText';
+import { clip, HIDDEN, UNLESS_EMOJI, wholeEnd } from '../../shared/plainText';
 import { isMessagingSession, sessionKindOfId } from '../../shared/sessions';
 import type { DmStyle } from './dmStyle';
 import { mustAlwaysAsk } from './rules';
@@ -93,8 +93,10 @@ const RIGHT_TO_LEFT = '\\u0590-\\u08ff\\ufb1d-\\ufdff\\ufe70-\\ufeff\\u{10800}-\
 const NOT_EXACT_BLOCK = new RegExp(`(?![\\n\\t])[${HIDDEN}${RIGHT_TO_LEFT}]`, 'u');
 /** For a value on one line that is what a yes is aimed at (a folder, an address, a name the permission is for). */
 const NOT_EXACT_LINE = new RegExp(`[${HIDDEN}${RIGHT_TO_LEFT}]`, 'u');
-/** For a line of ordinary writing, such as a mail's subject: any script, nothing hidden. */
-const NOT_PLAIN_LINE = new RegExp(`[${HIDDEN}]`, 'u');
+/** For a line of ordinary writing, such as a mail's subject or a task's name: any script and any emoji, nothing hidden. */
+const NOT_PLAIN_LINE = new RegExp(`${UNLESS_EMOJI}[${HIDDEN}]`, 'u');
+/** Where the first character stands that one of these finds; the end of the text when there is none. */
+const firstOf = (text: string, ...patterns: (RegExp | null)[]): number => Math.min(...patterns.map((pattern) => pattern?.exec(text)?.index ?? text.length));
 
 export interface Shown {
   text: string;
@@ -107,12 +109,8 @@ export interface Shown {
  * something that cannot be shown as what it is, and where it would end the block early.
  */
 export function exact(style: DmStyle, text: string, limit: number): Shown {
-  let end = text.length;
   const fence = style.endsBlock === null ? -1 : text.indexOf(style.endsBlock);
-  if (fence !== -1) end = Math.min(end, fence);
-  const odd = NOT_EXACT_BLOCK.exec(text);
-  if (odd !== null) end = Math.min(end, odd.index);
-  end = Math.min(end, limit);
+  const end = wholeEnd(text, Math.min(fence === -1 ? text.length : fence, firstOf(text, NOT_EXACT_BLOCK, style.takenOut), limit));
   const whole = end === text.length;
   return { text: style.block(`${text.slice(0, end)}${whole ? '' : CUT_MARK}`), whole };
 }
@@ -125,8 +123,7 @@ export function exact(style: DmStyle, text: string, limit: number): Shown {
  */
 export function inline(style: DmStyle, text: string, limit: number = LINE_MAX, strict = false): Shown {
   const flat = text.replace(/\s+/gu, ' ').trim();
-  const odd = (strict ? NOT_EXACT_LINE : NOT_PLAIN_LINE).exec(flat);
-  const end = Math.min(flat.length, limit, odd === null ? flat.length : odd.index);
+  const end = wholeEnd(flat, Math.min(limit, firstOf(flat, strict ? NOT_EXACT_LINE : NOT_PLAIN_LINE, style.takenOut)));
   const cut = end < flat.length;
   const kept = flat.slice(0, end);
   const shown = style.endsSpan === null ? kept : kept.replaceAll(style.endsSpan, "'");
@@ -377,8 +374,8 @@ export function queuedApprovedWords(item: Pick<ApprovalItem, 'kind' | 'sessionId
 
 /** A bot's name is the owner's own text; it is still kept to one line and free of marks that are read as formatting. */
 export function plainName(name: string): string {
-  const flat = name.replace(/[`*_~|>\\[\]()<@#\r\n\t]/g, ' ').replace(/\s+/g, ' ').trim();
-  return flat === '' ? 'A bot' : flat.slice(0, 80);
+  const flat = name.replace(/[`*_~|>\\[\]()<@#\r\n\t\p{Cs}]/gu, ' ').replace(/\s+/g, ' ').trim();
+  return flat === '' ? 'A bot' : clip(flat, 80);
 }
 
 export interface ApprovalMessage {
@@ -455,7 +452,7 @@ export function approvalMessage(style: DmStyle, item: ApprovalItem, options: { c
   let content = lines.join('\n');
   // The parts are bounded so that this cannot happen; if it does, the message is cut and only "Decline" is left.
   if (content.length > style.maxChars - 60) {
-    content = `${content.slice(0, style.maxChars - 200)}${CUT_MARK}\n${REQUEST_WORDS.readAll}`;
+    content = `${clip(content, style.maxChars - 200)}${CUT_MARK}\n${REQUEST_WORDS.readAll}`;
     return { content, answers: ['deny'] };
   }
   return { content, answers };
@@ -463,5 +460,5 @@ export function approvalMessage(style: DmStyle, item: ApprovalItem, options: { c
 
 /** The message once the request has ended: the same text, and one line that says how. */
 export function withOutcome(style: DmStyle, content: string, outcome: string): string {
-  return `${content}\n\n${style.bold(`${outcome}.`)}`.slice(0, style.maxChars);
+  return clip(`${content}\n\n${style.bold(`${outcome}.`)}`, style.maxChars);
 }

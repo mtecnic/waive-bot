@@ -55,10 +55,23 @@ export function telegramText(written: string): TelegramText {
   return { text, entities };
 }
 
+/**
+ * Three marks that are set on the character before them: a ring, a double line under it and one over it. Telegram's
+ * server is believed to take these out of every text, and to look for commands and addresses only then. That is from
+ * memory of its public source code. The documentation does not say it, and it was not tried.
+ */
+const TAKEN_OUT = /[\u030a\u0333\u033f]/u;
+const ALL_TAKEN_OUT = new RegExp(TAKEN_OUT, 'gu');
+/**
+ * The text as Telegram would have it after that. First every letter and its accent become one character where there
+ * is one, so that an Å written as an A and a ring stays an Å; and once more at the end, for what the marks stood between.
+ */
+const withoutTakenOut = (text: string): string => text.normalize('NFC').replace(ALL_TAKEN_OUT, '').normalize('NFC');
+
 /** Stands between two characters without being seen: Telegram then has no word, tag or address there. */
 const UNSEEN = '\u200b';
 /** The start of an address of Telegram's own, with or without "https://" before it. */
-const TELEGRAM_ADDRESS = /(?<![a-z0-9-])(t|telegram)\.(?=(?:me|dog|org)(?![a-z0-9-]))/giu;
+const TELEGRAM_ADDRESS = /(?<![a-z0-9-])(t|telegram)\.(?=\p{M}*(?:me|dog|org)(?![a-z0-9-]))/giu;
 /** Such a site, any name under it (name.t.me is the same as t.me/name), and the names Telegram opens in a browser of its own. */
 const TELEGRAM_HOST = /(?:^|\.)(?:t\.me|telegram\.(?:me|dog|org)|[^.]+\.ton)\.?$/i;
 
@@ -67,19 +80,20 @@ const TELEGRAM_HOST = /(?:^|\.)(?:t\.me|telegram\.(?:me|dog|org)|[^.]+\.ton)\.?$
  * open a chat, follow a link inside Telegram) gets a gap that can be seen, because a blank ends such a word whatever
  * the app thinks of characters with no width. What would only look something up or open the page it names (#tags,
  * $names, bare site names, mail addresses) gets one that cannot be seen, so that file names and addresses stay easy to
- * read. The end of the text counts as followed by a word, because an address may be put behind it.
+ * read. The end of the text counts as followed by a word, because an address may be put behind it. An accent between a
+ * sign and its word counts for nothing: whether Telegram minds it is not known.
  */
 export function unpressable(text: string): string {
   return (
-    text
+    withoutTakenOut(text)
       // Other kinds of address (tg://, ton://).
-      .replace(/:(?=\/\/)/g, ': ')
+      .replace(/:(?=\p{M}*\/\p{M}*\/)/gu, ': ')
       .replace(TELEGRAM_ADDRESS, '$1 . ')
       // A command: a slash that does not stand behind a letter or a digit, as the one in "and/or" does.
-      .replace(/(?<![A-Za-z0-9_])\/(?=\w|$)/g, '/ ')
-      .replace(/(?<![A-Za-z0-9_])@(?=\w|$)/g, '@ ')
+      .replace(/(?<![A-Za-z0-9_])\/(?=\p{M}*(?:\w|$))/gu, '/ ')
+      .replace(/(?<![A-Za-z0-9_])@(?=\p{M}*(?:\w|$))/gu, '@ ')
       // What is left is the @ in the middle of a mail address.
-      .replace(/([@#\uff03$])(?=\S|$)/g, `$1${UNSEEN}`)
+      .replace(/([@#\uff03$])(?=[^\s\u200b]|$)/g, `$1${UNSEEN}`)
       // A number with dots in it that could be a computer's address, and every other dot that does not stand between two digits.
       .replace(/\d+(?:\.\d+){3,}/g, (address) => address.replaceAll('.', `.${UNSEEN}`))
       .replace(/([.\u3002\uff0e\uff61])(?=[^\s.\u200b]|$)/gu, (dot, _same, at: number, all: string) => (/\d/.test(all[at - 1] ?? '') && /\d/.test(all[at + 1] ?? '') ? dot : `${dot}${UNSEEN}`))
@@ -98,6 +112,7 @@ export const TELEGRAM_STYLE: DmStyle = {
   block: (text) => marked('pre', text),
   endsSpan: null,
   endsBlock: null,
+  takenOut: TAKEN_OUT,
   botName: (name) => unpressable(plainName(withoutHidden(name))),
   sentence: unpressable,
   quote: { line: '', cost: 1, whole: (lines) => marked('blockquote', lines) },

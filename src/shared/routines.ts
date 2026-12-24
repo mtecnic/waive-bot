@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { BotId, ID_PATTERN, OpaqueId } from './ids';
-import { withoutHidden } from './plainText';
+import { clip, withoutHidden } from './plainText';
 
 /** What a mail trigger looks at. Every field given must match; all are compared by code, never by a model. */
 export const MailTriggerMatch = z.object({
@@ -182,7 +182,7 @@ export function reminderText(text: string): string {
 /** The name of a reminder in the list of tasks: the start of its words, on one line. */
 export function reminderName(text: string): string {
   const line = text.trim().replace(/\s+/g, ' ');
-  return line.length <= 80 ? line : `${line.slice(0, 79).trimEnd()}…`;
+  return line.length <= 80 ? line : `${clip(line, 79).trimEnd()}…`;
 }
 
 /** A task's catch-up rule with the defaults filled in. A reminder is told however late, after any time away: that it was forgotten is just what must not happen. */
