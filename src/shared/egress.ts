@@ -6,6 +6,7 @@ import { OAUTH_ENDPOINTS } from './oauth';
 import { RUNTIME_DOWNLOAD_HOSTS } from './runtime';
 import { searchOrigin } from './search';
 import type { Settings } from './settings';
+import { RELEASES_ORIGIN } from './updates';
 import { isLoopbackHost } from './url';
 
 /**
@@ -153,6 +154,8 @@ export function egressDestinations(settings: Settings): EgressDestination[] {
   if (settings.runtime.enabled && settings.runtime.binaryPath === undefined) {
     for (const host of RUNTIME_DOWNLOAD_HOSTS) add(host, 'Downloading the built-in model runner and its models, when you ask for it');
   }
+
+  if (settings.updates.check) addUrl(RELEASES_ORIGIN, 'Asking once a day whether there is a newer waivebot, which you switched on');
 
   for (const bot of settings.bots) {
     if (bot.network.mode === 'allowlist') for (const host of bot.network.hosts) add(host.toLowerCase(), `Sites the bot "${bot.name}" may open`);

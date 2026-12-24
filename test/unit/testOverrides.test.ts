@@ -54,6 +54,14 @@ describe('readTestOverrides', () => {
     expect(warn).toHaveBeenCalledTimes(3);
   });
 
+  it('accepts a mock of the site the versions are published on only on loopback over http', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const urls = ['https://github.example/', 'http://192.168.1.5:9000', 'https://127.0.0.1:9000', 'nonsense'];
+    for (const url of urls) expect(readTestOverrides({ WAIVEBOT_TEST_RELEASES: url }, false).releasesOrigin, url).toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(urls.length);
+    expect(readTestOverrides({ WAIVEBOT_TEST_RELEASES: 'http://127.0.0.1:9300/' }, false).releasesOrigin).toBe('http://127.0.0.1:9300');
+  });
+
   it('accepts a mock Discord server only on loopback over http', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     for (const url of ['https://discord.example/api', 'http://192.168.1.5:9000', 'https://127.0.0.1:9000', 'nonsense']) {
@@ -381,6 +389,7 @@ describe('every test switch, taken from the source itself (phase 3 integration)'
     WAIVEBOT_TEST_PICK_FILE: '/tmp/picked.txt',
     WAIVEBOT_TEST_PICK_FOLDER: '/tmp/picked',
     WAIVEBOT_TEST_PROVIDER_URLS: JSON.stringify({ 'https://api.openai.com/v1': 'http://127.0.0.1:9100/v1' }),
+    WAIVEBOT_TEST_RELEASES: 'http://127.0.0.1:9300/',
     WAIVEBOT_TEST_RELAY: JSON.stringify({ url: 'ws://127.0.0.1:9400', licenceKeys: ['ab'.repeat(32)], features: { mailPush: true, inboundWebhooks: true } }),
   };
   /** Read where its cipher is chosen, guarded there by the same "not packaged" test; see safeStorageCipher.ts. */
