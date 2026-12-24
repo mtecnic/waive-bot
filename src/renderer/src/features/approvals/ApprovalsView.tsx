@@ -28,6 +28,7 @@ export function ApprovalsView() {
   const items = useAppStore((s) => s.approvals);
   const acceptApprovals = useAppStore((s) => s.acceptApprovals);
   const bots = useAppStore((s) => s.settings?.bots);
+  const connectors = useAppStore((s) => s.settings?.connectors);
   const [grants, setGrants] = useState<Grant[]>([]);
   const [capabilities, setCapabilities] = useState<RunnerCapabilities | null>(null);
   const [titles, setTitles] = useState<ReadonlyMap<string, string>>(new Map());
@@ -134,7 +135,7 @@ export function ApprovalsView() {
             <p className="muted">Each of these covers exactly one kind of action for one bot, and nothing else. Take one back and the bot asks again.</p>
             <ul className="approvals-grant-list">
               {grants.map((grant) => {
-                const words = describeGrant(grant);
+                const words = describeGrant(grant, connectors);
                 return (
                   <li key={grant.id} className="approvals-grant" data-testid="grant-row" data-grant-scope={grant.scope}>
                     <div>

@@ -1788,7 +1788,8 @@ function recordResults(t: Turn, calls: PendingCall[], results: Map<string, Execu
       ...(result.meta?.written !== undefined ? { written: result.meta.written } : {}),
       ...(result.meta?.deleted !== undefined ? { deleted: result.meta.deleted } : {}),
       ...(result.meta?.exitCode !== undefined ? { exitCode: result.meta.exitCode } : {}),
-      summary: result.summary,
+      // The account of a turn is written from these, and it is read by models too (a helper's report, a shortened conversation).
+      summary: result.modelSummary !== undefined ? scrubSecrets(result.modelSummary, t.secrets) : result.summary,
     });
     if (ran) {
       executed += 1;

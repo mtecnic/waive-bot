@@ -20,6 +20,10 @@ export function frameConnectorData(text: string, connectorName: string): string 
   return dataNote(text, connectorSource(connectorName));
 }
 
+export const NOT_ANSWERING = 'The service is not answering right now';
+/** Said with every outage, so "could not ask" is never read as "asked, and there is nothing" (P-321). */
+export const NOT_AN_ANSWER = 'This is an outage or a pause, not an answer: it says nothing about what the service holds, so do not conclude that nothing was found.';
+
 /** The mask shown wherever a credential will be sent: in approvals, in the test panel and in results. */
 export const SECRET_MASK = '••••••••';
 

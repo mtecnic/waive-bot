@@ -37,6 +37,7 @@
  * | mail/outbox.sqlite                           | host       | Drafts and what happened to them                              |
  * | watch/watch.json                             | host       | Pages being watched: address, last content hash, last look    |
  * | approvals/send-counts.json                   | main       | Messages sent per rule and per mailbox today (send caps)      |
+ * | approvals/sheet-row-counts.json              | main       | Rows added today per spreadsheet by the owner's tick          |
  * | runtime/{bin,models,logs}/                   | host       | The managed model runner, the models fetched for it and its   |
  * |                                              |            | own output. Deleted by "remove"                               |
  * | runtime/runtime.json                         | host       | What is installed for the runner (versions, file hashes)      |
@@ -350,6 +351,11 @@ export interface ToolOutput {
   modelText: string;
   /** One plain line for the page. */
   summary: string;
+  /**
+   * What a model reads in place of `summary`, where that line repeats a name somebody else may have chosen. The
+   * line stands in front of the result, outside its data frame, and in the app's own reports of a run.
+   */
+  modelSummary?: string;
   ui?: ToolUiPayload;
   /** Images to attach to the next request: files inside the workspace or scratch by path, quarantined pictures by hash. */
   images?: ToolImageRef[];
@@ -367,6 +373,8 @@ export interface ToolOutput {
     /**
      * The tool already put everything in `modelText` that came from outside inside a data frame (`dataNote`),
      * so the executor does not add a second one. A flag, because the content itself must never be able to say so.
+     * In a refusal before asking (`RefusedBeforeAsking`) it also says that the refusal repeats something from
+     * outside, so the conversation counts as having read it (learned trust).
      */
     dataFramed?: boolean;
     /**
@@ -434,6 +442,8 @@ export interface ToolSpec<A = unknown> {
   maxOutputBytes: number;
   network: 'none' | 'egress';
   rateLimit?: { max: number; perMs: number };
+  /** Working out what to ask the owner already reaches the network: the call counts for the rate limit before that, and not again after a yes. */
+  approvalReads?: boolean;
   /** Where the result's content comes from; decides how it is framed and whether it may be shown verbatim. */
   contentKind?: 'own-file' | 'external' | 'command' | 'other';
   /** Calls sharing a key (a resolved path) keep their issue order even when otherwise parallel. */
@@ -522,6 +532,8 @@ export interface ExecutedCall {
   ok: boolean;
   modelText: string;
   summary: string;
+  /** See `ToolOutput.modelSummary`. */
+  modelSummary?: string;
   preview?: string;
   ui?: ToolUiPayload;
   images?: ToolOutput['images'];
