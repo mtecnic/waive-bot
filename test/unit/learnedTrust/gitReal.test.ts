@@ -446,6 +446,7 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
     const clean = await readFile(config, 'utf8');
     git(repo, ['branch', 'other'], setup);
     git(repo, ['tag', '-a', 'v1', '-m', 'one'], setup);
+    const gone: string[] = [];
     /** Pushes `main` to a new, empty repository under the route's environment, and returns the names it then has. */
     const landed = async (branch: string, extra: string): Promise<string[]> => {
       const target = join(base, `target-${Math.random().toString(36).slice(2, 8)}.git`);
@@ -476,6 +477,32 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
     await writeFile(join(repo, '.git', 'refs', 'heads', 'pointer'), 'ref: refs/heads/other\n');
     expect(await landed('pointer', '')).toEqual(['refs/heads/other']);
     expect(await checked('pointer', '')).toMatchObject({ ok: false, why: 'push-not-a-branch-here' });
+
+    // A branch with nothing but zeros in its file, or in the list of packed ones: Git takes the branch over there away.
+    const doomed = join(base, 'doomed.git');
+    const zeros = '0'.repeat(40);
+    const own = join(repo, '.git', 'refs', 'heads', 'other');
+    const held = await readFile(own, 'utf8');
+    for (const where of ['its own file', 'packed-refs']) {
+      await rm(doomed, { recursive: true, force: true });
+      expect(git(base, ['clone', '-q', '--bare', repo, doomed], setup).code).toBe(0);
+      const there = (): string => git(doomed, ['for-each-ref', '--format=%(refname)', 'refs/heads/other'], { ...setup, GIT_DIR: doomed }).out.trim();
+      expect(there()).toBe('refs/heads/other');
+      if (where === 'its own file') await writeFile(own, `${zeros}\n`);
+      else {
+        await rm(own);
+        await writeFile(join(repo, '.git', 'packed-refs'), `# pack-refs with: peeled fully-peeled sorted \n${zeros} refs/heads/other\n`);
+      }
+      await writeFile(config, `${clean}[remote "origin"]\n\turl = file://${doomed}\n`);
+      git(repo, ['push', 'origin', 'other']);
+      gone.push(`${where}: ${there() === '' ? 'deleted' : 'kept'}`);
+      expect(await checked('other', ''), where).toMatchObject({ ok: false, why: 'push-not-a-branch-here' });
+      await rm(join(repo, '.git', 'packed-refs'), { force: true });
+      await writeFile(own, held);
+    }
+    // At least one of the two has to work with the Git of this machine, or the check would be about nothing.
+    expect(gone.join('; ')).toContain('deleted');
+    await writeFile(config, clean);
 
     // And where nobody tampered with the repository it only adds: a branch over there that has moved on is not overwritten.
     const ahead = join(base, 'ahead.git');

@@ -338,7 +338,7 @@ export function describeProgress(progress: Pick<LearnProgress, 'count' | 'needed
  */
 export function learnWarning(atoms: readonly LearnedAtom[]): string | null {
   if (!atoms.some((atom) => atom.type === 'git' && atom.kind === 'push')) return null;
-  return 'The app cannot say what a push carries. And a bot that was tricked could overwrite that branch there, not only add to it, unless the server protects the branch.';
+  return 'The app cannot say what a push carries. And a bot that was tricked could overwrite or delete that branch there, not only add to it, unless the server protects the branch.';
 }
 
 /** Why a request asks although a rule covers it, in the app's own fixed words. */

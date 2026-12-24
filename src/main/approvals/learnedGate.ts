@@ -86,7 +86,7 @@ export interface Judged {
 /** Whether a rule for this is only ever made by the owner's own click, never by the app itself at Full auto: sending with Git. */
 export const ownClickOnly = (atom: LearnedAtom): boolean => atom.type === 'git' && atom.kind === 'push';
 
-/** Whether what was looked at is a push, one a rule could answer or not. */
+/** Whether what was looked at is a push, or a line that holds one or may hold one: one a rule could answer or not. */
 export const isPush = (inspected: GitJudgement | undefined): boolean => inspected !== undefined && (inspected.ok ? inspected.atom.kind === 'push' : inspected.kind === 'push' || inspected.push === true);
 
 /** One name for a whole pattern: two requests are the same pattern exactly when these are equal. */
@@ -117,7 +117,8 @@ export class LearnedGate {
    * For a request the owner said no to and that has no pattern at that moment: which learned patterns it could
    * have matched, as far as the stored request alone says. For a message: the same mailbox and any of its
    * recipients, of whatever kind. For a Git command: any repository at, above or below the folder it was to
-   * start in; for a push, only what was learned about sending from there (a no to sending is no no to looking).
+   * start in, `-C` followed. For a push, only what was learned about sending (a no to sending is no no to looking):
+   * from the repository it was about, and where the check could not say which one that is, from every one.
    *
    * Null, so nothing is forgotten, wherever a no says nothing about what was learned: a request that is not a
    * bot's own run in the app, or a turn that answers people on a messaging platform (somebody writing to the
@@ -138,14 +139,17 @@ export class LearnedGate {
     if (request.kind === 'command' && runsOutsideContainer(request)) {
       // Only a command a rule could have answered, had the repository been in order.
       if (inspected === undefined || !(inspected.ok || inspected.kind !== undefined || inspected.push === true)) return null;
+      const push = isPush(inspected);
+      // A line of several commands, one with a variable in it, a folder that cannot be read: the owner said no to
+      // sending, and which repository it would have been is not known. A rule too few asks once more; one too many sends.
+      if (push && !inspected.ok) return (atom) => atom.type === 'git' && atom.kind === 'push';
       const cwd = (request.payload as { cwd?: unknown } | null)?.cwd;
       if (typeof cwd !== 'string' || cwd === '') return null;
-      const start = resolve(cwd);
+      const start = inspected.ok ? inspected.atom.repo : resolve(inspected.start ?? cwd);
       const within = (parent: string, child: string): boolean => {
         const rel = relative(parent, child);
         return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
       };
-      const push = isPush(inspected);
       return (atom) => atom.type === 'git' && (!push || atom.kind === 'push') && (within(atom.repo, start) || within(start, atom.repo));
     }
     return null;

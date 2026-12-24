@@ -383,7 +383,7 @@ test('a task a bot sets up after reading a stranger\'s mail asks, though what it
   await openPlace(page, 'routines');
   const row = page.getByTestId('routine-row').filter({ hasText: 'Report B' });
   await row.getByTestId('routine-edit').click();
-  await expect(page.getByTestId('routine-others-words')).toContainText('A bot set this task up after reading things other people wrote.');
+  await expect(page.getByTestId('routine-others-words')).toContainText('A bot set this task up after reading things other people wrote. So a message you stopped being asked about is asked about again in this task, unless the bot is at Full auto, and sending with Git never goes from here by itself.');
   await saveRoutine(page, { id, name: 'Report B', trigger: { kind: 'cron', expression: '0 8 * * *', timezone: 'UTC' }, prompt: 'Send the morning report to the customer by mail, as I say.' });
   expect(((await page.evaluate('window.waivebot.routines.list()')) as { id: string; othersWords?: boolean }[]).find((routine) => routine.id === id)?.othersWords).toBe(true);
 });
@@ -642,7 +642,7 @@ test('Settings: the two switches for Git are off, say what they give up, are kep
   await expect(push).not.toBeChecked();
   await expect(alone).not.toBeChecked();
   await expect(page.getByTestId('settings-panel')).toContainText('only after your own click on “Allow and stop asking for this”, also at Full auto');
-  await expect(page.getByTestId('learning-git-push-warning')).toContainText('a bot that was tricked could overwrite that one branch there, not only add to it, unless the server protects the branch');
+  await expect(page.getByTestId('learning-git-push-warning')).toContainText('a bot that was tricked could overwrite or delete that one branch there, not only add to it, unless the server protects the branch');
   await expect(page.getByTestId('settings-panel')).toContainText('a Git command you are still being asked about is refused, not kept waiting');
   // Each shows what is saved, so it changes a moment after the click.
   await push.click();

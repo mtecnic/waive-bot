@@ -42,7 +42,7 @@ Every line below is built. What kind of test stands behind it, and on which mach
 - After three allows in a row for the same narrow kind of mail, the next request offers to stop asking for exactly that.
 - The same is offered for one kind of Git command in one folder on Windows, while you are at the app.
 - In a scheduled task a bot set up after reading things other people wrote, and after you put a file or a picture into the chat, a message such a rule covers asks all the same (except at Full auto).
-- Two switches, both off, go further for Git on Windows: sending one named branch to one address can be learned too, by your own click only, and what was learned can go on while you are away. Read the warning beside the first one: a bot that was tricked could overwrite that branch unless the server protects it.
+- Two switches, both off, go further for Git on Windows: sending one named branch to one address can be learned too, by your own click only, and what was learned can go on while you are away. Read the warning beside the first one: a bot that was tricked could overwrite or delete that branch unless the server protects it.
 - One "Don't allow" ends such a learned rule, a rule not used for 60 days ends by itself, and every rule is listed with "Take back".
 - Some things ask at every level: deleting a bot's whole folder, a command with a warning sign, a command no container holds, and a file from outside handed to a bot.
 - Nothing a model, a mail, a web page or a chat message says can approve anything.

@@ -131,7 +131,7 @@ describe('learned trust: messages and Git patterns', () => {
     // What the owner reads before they choose it names every part of it.
     expect(describeAtoms([push], { botName: 'Ada' })).toBe('sending with Git (push), by Ada, of the branch “main” in the folder “site”, to https://example.test/team/site only');
     // And beside it, what the list of parts cannot say. Only a push has such a thing.
-    expect(learnWarning([push])).toMatch(/a bot that was tricked could overwrite that branch there, not only add to it, unless the server protects the branch/);
+    expect(learnWarning([push])).toMatch(/a bot that was tricked could overwrite or delete that branch there, not only add to it, unless the server protects the branch/);
     expect(learnWarning([read, local, fetch])).toBeNull();
     // The kind "network" an earlier build had is not a pattern.
     expect(LearnedAtom.safeParse({ type: 'git', repo: '/w', kind: 'network', remote: 'https://h/p' }).success).toBe(false);

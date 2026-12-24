@@ -864,7 +864,8 @@ export class ApprovalInbox {
         // on a messaging platform, and not a Git command of a kind that is never learned (`couldHaveMatched`).
         if (found !== null) await gate.store.noteDenied(item.botId, found.judged.atoms);
         if (shown !== undefined && (found === null || patternKey(shown) !== patternKey(found.judged.atoms))) await gate.store.noteDenied(item.botId, shown);
-        // A no to one push is a no to sending from that folder: whatever branch, address or form it had.
+        // A no to one push is a no to sending from that repository: whatever branch, address or form it had. Where the
+        // app cannot say which repository it was about, it is a no to sending from any.
         if ((found === null || isPush(inspected)) && this.learnable(item)) {
           const matches = gate.couldHaveMatched(asked, inspected);
           if (matches !== null) await gate.store.forget(item.botId, matches);

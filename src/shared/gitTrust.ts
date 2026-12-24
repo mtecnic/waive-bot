@@ -22,7 +22,7 @@
  * - `fetch`: brings something from one address (fetch, pull, ls-remote).
  * - `push`: sends one named branch to the branch of the same name at one address, without asking Git to
  *   overwrite what is there. Whether it only adds is worked out by Git from the repository's own files, which
- *   the bot can write: a tampered repository can make a plain push overwrite that branch unless the server
+ *   the bot can write: a tampered repository can make a plain push overwrite or delete that branch unless the server
  *   protects it. A kind only where the owner switched it on in Settings (`learning.gitPush`, off unless they do): a push sends
  *   what is in the repository off this computer under the owner's stored sign-in, and nothing here can say what
  *   it carries. Switched off, a push is asked about every time.
@@ -1064,17 +1064,20 @@ export function pushConfigProblem(entries: readonly GitConfigEntry[], branch: st
 }
 
 /**
- * Whether the file of a branch (`refs/heads/<name>`) holds a commit. It may instead say "ref: refs/heads/other":
- * Git then sends to "other", whatever name the command gave.
+ * Whether the file of a branch (`refs/heads/<name>`) holds the name of a commit, and nothing beside it. It may
+ * instead say "ref: refs/heads/other": Git then sends to "other", whatever name the command gave. And it may hold
+ * nothing but zeros, which to Git means "no commit": a push of that branch then deletes the one on the server.
  */
 export function branchFileIsCommit(text: string): boolean {
-  return /^[0-9a-f]{40}([0-9a-f]{24})?\s*$/.test(text);
+  return /^(?:[0-9a-f]{40}|[0-9a-f]{64})(?:\r?\n)?$/.test(text) && !/^0+\s*$/.test(text);
 }
 
-/** Whether a `packed-refs` file lists this branch. */
+/** Whether a `packed-refs` file lists this branch, once, with a commit. Listed twice, Git and this reader could take different lines. */
 export function packedRefsHave(text: string, branch: string): boolean {
   const wanted = ` refs/heads/${branch}`;
-  return text.split('\n').some((line) => line.endsWith(wanted) && branchFileIsCommit(line.slice(0, -wanted.length)));
+  const listed = text.split('\n').filter((line) => line.trimEnd().endsWith(wanted));
+  const only = listed.length === 1 ? (listed[0] as string) : '';
+  return only.endsWith(wanted) && branchFileIsCommit(only.slice(0, -wanted.length));
 }
 
 /** Whether a `packed-refs` file lists this name at all, upper and lower case not told apart. `name` is what follows "refs/". */

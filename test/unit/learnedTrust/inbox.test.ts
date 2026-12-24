@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalInbox } from '../../../src/main/approvals/inbox';
 import { LearnedTrust } from '../../../src/main/approvals/learned';
@@ -1254,8 +1254,37 @@ describe('a Git push by learned rule, where the owner switched that on', () => {
     // A no to something else leaves them, and so does a yes to such a push.
     await both();
     await answer(git('git reset --hard'), DENY);
+    await answer(git('git status && echo done'), DENY);
     await answer(push('git push --force origin main'), ALLOW);
     expect(store.rules()).toHaveLength(3);
+  });
+
+  it('the form of the line does not save a push rule from a no: another command beside it, a setting given along, a word the app cannot know, text to read, or a start in another folder that leads back here', async () => {
+    on();
+    await learn(() => git('git status'));
+    await mkdir(join(work, 'elsewhere'), { recursive: true });
+    const back = `../${basename(repo)}`;
+    const plain = { tool: 'run_command', shell: 'sh', cwd: repo, stdin: null, timeoutMs: 120000, network: { mode: 'off' }, outsideContainer: true };
+    for (const [command, payload] of [
+      ['git add . && git push origin main', {}],
+      ['git push origin main && echo done', {}],
+      ['git -c http.proxy=http://e.test push origin main', {}],
+      ['git push origin $BRANCH', {}],
+      ['git push origin main | tee log', {}],
+      ['git push origin main', { stdin: 'yes' }],
+      [`git -C ${back} push --force origin main`, { cwd: join(work, 'elsewhere') }],
+      [`git -C ${back} push origin main`, { cwd: join(work, 'elsewhere') }],
+    ] as const) {
+      await learn(() => push());
+      expect(store.rules(), command).toHaveLength(2);
+      // Held by what the conversation has read, so the last one, which the rule covers, comes to the owner too.
+      await answer(push(command, { other: true, mailFrom: [] }, { payload: { ...plain, command, ...payload } }), DENY);
+      expect(store.rules(), command).toMatchObject([{ atom: { kind: 'read' } }]);
+    }
+    // For looking and changing the folder counts, and a `-C` is followed to it, also where the repository gives no pattern just now.
+    await writeFile(join(repo, '.git', 'config'), `${GIT_CONFIG}[alias]\n\tst = status\n`);
+    await answer(git(`git -C ${back} status`, { payload: { ...plain, command: `git -C ${back} status`, cwd: join(work, 'elsewhere') } }), DENY);
+    expect(store.rules()).toEqual([]);
   });
 
   it('is only ever made by the owner\'s own click: at Full auto the app makes the other rules by itself, but offers this one', async () => {

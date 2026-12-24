@@ -256,10 +256,17 @@ describe('Git command kinds: fetching, and why sending is none', () => {
       const commit = 'a'.repeat(40);
       expect(branchFileIsCommit(`${commit}\n`)).toBe(true);
       expect(branchFileIsCommit('b'.repeat(64))).toBe(true);
-      for (const text of ['', 'ref: refs/heads/other\n', `${commit} x`, 'a'.repeat(39), `${commit}\nref: refs/heads/other\n`]) expect(branchFileIsCommit(text), text).toBe(false);
+      expect(branchFileIsCommit(`${commit}\r\n`)).toBe(true);
+      for (const text of ['', 'ref: refs/heads/other\n', `${commit} x`, 'a'.repeat(39), `${commit}\nref: refs/heads/other\n`, `${commit}\n\n`, `${commit} `]) expect(branchFileIsCommit(text), text).toBe(false);
+      // Nothing but zeros is "no commit": pushed, it deletes the branch over there.
+      for (const zeros of ['0'.repeat(40), `${'0'.repeat(40)}\n`, '0'.repeat(64)]) expect(branchFileIsCommit(zeros), zeros).toBe(false);
       const packed = `# pack-refs with: peeled fully-peeled sorted \n${commit} refs/heads/main\n${commit} refs/tags/v1\n^${commit}\n${commit} refs/remotes/origin/feature\n`;
       expect(packedRefsHave(packed, 'main')).toBe(true);
       for (const name of ['v1', 'feature', 'ain', 'origin/feature', 'refs/heads/main']) expect(packedRefsHave(packed, name), name).toBe(false);
+      expect(packedRefsHave(`${'0'.repeat(40)} refs/heads/main\n`, 'main')).toBe(false);
+      // Listed twice, or with something behind the name: Git could take another line than this reader.
+      expect(packedRefsHave(`${packed}${'0'.repeat(40)} refs/heads/main\n`, 'main')).toBe(false);
+      expect(packedRefsHave(`${packed}${'0'.repeat(40)} refs/heads/main\r\n`, 'main')).toBe(false);
     });
   });
 

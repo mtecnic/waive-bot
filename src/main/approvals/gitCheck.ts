@@ -130,9 +130,11 @@ export type GitJudgement =
    * attribute, a hook, a state), which the card of an ordinary request may warn about. `concern`: the command
    * is Git but not one a rule could answer, and this is what a look at the repository it starts in found all
    * the same; for the card only. `kind`: the command itself is one a rule could answer (it is the place, the
-   * repository or the address that stands in the way). `push`: it is a push, whatever else is wrong with it.
+   * repository or the address that stands in the way), and `start` is then the folder a `-C` leads to, as
+   * text. `push`: something in the line sends, or cannot be told from something that does; said only where the
+   * owner switched on that a push can be learned.
    */
-  | { ok: false; why: string; repository?: true; concern?: string; kind?: GitKind; push?: true };
+  | { ok: false; why: string; repository?: true; concern?: string; kind?: GitKind; start?: string; push?: true };
 
 type Asks = Extract<GitJudgement, { ok: false }>;
 const no = (why: string): Asks => ({ ok: false, why });
@@ -169,6 +171,18 @@ export interface GitCheckInput {
   classify?: typeof classifyCommand;
 }
 
+/**
+ * Whether a command line no rule could answer sends something, or could for all this reader knows: a `push`
+ * somewhere in it, in whatever form, or a Git command whose name is not known. Used for one thing only: what the
+ * owner's no to it takes away. So it says yes in doubt, and asking too often after a no is all a mistake can cost.
+ */
+function maySend(classification: CommandClassification, request: GitCheckInput['request']): boolean {
+  if (classification.opaque || (request.findings ?? []).includes('publishes')) return true;
+  return classification.parts.some(
+    (part) => part.findings.includes('publishes') || /push/i.test(part.text) || (/^git(?:\.exe)?$/i.test(part.program) && part.args === undefined && !/^[a-z][a-z-]*$/.test(part.subcommand ?? '')),
+  );
+}
+
 /** The Git part of a command line that is one Git command and nothing else, with its words; or the reason there is none. */
 async function onlyGitPart(input: GitCheckInput, command: { command: string; cwd: string; shell: 'sh' | 'powershell' }, fs: GitCheckFs): Promise<{ part: CommandPart; args: string[]; verdict: Extract<GitVerdict, { learnable: true }> } | { why: string; git?: true; push?: true }> {
   const { policy } = input;
@@ -182,8 +196,14 @@ async function onlyGitPart(input: GitCheckInput, command: { command: string; cwd
       allowedRoots: [...policy.readablePaths, ...policy.writablePaths, policy.scratchDir],
     });
   } catch {
-    return { why: 'unreadable-command' };
+    return { why: 'unreadable-command', ...(input.push === true ? { push: true as const } : {}) };
   }
+  const read = await gitPartOf(input, classification, fs);
+  return 'why' in read && input.push === true && maySend(classification, input.request) ? { ...read, push: true } : read;
+}
+
+async function gitPartOf(input: GitCheckInput, classification: CommandClassification, fs: GitCheckFs): Promise<{ part: CommandPart; args: string[]; verdict: Extract<GitVerdict, { learnable: true }> } | { why: string; git?: true; push?: true }> {
+  const { policy } = input;
   // One command line, one program: a line that also starts anything else is not a pattern.
   if (classification.parts.length !== 1) return { why: 'more-than-git' };
   const part = classification.parts[0] as CommandPart;
@@ -198,7 +218,7 @@ async function onlyGitPart(input: GitCheckInput, command: { command: string; cwd
   if (!git) return { why: 'not-git' };
   if (part.args === undefined) return { why: 'words-not-certain', git: true };
   const verdict = classifyGitArgs(part.args, { push: input.push === true });
-  if (!verdict.learnable) return { why: `git-${verdict.why}`, git: true, ...(verdict.push === true ? { push: true as const } : {}) };
+  if (!verdict.learnable) return { why: `git-${verdict.why}`, git: true };
   // The labels as the main process reads them now, and as the agent host read them when it asked: both must be
   // ones this kind of command always carries. Any other label is something this one command does differently.
   const allowed = GIT_KIND_FINDINGS[verdict.kind];
@@ -358,7 +378,11 @@ async function walkGitFolder(fs: GitCheckFs, gitDir: string): Promise<string | n
 export async function judgeGitRequest(input: GitCheckInput): Promise<GitJudgement> {
   const fs = input.fs ?? REAL_GIT_FS;
   const command = commandOf(input.request.payload);
-  if (command === null) return no('not-a-git-command');
+  if (command === null) {
+    // Also one that is given text to read: no rule answers it, and what sends still sends.
+    const line = (input.request.payload as { command?: unknown } | null | undefined)?.command;
+    return { ...no('not-a-git-command'), ...(input.push === true && typeof line === 'string' && /push/i.test(line) ? { push: true as const } : {}) };
+  }
   const read = await onlyGitPart(input, command, fs);
   if ('why' in read) {
     const answer: Asks = { ok: false, why: read.why, ...(read.push === true ? { push: true as const } : {}) };
@@ -371,7 +395,8 @@ export async function judgeGitRequest(input: GitCheckInput): Promise<GitJudgemen
   }
   const { verdict, args } = read;
   // From here on the command itself is one a rule could answer; whatever stands in the way is the place.
-  const asks = (found: Asks): Asks => ({ ...found, kind: verdict.kind });
+  let start: string | undefined;
+  const asks = (found: Asks): Asks => ({ ...found, kind: verdict.kind, ...(start !== undefined ? { start } : {}) });
 
   // As text first: nothing is opened until the words have been read. A path on another computer would be a
   // connection made by this process, with the account's own sign-in, before anybody was asked.
@@ -383,6 +408,7 @@ export async function judgeGitRequest(input: GitCheckInput): Promise<GitJudgemen
     lexicalStart = resolve(lexicalStart, dir);
     if (!insideOf(lexicalRoot, lexicalStart)) return asks(no('outside-the-bots-folder'));
   }
+  if (verdict.dirs.length > 0) start = lexicalStart;
   for (const word of args) {
     const forms = pathForms(word);
     if (forms.rooted) return asks(no('path-not-inside-the-bots-folder'));

@@ -138,6 +138,28 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
       expect(await why('git push origin v1', on)).toBe('push-not-a-branch-here');
     });
 
+    it('asks when the branch holds nothing but zeros, which Git takes for "delete it over there", in a file of its own and packed', async () => {
+      await writeFile(branchFile('release'), `${'0'.repeat(40)}\n`);
+      expect(await why('git push origin release', on)).toBe('push-not-a-branch-here');
+      await rm(branchFile('release'));
+      await writeFile(join(repo, '.git', 'packed-refs'), `${'0'.repeat(40)} refs/heads/release\n`);
+      expect(await why('git push origin release', on)).toBe('push-not-a-branch-here');
+      await writeFile(join(repo, '.git', 'packed-refs'), `${COMMIT.trim()} refs/heads/release\n`);
+      expect(await why('git push origin release', on)).toBe('ok:push');
+    });
+
+    it('says of a line no rule could answer whether it sends or may send, and of others that it does not', async () => {
+      // Without the labels of a push: the line alone has to say it.
+      const sends = async (command: string, over: Parameters<typeof judge>[1] = { push: true }): Promise<boolean> => {
+        const judged = await judge(command, over);
+        return !judged.ok && judged.push === true;
+      };
+      for (const command of ['git add . && git push origin main', 'git push origin main && echo done', 'git -c http.proxy=http://e.test push origin main', 'git push origin $B', 'git push origin main | tee log', 'git $WHAT origin main', 'git -c alias.x=push x origin main', '$(git push)', 'git push "origin'])
+        expect(await sends(command), command).toBe(true);
+      expect(await sends('git push origin main', { ...on, stdin: 'yes' })).toBe(true);
+      for (const command of ['git reset --hard', 'git status && echo done', 'git log $BRANCH', 'git -c core.pager=less log', 'git config user.name x']) expect(await sends(command), command).toBe(false);
+    });
+
     it('asks when anything else in the repository has the name of the branch: a tag, another computer\'s branch, a file beside them, loose or packed', async () => {
       const refs = join(repo, '.git', 'refs');
       const packed = join(repo, '.git', 'packed-refs');
@@ -212,7 +234,9 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
         expect(await judge(command, on), command).toMatchObject({ ok: false, push: true });
         expect(await judge(command, { ...on, push: false }), command).not.toHaveProperty('push');
       }
-      expect(await judge('git reset --hard', on)).not.toHaveProperty('push');
+      expect(await judge('git reset --hard', { push: true })).not.toHaveProperty('push');
+      // The agent host read "sends" where the main process did not: that counts too.
+      expect(await judge('git reset --hard', on)).toHaveProperty('push', true);
     });
 
     it('asks when a setting sends the branch to another one, sends tags along, or names more than one address, and the card can say why', async () => {
@@ -309,7 +333,7 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
   it('a PowerShell line that holds more than it seems to asks: other quotes, other line ends, an argument glued to a quoted one', async () => {
     const inPowershell = (command: string): Promise<GitJudgement> =>
       judgeGitRequest({ request: { payload: { tool: 'run_command', shell: 'powershell', command, cwd: repo, stdin: null, timeoutMs: 120000, network: { mode: 'off' }, outsideContainer: true } }, policy: policy() });
-    expect(await inPowershell("git commit -m 'done'")).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'local' } });
+    expect(await inPowershell("git commit -m 'done'")).toMatchObject({ ok: true, atom: { type: 'git', repo, kind: 'local' } });
     // Each of these runs a second command, or hands Git a word that is not the one the line seems to hold.
     for (const line of [
       "git commit -m 'x\u2019; git push; \u2018y'",

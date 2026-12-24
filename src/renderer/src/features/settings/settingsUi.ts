@@ -263,7 +263,7 @@ export const settingsCopy = {
   gitPushHint:
     'For one branch, to one address, from one folder, and only after your own click on “Allow and stop asking for this”, also at Full auto. A push that is written to overwrite or delete there asks every time. It asks again as soon as the bot has read something from outside in that conversation, and after 20 in a day. Switched off again, what was learned about sending is forgotten.',
   gitPushWarning:
-    'Know two things before you switch this on. The app cannot say what is in a push: whatever the bot puts into that folder can go to that address, and what others put into the repository counts as yours once it is fetched. And a bot that was tricked could overwrite that one branch there, not only add to it, unless the server protects the branch (many Git services call this “branch protection”).',
+    'Know two things before you switch this on. The app cannot say what is in a push: whatever the bot puts into that folder can go to that address, and what others put into the repository counts as yours once it is fetched. And a bot that was tricked could overwrite or delete that one branch there, not only add to it, unless the server protects the branch (many Git services call this “branch protection”).',
   gitAloneLabel: 'Git goes on while I am away',
   gitAloneHint:
     'What you stopped being asked about then also runs in scheduled tasks and workflows, and while this window is closed or put away. In a task or workflow, a Git command you are still being asked about is refused, not kept waiting. A push never goes this way from a workflow, from work another bot handed over, or from a task a bot set up after reading something from outside. If Git needs you to sign in, that task has to wait for you.',
