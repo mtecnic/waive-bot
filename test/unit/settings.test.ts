@@ -66,6 +66,26 @@ describe('Settings defaults', () => {
     expect(keepApprovalsInDm(make({}), on).integrations.discord.approvalsInDm).toBe(false);
   });
 
+  it('the switch for Telegram is off to begin with, follows the same rule, and neither switch ends the other', () => {
+    const [ME, OTHER, ON_DISCORD] = ['1001', '2002', '123456789012345678'];
+    const person = (userId: string): Record<string, unknown> => ({ userId, name: 'Somebody', approvedAt: '2026-01-01T00:00:00.000Z' });
+    const make = (telegram: Record<string, unknown>, discord: Record<string, unknown> = {}): Settings =>
+      Settings.parse({ integrations: { telegram: { enabled: true, senders: [person(ME), person(OTHER)], ...telegram }, discord: { enabled: true, allowedUserIds: [ON_DISCORD], ownerUserId: ON_DISCORD, approvalsInDm: true, ...discord } } });
+    expect(Settings.parse({}).integrations.telegram.approvalsInDm).toBe(false);
+    // A file written before it existed.
+    expect(make({ ownerUserId: ME }).integrations.telegram.approvalsInDm).toBe(false);
+    const on = make({ ownerUserId: ME, approvalsInDm: true });
+    expect(keepApprovalsInDm(on, on)).toBe(on);
+    expect(keepApprovalsInDm(make({ ownerUserId: ME }), on)).toBe(on);
+    for (const next of [make({ ownerUserId: OTHER, approvalsInDm: true }), make({ approvalsInDm: true }), make({ ownerUserId: ME, approvalsInDm: true, senders: [person(OTHER)] })]) {
+      const kept = keepApprovalsInDm(on, next);
+      expect(kept.integrations.telegram).toEqual({ ...next.integrations.telegram, approvalsInDm: false });
+      expect(kept.integrations.discord).toBe(next.integrations.discord);
+    }
+    const kept = keepApprovalsInDm(on, make({ ownerUserId: ME, approvalsInDm: true }, { ownerUserId: undefined }));
+    expect([kept.integrations.discord.approvalsInDm, kept.integrations.telegram.approvalsInDm]).toEqual([false, true]);
+  });
+
   it('fills in partial onboarding and discord objects', () => {
     const s = Settings.parse({
       onboarding: { status: 'in-progress', goal: 'discord', completed: ['model'] },

@@ -28,9 +28,10 @@ const LONG_CHARS = 12;
 const LONG_MIXED_CHARS = 8;
 /** `letters` are the letters and digits of a secret, as `plainOf` writes them. */
 const isLong = (letters: string): boolean => letters.length >= LONG_CHARS || (letters.length >= LONG_MIXED_CHARS && /\p{L}/u.test(letters) && /\p{N}/u.test(letters));
-const NOT_LETTERS = /[^\p{L}\p{N}]/u;
+/** The Hangul fillers are letters to Unicode and nothing to the eye. */
+const NOT_LETTERS = /[^\p{L}\p{N}]|\p{Default_Ignorable_Code_Point}/u;
 /** Control, format and private-use characters, accents, blanks, letters drawn as nothing, and what Discord reads as formatting or `escaped` and the quote add. */
-const PASSED_OVER = /[\s\p{C}\p{M}\p{Z}\u115f\u1160\u2800\\*_~|`>#[\]()<]/u;
+const PASSED_OVER = /[\s\p{C}\p{M}\p{Z}\p{Default_Ignorable_Code_Point}\u2800\\*_~|`>#[\]()<]/u;
 const ADDRESSES = new RegExp(`${ADDRESS_START}([^${ADDRESS_END}]*)${ADDRESS_END}`, 'gu');
 
 interface Plain {

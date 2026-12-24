@@ -384,6 +384,20 @@ describe('the Activity page', () => {
     for (const line of said) expect(line).toMatch(/was not sent to your Discord\. [A-Z].+\. You can read it here in the app\.$/);
   });
 
+  it('names Telegram for a result and a reminder that were to go there', () => {
+    const say = (status: string, detail: string): string => describeEntry({ kind: 'schedule', action: 'send-result', status, detail, resource: 'telegram-dm' }, 'Assistant', names);
+    expect(say('result-sent', 'routine daily; 812 characters in 1 message')).toBe('The result of the task “Morning check” was sent to your chat with your bot on Telegram (812 characters).');
+    expect(say('result-sending-on', 'routine daily')).toBe('You chose to have the result of the task “Morning check” sent to your chat with your bot on Telegram.');
+    expect(say('result-sending-off', 'routine daily; owner-changed')).toBe('The result of the task “Morning check” is no longer sent to your Telegram. The Telegram account marked as yours, or the bot there, has changed. To have it sent again, choose it again on the task’s form.');
+    expect(say('result-not-sent', 'routine daily; refused-by-telegram')).toBe('The result of the task “Morning check” was not sent to your Telegram. Telegram did not accept it. You can read it here in the app.');
+    expect(say('result-maybe-sent', 'routine daily; may-not-have-arrived')).toBe('The result of the task “Morning check” may not have arrived in your chat with your bot on Telegram. Telegram did not say whether it got it, and it is not sent twice. You can read it here in the app.');
+    expect(say('result-count-sent', '2 held back')).toBe('A line saying that 2 results were held back was sent to your chat with your bot on Telegram.');
+    expect(say('result-sending-on', 'reminders')).toBe('You chose to have your reminders sent to your chat with your bot on Telegram.');
+    expect(say('result-not-sent', 'reminder daily; not-connected')).toBe('The reminder “Morning check” was not sent to your Telegram. Telegram was not connected. It was shown here in the app.');
+    for (const status of ['result-sent', 'result-not-sent', 'result-maybe-sent', 'result-count-sent', 'result-count-maybe-sent', 'result-sending-on', 'result-sending-off'])
+      for (const detail of ['routine daily; may-not-have-arrived', 'reminder daily; may-not-have-arrived']) expect(say(status, detail)).not.toContain('Discord');
+  });
+
   it('tells the owner\'s own pause apart from a limit that was reached', () => {
     expect(PAUSED_LIMIT).toBe('paused');
     expect(describeEntry({ kind: 'budget', action: 'stop', status: 'paused-by-owner', detail: 'limit paused' }, 'Assistant')).toBe('Assistant stopped because all bots are paused.');

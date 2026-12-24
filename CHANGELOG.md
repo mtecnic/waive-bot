@@ -83,9 +83,9 @@ Every line below is built. What kind of test stands behind it, and on which mach
 - With the window closed the app stays in the notification area; this is on by default on Windows.
 - "Pause all bots" stops every bot at its next step and is kept across a restart.
 - A scheduled time that passed while the app or the computer was off is made up once, late, unless you switched that off.
-- Reminders, set in a chat ("remind me at 5 to call Ada") or on the Scheduled tasks page: the app shows the words at that time, with no model needed, and can also send them to your own Discord direct messages (off by default).
-- For each task you can choose to have its result sent to your own Discord direct messages as well; it is off by default, a bot cannot switch it on, and it goes to nobody but the account you marked as yours.
-- A result that finished while Discord could not be reached is sent when the connection is back, once, unless it is more than a day old.
+- Reminders, set in a chat ("remind me at 5 to call Ada") or on the Scheduled tasks page: the app shows the words at that time, with no model needed, and can also send them to your own direct messages on Discord, on Telegram or on both (each off by default).
+- For each task you can choose to have its result sent to your own direct messages on Discord, on Telegram or on both as well; it is off by default, a bot cannot switch it on, and it goes to nobody but the account you marked as yours.
+- A result that finished while Discord or Telegram could not be reached is sent there when the connection is back, once, unless it is more than a day old.
 - Notifications say that something waits or finished, in fixed words and counts only, and each kind can be switched off.
 - "Start with Windows" and "Keep this computer awake while a bot is working" exist and are off by default.
 - On Windows a sleeping computer can be woken for a task or reminder: tick "If this computer is asleep, wake it for this" on its form. The form says so when the power plan does not allow it.
@@ -96,7 +96,7 @@ Every line below is built. What kind of test stands behind it, and on which mach
 - Unknown people are denied by default: a first direct message gets a short code and waits for your approval in the app.
 - On a platform a bot gives words only, unless you switch tools on for that platform and tick them per person.
 - Per platform you set what the bot knows, when it answers, how conversations are kept and how it talks.
-- Approval requests from all your bots can be sent to your own Discord direct messages, with buttons that answer for your account only; this is off by default.
+- Approval requests from all your bots can be sent to your own direct messages on Discord, on Telegram or on both, with buttons that answer for your account only; each is off by default, and the first answer counts.
 - In a private conversation with the lead bot, "goal: ..." starts a goal and "progress" says how it is going.
 
 ### Models
@@ -158,7 +158,7 @@ Taken from the README, which gives the reason for each under [What is not built,
 - Desktop control, and driving your own signed-in browser.
 - A hosted relay for approvals and messages on a phone.
 - Docker, WSL2 or SSH as a place to run commands.
-- Answering a request from Telegram or Slack; only Discord has the buttons.
+- Answering a request from Slack; only Discord and Telegram have the buttons.
 - WhatsApp, Teams, Signal, and email as a chat channel.
 - Google Sheets.
 - Ready-made connections for Shopify and accounting tools, and an add-on catalogue.

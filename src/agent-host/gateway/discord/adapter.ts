@@ -1,7 +1,7 @@
 import { DISCORD_API_BASE } from '../../../shared/discord';
 import type { DiscordGuildSummary, DiscordTokenCheck } from '../../../shared/discord';
 import { DISCORD_APPROVAL_TEXT, isDiscordApprovalCustomId } from '../../../shared/discordApprovals';
-import type { DiscordApprovalEdit, DiscordApprovalPost, DiscordApprovalPosted, DiscordApprovalPress, DiscordApprovalVerdict } from '../../../shared/discordApprovals';
+import type { DiscordApprovalEdit, DiscordApprovalPost, DiscordApprovalPosted, DiscordApprovalPress, DiscordApprovalVerdict, NotPosted } from '../../../shared/discordApprovals';
 import { RESULT_KEEP_MS } from '../../../shared/discordResults';
 import type { DiscordResultPost, DiscordResultPosted } from '../../../shared/discordResults';
 import type { GatewayTokenCheck } from '../../../shared/gateway';
@@ -152,6 +152,8 @@ export interface DiscordAdapterOptions {
    * the owner's. Asked in the moment of posting. Absent means nothing of the kind is posted.
    */
   mayPostResult?: (ownerUserId: string) => boolean;
+  /** The same for a request to answer, for which the owner has a switch of its own. */
+  maySendRequest?: (ownerUserId: string) => boolean;
 }
 
 export interface DiscordAdapter extends GatewayAdapter {
@@ -161,8 +163,8 @@ export interface DiscordAdapter extends GatewayAdapter {
   identify(token: string, ctx: Pick<GatewayAdapterContext, 'fetch' | 'apiBase' | 'log'>): Promise<DiscordTokenCheck>;
   /**
    * Posts one message, written by the main process, into the direct-message conversation with one account and
-   * nowhere else. `{ ok: false }` while the bot is not online or Discord refused. Nothing of the message is
-   * kept or logged here.
+   * nowhere else. Says where it is, or why it is not there (`NotPosted`). Nothing of the message is kept or
+   * logged here.
    */
   postApproval(message: DiscordApprovalPost): Promise<DiscordApprovalPosted>;
   /** Takes the buttons off one of the bot's own messages and, when a text is given, replaces its text. */
@@ -192,6 +194,45 @@ export function createDiscordAdapter(options: DiscordAdapterOptions = {}): Disco
   let startWaiter: (() => void) | null = null;
   /** The result being posted; the main process hands over one at a time. */
   let resultUnderWay: { withdrawn: boolean } | null = null;
+
+  /**
+   * Posts one message into the direct-message conversation with one account: `send` with the conversation's id. Only
+   * while events arrive: a message whose buttons nobody would hear is worse than none. The conversation is asked for
+   * by the account's id each time, and only a direct message (type 1) will do: this never posts into a server channel
+   * or a thread, whatever it is handed.
+   */
+  async function postToOwner<T extends { ok: boolean }>(ownerUserId: string, what: string, wanted: () => boolean, send: (rest: DiscordRest, channelId: string) => Promise<T>): Promise<T | NotPosted> {
+    const mine = run;
+    if (mine === null || !mine.online) return { ok: false, why: 'later' };
+    const failed = (err: unknown): Pick<DiscordRestError, 'kind' | 'retryAfterMs'> => {
+      // The error is one of the client's own fixed sentences; the message itself is never logged.
+      if (run === mine) mine.ctx.log(`discord could not send ${what}`, err);
+      return err instanceof DiscordRestError ? err : { kind: 'network', retryAfterMs: undefined };
+    };
+    // Longer than a day is as good as never: by then the main process has let go of the message.
+    const later = (waitMs?: number): NotPosted => ({ ok: false, why: 'later', ...(waitMs !== undefined ? { waitMs: Math.min(waitMs, RESULT_KEEP_MS) } : {}) });
+    let channelId: string | null;
+    try {
+      const dm = await mine.rest.createDm(ownerUserId, { wait: false });
+      channelId = dm.type === 1 ? snowflake(dm.id) : null;
+    } catch (err) {
+      // Nothing has been posted yet, whatever went wrong here.
+      const { kind, retryAfterMs } = failed(err);
+      return ['network', 'server', 'rate_limit'].includes(kind) ? later(retryAfterMs) : { ok: false, why: 'refused' };
+    }
+    // Discord may have taken its time. The main process looked before it handed this over; the owner may have
+    // paused the bots, moved the mark or switched this off since. Nothing waits between here and the post.
+    if (run !== mine || !wanted()) return later();
+    if (channelId === null) return { ok: false, why: 'refused' };
+    try {
+      return await send(mine.rest, channelId);
+    } catch (err) {
+      const { kind, retryAfterMs } = failed(err);
+      // Told to slow down: Discord did not take it. A broken connection or a fault on their side: it may have.
+      if (kind === 'rate_limit') return later(retryAfterMs);
+      return { ok: false, why: kind === 'network' || kind === 'server' ? 'unknown' : 'refused' };
+    }
+  }
 
   function restFor(token: string, ctx: Pick<GatewayAdapterContext, 'fetch' | 'apiBase' | 'log'> & Partial<Pick<GatewayAdapterContext, 'now' | 'timers'>>, signal?: AbortSignal): DiscordRest {
     const timers = ctx.timers;
@@ -529,25 +570,12 @@ export function createDiscordAdapter(options: DiscordAdapterOptions = {}): Disco
 
     identify: (token, ctx) => identify(restFor(token, ctx)),
 
-    async postApproval(message): Promise<DiscordApprovalPosted> {
-      const mine = run;
-      // Only while events arrive: a message whose buttons nobody would hear is worse than none.
-      if (mine === null || !mine.online) return { ok: false };
-      try {
-        // The conversation is asked for by the account's id each time. Only a direct message (type 1) will do:
-        // this path never posts into a server channel or a thread, whatever it is handed.
-        const dm = await mine.rest.createDm(message.ownerUserId);
-        const channelId = snowflake(dm.id);
-        if (channelId === null || dm.type !== 1 || run !== mine) return { ok: false };
-        const sent = await mine.rest.createMessageWithButtons(channelId, message.content, message.buttons);
-        const messageId = snowflake(sent.id);
-        return messageId === null ? { ok: false } : { ok: true, channelId, messageId };
-      } catch (err) {
-        // The error is one of the client's own fixed sentences; the message itself is never logged.
-        if (run === mine) mine.ctx.log('discord could not send an approval message', err);
-        return { ok: false };
-      }
-    },
+    postApproval: (message) =>
+      postToOwner<DiscordApprovalPosted>(message.ownerUserId, 'an approval message', () => options.maySendRequest?.(message.ownerUserId) === true, async (rest, channelId) => {
+        const messageId = snowflake((await rest.createMessageWithButtons(channelId, message.content, message.buttons)).id);
+        // Without its number the message can neither be answered nor be brought up to date.
+        return messageId === null ? { ok: false, why: 'unknown' } : { ok: true, channelId, messageId };
+      }),
 
     async editApproval(edit): Promise<boolean> {
       const mine = run;
@@ -562,41 +590,13 @@ export function createDiscordAdapter(options: DiscordAdapterOptions = {}): Disco
     },
 
     async postResult(message): Promise<DiscordResultPosted> {
-      const mine = run;
-      if (mine === null || !mine.online) return { ok: false, why: 'later' };
-      const failed = (err: unknown): Pick<DiscordRestError, 'kind' | 'retryAfterMs'> => {
-        // The error is one of the client's own fixed sentences; the message itself is never logged.
-        if (run === mine) mine.ctx.log('discord could not send a result', err);
-        return err instanceof DiscordRestError ? err : { kind: 'network', retryAfterMs: undefined };
-      };
-      // Longer than a day is as good as never: by then the main process has let go of the message.
-      const later = (waitMs?: number): DiscordResultPosted => ({ ok: false, why: 'later', ...(waitMs !== undefined ? { waitMs: Math.min(waitMs, RESULT_KEEP_MS) } : {}) });
       const underWay = { withdrawn: false };
       resultUnderWay = underWay;
       try {
-        let channelId: string | null;
-        try {
-          // Asked for by the account's id each time, and only a direct message (type 1) will do, as for an approval message.
-          const dm = await mine.rest.createDm(message.ownerUserId, { wait: false });
-          channelId = dm.type === 1 ? snowflake(dm.id) : null;
-        } catch (err) {
-          // Nothing has been posted yet, whatever went wrong here.
-          const { kind, retryAfterMs } = failed(err);
-          return ['network', 'server', 'rate_limit'].includes(kind) ? later(retryAfterMs) : { ok: false, why: 'refused' };
-        }
-        // Discord may have taken its time. The main process looked before it handed this over; the owner may have
-        // paused the bots, moved the mark or switched the choice off since. Nothing waits between here and the post.
-        if (run !== mine || underWay.withdrawn || options.mayPostResult?.(message.ownerUserId) !== true) return later();
-        if (channelId === null) return { ok: false, why: 'refused' };
-        try {
-          await mine.rest.createResultMessage(channelId, message.content);
+        return await postToOwner<DiscordResultPosted>(message.ownerUserId, 'a result', () => !underWay.withdrawn && options.mayPostResult?.(message.ownerUserId) === true, async (rest, channelId) => {
+          await rest.createResultMessage(channelId, message.content);
           return { ok: true };
-        } catch (err) {
-          const { kind, retryAfterMs } = failed(err);
-          // Told to slow down: Discord did not take it. A broken connection or a fault on their side: it may have.
-          if (kind === 'rate_limit') return later(retryAfterMs);
-          return { ok: false, why: kind === 'network' || kind === 'server' ? 'unknown' : 'refused' };
-        }
+        });
       } finally {
         if (resultUnderWay === underWay) resultUnderWay = null;
       }

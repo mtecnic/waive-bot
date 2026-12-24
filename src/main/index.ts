@@ -2,7 +2,7 @@ import { app, powerMonitor, shell, utilityProcess } from 'electron';
 import type { BrowserWindow } from 'electron';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ApprovalAnsweredElsewhere } from '../shared/approvals';
+import type { ApprovalAnsweredElsewhere, ApprovalItem } from '../shared/approvals';
 import { againRequest, FleetTaskRequest } from '../shared/fleet';
 import type { FleetBoard } from '../shared/fleet';
 import { isAllowedExternalUrl } from '../shared/externalLinks';
@@ -19,8 +19,11 @@ import { AgentHostSupervisor } from './agentHostSupervisor';
 import { DiscordApprovalPosted } from '../shared/discordApprovals';
 import { forgetWithConnections } from './approvals/connectionGrants';
 import { DiscordResultPosted } from '../shared/discordResults';
+import type { GatewayStatus } from '../shared/gateway';
+import { TelegramApprovalPosted } from '../shared/telegramDm';
 import type { SessionView } from '../shared/sessions';
 import { DiscordApprovals } from './approvals/discordApprovals';
+import { TelegramApprovals } from './approvals/telegramApprovals';
 import { ApprovalInbox } from './approvals/inbox';
 import { LearnedTrust } from './approvals/learned';
 import { LearnedGate } from './approvals/learnedGate';
@@ -61,7 +64,7 @@ import { configureUserDataDir, documentsDir, testOverrides, userDataDir } from '
 import { relayTestSwitches } from './testOverrides';
 import { bindingForKey, INTEGRATION_ORIGINS, NO_DESTINATION, webhookBinding } from './secretBinding';
 import { DueReminders } from './reminders/due';
-import { ResultDelivery } from './results/delivery';
+import { OwnerResults } from './results/places';
 import { selectCipher } from './safeStorageCipher';
 import { SettingsStore } from './settingsStore';
 import { Vault } from './vault';
@@ -205,25 +208,16 @@ async function main(): Promise<void> {
   };
   reconcileLearned(store.get());
   store.onChange((settings) => reconcileLearned(settings));
-  // The owner's own direct messages on Discord, as one more place to answer a waiting request. It only ever
-  // hears that a request started waiting or ended, and answers through `approvals.decide` like the window does.
-  const discordApprovals = new DiscordApprovals({
+  // The owner's own direct messages on Discord, and their private chat with the bot on Telegram, as two more places
+  // to answer a waiting request. They only ever hear that a request started waiting or ended, and answer through
+  // `approvals.decide` like the window does. The first answer wins, and the message on the other place says so.
+  const answerable = {
     settings: () => store.get(),
     audit,
     inbox: () => approvals,
-    post: async (message) => {
-      if (supervisor === null) return { ok: false };
-      const posted = DiscordApprovalPosted.safeParse(await supervisor.rpc({ method: 'discord.approvalPost', message }));
-      return posted.success ? posted.data : { ok: false };
-    },
-    edit: async (edit) => {
-      if (supervisor === null) return false;
-      const done = await supervisor.rpc({ method: 'discord.approvalEdit', edit });
-      return typeof done === 'object' && done !== null && (done as { ok?: unknown }).ok === true;
-    },
     // What the Approvals page does after a yes to a background task's request: the task ran once and ended when
     // it had to ask, so it is started again, exactly as it was given, once the last of its requests is answered.
-    restartTask: async (item) => {
+    restartTask: async (item: ApprovalItem): Promise<'started' | 'more-waiting' | 'failed'> => {
       if (supervisor === null || item.sessionId === undefined) return 'failed';
       if (approvals.list().some((other) => other.sessionId === item.sessionId && other.state === 'queued')) return 'more-waiting';
       const board = (await supervisor.rpc({ method: 'fleet.board' })) as Partial<FleetBoard> | null;
@@ -234,22 +228,51 @@ async function main(): Promise<void> {
       const started = (await supervisor.rpc({ method: 'fleet.startTask', req: request.data })) as { ok?: unknown } | null;
       return started?.ok === true ? 'started' : 'failed';
     },
+  };
+  const hostRpc: AgentHostSupervisor['rpc'] = (call) => (supervisor === null ? Promise.reject(new Error('The app is still starting. Try again in a moment.')) : supervisor.rpc(call));
+  /** Whether a bot is connected to its service right now. Rejects while the agent host is not there, and then neither is the connection. */
+  const online = {
+    discord: async (): Promise<boolean> => ((await hostRpc({ method: 'discord.status' })) as { state?: unknown } | null)?.state === 'online',
+    telegram: async (): Promise<boolean> => ((await hostRpc({ method: 'gateway.status', platform: 'telegram' })) as Partial<GatewayStatus>[] | null)?.[0]?.state === 'online',
+  };
+  const wasDone = (done: unknown): boolean => typeof done === 'object' && done !== null && (done as { ok?: unknown }).ok === true;
+  const discordApprovals: DiscordApprovals = new DiscordApprovals({
+    ...answerable,
+    // Asked first, so that an agent host that is not there means "later" and not "nobody knows what became of it".
+    post: async (message) => {
+      if (!(await online.discord().catch(() => false))) return { ok: false, why: 'later' };
+      const posted = DiscordApprovalPosted.safeParse(await hostRpc({ method: 'discord.approvalPost', message }));
+      return posted.success ? posted.data : { ok: false, why: 'unknown' };
+    },
+    edit: async (edit) => supervisor !== null && wasDone(await supervisor.rpc({ method: 'discord.approvalEdit', edit })),
+    onNotTheOwners: (id) => telegramApprovals.withdraw(id),
   });
-  // A change of what the switch was given for withdraws what is open on Discord at once.
-  store.onChange(() => discordApprovals.onSettingsChanged());
+  const telegramApprovals: TelegramApprovals = new TelegramApprovals({
+    ...answerable,
+    post: async (message) => {
+      if (!(await online.telegram().catch(() => false))) return { ok: false, why: 'later' };
+      const posted = TelegramApprovalPosted.safeParse(await hostRpc({ method: 'telegram.approvalPost', message }));
+      return posted.success ? posted.data : { ok: false, why: 'unknown' };
+    },
+    edit: async (edit) => supervisor !== null && wasDone(await supervisor.rpc({ method: 'telegram.approvalEdit', edit })),
+    onNotTheOwners: (id) => discordApprovals.withdraw(id),
+  });
+  const answerPlaces = [discordApprovals, telegramApprovals];
+  // A change of what a switch was given for withdraws what is open there at once.
+  store.onChange(() => answerPlaces.forEach((place) => place.onSettingsChanged()));
   const approvals: ApprovalInbox = new ApprovalInbox({
-    onWaiting: (item) => discordApprovals.onWaiting(item),
-    onQueued: (item) => discordApprovals.onQueued(item),
-    // A turn on a messaging platform is waited on only where answering from Discord is switched on for its bot.
-    ownerAtMessaging: (request) => discordApprovals.mayWait(request),
+    onWaiting: (item) => answerPlaces.forEach((place) => place.onWaiting(item)),
+    onQueued: (item) => answerPlaces.forEach((place) => place.onQueued(item)),
+    // A turn on a messaging platform is waited on only where answering from that platform is switched on for its bot.
+    ownerAtMessaging: (request) => answerPlaces.some((place) => place.mayWait(request)),
     onSettled: (item, how) => {
-      discordApprovals.onSettled(item, how);
-      // An answer given on Discord: the page only saw the request leave its list, so it is told what the answer
+      answerPlaces.forEach((place) => place.onSettled(item, how));
+      // An answer given on Discord or Telegram: the page only saw the request leave its list, so it is told what the answer
       // was and can say so under the call, as it does for an answer given in the window. Only the request that
       // was answered itself, as in the window; one that another answer covered says nothing there either.
       const queued = item.state === 'queued';
-      if (how.origin === 'discord' && (how.outcome === 'denied' || how.scope !== undefined || queued) && mainWindow !== null && !mainWindow.isDestroyed()) {
-        const answer: ApprovalAnsweredElsewhere = { id: item.id, kind: item.kind, state: queued ? 'queued' : 'pending', choice: how.outcome === 'denied' ? { decision: 'deny' } : { decision: 'allow', ...(how.scope !== undefined ? { scope: how.scope } : {}) }, from: 'discord' };
+      if (how.origin !== undefined && how.origin !== 'app' && (how.outcome === 'denied' || how.scope !== undefined || queued) && mainWindow !== null && !mainWindow.isDestroyed()) {
+        const answer: ApprovalAnsweredElsewhere = { id: item.id, kind: item.kind, state: queued ? 'queued' : 'pending', choice: how.outcome === 'denied' ? { decision: 'deny' } : { decision: 'allow', ...(how.scope !== undefined ? { scope: how.scope } : {}) }, from: how.origin };
         mainWindow.webContents.send(IPC.approvalsAnsweredElsewhere, answer);
       }
     },
@@ -391,26 +414,36 @@ async function main(): Promise<void> {
   plugins.onChanged(() => tellWindow(IPC.pluginsChanged, null));
   /** The check of installed packages made at every start; the startup notices wait for it. */
   let pluginsChecked: Promise<void> = Promise.resolve();
-  const hostRpc: AgentHostSupervisor['rpc'] = (call) => (supervisor === null ? Promise.reject(new Error('The app is still starting. Try again in a moment.')) : supervisor.rpc(call));
-  // The results of scheduled tasks in the owner's own direct messages on Discord, for the tasks the owner chose. The
-  // choice, the decision and the text are this process's; the agent host is asked for the task and posts.
-  const results = new ResultDelivery({
+  // The results of scheduled tasks in the owner's own direct messages on Discord or Telegram, for the tasks the owner
+  // chose. The choices, the decision and the text are this process's; the agent host is asked for the task and posts.
+  const results = new OwnerResults({
     file: join(dir, 'results', 'state.json'),
     settings: () => store.get(),
     audit,
     routines: () => hostRpc({ method: 'routines.list' }),
     session: async (id) => (await hostRpc({ method: 'sessions.read', id })) as SessionView | null,
-    online: async () => ((await hostRpc({ method: 'discord.status' })) as { state?: unknown } | null)?.state === 'online',
-    post: async (message) => {
-      const posted = DiscordResultPosted.safeParse(await hostRpc({ method: 'discord.resultPost', message }));
-      return posted.success ? posted.data : { ok: false, why: 'unknown' };
+    discord: {
+      online: online.discord,
+      post: async (message) => {
+        const posted = DiscordResultPosted.safeParse(await hostRpc({ method: 'discord.resultPost', message }));
+        return posted.success ? posted.data : { ok: false, why: 'unknown' };
+      },
+      withdraw: () => void hostRpc({ method: 'discord.resultWithdraw' }).catch(() => undefined),
     },
-    withdraw: () => void hostRpc({ method: 'discord.resultWithdraw' }).catch(() => undefined),
+    telegram: {
+      online: online.telegram,
+      post: async (message) => {
+        const posted = DiscordResultPosted.safeParse(await hostRpc({ method: 'telegram.resultPost', message }));
+        return posted.success ? posted.data : { ok: false, why: 'unknown' };
+      },
+      // Nothing to call off: the host has begun the one request it takes when the message reaches it.
+      withdraw: () => undefined,
+    },
     secrets: () => vault.releasedValues(),
     onChoicesChanged: () => tellWindow(IPC.routinesChanged, null),
   });
   await results.load().catch((err: unknown) => log('where results are sent could not be read', err));
-  // The owner's mark on Discord may have moved, and "Pause all bots" may have ended.
+  // The owner's mark on Discord or Telegram may have moved, and "Pause all bots" may have ended.
   store.onChange(() => results.onSettingsChanged());
   // Reminders that came due stay in a bar in the window until the owner has dealt with them.
   const reminders = new DueReminders({
@@ -605,14 +638,19 @@ async function main(): Promise<void> {
     testOverrides: overrides.host,
     approvals,
     discordApprovals,
+    telegramApprovals,
     // What waits in the inbox without a message (left for later before a restart, or asked while the bot was offline) is sent now.
     // So are the results of scheduled tasks that ended meanwhile.
     onDiscordOnline: () => {
-      discordApprovals.onDiscordOnline();
-      results.onDiscordOnline();
+      discordApprovals.onOnline();
+      results.onOnline('discord-dm');
     },
-    // Whether a message that was allowed from Discord really went out is read from the host's own record of it.
-    onHostRecord: (entry) => discordApprovals.onHostRecord(entry),
+    onTelegramOnline: () => {
+      telegramApprovals.onOnline();
+      results.onOnline('telegram-dm');
+    },
+    // Whether a message that was allowed from Discord or Telegram really went out is read from the host's own record of it.
+    onHostRecord: (entry) => answerPlaces.forEach((place) => place.onHostRecord(entry)),
     audit,
     botSecrets,
     mailboxSecrets,

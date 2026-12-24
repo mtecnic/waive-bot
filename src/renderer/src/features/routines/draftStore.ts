@@ -25,6 +25,8 @@ export interface Draft {
   catchUpHours?: number;
   /** "Send me the result": also to the owner's direct messages on Discord. Unset means in the app only. */
   toDiscord?: boolean;
+  /** The same for the owner's private chat with their bot on Telegram. */
+  toTelegram?: boolean;
   /** For a task with a time, on Windows: end the computer's sleep for it. Unset means no. */
   wake?: boolean;
 }

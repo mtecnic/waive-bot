@@ -105,7 +105,7 @@ async function rig(opts: { discord?: Record<string, unknown>; offline?: boolean;
       resolveToken: () => Promise.resolve(MOCK_DISCORD_TOKEN),
       runTurn: () => Promise.reject(new Error('no model may be asked in these tests')),
       onStatus: (status) => {
-        if (status.state === 'online') made.results.onDiscordOnline();
+        if (status.state === 'online') made.results.onOnline();
       },
       apiBase: mock.apiBase,
       fetch: async (input, init) => {
@@ -336,8 +336,8 @@ describe('the choice', () => {
   it('a task saved before there was a choice loads unchanged and means the app only; a place this version does not know is dropped', () => {
     const old = { id: 'a', botId: 'assistant', name: 'A', enabled: true, trigger: { kind: 'cron', expression: '0 9 * * *', timezone: 'UTC' }, prompt: PROMPT, rateCap: { maxRuns: 6, perMs: HOUR }, tokenBudget: 200_000, heartbeat: false };
     expect(Routine.parse(old)).toEqual(old);
-    expect(Routine.parse({ ...old, alsoSendTo: ['telegram-dm', 'discord-dm', 'discord-dm'] }).alsoSendTo).toEqual(['discord-dm']);
-    expect(Routine.parse({ ...old, alsoSendTo: ['telegram-dm'] }).alsoSendTo).toEqual([]);
+    expect(Routine.parse({ ...old, alsoSendTo: ['another-dm', 'discord-dm', 'discord-dm'] }).alsoSendTo).toEqual(['discord-dm']);
+    expect(Routine.parse({ ...old, alsoSendTo: ['another-dm'] }).alsoSendTo).toEqual([]);
   });
 
   it('cannot be made while something is missing: the save says what, and nothing is saved', async () => {
@@ -611,7 +611,7 @@ describe('to whom', () => {
     await made.run();
     // As a settings file changed by hand would be found: nobody is told of the change.
     const before = made.results;
-    made.results = { onSettingsChanged: () => undefined, onDiscordOnline: () => undefined } as unknown as ResultDelivery;
+    made.results = { onSettingsChanged: () => undefined, onOnline: () => undefined } as unknown as ResultDelivery;
     made.setDiscord({ ownerUserId: OTHER });
     await before.settled();
     await made.restartMain();
@@ -818,7 +818,7 @@ describe('offline, and once', () => {
     expect(sent(made)[0]).toContain('Three orders');
     expect(sent(made)[1]).toContain('did not finish');
     // The bot reports itself online now and then without having been away.
-    made.results.onDiscordOnline();
+    made.results.onOnline();
     await made.discord.stop();
     await connect(made);
     expect(sent(made)).toHaveLength(2);
@@ -847,7 +847,7 @@ describe('offline, and once', () => {
     await connect(made);
     expect(sent(made)).toHaveLength(1);
     await made.restartMain();
-    made.results.onDiscordOnline();
+    made.results.onOnline();
     await made.report({ id: run.id });
     await made.discord.stop();
     await connect(made);
@@ -869,7 +869,7 @@ describe('offline, and once', () => {
     await until(() => made.mock.messages.length === 2, 'the second message');
     made.post = null;
     await made.restartMain();
-    made.results.onDiscordOnline();
+    made.results.onOnline();
     await made.results.settled();
     expect(sent(made)).toHaveLength(2);
     expect(rows(made).slice(1)).toEqual(['result-maybe-sent: routine brief; may-not-have-arrived; 1 of 4 messages were sent']);
@@ -907,7 +907,7 @@ describe('offline, and once', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await made.run();
     made.post = null;
-    made.results.onDiscordOnline();
+    made.results.onOnline();
     await made.results.settled();
     expect(sent(made)).toHaveLength(1);
     expect(rows(made, 'result-not-sent').map((row) => row.split('; ')[1])).toEqual(['refused-by-discord']);
@@ -1007,10 +1007,10 @@ describe('a clock that is set back', () => {
     await made.save();
     await made.run({ summary: 'From the future.' });
     clock = T0 - 60 * DAY;
-    made.results.onDiscordOnline();
+    made.results.onOnline();
     await made.results.settled();
     clock += DAY + 1;
-    made.results.onDiscordOnline();
+    made.results.onOnline();
     await made.results.settled();
     expect(rows(made, 'result-not-sent')).toEqual(['result-not-sent: routine brief; too-old']);
     await connect(made);
@@ -1245,6 +1245,8 @@ describe('what the owner takes back while a message is already on its way', () =
     meanwhile(made, request, 'answered', () => made.setPaused(true));
     await made.run();
     await new Promise((resolve) => setTimeout(resolve, limited ? 1300 : 0));
+    // The host's clock is the real one; the main process's is the test's.
+    if (limited) clock += 1300;
     for (const timer of made.timers.splice(0)) timer.run();
     await made.results.settled();
     expect(made.mock.messages).toEqual([]);
@@ -1307,13 +1309,13 @@ describe('reminders', () => {
 
   it('stay in the app until the owner switches them on, and then arrive as they stand, with whose words they are', async () => {
     const made = await rig();
-    expect(made.results.remindersToDiscord()).toEqual({ on: false, problem: null });
+    expect(made.results.reminders()).toEqual({ on: false, problem: null });
     await remind(made, 'r1', 'Call Ada.');
     clock += HOUR;
     await due(made);
     expect(sent(made)).toEqual([]);
 
-    expect(await made.results.setRemindersToDiscord(true)).toEqual({ on: true, problem: null });
+    expect(await made.results.setReminders(true)).toEqual({ on: true, problem: null });
     await remind(made, 'r2', 'Call **Ada** about the [invoice](https://shop.example/i/7).\n@everyone');
     await remind(made, 'r3', 'Take the bins out.', { remind: 'owner' });
     clock += HOUR;
@@ -1328,7 +1330,7 @@ describe('reminders', () => {
 
   it('say when they come late, and hold no secret of the app', async () => {
     const made = await rig();
-    await made.results.setRemindersToDiscord(true);
+    await made.results.setReminders(true);
     const secret = ['horse', 'battery', 'staple', '77'].join('-');
     made.secrets.push(secret);
     await remind(made, 'r1', `The code is ${secret} for the gate.`);
@@ -1341,13 +1343,13 @@ describe('reminders', () => {
 
   it('cannot be switched on while nobody is marked as the owner, and end when the mark moves', async () => {
     const made = await rig({ discord: { ownerUserId: undefined } });
-    await expect(made.results.setRemindersToDiscord(true)).rejects.toThrow(DISCORD_OWNER_NEEDS['no-owner']);
-    expect(made.results.remindersToDiscord()).toEqual({ on: false, problem: 'no-owner' });
+    await expect(made.results.setReminders(true)).rejects.toThrow(DISCORD_OWNER_NEEDS['no-owner']);
+    expect(made.results.reminders()).toEqual({ on: false, problem: 'no-owner' });
     made.setDiscord({ ownerUserId: OWNER });
-    await made.results.setRemindersToDiscord(true);
+    await made.results.setReminders(true);
     const told = made.told();
     made.setDiscord({ ownerUserId: OTHER });
-    expect(made.results.remindersToDiscord().on).toBe(false);
+    expect(made.results.reminders().on).toBe(false);
     expect(made.told()).toBe(told + 1);
     // Nor does it come back with the mark.
     made.setDiscord({ ownerUserId: OWNER });
@@ -1362,7 +1364,7 @@ describe('reminders', () => {
     const made = await rig({ offline: true });
     // Not due while this test lasts.
     await made.save({ trigger: { kind: 'cron', expression: '0 23 * * *', timezone: 'UTC' } });
-    await made.results.setRemindersToDiscord(true);
+    await made.results.setReminders(true);
     await made.run({ summary: 'First result' });
     await made.run({ summary: 'Second result' });
     await remind(made, 'r1', 'One.');
@@ -1372,7 +1374,7 @@ describe('reminders', () => {
     clock += HOUR;
     await due(made);
     await made.restartMain();
-    expect(made.results.remindersToDiscord().on).toBe(true);
+    expect(made.results.reminders().on).toBe(true);
     await connect(made);
     expect(sent(made).map((content) => content.split('> ')[1])).toEqual(['One.', 'Two.', 'First result', 'Second result']);
 
@@ -1381,7 +1383,7 @@ describe('reminders', () => {
     clock += HOUR;
     await due(made);
     expect((await stateOf(made)).waiting).toHaveLength(1);
-    await made.results.setRemindersToDiscord(false);
+    await made.results.setReminders(false);
     expect((await stateOf(made)).waiting).toEqual([]);
     expect(rows(made).slice(-2)).toEqual(['result-sending-off: reminders; switched-off', 'result-not-sent: reminder r3; switched-off']);
     await connect(made);
@@ -1390,7 +1392,7 @@ describe('reminders', () => {
 
   it('one the owner deletes while it waits is not sent', async () => {
     const made = await rig({ offline: true });
-    await made.results.setRemindersToDiscord(true);
+    await made.results.setReminders(true);
     await remind(made, 'r1', 'One.');
     clock += HOUR;
     await due(made);
@@ -1404,7 +1406,7 @@ describe('reminders', () => {
   it('have an hour of their own: a morning full of results keeps none back, and a flood of them ends and is counted', async () => {
     const made = await rig();
     await made.save();
-    await made.results.setRemindersToDiscord(true);
+    await made.results.setReminders(true);
     for (let i = 0; i < RESULT_MAX_PER_HOUR + 1; i += 1) await made.run({ summary: `Result ${i}` });
     expect(sent(made)).toHaveLength(RESULT_MAX_PER_HOUR);
     for (let i = 0; i < REMINDER_MAX_PER_HOUR + 2; i += 1) await made.report({ routineId: 'r', summary: `Reminder ${i}`, reminder: { by: 'owner', botId: 'assistant' } });
@@ -1416,7 +1418,7 @@ describe('reminders', () => {
 
   it('those a bot wrote keep none of the owner’s back: not in the hour, and not while they wait', async () => {
     const made = await rig();
-    await made.results.setRemindersToDiscord(true);
+    await made.results.setReminders(true);
     const by = (who: 'bot' | 'owner') => ({ reminder: { by: who, botId: 'assistant' } });
     for (let i = 0; i < REMINDER_MAX_PER_HOUR; i += 1) await made.report({ routineId: 'r', summary: `Bot ${i}`, ...by('bot') });
     expect(sent(made)).toHaveLength(REMINDER_MAX_PER_HOUR_BOT);
@@ -1435,7 +1437,7 @@ describe('reminders', () => {
   it('push no result out while the connection is gone, nor the other way round', async () => {
     const made = await rig({ offline: true });
     await made.save();
-    await made.results.setRemindersToDiscord(true);
+    await made.results.setReminders(true);
     for (let i = 0; i < 40; i += 1) await made.run({ summary: `Result ${i}` });
     for (let i = 0; i < 40; i += 1) await made.report({ routineId: 'r', summary: `Reminder ${i}`, reminder: { by: 'owner', botId: 'assistant' } });
     expect((await stateOf(made)).waiting).toHaveLength(80);
@@ -1444,7 +1446,7 @@ describe('reminders', () => {
 
   it('one there is nothing of to see is not sent, and the log says so', async () => {
     const made = await rig();
-    await made.results.setRemindersToDiscord(true);
+    await made.results.setReminders(true);
     await made.report({ routineId: 'r', summary: '\u200b', reminder: { by: 'bot', botId: 'assistant' } });
     expect(sent(made)).toEqual([]);
     expect(rows(made).at(-1)).toBe('result-not-sent: reminder r; nothing-to-show');
@@ -1454,11 +1456,11 @@ describe('reminders', () => {
     const made = await rig();
     await made.save();
     const undo = await blockWrites(made);
-    await expect(made.results.setRemindersToDiscord(true)).rejects.toThrow('could not be saved');
-    expect(made.results.remindersToDiscord().on).toBe(false);
+    await expect(made.results.setReminders(true)).rejects.toThrow('could not be saved');
+    expect(made.results.reminders().on).toBe(false);
     await undo();
     await made.restartMain();
-    expect(made.results.remindersToDiscord().on).toBe(false);
+    expect(made.results.reminders().on).toBe(false);
   });
 
   it('a file from before there were reminders is read as it is, with the switch off', async () => {
@@ -1469,14 +1471,14 @@ describe('reminders', () => {
     await writeFile(made.file, JSON.stringify(before));
     await made.restartMain();
     expect((await stateOf(made)).choices).toHaveLength(1);
-    expect(made.results.remindersToDiscord().on).toBe(false);
+    expect(made.results.reminders().on).toBe(false);
     await made.run();
     expect(sent(made)).toHaveLength(1);
   });
 });
 
 describe('who can reach this path, read from the source', () => {
-  it('in the agent host only the Discord connection posts a result, only the scheduler knows the choice, and it only drops it', async () => {
+  it('in the agent host only the Discord and Telegram connections post a result, only the scheduler knows the choice, and it only drops it', async () => {
     const SRC = join(__dirname, '..', '..', '..', 'src');
     const sources: { path: string; text: string }[] = [];
     const walk = async (folder: string): Promise<void> => {
@@ -1488,7 +1490,7 @@ describe('who can reach this path, read from the source', () => {
     };
     await walk(SRC);
     const using = (pattern: RegExp): string[] => sources.filter((file) => pattern.test(file.text)).map((file) => file.path).sort();
-    expect(using(/resultPost|postResult|createResultMessage/).filter((path) => path.startsWith('agent-host/'))).toEqual(['agent-host/gateway/discord/adapter.ts', 'agent-host/gateway/discord/index.ts', 'agent-host/gateway/discord/rest.ts', 'agent-host/gateway/discord/types.ts', 'agent-host/index.ts']);
+    expect(using(/resultPost|postResult|createResultMessage/).filter((path) => path.startsWith('agent-host/'))).toEqual(['agent-host/gateway/discord/adapter.ts', 'agent-host/gateway/discord/index.ts', 'agent-host/gateway/discord/rest.ts', 'agent-host/gateway/discord/types.ts', 'agent-host/gateway/telegram/ownerDm.ts', 'agent-host/index.ts']);
     expect(using(/resultPost/).filter((path) => path.startsWith('main/'))).toEqual(['main/agentHostSupervisor.ts', 'main/index.ts']);
     expect(using(/resultPost|postResult/).filter((path) => path.startsWith('renderer/') || path.startsWith('preload/'))).toEqual([]);
     expect(using(/alsoSendTo/).filter((path) => path.startsWith('agent-host/'))).toEqual(['agent-host/scheduler/engine.ts']);

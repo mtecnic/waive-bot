@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { MOCK_TELEGRAM_TOKEN, startMockTelegram } from '../../fixtures/mockTelegram';
-import type { MockTelegram } from '../../fixtures/mockTelegram';
+import type { MockTelegram, TelegramBotMessage } from '../../fixtures/mockTelegram';
 
 /** The stand-in itself: what it records and how it answers, so adapter tests can rely on it. */
 
@@ -58,5 +58,61 @@ describe('mock Telegram', () => {
     expect((await call('getUpdates')).status).toBe(409);
     expect((await call('getUpdates')).status).toBe(200);
     expect((await call('noSuchMethod')).status).toBe(404);
+  });
+
+  it('gives out only the kinds of update that are asked for, and takes each press back once it is answered', async () => {
+    mock = await startMockTelegram();
+    const ana = { id: 7, first_name: 'Ana' };
+    const sent = (await call('sendMessage', { chat_id: 7, text: 'pick one', reply_markup: { inline_keyboard: [[{ text: 'Yes', callback_data: 'y', style: 'success' }, { text: 'No', callback_data: 'n' }]] } })).json.result as { message_id: number };
+    const message = mock.messages[0]!;
+    expect(message.keyboard).toEqual([[{ text: 'Yes', data: 'y', style: 'success' }, { text: 'No', data: 'n' }]]);
+    const id = mock.press(message, 'Yes', ana);
+    expect((await call('getUpdates', { offset: 0, allowed_updates: ['message'] })).json.result).toEqual([]);
+    expect((await call('getUpdates', { offset: 0, allowed_updates: ['message', 'callback_query'] })).json.result).toEqual([
+      { update_id: 1000, callback_query: { id, from: { is_bot: false, ...ana }, message: { message_id: sent.message_id, date: 1_700_000_000, from: mock.bot, chat: { id: 7, type: 'private' }, text: 'pick one' }, chat_instance: '1', data: 'y' } },
+    ]);
+    expect((await call('answerCallbackQuery', { callback_query_id: id, text: 'Done', show_alert: true })).status).toBe(200);
+    expect((await call('answerCallbackQuery', { callback_query_id: id })).status).toBe(400);
+    expect(mock.pressAnswers).toEqual([{ id, text: 'Done', alert: true }]);
+    // The buttons go with an edit that names none, and then cannot be pressed.
+    expect((await call('editMessageReplyMarkup', { chat_id: 7, message_id: sent.message_id, reply_markup: { inline_keyboard: [] } })).status).toBe(200);
+    expect(message).toMatchObject({ text: 'pick one', edits: [], sentButtons: [{ text: 'Yes' }, { text: 'No' }] });
+    expect(() => mock.press(message, 'Yes', ana)).toThrow(/no button/);
+    expect((await call('editMessageReplyMarkup', { chat_id: 7, message_id: sent.message_id })).json.description).toMatch(/not modified/);
+  });
+
+  it('refuses what the documentation rules out: entities that overlap, button data that is too long, a person who blocked the bot', async () => {
+    mock = await startMockTelegram();
+    const send = (over: object): Promise<number> => call('sendMessage', { chat_id: 7, text: 'one two three', ...over }).then((answer) => answer.status);
+    const entity = (type: string, offset: number, length: number): object => ({ type, offset, length });
+    expect(await send({ entities: [entity('blockquote', 0, 13), entity('bold', 4, 3)] })).toBe(200);
+    expect(await send({ entities: [entity('blockquote', 0, 7), entity('bold', 4, 9)] })).toBe(400);
+    expect(await send({ entities: [entity('blockquote', 0, 13), entity('code', 4, 3)] })).toBe(400);
+    expect(await send({ entities: [entity('bold', 0, 14)] })).toBe(400);
+    expect(await send({ entities: [entity('bold', 0, 0)] })).toBe(400);
+    const button = (data: string): object => ({ reply_markup: { inline_keyboard: [[{ text: 'Yes', callback_data: data }]] } });
+    expect(await send(button('x'.repeat(64)))).toBe(200);
+    expect(await send(button('x'.repeat(65)))).toBe(400);
+    expect(await send(button('é'.repeat(33)))).toBe(400);
+    mock.blockedBy.add(7);
+    expect(await send({})).toBe(403);
+    expect(mock.messages).toHaveLength(2);
+  });
+
+  it('refuses half of an emoji, which is not UTF-8: in a message, in an edit, and in the answer to a press', async () => {
+    mock = await startMockTelegram();
+    const keyboard = { inline_keyboard: [[{ text: 'Yes', callback_data: 'y' }]] };
+    const whole = { chat_id: 7, text: 'a tree \u{1f384}', reply_markup: keyboard };
+    for (const text of ['a tree \ud83c', '\udf84 a tree', '\udf84\ud83c']) {
+      const answer = await call('sendMessage', { ...whole, text });
+      expect([answer.status, answer.json.description]).toEqual([400, 'Bad Request: strings must be encoded in UTF-8']);
+    }
+    expect(mock.messages).toEqual([]);
+    expect((await call('sendMessage', whole)).status).toBe(200);
+    const [message] = mock.messages as [TelegramBotMessage];
+    expect((await call('editMessageText', { chat_id: 7, message_id: message.messageId, text: 'cut \ud83c' })).json.description).toMatch(/UTF-8/);
+    const press = mock.press(message, 'Yes', { id: 7, first_name: 'Ana' });
+    expect((await call('answerCallbackQuery', { callback_query_id: press, text: 'cut \ud83c' })).status).toBe(400);
+    expect([message.edits, mock.pressAnswers]).toEqual([[], []]);
   });
 });

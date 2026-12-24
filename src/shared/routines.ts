@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { BotId, ID_PATTERN, OpaqueId } from './ids';
-import { withoutHidden } from './plainText';
+import { clip, withoutHidden } from './plainText';
 
 /** What a mail trigger looks at. Every field given must match; all are compared by code, never by a model. */
 export const MailTriggerMatch = z.object({
@@ -102,9 +102,10 @@ export const RUN_SUMMARY_CHARS = 4000;
 
 /**
  * A place outside the app a run's result can also be sent to. 'discord-dm': the owner's own direct messages on
- * Discord. A new place is a new name here and needs no change to what is stored.
+ * Discord; 'telegram-dm': their own private chat with the bot on Telegram (shared/ownerPlaces.ts). A new place is a
+ * new name here and needs no change to what is stored.
  */
-export const ResultPlace = z.enum(['discord-dm']);
+export const ResultPlace = z.enum(['discord-dm', 'telegram-dm']);
 export type ResultPlace = z.infer<typeof ResultPlace>;
 
 /** A name this version does not know (written by a newer one) is dropped, so the task itself still loads and runs. */
@@ -187,7 +188,7 @@ export function reminderText(text: string): string {
 /** The name of a reminder in the list of tasks: the start of its words, on one line. */
 export function reminderName(text: string): string {
   const line = text.trim().replace(/\s+/g, ' ');
-  return line.length <= 80 ? line : `${line.slice(0, 79).trimEnd()}…`;
+  return line.length <= 80 ? line : `${clip(line, 79).trimEnd()}…`;
 }
 
 /** A task's catch-up rule with the defaults filled in. A reminder is told however late, after any time away: that it was forgotten is just what must not happen. */

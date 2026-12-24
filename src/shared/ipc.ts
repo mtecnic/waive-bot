@@ -66,13 +66,14 @@ import type { MemoryEntry, MemoryProposal, MemorySearchHit, MemoryWriteResult } 
 import type { DetectedRuntime, HealthProgress, HealthReport, ModelInfo, ScanProgress, SystemInfo } from './models';
 import type { OAuthFlowResult } from './oauth';
 import type { ContextFixOffer, ContextFixResult, IdentifyResult, SelfCheckRow } from './providersExtra';
-import type { DueReminder, RemindersToDiscord } from './reminders';
+import type { DueReminder, RemindersToOwner } from './reminders';
 import { Routine, RoutineEvent, RoutineRun } from './routines';
 import type { RunNowResult, SchedulerStatus } from './routines';
 import { RunSummary } from './runs';
 import { type RunnerCapabilities, type SandboxPolicy } from './sandbox';
 import { ChatControlsPatch } from './sessions';
 import type { SessionSummary, SessionView } from './sessions';
+import { TelegramApprovalEdit, TelegramApprovalPost, TelegramApprovalPress, TelegramResultPost } from './telegramDm';
 import type { BackgroundPage, BackgroundStatus } from './background';
 import { LearnedCompat, ModelRef, Settings } from './settings';
 import type { BotFolderInfo } from './syncedFolders';
@@ -166,6 +167,8 @@ export const IPC = {
   remindersLater: 'reminders:later',
   remindersToDiscord: 'reminders:toDiscord',
   remindersSetToDiscord: 'reminders:setToDiscord',
+  remindersToTelegram: 'reminders:toTelegram',
+  remindersSetToTelegram: 'reminders:setToTelegram',
   /** main -> renderer: the reminders in the bar, whenever one came due or was dealt with. */
   remindersChanged: 'reminders:changed',
   usageSummary: 'usage:summary',
@@ -922,9 +925,12 @@ export interface WaivebotApi {
     /** The same words once more, in this many minutes. */
     later(id: string, minutes: number): Promise<void>;
     /** Whether they also go to the owner's direct messages on Discord. */
-    toDiscord(): Promise<RemindersToDiscord>;
+    toDiscord(): Promise<RemindersToOwner>;
     /** Rejects with a plain sentence when it cannot be switched on. */
-    setToDiscord(on: boolean): Promise<RemindersToDiscord>;
+    setToDiscord(on: boolean): Promise<RemindersToOwner>;
+    /** The same for the owner's private chat with their bot on Telegram: a choice of its own. */
+    toTelegram(): Promise<RemindersToOwner>;
+    setToTelegram(on: boolean): Promise<RemindersToOwner>;
     onChanged(cb: (due: DueReminder[]) => void): () => void;
   };
   usage: {
@@ -1616,6 +1622,8 @@ export const HostControlRequest = z.union([
    * `discord.approvalPressed`, which says what to tell the presser and nothing about the request.
    */
   z.object({ type: z.literal('discord.approvalPress'), requestId: RequestId, press: DiscordApprovalPress }),
+  /** The same for a button in the owner's private chat on Telegram (shared/telegramDm.ts). Answered by `telegram.approvalPressed`. */
+  z.object({ type: z.literal('telegram.approvalPress'), requestId: RequestId, press: TelegramApprovalPress }),
 ]);
 export type HostControlRequest = z.infer<typeof HostControlRequest>;
 export type BrokerFetchRequest = z.infer<typeof BrokerFetchRequest>;
@@ -1647,7 +1655,8 @@ export type HostControlResponse =
   | { type: 'system.trustRoots'; requestId: string; roots: string[] }
   | { type: 'desktop.result'; requestId: string; result: DesktopResult }
   | { type: 'browser.checked'; requestId: string; ok: boolean; reason?: string }
-  | { type: 'discord.approvalPressed'; requestId: string; verdict: DiscordApprovalVerdict };
+  | { type: 'discord.approvalPressed'; requestId: string; verdict: DiscordApprovalVerdict }
+  | { type: 'telegram.approvalPressed'; requestId: string; verdict: DiscordApprovalVerdict };
 
 /** The start of an answer to `broker.fetch`. Response headers that could carry a credential back are removed by main. */
 export type BrokerHead =
@@ -1692,6 +1701,13 @@ export const HostRpcCall = z.discriminatedUnion('method', [
    * not begun to; what became of it is still the answer to `discord.resultPost`.
    */
   z.object({ method: z.literal('discord.resultWithdraw') }),
+  /**
+   * The same for the owner's private chat with their bot on Telegram (shared/telegramDm.ts). There is no call to take
+   * a result back: Telegram needs one request, and the host has begun it when this arrives.
+   */
+  z.object({ method: z.literal('telegram.approvalPost'), message: TelegramApprovalPost }),
+  z.object({ method: z.literal('telegram.approvalEdit'), edit: TelegramApprovalEdit }),
+  z.object({ method: z.literal('telegram.resultPost'), message: TelegramResultPost }),
   z.object({ method: z.literal('providers.selfCheck') }),
   z.object({ method: z.literal('providers.identify'), input: IdentifyReq.shape.input }),
   z.object({ method: z.literal('sessions.list') }),
