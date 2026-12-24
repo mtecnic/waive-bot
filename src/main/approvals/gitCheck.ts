@@ -42,6 +42,8 @@ export interface GitCheckFs {
   entries(path: string): Promise<{ name: string; kind: 'dir' | 'file' | 'link' | 'other' }[]>;
 }
 
+/** A longer command line than this asks. */
+const MAX_COMMAND_CHARS = 8000;
 const MAX_FILE_BYTES = 1_000_000;
 /** An index larger than this is not read: the repository asks. */
 const MAX_INDEX_BYTES = 64 * 1024 * 1024;
@@ -167,9 +169,56 @@ export interface GitCheckInput {
   classify?: typeof classifyCommand;
 }
 
+/** One word PowerShell hands to a program as it is written, or one text in one pair of quotes, also behind the `=` of a long option. */
+const PLAIN_PS_WORD = new RegExp(
+  [
+    // The curly quotes of a text program count as quotes, each for its kind. A `"` in a word does not arrive as one in the older PowerShell.
+    "(?:--[a-z][a-z-]*=(?:[a-z]+:)?)?'[^'\\u2018-\\u201b\"\\0\\r\\n]+'",
+    '(?:--[a-z][a-z-]*=(?:[a-z]+:)?)?"[^"\\u201c-\\u201e$`\\0\\r\\n]+"',
+    // A long option, `--`, or a word that does not begin with a sign. `@name` and `~` stand for something else.
+    '(?:--(?:[a-z][a-z0-9_.:=+/\\\\^~@%-]*)?|[a-z0-9_.:=+/\\\\^%][a-z0-9_.:=+/\\\\^~@%-]*)',
+    // A short option: to PowerShell its name ends at a dot or a colon, so it may hold neither.
+    '-[a-z0-9][a-z0-9_=+/\\\\^~@%-]*',
+  ].join('|'),
+  'iy',
+);
+
+/**
+ * The words of a PowerShell line that is one plain Git command and nothing else, or null. This is no reading of
+ * PowerShell: it knows one kind of line, whose meaning is beyond doubt, and refuses every other. No variable, bracket,
+ * comma, redirection, escape, comment or second statement; a `;` or a line end may stand at the very end.
+ */
+export function plainGitWords(line: string): string[] | null {
+  const text = line.replace(/^[ \t\r\n]+|[ \t\r\n;]+$/g, '');
+  const words: string[] = [];
+  let at = 0;
+  while (at < text.length) {
+    PLAIN_PS_WORD.lastIndex = at;
+    const found = PLAIN_PS_WORD.exec(text)?.[0];
+    if (found === undefined) return null;
+    at += found.length;
+    const quote = /['"]/.exec(found);
+    const word = quote === null ? found : found.slice(0, quote.index) + found.slice(quote.index + 1, -1);
+    // Programs of Cygwin's read more arguments from a file named that way. And a backslash at the end would take the
+    // quote with it that PowerShell puts around a word with blanks.
+    // `'--%'` does not arrive at all.
+    if ((quote !== null && quote.index === 0 && word.startsWith('@')) || word.endsWith('\\') || word === '--%') return null;
+    words.push(word);
+    if (at === text.length) break;
+    const blanks = /^[ \t]+/.exec(text.slice(at))?.[0].length ?? 0;
+    if (blanks === 0) return null;
+    at += blanks;
+  }
+  // The first word is the name of Git or a path to it. `return git status` has another one.
+  return /^([a-z0-9_.:/\\-]*[\\/])?git(\.exe)?$/i.test(words[0] ?? '') && /^[a-z/]/i.test(text) ? words : null;
+}
+
 /** The Git part of a command line that is one Git command and nothing else, with its words; or the reason there is none. */
 async function onlyGitPart(input: GitCheckInput, command: { command: string; cwd: string; shell: 'sh' | 'powershell' }, fs: GitCheckFs): Promise<{ part: CommandPart; args: string[]; verdict: Extract<GitVerdict, { learnable: true }> } | { why: string; git?: true }> {
   const { policy } = input;
+  // A long command line is not a Git command anybody types, and a very long one goes to the shell another way (on
+  // its standard input), where it is read by other rules than the ones the classifier follows.
+  if (command.command.length > MAX_COMMAND_CHARS) return { why: 'command-too-long', git: true };
   let classification: CommandClassification;
   try {
     classification = (input.classify ?? classifyCommand)(command.command, command.shell, {
@@ -195,6 +244,12 @@ async function onlyGitPart(input: GitCheckInput, command: { command: string; cwd
   }
   if (!git) return { why: 'not-git' };
   if (part.args === undefined) return { why: 'words-not-certain', git: true };
+  // The classifier reads every line there is, and says what it knows. For a rule more is asked: that the line is
+  // nothing but this one command, by a reading that knows no other lines, and that both see the same words.
+  if (command.shell === 'powershell') {
+    const words = plainGitWords(command.command);
+    if (words === null || JSON.stringify(words.slice(1)) !== JSON.stringify(part.args)) return { why: 'not-one-plain-command', git: true };
+  }
   const verdict = classifyGitArgs(part.args);
   if (!verdict.learnable) return { why: `git-${verdict.why}`, git: true };
   // The labels as the main process reads them now, and as the agent host read them when it asked: both must be

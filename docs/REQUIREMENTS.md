@@ -1175,6 +1175,42 @@ A gap in the check a learned Git rule for fetching goes through, found while rea
 
 **Tests.** `test/unit/learnedTrust/gitReal.test.ts` (real Git goes to the other place, and the check asks) and `gitConfig.test.ts` (names that pass and names that do not); both fail without the change.
 
+## A PowerShell line, read the way PowerShell reads it (2026-12-24)
+
+Before a command runs, the app splits its line into commands and words: for the labels on the card, and to decide whether a learned Git rule covers it. PowerShell splits some lines differently than the app did. An independent review showed that a tricked bot could use this: a line could look like one harmless Git command and run a second one, which the card did not label and a learned rule let through.
+
+The app's reading was then compared with the real PowerShell 7.5.5. Of 1,063 random lines the app took to be readable, it had read 29 wrongly. After the first correction none of 14,244 was wrong, and still a second review found eight more ways: random lines seldom hold a whole `if`, a table or a call on a value. So the comparison now also puts every command of one list in every place of another where a command can stand (4,896 lines at that time, 8,256 now), every two or three small pieces side by side (143,364 lines), and every way to write a number with something behind it (4,560 lines). It looks not only at Git, but also at files that are removed, commands whose name is only worked out, and calls on a value. Of what the app says it can read, no line is read wrongly.
+
+- **Quotes.** The curly quotes a text program writes are quotes to PowerShell, and any single one closes any other. In `git commit -m 'x’; git push; ‘y'` the push is a command of its own.
+- **Line ends and blanks.** A lone carriage return ends a line, and with it a comment. A no-break space and other rare blanks part two words.
+- **Where a word ends.** A word that begins with a quoted text ends with it, so `'main'--output=x` is two arguments. The name of a parameter ends at a dot or a bracket and has no escapes (`-C.x`, ``-a`;``).
+- **Comments** begin only where a word could begin. After a value the same sign may begin one or not; where that changes what runs, the app says it cannot read the line.
+- **Redirections glued to a word** belong to the word, but `&` after them still ends the command (`git log a>&git push`).
+- **A command behind `return`, `throw`, `$y=` or `$a, $b =`** is seen and labelled like any other, also behind a name with quotes or brackets (`$h['a']=git push`), and the call sign behind `=` or `return` is the call sign.
+- **A dot before a quote or a variable** is a word of its own: in `git -C .'--git-dir=e' status` Git gets three words, and works in the repository `e`.
+- **A command behind a block** (`if (1) {} git push`) is a command of its own, and so is one that stands as a value in a table (`@{a = git push}`).
+- **A program whose name begins like a number** (`$x=1e a`, `$x=1\evil`) is a program, not a value, and a number that is called (`&0x10`) is unreadable. So is a line that begins with a redirection.
+- **A name with quotes in it** (`Remove-It''em`) is run like any other. The app took it for a text that is only shown.
+- **A call on a value** (`$file.Delete()`) is unreadable wherever it stands on the line, not only at its beginning.
+- **Each entry of a list** is a place of its own: `cat a.txt,C:\secret\k` reads the second one too. The card said nothing of it.
+- **In a `sh` line** a command inside `$((…))` or `${…}`, or behind `$'…\'…'`, is no longer overlooked.
+- **Long lines.** A line made for it could keep the app reading for half a minute; the longest a command can be now takes less than half a second. A learned rule answers no command line longer than 8,000 characters.
+
+What the app cannot follow it calls unreadable, which always asks. A few unusual lines that ran without asking may ask now.
+
+**A third review found the reading still not good enough for a learned rule.** Whatever stood in a table without being one plain value was passed over: in `@{a = $b = calc evil}; git status` the app saw only `git status`, and a rule for it covered the line. Two things follow from it.
+
+- **A learned Git rule now rests on a second reading,** in the main process (`plainGitWords` in `gitCheck.ts`). It does not try to understand PowerShell. It knows one kind of line, whose meaning is beyond doubt: `git` and plain words, or texts in one pair of quotes, with nothing else on the line. Every other line asks. Both readings have to see the same words. So a mistake in reading PowerShell can no longer make a rule cover a second command. What it costs: `return git status`, `git status # note`, and words with a variable, a `*`, a comma or a bracket outside quotes ask.
+- **The first reading, which the labels and the other levels rest on, is stricter.** A table entry that is not one plain name with one plain value or one command is unreadable. So is making a thing of a type that is not known to be harmless (`[IO.StreamWriter]'f'` empties a file), giving a function or another name a new meaning (`$function:git = …`, `Set-Item alias:git …`), `ForEach-Object` with the name of something to call (`% Delete`), a comment between a block and what follows it, and a line that ends in a dot and goes on below. A program of the bot's own folder with a bracket behind it (`./calc {}`), one whose name begins with a sign (`-a/calc`), and one in the head of a `foreach` are seen. Setting the environment by `Set-Content env:…` is labelled like `$env:… =`.
+
+**What stays as a limit.** The comparison is a test, not a proof: a form that is in none of the lists could still be read wrongly by the first reading. Each review found forms the comparison before it had missed. Such a mistake can cost a label, or let a line run unasked inside the container at Full auto; it can no longer make a learned Git rule cover a line. How a Git that is not Git for Windows takes its words was not looked at: one built for Cygwin, or a `git.cmd`, reads some of them differently.
+
+**Requirement whose status changed:** none.
+
+**Tests.** `test/unit/powershellReading.test.ts` (needs a PowerShell: in CI on both systems, skipped on a computer without one; it now compares every command by its name, casts to a type that writes, and the second reading, and carries out 1,200 lines the second reading accepts), and the lines it found as fixed examples in `shellClassifier.test.ts` and `learnedTrust/gitCheck.test.ts`. Every form above has an example there that fails with the earlier reading.
+
+**Existing tests changed,** because what they expect changed on purpose, both in `shellClassifier.test.ts`: a word that is quoted only in part is no longer called known unless the quoted part is the value of a long option (`--message='New prices'`), and in `$a=$b=git push` the push is seen where the line was called unreadable. And a line that begins with `in` is unreadable (it was read as the rest of a `foreach`, but can be a program of that name).
+
 ## Waking the computer for a scheduled task (2026-12-24)
 
 Serves D7 (wake timers) and M6. D7 stays "Built (partial)": there is still no Windows Service.

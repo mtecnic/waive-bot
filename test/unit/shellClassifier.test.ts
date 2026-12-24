@@ -891,6 +891,257 @@ describe('the exact words of a part (for whoever must know what a command really
     }
   });
 
+  /** The words of every Git command in a line, null for one that is not known exactly, or 'asks' where the app says it cannot read the line. */
+  const gits = (line: string): (readonly string[] | null)[] | 'asks' => {
+    const result = ps(line);
+    return result.opaque ? 'asks' : result.parts.filter((part) => part.program === 'git').map((part) => part.args ?? null);
+  };
+
+  // Each of these was carried out by PowerShell 7.5.5 with a stand-in for Git (test/unit/powershellReading.test.ts
+  // does it again wherever there is a PowerShell). They stand here as well so that every computer checks them.
+  it('PowerShell: the curly quotes of a text program are quotes, and a second command behind them is seen', () => {
+    expect(gits("git commit -m 'x\u2019; git push; \u2018y'")).toEqual([['commit', '-m', 'x'], ['push']]);
+    expect(gits('git commit -m \u201cx"; git push; "y\u201d')).toEqual([['commit', '-m', 'x'], ['push']]);
+    expect(gits('git commit -m "x\u201e; git push')).toEqual([['commit', '-m', 'x'], ['push']]);
+    expect(ps("git commit -m 'x\u2019; Remove-Item a; \u2018y'").findings).toContain('destructive');
+    expect(gits('git log \u201ctwo words\u201d')).toEqual([['log', 'two words']]);
+    expect(gits("git log \u201cit\u2019s\u201d")).toEqual([['log', 'it\u2019s']]);
+    expect(gits("git log 'a\u2018\u2019b'; git push")).toEqual([null, ['push']]);
+    expect(gits('git log @\u2018\nx\n\u2019@')).toBe('asks');
+  });
+
+  it('PowerShell: a carriage return ends a line, and more than the space bar\'s blank parts two words', () => {
+    expect(gits('git status\rgit push')).toEqual([['status'], ['push']]);
+    expect(gits('git status # x\rgit push')).toEqual([['status'], ['push']]);
+    expect(gits('git status\r\ngit log')).toEqual([['status'], ['log']]);
+    expect(gits('git push\u00a0origin\u2003--force\u2028bot\u0085x')).toEqual([['push', 'origin', '--force', 'bot', 'x']]);
+    expect(gits('git log a\u200bb')).toEqual([null]);
+    // To sh it is a character of the word.
+    for (const part of sh('git status x\ry').parts) expect(part.args).toBeUndefined();
+  });
+
+  it('PowerShell: a word that begins with a quoted text ends with it, so what is glued to it is an argument of its own', () => {
+    expect(gits("git push 'origin'--force bot")).toEqual([['push', 'origin', '--force', 'bot']]);
+    expect(gits('git push "origin"--force bot')).toEqual([['push', 'origin', '--force', 'bot']]);
+    expect(gits("git -C 'sub'--git-dir=evil diff")).toEqual([['-C', 'sub', '--git-dir=evil', 'diff']]);
+    expect(gits("& 'git'push")).toEqual([['push']]);
+    expect(gits("git add 'a.txt'<#x#>--force")).toEqual([['add', 'a.txt', '--force']]);
+    // Quotes further on in a word: where it ends hangs on more than one rule, so it is not taken for known. The one
+    // form that is, is the value of a long option.
+    for (const line of ["git log a'b c'd", "git log --format='%h %s'x", `git log --format='%h'"%s"`, "git log -S'x'", "git log ''a"]) expect(gits(line), line).toEqual([null]);
+    expect(gits("git log --format='%h %s'")).toEqual([['log', '--format=%h %s']]);
+    expect(gits('git log --pretty=format:"%h %s" -5')).toEqual([['log', '--pretty=format:%h %s', '-5']]);
+    // In a list each entry is read like a word.
+    expect(gits("git push 'x','a'--force")).toEqual([null]);
+    // A question to the value: what comes out is not known.
+    for (const line of ["git log 'abc'.Length", "git log 'abc'[0]", "git log 'abc'::x"]) expect(gits(line), line).toEqual([null]);
+  });
+
+  it('PowerShell: a comment begins where a word could, and nowhere else', () => {
+    expect(gits('git add a<#; git push #>')).toEqual([null, ['push']]);
+    expect(gits('git log a#b')).toEqual([null]);
+    expect(gits("git log $(1)#'\n; git push #'")).toEqual([null, ['push']]);
+    expect(gits("git log (1)#'\n; git push #'")).toEqual([null, ['push']]);
+    expect(gits("&{git log a # } 'x\n; git push}#'")).toBe('asks');
+    // After a value the same sign may begin one. Where that would change what is run, the app does not guess.
+    expect(gits("return 1#'\ngit push #'")).toBe('asks');
+    expect(gits("$y.z#'\ngit push #'")).toBe('asks');
+    expect(gits("$y = 1#'\ngit push #'")).toBe('asks');
+  });
+
+  it('PowerShell: the name of a parameter ends at a dot or a bracket, and has no escapes', () => {
+    for (const line of ['git -C.x status', 'git log -a[0]', 'git log -n:5', 'git log -a$HOME', 'git push \u2013force']) expect(gits(line), line).toEqual([null]);
+    for (const line of ['git log -a`; git push', 'git log -a` b', 'git log -a`\ngit push']) expect(gits(line), line).toBe('asks');
+    expect(gits('git log --foo.bar -5.5')).toEqual([['log', '--foo.bar', '-5.5']]);
+    expect(ps('Remove-Item \u2013Recurse \u2013Force C:\\').findings).toEqual(ps('Remove-Item -Recurse -Force C:\\').findings);
+  });
+
+  it('PowerShell: a sign that leads into a file, glued to an argument, is a character of it; the "&" after it still ends the command', () => {
+    expect(gits('git log a>&git push')).toEqual([null, ['push']]);
+    expect(gits('git log a>b')).toEqual([null]);
+    expect(gits('git log 7>x')).toEqual([null]);
+    expect(gits('git log 2>&1')).toEqual([['log']]);
+    expect(gits("git log >'x'--force")).toEqual([null]);
+    for (const line of ['git log >&1', 'git log >& git push', 'git log 1>&2', 'git log <x']) expect(gits(line), line).toBe('asks');
+  });
+
+  it('PowerShell: a command behind "return" or a name that is given its result is still that command', () => {
+    for (const line of ['return git push', 'throw git push', '$y=git push', '$y = git push', '$y =git push', '$y.z = git push', '$a, $b = git push', '$a = $b = git push', '$a=$b=git push', '$y += git push', '$y??=git push']) {
+      const result = ps(line);
+      expect(result.findings, line).toEqual(expect.arrayContaining(['publishes', 'network']));
+      expect(result.parts.at(-1), line).toMatchObject({ program: 'git', subcommand: 'push' });
+    }
+    expect(ps('return 5').parts).toHaveLength(1);
+    expect(keys(ps('$y = "a b"'))).toEqual(['shell:set-variable']);
+    expect(keys(ps('$y = $z'))).toEqual(['shell:set-variable']);
+    expect(ps('$env:PATH="a\nb"').findings).toEqual(['environment-injection']);
+  });
+
+  it('PowerShell: a table entry that does more than hold one plain value is not passed over', () => {
+    for (const entry of [
+      'a = $b = calc evil', 'a = [int]$b=calc evil', 'a =\ncalc evil --x=1', 'a = & calc evil --x=1', 'a = 1 && calc evil', 'a = 1 || calc evil', "a = $function:git = 'x'", "a = $env:PATH = 'x'", "a = 'x' > f", 'a = (git status) > f',
+      "a = [IO.StreamWriter]'f'", "a = 'f' -as [IO.StreamWriter]", "[IO.StreamWriter]'f' = 1", '$b = 1', 'a b = 1', 'a = 1 calc', 'a = 1 + 2', 'a',
+    ])
+      for (const line of [`@{${entry}}`, `@{${entry}}; Get-Location`]) expect(ps(line).opaque, line).toBe(true);
+    // A program in one is seen as before, and an ordinary table stays readable.
+    expect(ps('@{a = -a/calc evil}').opaque).toBe(true);
+    expect(keys(ps('@{a = calc evil}'))).toEqual(['shell:calc']);
+    for (const line of ["@{Name = 'x'; 'Full Name' = \"a $y\"; Size = 10mb; Left = -5; Who = $env:USERNAME; Long = $x.Name.Length; On = $true; In = @($a); More = @{b = 'c'}}", "dir | select @{N='Size'; E={$_.Length}}"]) expect(ps(line).opaque, line).toBe(false);
+  });
+
+  it('PowerShell: a value that makes a thing of a type, writes a function, or goes on behind a sign, a comment or a dot', () => {
+    for (const line of [
+      "$x = [IO.StreamWriter]'f'", "$x = 'f' -as [IO.StreamWriter]", "$x -as [IO.StreamWriter]", "$x = [System.Windows.Data.X, PresentationFramework]@{}", "$x = [scriptblock]'calc'", "$x = 1, [IO.StreamWriter]'f'",
+      '$x = [int] $y = calc evil', '$x = -$z = calc evil',
+      "$function:git = 'calc'; git status", "${function:git} = 'calc'", "$alias:git = 'calc'", "Set-Item alias:git calc", "Set-Content function:git 'calc'", "New-Item 'Microsoft.PowerShell.Core\\Function::git' -Value calc", 'cd function:',
+      'do {} while (0) <#c#> calc evil', '$y<#c#>=calc evil', '$x.\ny = calc evil', '$x. \ny = calc evil', '$x::\ny = calc evil', 'in git status', 'return$x git status', 'break a calc evil', 'git log a`tb', '1 | % -Process${ calc evil }',
+      '$ExecutionContext.InvokeCommand | % InvokeScript calc', 'gi x | % Delete', 'gi x | foreach -MemberName Delete', './calc evil {}', '.\\calc evil (1)', './s.ps1 (1)', '$x = -a/calc evil', '$x=!./calc b', '$x = !calc evil',
+    ])
+      expect(ps(line).opaque, line).toBe(true);
+    for (const name of ['Set-Content', 'New-Item', 'Add-Content', 'Set-Item', 'Copy-Item x']) expect(ps(`${name} env:GIT_DIR x`).findings, name).toContain('environment-injection');
+    // The program is named.
+    for (const line of ['foreach ($i in calc evil --x=1) {}', 'foreach ($i in 1, 2) { calc evil }']) expect(ps(line).parts.map((part) => part.program), line).toContain('calc');
+    expect(ps('foreach ($i in Remove-Item x -Exclude a=b) {}').findings).toContain('destructive');
+    expect(ps('return return git push').parts.map((part) => part.program)).toEqual(['return']);
+    // Ordinary lines stay readable.
+    for (const line of [
+      '$x = [int]$y', "$x = [datetime]'2026-01-01'", '$x = [string[]]$y', '$x = [ordered]@{a = 1}', '$x = [pscustomobject]@{a = $b}', '$x = [math]::Pi', '$x = $y[0]', '$x = (dir)[0]', "$x = $y['a']", '$x = -5', '$x = -$y', '$x = !$y', '$x = -not $y', '$x = -join $y', '$x = $y -is [IO.FileInfo]',
+      'dir | % { $_.Name }', 'dir | % Name', 'dir | foreach -Process { $_.Length }', 'dir | ForEach-Object -Begin {} -Process {} -End {}', 'Get-Content env:PATH', 'Get-ChildItem function:', 'return $x', 'git add .\ngit status', 'cd ..\ndir', 'if ($a) { } elseif ($b) { }',
+    ])
+      expect(ps(line).opaque, line).toBe(false);
+  });
+
+  it('PowerShell: a dot in front of a quote or a variable is a word of its own', () => {
+    // `git -C .'--git-dir=e' status` runs in the repository `e`, with its settings. Read as one word it looks like a folder.
+    expect(gits("git -C .'--git-dir=e' status")).toBe('asks');
+    expect(gits('git -C ."push" status')).toEqual([['-C', '.', 'push', 'status']]);
+    expect(gits('git -C .\u2018push\u2019 status')).toEqual([null]);
+    expect(gits('git log .$x')).toEqual([null]);
+    // Further on in a word, or with more than the dot in front, it is one.
+    for (const line of ["git log ..'x'", "git log a.'x'", "git log ./'x'"]) expect(gits(line), line).toEqual([null]);
+    // `.'x.ps1'` runs that script.
+    for (const line of [".'x.ps1'", '."x.ps1" a', '.$c', "echo a; .'x.ps1'"]) expect(gits(line), line).toBe('asks');
+  });
+
+  it('PowerShell: a name with quotes in it is run like any other, so it is not taken for a value', () => {
+    for (const line of ["Remove-It''em a", 'Remove-It\u201c\u201dem a', 'dir | Remove-It""em', "g''it push", "$x = g''it push", "Stop-Computer''", "x; r''m a"]) expect(ps(line).opaque, line).toBe(true);
+    expect(keys(ps("'Remove-Item'"))).toEqual(['shell:value']);
+    expect(ps("'Remove-Item' a").opaque).toBe(true);
+  });
+
+  it('PowerShell: a command behind any name that is given its result is seen, however the name is written', () => {
+    for (const line of ["$h['k']=rm x", '$h["k"]=rm x', "$h['k'] = rm x", '$h["a=b"]=rm x', '$x["a"]*=rm x', '$h["k"]["l"]=rm x', '$script:x = $x, $y =$x[0] += rm x', '$x,$y=$x[1]=rm x', '${a b}=rm x', '$x.y["k"]=rm x', '$x = $y = $z=rm x']) {
+      expect(ps(line).findings, line).toContain('destructive');
+    }
+    // A pair of brackets in the name is worked out first, and then nothing is known of the rest.
+    expect(gits('$x,$y=$x[(1)]=git push')).toBe('asks');
+    // A quoted value is a value, and so is a number. `7z` is neither.
+    for (const line of ["$h['k']='rm x'", '$x = "rm x"', '$x = 5', '$x = 0x1F', '$x = 10mb', '$x = 1..5', '$x = .5', '$x = 1e3', '$x = -1', '$x = @(1)', '$x = [int]5', '$x = 5 + 3']) expect(ps(line).findings, line).toEqual([]);
+    expect(ps('$x = 7z a C:\\Windows\\k').findings).toContain('outside-workspace');
+    expect(keys(ps('$x = 7z a k'))).toContain('shell:7z');
+    // Neither is anything else that only begins like a number, and what holds a variable is not known.
+    for (const [line, program] of [['$x=1e a', '1e'], ['$x=1\\evil', 'evil'], ['$x=1kbb', '1kbb'], ['$x=1u a', '1u']] as const) expect(ps(line).parts.map((part) => part.program), line).toContain(program);
+    for (const line of ['$x=1$a', '$x=1$a+2', '$x=1:a', '$x=1\u00e9', "$x=0x'a'"]) expect(ps(line).opaque, line).toBe(true);
+    for (const line of ['$x=5+$y', '$x=2*$y', '$x=1..$n', '$a[$i]=0']) expect(ps(line).findings, line).toEqual([]);
+  });
+
+  it('PowerShell: "&" behind "=" or "return" is the call operator, so what it runs is not known', () => {
+    for (const line of ['$x = & $c push', '$x=& $c push', '$x =& $c', 'return & $c push', 'return . $c', "$x = & 'a.ps1'", "$x = .'a.ps1'", 'throw & $c', '& 0x10', '& 1u a', '& 0b1', '& 0x']) expect(gits(line), line).toBe('asks');
+    expect(gits('$x = & git push')).toEqual([['push']]);
+    // Behind a command it is the sign for "in the background", and what follows is the next command.
+    expect(gits('git log & git push')).toEqual([['log'], ['push']]);
+  });
+
+  it('PowerShell: a block ends its statement, and what stands behind it is a command', () => {
+    for (const front of [
+      'if (1) {}', 'if (1) {} else {}', 'if (1) {} elseif (2) {}', 'while (0) {}', 'for (;;) {}', 'foreach ($i in 1) {}', 'switch (1) { 1 {} }', 'do {} while (0)', 'do {} until (0)', 'try {} catch {}', 'try {} finally {}', 'try {} catch [Exception] {}',
+      'function f {}', 'filter f {}', 'param ()', 'param ($a)', 'trap {}', 'class A {}', 'enum A {}', 'data {}', 'begin {}', '$x = if (1) {}', '$x = foreach ($i in 1) {}',
+    ]) {
+      for (const line of [`${front} git push`, `${front}git push`, `${front} Remove-Item a; git push`]) expect(gits(line), line).toContainEqual(['push']);
+      expect(ps(`${front} rm a`).findings, front).toContain('destructive');
+    }
+    // A line that begins with `in` is the rest of a `foreach` or a program of that name.
+    expect(gits('foreach ($i\nin git push) {}')).toBe('asks');
+    expect(gits('in git push')).toBe('asks');
+    // The words that go on with the statement are not commands, also on the next line.
+    for (const line of ['if (1) { git a } else { git b }', 'if (1) { git a }\nelse { git b }', 'try { git a } catch { git b }']) {
+      expect(gits(line), line).toEqual([['a'], ['b']]);
+      expect(ps(line).findings, line).toEqual([]);
+    }
+    // As the name of a command, or behind a pipe, such a word is no statement.
+    expect(gits('1 | foreach { git a } | sort')).toEqual([['a']]);
+    expect(ps("& 'if' {} git push").parts.some((part) => part.program === 'git')).toBe(false);
+  });
+
+  it('PowerShell: the values of a table are commands where they are not values', () => {
+    for (const line of ['@{a = git push}', '@{a=git push}', '@{a=1;b=git push}', '@{a=1\nb=git push}', '@{"a b"=git push}', "@{'a'=git push}", '@{a=@{b=git push}}', '$x = @{a=git push}', 'echo @{a=git push}', '@{a = 1 | git push}', '@{a = if (1) {git push}}']) {
+      expect(ps(line).findings, line).toContain('publishes');
+    }
+    for (const line of ['@{a = & $c}', '@{a = $x.Delete()}', '@{a}']) expect(ps(line).opaque, line).toBe(true);
+    for (const line of ['$x = @{}', "$x = @{ Name = 'a'; Size = 5; Of = $y; At = 1.5 }", "echo @{ 'a b' = 'git push' }", 'sort @{ Expression = { $_.Name } }']) expect(ps(line).findings, line).toEqual([]);
+  });
+
+  it('PowerShell: a call on a value is opaque, wherever it stands, unless it is one of those that only give another value', () => {
+    for (const line of ['$s.Delete()', '$null = $s.Delete()', 'echo $s.Delete()', 'echo a,$s.Delete()', "echo 'a'.Delete()", '$x = (1).Delete()', '$x = $s[0].Delete()', "$x = [IO.File]::Delete('a')", "echo [IO.File]::Delete('a')", "[Diagnostics.Process]::Start('a')", '$x = $s.$m()', '$x = $s."Delete"()', '$x = $s.Trim().Delete()', '$x = $s.Delete().Trim()', '$x = $s::Join()', 'return $s.Kill()', 'if (1) {} $s.Kill()']) {
+      expect(ps(line).opaque, line).toBe(true);
+    }
+    for (const line of ['$x = $s.Trim()', "$x = $s.Split(',')", "$x = $s.Replace('a','b').Trim()", '$x = [math]::Round($y, 2)', "$x = [IO.Path]::Combine('a','b')", 'echo $s.ToUpper()', '$null = $list.Add(1)', 'echo $s.Length']) {
+      expect(ps(line).findings, line).toEqual([]);
+    }
+  });
+
+  it('PowerShell: a redirection with nothing in front of it is the name of a command, so what follows is not read as one', () => {
+    for (const line of ['2>&1 git status', '>a git status', '& 1>a git status', 'git a; 2>&1', '*>a git push']) expect(gits(line), line).toBe('asks');
+    expect(gits('git status 2>&1')).toEqual([['status']]);
+    expect(ps('(git status) > a.txt').opaque).toBe(false);
+  });
+
+  it('PowerShell: "--%" glued to anything but a bare word is not followed either', () => {
+    for (const line of ["echo $x.y--% '\ngit push #'", "echo $x[0]--% '\ngit push #'", "echo 'a'--% '\ngit push #'", "echo $x--% '\ngit push #'"]) expect(gits(line), line).toBe('asks');
+  });
+
+  it('PowerShell: each entry of a list is a place of its own, and "/word" is one for its own commands', () => {
+    const at = (line: string) => classifyCommand(line, 'powershell', { workspaceRoot: 'C:\\work', deniedPaths: ['C:\\secret'], homeDir: 'C:\\home' }).findings;
+    for (const line of ['cat a.txt,C:\\secret\\k', 'cat a, C:\\secret\\k', 'cat -Path a,C:\\secret\\k', 'cat a,\\secret\\k', 'cat -Path:a,C:\\secret\\k', 'rm a,C:\\secret\\k', 'cp a,C:\\secret\\k b']) expect(at(line), line).toContain('protected-path');
+    for (const line of ['rm a,C:\\Users\\me', 'gci /Users', 'cat /etc/hosts']) expect(at(line), line).toContain('outside-workspace');
+    for (const line of ['cat a.txt,b.txt', 'rd /s /q cache', 'ipconfig /all']) expect(at(line), line).not.toContain('outside-workspace');
+  });
+
+  it('sh: a command inside brackets for sums, inside `${…}` or behind `$\'…\'` is not overlooked', () => {
+    for (const line of ['echo $(($(git push)0))', 'echo $((`git push`))', 'echo "$(($(git push)))"', 'git status ${x:-$(git push)}', 'echo "${x:-`git push`}"', "git log $'a\\'' ; git push #'", 'echo ${x@P}', 'echo $((1+(2))']) expect(sh(line).opaque, line).toBe(true);
+    // Two brackets that do not close together are a command in brackets.
+    expect(sh('echo $((git push); (true))').findings).toContain('publishes');
+    for (const line of ['echo $((1 + 2))', 'echo $(( (1+2) * 3 ))', 'echo ${x:-abc}', 'echo ${x#pre}', "git log $'plain'"]) expect(sh(line).findings, line).toEqual([]);
+  });
+
+  it('a very long line is read in a moment, whatever it is made of', () => {
+    // Just under the length at which nothing is read any more.
+    const N = 98_000;
+    const lines: Record<string, string> = {
+      'comment signs after a value': `$x${'#'.repeat(N)}`,
+      'beginnings of comments': `$x${'<#'.repeat(N / 2)}`,
+      'a parameter': `git -${'a'.repeat(N)}`,
+      'open brackets behind an escape': `foo ${'`( '.repeat(N / 3)}`,
+      'names': `$x=${'$y='.repeat(N / 4)}git`,
+      'names with quotes': `$x${"['a=b']".repeat(N / 8)}=git`,
+      'quotes': `git ${"'a'".repeat(N / 4)}`,
+      'brackets': `${'('.repeat(N / 2)}${')'.repeat(N / 2)}`,
+      'blocks': 'if (1) {} '.repeat(N / 10),
+      'a table': `@{${'b=1;'.repeat(N / 5)}}`,
+      'a list': `cat ${'a,'.repeat(N / 3)}`,
+    };
+    for (const [what, line] of Object.entries(lines)) {
+      const began = performance.now();
+      ps(line);
+      expect(line.length, what).toBeLessThan(100_000);
+      expect(performance.now() - began, what).toBeLessThan(4000);
+    }
+  }, 60_000);
+
+  it('PowerShell: after "--%" everything is handed on as it stands, up to the end of the line whatever quotes it holds, so it is not followed', () => {
+    expect(gits("git --% 'x\ngit push'")).toBe('asks');
+  });
+
   it('the labels and the rule key do not depend on it', () => {
     expect(sh('git add *').parts[0]).toMatchObject({ ruleKey: 'shell:git add', findings: [] });
     expect(sh('git add .').parts[0]).toMatchObject({ ruleKey: 'shell:git add', findings: [], args: ['add', '.'] });
