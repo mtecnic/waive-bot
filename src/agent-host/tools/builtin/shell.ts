@@ -7,7 +7,7 @@ import { RUNNER_TEXTS } from '../../sandbox/runner';
 import { statusLine } from '../guardrails';
 import { LIST_IT_NOTE, NO_OTHER_WAY_NOTE, PERMANENT_NOTE, REFUSAL_PREFIX, RETRY_NOTE, RefusedBeforeAsking, refusalText } from '../refusals';
 import { commandKind, commandTiming, deriveTimeout, timingWorkspaceId } from './commandTiming';
-import { botWritableRoots, commandUsesGit, gitNeedsOutside } from './gitRoute';
+import { botWritableRoots, commandUsesGit, gitMayRunAlone, gitNeedsOutside } from './gitRoute';
 import { classifyCommand, FINDING_DESCRIPTIONS } from './shellClassifier';
 import type { CommandClassification, CommandPart } from './shellClassifier';
 
@@ -225,6 +225,8 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
     // the container, and only on the owner's yes for this one command (gitRoute.ts), or, while the owner is at
     // the app, by a rule the main process learned from the owner's own answers. With nobody present there is
     // nobody to give that yes and no rule answers either; the request is not left waiting: it is refused here.
+    // Unless the owner switched on that such rules also answer then: the main process is asked, and answers at
+    // once, by a rule or with a no.
     let outside = false;
     if (gitNeedsOutside(capabilities) && typeof ctx.services.runner.runOutside === 'function') {
       try {
@@ -233,7 +235,7 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
         return refused(SHELL_REFUSALS.unclassifiable, 'policy_refused', 'Not run: the command could not be checked');
       }
     }
-    if (outside && ctx.unattended) return refused(SHELL_REFUSALS.gitUnattended, 'policy_refused', 'Not run: Git commands are not run in unattended work on this computer');
+    if (outside && ctx.unattended && !gitMayRunAlone(() => ctx.services.settings())) return refused(SHELL_REFUSALS.gitUnattended, 'policy_refused', 'Not run: Git commands are not run in unattended work on this computer');
 
     const limits = ctx.policy.limits;
     const wanted = args.timeout_seconds !== undefined ? args.timeout_seconds * 1000 : limits.shellTimeoutMs;
@@ -340,9 +342,10 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
       // it changed between the decision and now, the command is not run on the weaker runner: it is refused and
       // can be sent again, when it will be judged, and asked about, as an uncontained command.
       if (prepared.outside) {
-        // The yes was for a run outside a container that Git cannot start in. Unattended work never gets here
-        // (refused above), and is refused again should anything have changed in between.
-        if (ctx.unattended) return { ok: false, status: 'policy_refused', modelText: SHELL_REFUSALS.gitUnattended, summary: 'Not run: Git commands are not run in unattended work on this computer' };
+        // The yes was for a run outside a container that Git cannot start in. Unattended work gets here only
+        // where the owner has switched that on (refused above otherwise), which is looked at again: they may
+        // have switched it off in between.
+        if (ctx.unattended && !gitMayRunAlone(() => ctx.services.settings())) return { ok: false, status: 'policy_refused', modelText: SHELL_REFUSALS.gitUnattended, summary: 'Not run: Git commands are not run in unattended work on this computer' };
         const now = await ctx.services.runner.capabilities().catch(() => null);
         if (now === null || !gitNeedsOutside(now) || typeof ctx.services.runner.runOutside !== 'function') {
           return { ok: false, status: 'policy_refused', modelText: SHELL_REFUSALS.outsideChanged, summary: 'Not run: commands no longer run that way on this computer' };

@@ -467,7 +467,7 @@ test('attachments: a rule learned with a file from the bot\'s own folder sends s
 
 test('Git where the Windows container cannot open NUL: after three allows a kind of Git command in one folder can stop asking, and it asks again as soon as an alias is added to the repository\'s configuration', async () => {
   const STATUS = 'git status';
-  const { page, server, dir, workspaceDir } = await launch({ server: { script: [] }, env: QUICK });
+  const { page, server, dir, workspaceDir } = await launch({ server: { script: [] }, env: QUICK, hostOverrides: TICK });
   await waitForPicker(page, 'mock/mock-model');
   const caps = (await page.evaluate('window.waivebot.exec.status()')) as { kind: string; available: boolean; fsWriteConfined: boolean; nulDeviceClosed?: boolean; note: string };
   test.skip(!caps.available, `commands cannot be run on this machine (${caps.kind}): ${caps.note}`);
@@ -530,6 +530,32 @@ test('Git where the Windows container cannot open NUL: after three allows a kind
   expect(String(row?.['resource'])).toBe('shell:outside-container:git status');
   expect(String(row?.['detail'])).toContain('runs outside the container');
 
+  // With nobody there the rule answers nothing until the owner switches that on. Then what it covers runs, and
+  // anything else is refused at once; in no case is a Git command left waiting.
+  const alone = async (id: string, command: string): Promise<{ ok: boolean; status?: string; modelText: string }> => {
+    server.setScript([
+      { when: hasTools, toolCalls: [{ name: 'run_command', args: { command } }] },
+      { when: hasTools, text: 'Reported.' },
+    ]);
+    await saveRoutine(page, { id, name: id, trigger: { kind: 'once', at: new Date(Date.now() + 1500).toISOString() }, prompt: 'Report on the repository.' });
+    await expect.poll(async () => finished(await runsOf(page, id)), { timeout: 60_000 }).toBe(1);
+    expect((await page.evaluate('window.waivebot.approvals.list()')) as unknown[]).toEqual([]);
+    const records = transcriptRecords(dir, `routine-${id}-`).filter((record) => record['kind'] === 'tool' && record['name'] === 'run_command');
+    expect(records).toHaveLength(1);
+    return records[0] as unknown as { ok: boolean; status?: string; modelText: string };
+  };
+  const off = await alone('git-off', STATUS);
+  expect(off.ok).toBe(false);
+  expect(off.modelText).toContain('not run in scheduled or unattended work');
+  await changeSettings(page, 's.approvals.learning.gitAlone = true');
+  const on = await alone('git-on', STATUS);
+  expect(on.modelText).toMatch(/On branch|No commits yet/);
+  expect(on.ok).toBe(true);
+  expect(String(auditLines(dir).filter((line) => line['status'] === 'allowed-by-learned-rule').at(-1)?.['detail'])).toContain('nobody was present');
+  const uncovered = await alone('git-other', 'git add -A');
+  expect(uncovered.ok).toBe(false);
+  expect(uncovered.modelText).toContain('nobody is here to allow it');
+
   // An alias appears in the repository's configuration: the very same command asks again, and the answer is not counted.
   appendFileSync(join(workspaceDir, '.git', 'config'), '\n[alias]\n\tst = status\n');
   await ask();
@@ -547,4 +573,32 @@ test('Git where the Windows container cannot open NUL: after three allows a kind
   await answerApprovalInline(page, 'deny');
   await done(7);
   await expect.poll(async () => (await page.evaluate('window.waivebot.approvals.learned()')) as unknown[]).toEqual([]);
+});
+
+test('Settings: the two switches for Git are off, say what they give up, are kept, and cannot be used while learning is off', async () => {
+  const { page } = await launch({ server: { script: [] } });
+  await waitForPicker(page, 'mock/mock-model');
+  const learning = (): Promise<unknown> => page.evaluate('window.waivebot.settings.get().then((s) => s.approvals.learning)');
+  await page.getByTestId('open-settings').click();
+  const push = page.getByTestId('learning-git-push');
+  const alone = page.getByTestId('learning-git-alone');
+  await expect(push).not.toBeChecked();
+  await expect(alone).not.toBeChecked();
+  await expect(page.getByTestId('settings-panel')).toContainText('the app cannot say what is in a push');
+  await expect(page.getByTestId('settings-panel')).toContainText('is refused there, not kept waiting');
+  // Each shows what is saved, so it changes a moment after the click.
+  await push.click();
+  await expect(push).toBeChecked();
+  await expect.poll(learning).toMatchObject({ enabled: true, gitPush: true, gitAlone: false });
+  await alone.click();
+  await expect(alone).toBeChecked();
+  await expect.poll(learning).toMatchObject({ enabled: true, gitPush: true, gitAlone: true });
+  await page.getByTestId('learning-enabled').click();
+  await expect(push).toBeDisabled();
+  await expect(alone).toBeDisabled();
+  await page.getByTestId('learning-enabled').click();
+  await expect(push).toBeEnabled();
+  await push.click();
+  await expect(push).not.toBeChecked();
+  await expect.poll(learning).toMatchObject({ enabled: true, gitPush: false, gitAlone: true });
 });

@@ -121,8 +121,8 @@ afterEach(async () => {
 
 describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what a crafted repository can do, and what the check says', () => {
   it('a repository as Git makes it is let through, and Git does what it was asked', async () => {
-    expect(await judge('git status')).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'read' } });
-    expect(await judge('git add -A')).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'local' } });
+    expect(await judge('git status')).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'read' }, ownWords: true });
+    expect(await judge('git add -A')).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'local' }, ownWords: true });
     expect(git(repo, ['status', '--short']).code).toBe(0);
     expect(git(repo, ['log', '--oneline']).out.split('\n').filter((line) => line !== '')).toHaveLength(2);
     // The real index of a real repository is read, and holds no repository inside it.
@@ -343,6 +343,57 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
     }
   });
 
+  it('a push of one named branch can land on another one, or take tags along; and the check sees each way', async () => {
+    const setup = routeEnv({ GIT_CONFIG_COUNT: '0' });
+    const config = join(repo, '.git', 'config');
+    const clean = await readFile(config, 'utf8');
+    git(repo, ['branch', 'other'], setup);
+    git(repo, ['tag', '-a', 'v1', '-m', 'one'], setup);
+    /** Pushes `main` to a new, empty repository under the route's environment, and returns the names it then has. */
+    const landed = async (branch: string, extra: string): Promise<string[]> => {
+      const target = join(base, `target-${Math.random().toString(36).slice(2, 8)}.git`);
+      expect(git(base, ['init', '-q', '--bare', target], setup).code).toBe(0);
+      await writeFile(config, `${clean}[remote "origin"]\n\turl = file://${target}\n${extra}`);
+      const run = git(repo, ['push', 'origin', branch]);
+      expect(run.code, run.out).toBe(0);
+      return git(target, ['for-each-ref', '--format=%(refname)'], { ...setup, GIT_DIR: target }).out.trim().split('\n').sort();
+    };
+    /** The same settings with an address a rule can be for, put to the check. */
+    const checked = async (branch: string, extra: string): Promise<GitJudgement> => {
+      await writeFile(config, `${clean}[remote "origin"]\n\turl = https://example.test/team/site.git\n${extra}`);
+      return judgeGitRequest({ request: { payload: { tool: 'run_command', shell: 'sh', command: `git push origin ${branch}`, cwd: repo, stdin: null, outsideContainer: true } }, policy: policy(), push: true });
+    };
+    // As it should be: one branch, under its own name.
+    expect(await landed('main', '')).toEqual(['refs/heads/main']);
+    expect(await checked('main', '')).toMatchObject({ ok: true, atom: { kind: 'push', branch: 'main', remote: 'https://example.test/team/site' } });
+
+    const upstream = '[push]\n\tdefault = upstream\n[branch "main"]\n\tremote = origin\n\tmerge = refs/heads/release\n';
+    expect(await landed('main', upstream)).toEqual(['refs/heads/release']);
+    expect(await checked('main', upstream)).toMatchObject({ ok: false, why: 'push-lands-on-another-branch' });
+
+    const tags = '[push]\n\tfollowTags = true\n';
+    expect(await landed('main', tags)).toEqual(['refs/heads/main', 'refs/tags/v1']);
+    expect(await checked('main', tags)).toMatchObject({ ok: false, why: 'push-sends-tags' });
+
+    // A branch that is only a pointer to another: Git sends it to where it points.
+    await writeFile(join(repo, '.git', 'refs', 'heads', 'pointer'), 'ref: refs/heads/other\n');
+    expect(await landed('pointer', '')).toEqual(['refs/heads/other']);
+    expect(await checked('pointer', '')).toMatchObject({ ok: false, why: 'push-not-a-branch-here' });
+
+    // And it only adds: a branch over there that has moved on is not overwritten.
+    const ahead = join(base, 'ahead.git');
+    expect(git(base, ['clone', '-q', '--bare', repo, ahead], setup).code).toBe(0);
+    const other = join(base, 'ahead-work');
+    expect(git(base, ['clone', '-q', '-b', 'main', ahead, other], setup).code).toBe(0);
+    git(other, ['commit', '-q', '--allow-empty', '-m', 'theirs'], setup);
+    expect(git(other, ['push', '-q', 'origin', 'main'], setup).code).toBe(0);
+    git(repo, ['commit', '-q', '--allow-empty', '-m', 'ours'], setup);
+    await writeFile(config, `${clean}[remote "origin"]\n\turl = file://${ahead}\n`);
+    const refused = git(repo, ['push', 'origin', 'main']);
+    expect(refused.code).not.toBe(0);
+    expect(git(ahead, ['log', '-1', '--format=%s', 'main'], { ...setup, GIT_DIR: ahead }).out.trim()).toBe('theirs');
+  });
+
   it('N1: `--unified` and `--abbrev` do not take the next word, so what follows them is an option of its own', async () => {
     await writeFile(join(repo, 'f.txt'), 'three\n');
     const out = join(repo, 'out.txt');
@@ -471,12 +522,15 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
     await writeFile(join(other, 'secret.txt'), 'OUTSIDE-CONTENT\n');
     git(other, ['add', 'secret.txt'], setup);
     git(other, ['commit', '-q', '-m', 'secret'], setup);
-    const commit = git(other, ['rev-parse', 'HEAD'], setup).out.trim();
+    // The folder of a loose object is named by the first two characters of its name, which nobody chooses. One this
+    // repository has already cannot be replaced by a link here, so commits are made until there is one it has not.
+    const nameOf = (): string => git(other, ['rev-parse', 'HEAD'], setup).out.trim();
+    while (existsSync(join(repo, '.git', 'objects', nameOf().slice(0, 2)))) expect(git(other, ['commit', '-q', '--amend', '-m', `secret ${nameOf()}`], setup).code).toBe(0);
+    const commit = nameOf();
     expect(git(repo, ['cat-file', '-e', commit]).code).not.toBe(0);
 
     // A loose-object folder that is really the other repository's.
     const two = commit.slice(0, 2);
-    expect(existsSync(join(repo, '.git', 'objects', two))).toBe(false);
     await symlink(join(other, '.git', 'objects', two), join(repo, '.git', 'objects', two));
     expect(git(repo, ['cat-file', '-t', commit]).out.trim()).toBe('commit');
     expect(await judge('git log')).toEqual({ ok: false, why: 'link-in-git-folder', repository: true, kind: 'read' });

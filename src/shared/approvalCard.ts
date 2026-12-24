@@ -69,6 +69,8 @@ const REPOSITORY_CONCERNS: readonly (readonly [RegExp, string])[] = [
   [/^home-ssh-settings$/, 'the private home folder commands are given holds settings for connections (ssh), which a bot could have written'],
   [/^home-/, 'the private home folder commands are given holds Git settings a bot could have written'],
   [/^working-folder-too-large$/, 'this folder is too large for the app to look through for repositories inside it'],
+  [/^push-sends-tags$/, 'this repository is set up to send its tags along with every push'],
+  [/^push-lands-on-another-branch$/, 'this repository is set up so that this push can land on another branch than the one it names'],
   [/^git-folder-too-large$/, 'this repository holds more files of its own than the app looks through for links to other places'],
 ];
 

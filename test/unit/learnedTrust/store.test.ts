@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { LearnedTrust } from '../../../src/main/approvals/learned';
 import type { AuditInput } from '../../../src/shared/audit';
-import { LEARN_MIN_GAP_MS, LEARNED_RULE_IDLE_DAYS } from '../../../src/shared/learnedTrust';
+import { LEARN_MIN_GAP_MS, LEARNED_PUSH_DAILY_CAP, LEARNED_RULE_IDLE_DAYS } from '../../../src/shared/learnedTrust';
 import type { LearnedAtom } from '../../../src/shared/learnedTrust';
 import { removeTempDirAsync, WINDOWS } from '../../fixtures/platform';
 
@@ -227,6 +227,80 @@ describe('learned trust: rules', () => {
     const again = open();
     await again.load();
     expect(again.rules()).toEqual([]);
+  });
+
+  describe('pushes by rule', () => {
+    const PUSH: LearnedAtom = { type: 'git', repo: '/work/site', kind: 'push', remote: 'https://example.test/team/site', branch: 'main' };
+
+    it('are counted per bot for 24 hours, over a restart, and no more than the daily number is let through', async () => {
+      let store = open();
+      await store.load();
+      for (let i = 0; i < LEARNED_PUSH_DAILY_CAP - 1; i += 1) expect(await store.takePush('assistant')).toBe(true);
+      store = open();
+      await store.load();
+      expect(store.pushesLately('assistant')).toBe(LEARNED_PUSH_DAILY_CAP - 1);
+      // Asked for at the same moment: one of them gets the last place.
+      expect((await Promise.all([store.takePush('assistant'), store.takePush('assistant'), store.takePush('assistant')])).filter(Boolean)).toHaveLength(1);
+      expect(await store.takePush('clerk')).toBe(true);
+      // The clock set back does not free a place; the day going by does.
+      now -= 2 * DAY;
+      expect(await store.takePush('assistant')).toBe(false);
+      now += 3 * DAY + 1000;
+      expect(store.pushesLately('assistant')).toBe(0);
+      expect(await store.takePush('assistant')).toBe(true);
+    });
+
+    it('one that cannot be written down is not let through', async () => {
+      const store = open();
+      await store.load();
+      expect(await store.takePush('assistant')).toBe(true);
+      await store.settled();
+      // A file where the folder was: nothing can be written there, on any system and for any account.
+      await rm(dir, { recursive: true });
+      await writeFile(dir, '');
+      expect(await store.takePush('assistant')).toBe(false);
+    });
+
+    it('a list of them that cannot be read leaves no rule in force; a file from before there was one reads as none', async () => {
+      let store = open();
+      await store.load();
+      await allowTimes(store, 'assistant', [GIT], 3);
+      await store.create('assistant', [GIT], 'offered');
+      expect(await store.takePush('assistant')).toBe(true);
+      await store.settled();
+      const file = join(dir, 'learned.json');
+      const kept = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>;
+      const { pushes, ...before } = kept;
+      expect(pushes).toEqual([{ botId: 'assistant', at: new Date(now).toISOString() }]);
+      await writeFile(file, JSON.stringify(before));
+      store = open();
+      await store.load();
+      expect(store.rules()).toHaveLength(1);
+      expect(store.pushesLately('assistant')).toBe(0);
+      await writeFile(file, JSON.stringify({ ...before, pushes: 'none' }));
+      store = open();
+      await store.load();
+      expect(store.rules()).toEqual([]);
+    });
+
+    it('switched off, rules and counts for sending go, each with a line in the activity log, and nothing else does', async () => {
+      const store = open();
+      await store.load();
+      for (const atom of [PUSH, GIT]) {
+        await allowTimes(store, 'assistant', [atom], 3);
+        await store.create('assistant', [atom], 'offered');
+      }
+      await allowTimes(store, 'clerk', [PUSH], 2);
+      const around = { botIds: new Set(['assistant', 'clerk']), workspaces: new Map([['assistant', '/work'], ['clerk', '/work']]), mailboxes: new Map<string, string>() };
+      await store.reconcile({ ...around, gitPush: true });
+      expect(store.rules()).toHaveLength(2);
+      expect(store.count('clerk', [PUSH])).toBe(2);
+      audit = [];
+      await store.reconcile({ ...around, gitPush: false });
+      expect(store.rules()).toMatchObject([{ atom: GIT }]);
+      expect(store.count('clerk', [PUSH])).toBe(0);
+      expect(audit.filter((entry) => entry.status === 'learned-rule-removed')).toHaveLength(1);
+    });
   });
 
   it('a removed bot, another folder for a bot, a removed mailbox and a mailbox with another address each end what stood on them', async () => {

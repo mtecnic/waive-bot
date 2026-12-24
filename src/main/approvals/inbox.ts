@@ -443,10 +443,13 @@ export class ApprovalInbox {
       }
 
       // A command that would run outside the protective container is never left waiting for later: by the time
-      // somebody answered, it would run with nobody watching. Nor does a learned rule answer for it: a rule
-      // answers for a Git command only while the owner is at the app. The host refuses it before asking; this
-      // is the same rule held here, where the decision is made.
-      if (request.unattended && runsOutsideContainer(request)) return this.refuse(request, hash, 'outside-container-unattended');
+      // somebody answered, it would run with nobody watching. Nor does a learned rule answer for it, unless the
+      // owner switched on that Git rules also answer while they are away (off unless they do); then it is refused
+      // a few lines down where no rule covers it. The host refuses it before asking; this is the same rule held
+      // here, where the decision is made.
+      const outsideAlone = request.unattended && runsOutsideContainer(request);
+      const learning = settings.approvals.learning;
+      if (outsideAlone && !(learning.enabled && learning.gitAlone && !messaging)) return this.refuse(request, hash, 'outside-container-unattended');
       // Nor is a lock, a door or a script of the owner's home: a yes given hours later would open it hours later.
       // Here it is not enough that the asker says somebody is there. A goal says so for as long as it runs, and so
       // do its helpers, while the owner has long gone; so what counts is the kind of conversation (`homeSecureMayAsk`).
@@ -483,7 +486,7 @@ export class ApprovalInbox {
         }
         if (judged !== null) {
           const rules = this.deps.learned.store.covering(bot.id, judged.atoms);
-          if (rules !== null && judged.held === null && this.deps.learned.admit(request, place, now)) {
+          if (rules !== null && judged.held === null && (await this.deps.learned.admit(request, place, now, judged))) {
             const approvalId = newId();
             const recorded = await this.recordStrict({
               ...auditBase(request, hash),
@@ -492,11 +495,14 @@ export class ApprovalInbox {
             });
             if (!recorded) return denied('audit-unavailable');
             this.deps.learned.store.noteUsed(rules);
-            return { outcome: 'approved', token: this.issueToken(approvalId, hash, 'allow-once', request, now), via: 'rule' };
+            return { outcome: 'approved', token: this.issueToken(approvalId, hash, 'allow-once', request, now), via: 'rule', ...(judged.ownWords === true ? { ownWords: true as const } : {}) };
           }
           learn = this.deps.learned.progress(bot.id, judged, place);
         }
       }
+
+      // Nobody is there and no rule answered: such a command is refused, never left waiting.
+      if (outsideAlone) return this.refuse(request, hash, 'outside-container-unattended');
 
       // Only a person can answer from here.
       const open = [...this.items.values()];

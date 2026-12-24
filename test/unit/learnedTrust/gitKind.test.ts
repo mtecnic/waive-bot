@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { branchOfHead, classifyGitArgs, defaultRemoteName, GIT_KIND_FINDINGS, GIT_KINDS, GIT_OPTION_TABLES, looksLikeRemoteName, normaliseRemoteUrl, parseGitConfig, pathForms, remoteAddress } from '../../../src/shared/gitTrust';
+import { branchFileIsCommit, branchOfHead, classifyGitArgs, defaultRemoteName, GIT_KIND_FINDINGS, GIT_KINDS, GIT_OPTION_TABLES, looksLikeRemoteName, normaliseRemoteUrl, packedRefsHave, parseGitConfig, pathForms, pushAddress, remoteAddress } from '../../../src/shared/gitTrust';
 import type { GitConfigEntry, GitVerdict } from '../../../src/shared/gitTrust';
 
 const words = (line: string): string[] => line.split(' ').filter((word) => word !== '');
@@ -10,8 +10,8 @@ const kind = (line: string): string => {
 };
 const never = (line: string): boolean => !judge(line).learnable;
 
-describe('Git command kinds: there are three, each learned by itself', () => {
-  it('looking, changing without discarding, and fetching; sending is not one of them', () => {
+describe('Git command kinds: three are learned by themselves, and a fourth only where the owner switched it on', () => {
+  it('looking, changing without discarding, and fetching; sending needs a switch of its own', () => {
     expect(GIT_KINDS).toEqual(['read', 'local', 'fetch']);
   });
 });
@@ -136,7 +136,7 @@ describe('Git command kinds: fetching, and why sending is none', () => {
     expect(judge('fetch https://example.test/team/site.git main')).toMatchObject({ kind: 'fetch', remote: 'https://example.test/team/site.git' });
   });
 
-  it('a push is never learned, whatever it sends and however it is written: it always asks', () => {
+  it('a push is no kind unless the owner switched it on, whatever it sends and however it is written: it always asks', () => {
     for (const line of [
       'push',
       'push origin',
@@ -157,7 +157,110 @@ describe('Git command kinds: fetching, and why sending is none', () => {
       expect(kind(line), line).toBe('never:sends');
     }
     expect(GIT_KINDS).not.toContain('push');
-    expect(Object.keys(GIT_OPTION_TABLES)).not.toContain('push');
+  });
+
+  describe('where the owner switched on that a push can be learned', () => {
+    const push = (line: string) => classifyGitArgs(line.split(' '), { push: true });
+    const why = (line: string): string => {
+      const verdict = push(line);
+      return verdict.learnable ? `${verdict.kind} ${verdict.remote ?? ''} ${verdict.branch ?? ''}` : verdict.why;
+    };
+
+    it.each([
+      ['push origin main', 'push origin main'],
+      ['push -u origin feature/x-1', 'push origin feature/x-1'],
+      ['push --set-upstream origin feature', 'push origin feature'],
+      ['push -qv --no-verify origin main', 'push origin main'],
+      ['push --dry-run origin main', 'push origin main'],
+      ['push -- origin main', 'push origin main'],
+      ['push https://example.test/team/site.git main', 'push https://example.test/team/site.git main'],
+      ['-C site push origin main', 'push origin main'],
+    ])('%s is one: one place, one branch', (line, expected) => {
+      expect(why(line)).toBe(expected);
+    });
+
+    it.each([
+      // Where it goes, or what it carries, is not in the words.
+      ['push', 'push-names-no-branch'],
+      ['push origin', 'push-names-no-branch'],
+      ['push -u origin', 'push-names-no-branch'],
+      ['push origin HEAD', 'push-not-one-plain-branch'],
+      ['push origin @', 'push-not-one-plain-branch'],
+      // More than one, or one under another name.
+      ['push origin main release', 'push-sends-more-than-one'],
+      ['push origin tag v1', 'push-sends-more-than-one'],
+      ['push origin main:release', 'push-not-one-plain-branch'],
+      ['push origin main:main', 'push-not-one-plain-branch'],
+      ['push origin refs/heads/*', 'push-not-one-plain-branch'],
+      ['push --tags origin main', 'unknown-option'],
+      ['push --follow-tags origin main', 'unknown-option'],
+      ['push --all origin', 'unknown-option'],
+      ['push --branches origin', 'unknown-option'],
+      ['push --mirror origin', 'unknown-option'],
+      // Overwrites or deletes.
+      ['push --force origin main', 'unknown-option'],
+      ['push -f origin main', 'unknown-option'],
+      ['push -uf origin main', 'unknown-option'],
+      ['push --force-with-lease origin main', 'unknown-option'],
+      ['push --force-with-lease=main origin main', 'unknown-option'],
+      ['push --force-if-includes origin main', 'unknown-option'],
+      ['push --fo origin main', 'unknown-option'],
+      ['push origin +main', 'push-not-one-plain-branch'],
+      ['push origin :main', 'push-not-one-plain-branch'],
+      ['push --delete origin main', 'unknown-option'],
+      ['push -d origin main', 'unknown-option'],
+      ['push --prune origin main', 'unknown-option'],
+      // Elsewhere, another program, words for the other side, a signature, submodules.
+      ['push --repo=https://evil.test/x origin main', 'unknown-option'],
+      ['push --receive-pack=evil origin main', 'unknown-option'],
+      ['push --exec=evil origin main', 'unknown-option'],
+      ['push -o ci.skip origin main', 'unknown-option'],
+      ['push --push-option=x origin main', 'unknown-option'],
+      ['push --signed origin main', 'unknown-option'],
+      ['push --recurse-submodules=on-demand origin main', 'unknown-option'],
+      // Names Git allows no branch to have; as a path they would lead elsewhere.
+      ['push origin a/../b', 'push-not-one-plain-branch'],
+      ['push origin a//b', 'push-not-one-plain-branch'],
+      ['push origin main/', 'push-not-one-plain-branch'],
+      ['push origin a/.b', 'push-not-one-plain-branch'],
+      ['push origin main.lock', 'push-not-one-plain-branch'],
+      ['push origin main.LOCK/x', 'push-not-one-plain-branch'],
+      ['push origin main.', 'push-not-one-plain-branch'],
+      ['push origin a|b', 'push-not-one-plain-branch'],
+      ['-c push.default=matching push origin main', 'sets-configuration'],
+    ])('%s is none (%s)', (line, expected) => {
+      expect(why(line)).toBe(expected);
+    });
+
+    it('nothing else is read differently', () => {
+      for (const line of ['status', 'add -A', 'fetch origin', 'reset --hard', 'clone https://example.test/a/b', 'config user.name x', 'subtree push origin main', 'lfs push origin main', 'stash push']) {
+        expect(push(line), line).toEqual(classifyGitArgs(line.split(' ')));
+      }
+    });
+
+    it('the address for sending is the remote\'s own one for that, else its only address; and a remote needs an address in any case', () => {
+      const config = (text: string) => {
+        const parsed = parseGitConfig(text);
+        if (!parsed.ok) throw new Error(parsed.why);
+        return parsed.entries;
+      };
+      expect(pushAddress(config('[remote "origin"]\n\turl = https://h.test/a/b\n'), 'origin')).toBe('https://h.test/a/b');
+      expect(pushAddress(config('[remote "origin"]\n\turl = https://h.test/a/b\n\tpushurl = https://h.test/me/b\n'), 'origin')).toBe('https://h.test/me/b');
+      expect(pushAddress(config('[remote "origin"]\n\turl = https://h.test/a/b\n\tpushurl = https://h.test/me/b\n\tpushurl = https://evil.test/x\n'), 'origin')).toBeNull();
+      expect(pushAddress(config('[remote "origin"]\n\turl = https://h.test/a/b\n\turl = https://evil.test/x\n'), 'origin')).toBeNull();
+      expect(pushAddress(config('[remote "origin"]\n\tpushurl = https://h.test/me/b\n'), 'origin')).toBeNull();
+      expect(pushAddress(config('[remote "origin"]\n\turl = https://h.test/a/b\n'), 'other')).toBeNull();
+    });
+
+    it('a branch\'s file is a commit or it is not taken; a list of packed branches is read by whole names', () => {
+      const commit = 'a'.repeat(40);
+      expect(branchFileIsCommit(`${commit}\n`)).toBe(true);
+      expect(branchFileIsCommit('b'.repeat(64))).toBe(true);
+      for (const text of ['', 'ref: refs/heads/other\n', `${commit} x`, 'a'.repeat(39), `${commit}\nref: refs/heads/other\n`]) expect(branchFileIsCommit(text), text).toBe(false);
+      const packed = `# pack-refs with: peeled fully-peeled sorted \n${commit} refs/heads/main\n${commit} refs/tags/v1\n^${commit}\n${commit} refs/remotes/origin/feature\n`;
+      expect(packedRefsHave(packed, 'main')).toBe(true);
+      for (const name of ['v1', 'feature', 'ain', 'origin/feature', 'refs/heads/main']) expect(packedRefsHave(packed, name), name).toBe(false);
+    });
   });
 
   it('a clone is never learned: it makes a repository nothing could look at first', () => {
@@ -419,8 +522,8 @@ describe('Git commands that are never learned', () => {
     expect(classifyGitArgs(['constructor']).learnable).toBe(false);
   });
 
-  it('no kind lives with the label "destructive" or "publishes", and only fetching with the network', () => {
-    expect(GIT_KIND_FINDINGS).toEqual({ read: [], local: [], fetch: ['network'] });
+  it('no kind lives with the label "destructive"; only fetching and sending with the network, and only sending with "publishes"', () => {
+    expect(GIT_KIND_FINDINGS).toEqual({ read: [], local: [], fetch: ['network'], push: ['publishes', 'network'] });
   });
 });
 

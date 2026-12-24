@@ -1127,3 +1127,17 @@ Not one of the numbered requirements. It uses the ready-made form of C8 for dail
 A gap in the check a learned Git rule for fetching goes through, found while reading it again and shown with real Git. Git looks an address on the command line up among the names of the repository's remotes before it takes it for an address. A bot can write its repository's settings, so it could name a remote after the address a rule was learned for and point that remote somewhere else: `git fetch <the learned address>` then went to the other place, and the check read the address off the command line. Now a remote's settings pass only where the remote has a plain name (letters, digits, dot, underscore and dash), which no address can be mistaken for; any other name makes every Git command in that repository ask, and the card says so. Nothing else changes, and no rule has to be learned again.
 
 **Tests.** `test/unit/learnedTrust/gitReal.test.ts` (real Git goes to the other place, and the check asks) and `gitConfig.test.ts` (names that pass and names that do not); both fail without the change.
+
+## Learned trust: two settings for Git, off by default (2026-12-24)
+
+The owner asked for true automation with Git and approved both as settings that are off until they switch them on. They lift, one each, the two limits the second review of learned trust had put in place ("A push is never learned" and "A learned Git rule answers only while the owner is at the app"); with both off, those two hold as written.
+
+- **Sending with Git (push) can stop asking too** (`approvals.learning.gitPush`). One bot, one folder, one address, one branch, named in the command, only ever adding. Held once the conversation has read anything from outside, at every level; at most 20 by rule in 24 hours.
+- **Git goes on while I am away** (`approvals.learning.gitAlone`). What was learned also answers in scheduled tasks, workflows and with the window closed. What no rule covers is refused, never queued.
+- **What Git prints.** For `status`, `add`, `commit` and a plain `diff` that a learned rule let through, the output no longer counts as something other people wrote. Without this no push could follow a commit in the same conversation. It holds for learned mail rules too.
+
+**Requirement whose status changed:** none.
+
+**Existing tests changed, because behaviour changed on purpose.** `patterns.test.ts` and `settings.test.ts`: the default settings have two more fields, both false. `patterns.test.ts`: a push is a pattern now, with its branch. `gitKind.test.ts`: a push has a table of options and two labels; that it is "never" without the setting is tested as before. `gitCheck.test.ts` and `gitReal.test.ts`: the judgement of four commands carries one more field. `gitRoute.test.ts`: one sentence of the container's description names the setting.
+
+**Tests.** See ARCHITECTURE.md, 24.2. **Never tried on a Windows desktop, with a real model or against a real Git server.**

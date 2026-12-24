@@ -257,6 +257,14 @@ export const settingsCopy = {
   learningCountLabel: 'How many times in a row',
   learningHint:
     'Sending mail, and on Windows a Git command, ask every time whatever a bot is set to. With this on, the app counts your own answers: once you have allowed the same narrow thing this many times in a row (the same recipient, or the same kind of Git command in the same folder), the next request offers “Allow and stop asking for this”. One “Don’t allow” starts the count again. A bot at Full auto stops asking by itself at the last answer and tells you. What you stopped being asked about is listed on the Approvals page, where you can take it back. Switched off, nothing is counted and nothing that was learned is used.',
+  gitLearningIntro:
+    'Two things about Git on Windows stay off unless you switch them on. Both only ever use what you were asked about several times and then chose to stop being asked for.',
+  gitPushLabel: 'Sending with Git (push) can stop asking too',
+  gitPushHint:
+    'For one branch, to one address, from one folder, and only adding to what is there: anything that overwrites or deletes there asks every time. It asks again as soon as the bot has read something from outside in that conversation, and after 20 in a day. Know this before you switch it on: the app cannot say what is in a push. Whatever the bot puts into that folder can go to that address, and what others put into the repository counts as yours once it is fetched. Switched off again, what was learned about sending is forgotten.',
+  gitAloneLabel: 'Git goes on while I am away',
+  gitAloneHint:
+    'What you stopped being asked about then also runs in scheduled tasks and workflows, and while this window is closed or put away. A Git command you are still being asked about is refused there, not kept waiting. If Git needs you to sign in, that task has to wait for you.',
   commandsTitle: 'How commands are kept in check on this PC',
 } as const;
 

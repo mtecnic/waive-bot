@@ -4,7 +4,24 @@ import { botWritableRoots, isGitPart } from '../../agent-host/tools/builtin/gitR
 import { classifyCommand } from '../../agent-host/tools/builtin/shellClassifier';
 import type { CommandClassification, CommandPart } from '../../agent-host/tools/builtin/shellClassifier';
 import type { ApprovalRequestInput } from '../../shared/approvals';
-import { branchOfHead, classifyGitArgs, defaultRemoteName, GIT_KIND_FINDINGS, gitAttributesProblems, gitConfigProblems, gitIndexGitlinks, looksLikeRemoteName, normaliseRemoteUrl, parseGitConfig, pathForms, remoteAddress } from '../../shared/gitTrust';
+import {
+  branchFileIsCommit,
+  branchOfHead,
+  classifyGitArgs,
+  defaultRemoteName,
+  GIT_KIND_FINDINGS,
+  gitAttributesProblems,
+  gitConfigProblems,
+  gitIndexGitlinks,
+  looksLikeRemoteName,
+  normaliseRemoteUrl,
+  packedRefsHave,
+  parseGitConfig,
+  pathForms,
+  pushAddress,
+  pushConfigProblem,
+  remoteAddress,
+} from '../../shared/gitTrust';
 import type { GitConfigEntry, GitKind, GitVerdict } from '../../shared/gitTrust';
 import type { LearnedAtom } from '../../shared/learnedTrust';
 import type { SandboxPolicy } from '../../shared/sandbox';
@@ -101,8 +118,12 @@ export const REAL_GIT_FS: GitCheckFs = {
 };
 
 export type GitJudgement =
-  /** The command belongs to this pattern and nothing found stands in its way. */
-  | { ok: true; atom: Extract<LearnedAtom, { type: 'git' }> }
+  /**
+   * The command belongs to this pattern and nothing found stands in its way. `ownWords`: what it prints is
+   * Git's own words and nothing anybody else wrote (`GitVerdict.ownWords`, in a repository that can start no
+   * other program, which is what was just looked at).
+   */
+  | { ok: true; atom: Extract<LearnedAtom, { type: 'git' }>; ownWords?: true }
   /**
    * It is asked about. `why` is a short code for the record; it is never shown as a reason to allow anything.
    * `repository`: the reason is something about the repository or the private home folder (a setting, an
@@ -141,6 +162,8 @@ export interface GitCheckInput {
   request: Pick<ApprovalRequestInput, 'payload' | 'findings'>;
   /** The asking bot's folders, as the main process resolves them from settings. */
   policy: Pick<SandboxPolicy, 'workspaceRoot' | 'writablePaths' | 'scratchDir' | 'deniedPaths' | 'readOnlyPaths' | 'readablePaths'>;
+  /** Whether the owner switched on that a push can be learned. Left out: a push is a command no rule could answer. */
+  push?: boolean;
   fs?: GitCheckFs;
   /** Swapped in tests. */
   classify?: typeof classifyCommand;
@@ -174,7 +197,7 @@ async function onlyGitPart(input: GitCheckInput, command: { command: string; cwd
   }
   if (!git) return { why: 'not-git' };
   if (part.args === undefined) return { why: 'words-not-certain', git: true };
-  const verdict = classifyGitArgs(part.args);
+  const verdict = classifyGitArgs(part.args, { push: input.push === true });
   if (!verdict.learnable) return { why: `git-${verdict.why}`, git: true };
   // The labels as the main process reads them now, and as the agent host read them when it asked: both must be
   // ones this kind of command always carries. Any other label is something this one command does differently.
@@ -289,7 +312,10 @@ async function walkWorkingFolder(fs: GitCheckFs, top: string): Promise<string | 
  *    given (its Git settings files may say who a commit is by and nothing else; no attributes file; nothing
  *    under `.ssh`), what in `.git` points Git at another folder or holds a half-done step, and `config` and
  *    `config.worktree`, which may hold only settings on the list;
- * 6. for a command that fetches: the one address it comes from, which must be https or ssh.
+ * 6. for a command that fetches: the one address it comes from, which must be https or ssh. For a push, where
+ *    the owner switched on that one can be learned: the one address it goes to, that the branch it names is a
+ *    branch here and nothing that stands for another, and that no setting sends it to another branch or sends
+ *    more along.
  */
 export async function judgeGitRequest(input: GitCheckInput): Promise<GitJudgement> {
   const fs = input.fs ?? REAL_GIT_FS;
@@ -328,7 +354,25 @@ export async function judgeGitRequest(input: GitCheckInput): Promise<GitJudgemen
   if ('found' in place) return asks(place.found);
   const { top, gitDir, entries } = place;
 
-  if (verdict.kind !== 'fetch') return { ok: true, atom: { type: 'git', repo: top, kind: verdict.kind } };
+  if (verdict.kind === 'read' || verdict.kind === 'local') return { ok: true, atom: { type: 'git', repo: top, kind: verdict.kind }, ...(verdict.ownWords === true ? { ownWords: true as const } : {}) };
+  if (verdict.kind === 'push') {
+    const branch = verdict.branch as string;
+    const to = verdict.remote as string;
+    const problem = pushConfigProblem(entries, branch);
+    if (problem !== null) return asks(repo(problem));
+    try {
+      const file = await fs.read(join(gitDir, 'refs', 'heads', ...branch.split('/')));
+      const packed = file === null ? await fs.read(join(gitDir, 'packed-refs')) : null;
+      if (file !== null ? !branchFileIsCommit(file) : packed === null || !packedRefsHave(packed, branch)) return asks(no('push-not-a-branch-here'));
+    } catch {
+      return asks(repo('repository-unreadable'));
+    }
+    const target = looksLikeRemoteName(to) ? pushAddress(entries, to) : to;
+    if (target === null) return asks(no('remote-not-one-address'));
+    const remote = normaliseRemoteUrl(target);
+    if (remote === null) return asks(no('address-not-https-or-ssh'));
+    return { ok: true, atom: { type: 'git', repo: top, kind: 'push', remote, branch } };
+  }
 
   // Where it fetches from: the address written on the command line, or the one the named (or default) remote
   // stands for. Only the repository's own settings are read for this: the private home may hold none that could

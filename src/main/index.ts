@@ -199,6 +199,7 @@ async function main(): Promise<void> {
         botIds: new Set(settings.bots.map((bot) => bot.id)),
         workspaces,
         mailboxes: new Map(settings.mail.mailboxes.map((mailbox) => [mailbox.id, mailbox.address.toLowerCase()])),
+        gitPush: settings.approvals.learning.gitPush,
         maySend: new Set(settings.mail.mailboxes.flatMap((mailbox) => settings.bots.filter((bot) => grantFor(settings, bot.id, mailbox.id).send).map((bot) => `${bot.id}|${mailbox.id}`))),
       })
       .catch((err: unknown) => console.error('[approvals] could not tidy the learned rules', err instanceof Error ? err.name : typeof err));

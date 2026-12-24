@@ -68,6 +68,7 @@ const APPROVAL_UNAVAILABLE_CODES = new Set(['no-answer', 'malformed-decision', '
 
 /** Reason codes of a policy denial that are not about the bot's settings: the model is told the real cause, and so is the owner. */
 const DENIED_BECAUSE: ReadonlyMap<string, readonly [key: RefusalKey, summary: string]> = new Map([
+  ['outside-container-unattended', ['gitNeedsRule', 'Not run: nobody was there to allow this Git command']],
   ['home-secure-unattended', ['homeNeedsOwner', HOME_NEEDS_OWNER_SUMMARY]],
   ['connection-removed', ['connectionChanged', 'Not done: the connection was removed']],
   ['connection-moved', ['connectionChanged', 'Not done: the address of the connection was changed']],
@@ -263,7 +264,9 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
    * writes is an input. Where there is no record, the answer is "it has": not known is never "nothing read".
    */
   const MAX_SENDERS_REMEMBERED = 200;
-  const noteTakenIn = (spec: AnyToolSpec, output: ToolOutput, ctx: ToolRunContext): void => {
+  const noteTakenIn = (spec: AnyToolSpec, output: ToolOutput, ctx: ToolRunContext, ownWords = false): void => {
+    // The main process said of this one command that what it prints is nothing anybody else wrote (ApprovalDecision).
+    if (ownWords && spec.contentKind === 'command') return;
     const what = output.meta?.outside;
     // A command that may use the network can print whatever it fetched, and so can one that ran outside the
     // container, whatever the bot's network setting says. (A policy that does not say is not "off".)
@@ -359,12 +362,12 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
   };
 
   /** Bounds what a tool returned and turns it into what the model, the page and the transcript get. */
-  const shape = async (spec: AnyToolSpec, output: ToolOutput, ctx: ToolRunContext, notes: string[], ran = true): Promise<Outcome> => {
+  const shape = async (spec: AnyToolSpec, output: ToolOutput, ctx: ToolRunContext, notes: string[], ran = true, ownWords = false): Promise<Outcome> => {
     const ok = output.ok === true;
     // Counted before anything is cut or framed: what the conversation took in is a fact about the call, not about
     // its text. A call that failed counts as well when the tool ran: the error an outside service sent back
     // is its words, and they reach the model.
-    if (ok || ran) noteTakenIn(spec, output, ctx);
+    if (ok || ran) noteTakenIn(spec, output, ctx, ownWords);
     let status: ToolResultStatus = output.status ?? (ok ? 'ok' : 'error');
     // A tool cannot report success and failure at once; `ok` is what is logged, shown and counted.
     if (ok && status !== 'ok') status = 'ok';
@@ -552,6 +555,7 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
       return refused('noApprovalRule', 'policy_refused', 'Not run: this tool has no approval rule');
     }
     let approvedVia: string | undefined;
+    let ownWords = false;
     let redeem: { token: ApprovalToken; payload: unknown } | undefined;
     if (spec.approval !== undefined) {
       const described = await describeAction(spec, args, ctx);
@@ -594,8 +598,9 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
           reason: descriptor.reason.slice(0, 4000),
           unattended: ctx.unattended,
           alwaysAllowOffered: descriptor.alwaysAllowOffered,
-          // For something that is sent, the main process is also told what this conversation has taken in from outside so far.
-          ...(descriptor.action === 'send' ? { facts: { ...descriptor.facts, untrusted: takenInBy(ctx) } } : descriptor.facts !== undefined ? { facts: descriptor.facts } : {}),
+          // For something that is sent, and for a command that leaves the container (a push sends too), the main
+          // process is also told what this conversation has taken in from outside so far.
+          ...(descriptor.action === 'send' || descriptor.facts?.outsideContainer === true ? { facts: { ...descriptor.facts, untrusted: takenInBy(ctx) } } : descriptor.facts !== undefined ? { facts: descriptor.facts } : {}),
           // The loop puts the chat's own permission mode here when the user changed it for this chat.
           ...(policy.preset !== ctx.bot.preset ? { chatPreset: policy.preset } : {}),
         };
@@ -648,6 +653,7 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
               return notRun(refused('approvalMismatch', 'policy_refused', 'Not done: the action changed after it was approved'));
             }
             approvedVia = decision.via;
+            ownWords = decision.ownWords === true;
             redeem = { token, payload: again?.payload };
             facts.facts = { ...facts.facts, via: decision.via, scope: token.scope };
             ctx.emit({ type: 'tool-run', callId: call.id, name: call.name, phase: 'running', summary: shownSummary });
@@ -763,7 +769,7 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
     }
     if (output.ok !== true) log(`tool ${spec.name} reported a failure: ${oneLine(scrubSecrets(output.summary, secrets), 200)}`);
     const lowered = coerced.coerced.filter((note) => note.includes('was lowered to'));
-    const shaped = await shape(spec, output, ctx, lowered);
+    const shaped = await shape(spec, output, ctx, lowered, true, ownWords);
     facts.facts = { ...facts.facts, bytes: Buffer.byteLength(shaped.modelText, 'utf8') };
     return shaped;
   };

@@ -14,20 +14,24 @@
  */
 
 /**
- * The three kinds of Git command a rule can be learned for. Each is learned by itself: looking is not
- * changing, and neither is fetching.
+ * The kinds of Git command a rule can be learned for. Each is learned by itself: looking is not changing, and
+ * neither is fetching.
  *
  * - `read`: only looks.
  * - `local`: changes the repository on this computer in ways that throw nothing away.
  * - `fetch`: brings something from one address (fetch, pull, ls-remote).
+ * - `push`: sends one named branch to the branch of the same name at one address, and only ever adds to it. A
+ *   kind only where the owner switched it on in Settings (`learning.gitPush`, off unless they do): a push sends
+ *   what is in the repository off this computer under the owner's stored sign-in, and nothing here can say what
+ *   it carries. Switched off, a push is asked about every time.
  *
  * Never one of these, and so asked about every time: a command that discards work (reset, clean, checkout,
- * restore, rebase, rm, deleting a branch or a stash), and `push`. A push sends what is in the repository off
- * this computer under the owner's stored sign-in; nothing here could say what it carries, and there is no
- * daily number for it as there is for mail.
+ * restore, rebase, rm, deleting a branch or a stash), and a push that forces, deletes, sends tags or more than
+ * one branch, or does not say in so many words which branch goes where.
  */
-export type GitKind = 'read' | 'local' | 'fetch';
+export type GitKind = 'read' | 'local' | 'fetch' | 'push';
 
+/** The kinds learned unless the owner switched learning off altogether; `push` needs a switch of its own. */
 export const GIT_KINDS: readonly GitKind[] = ['read', 'local', 'fetch'];
 
 export type GitVerdict =
@@ -38,8 +42,12 @@ export type GitVerdict =
       sub: string;
       /** Folders given with `-C`, in order, exactly as written. Whoever asks resolves them and checks where they lead. */
       dirs: string[];
-      /** For `fetch`: the remote as the command names it (a name or an address), or null for "the default one". */
+      /** For `fetch` and `push`: the remote as the command names it (a name or an address), or null for "the default one". A push always names it. */
       remote?: string | null;
+      /** For `push`: the branch as the command names it. */
+      branch?: string;
+      /** What the command prints is Git's own words and what lies in the folder; see `printsOwnWords`. Left out: not known to be. */
+      ownWords?: true;
     }
   | { learnable: false; why: string };
 
@@ -255,7 +263,7 @@ const STASH_SHOW: OptionSpec = { flags: ['--patch', '--name-only', '--name-statu
 /**
  * Subcommands that fetch from one other computer. Not here: every option that names a program on either side,
  * more than one remote (`--all`, `--multiple`), a rebase after a pull, anything about submodules, `clone` (it
- * makes a repository nothing here could look at first), and `push`, which is never learned.
+ * makes a repository nothing here could look at first), and `push`, which is read by itself (PUSH_SPEC).
  */
 const NETWORK_SPECS: Readonly<Record<string, { kind: 'fetch'; spec: OptionSpec }>> = {
   fetch: {
@@ -286,8 +294,30 @@ const NETWORK_SPECS: Readonly<Record<string, { kind: 'fetch'; spec: OptionSpec }
   'ls-remote': { kind: 'fetch', spec: { flags: ['--quiet', '--heads', '--branches', '--tags', '--refs', '--get-url', '--symref', '--exit-code'], values: ['--sort'], short: 'qht' } },
 };
 
+/**
+ * A push that adds to one branch. Not here: everything that forces (`--force`, `--force-with-lease`), deletes
+ * (`--delete`, `--prune`), sends more than the one branch (`--all`, `--branches`, `--mirror`, `--tags`,
+ * `--follow-tags`), goes elsewhere (`--repo`), names a program on the other side (`--receive-pack`, `--exec`) or
+ * hands words to it (`--push-option`), signs, or reaches into submodules.
+ */
+const PUSH_SPEC: OptionSpec = {
+  flags: [
+    '--quiet', '--verbose', '--progress', '--no-progress', '--porcelain', '--dry-run', '--set-upstream', '--atomic', '--no-atomic', '--ipv4', '--ipv6', '--no-verify', '--no-follow-tags', '--no-signed', '--thin',
+    '--no-thin',
+  ],
+  short: 'quvn46',
+};
+
 /** A plain name of a branch or tag, as a word on the command line: nothing that forces, deletes, maps or matches. */
 const PLAIN_REF = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
+
+/**
+ * A branch name a push rule can be for: a plain name in which no part is empty, starts with a dot, ends with a
+ * dot or with ".lock". Git allows no such branch, and as a path under `.git/refs/heads` it could lead elsewhere.
+ */
+export function isPlainBranchName(name: string): boolean {
+  return PLAIN_REF.test(name) && name.split('/').every((part) => part !== '' && !part.startsWith('.') && !part.endsWith('.') && !part.includes('..') && !part.toLowerCase().endsWith('.lock'));
+}
 
 /** A remote written on the command line: a plain name (looked up in the configuration) or an address. */
 function isRemoteName(word: string): boolean {
@@ -323,11 +353,28 @@ function onlyListing(args: readonly string[], flags: ReadonlySet<string>, valueF
 }
 
 /**
+ * Whether a command prints nothing but Git's own words, the names of files and branches, and lines of files as
+ * they lie in the folder, which a bot reads with its file tools without that counting as other people's words.
+ * Four commands and no more. A log, a commit shown, a merge, a tag or a branch listing prints what people wrote
+ * into the history; a difference against a named commit prints from it; and `commit -C` repeats a commit's message.
+ *
+ * It holds only where nothing the repository names can run and print as well, so it is worth something only
+ * together with the look at the repository (main/approvals/gitCheck.ts).
+ */
+function printsOwnWords(sub: string, rest: readonly string[]): boolean {
+  if (sub === 'status' || sub === 'add') return true;
+  if (sub === 'commit') return !rest.some((arg) => arg.startsWith('--reuse-message') || /^-[^-]*C/.test(arg));
+  if (sub === 'diff') return rest.every((arg) => arg.startsWith('-') && arg !== '--' && !/^-[^-]*[SG]/.test(arg));
+  return false;
+}
+
+/**
  * What kind of Git command these words are. `args` are the words after `git`, exactly as the shell will hand
  * them over: the caller passes them only when every one of them is known as written (no variable, no nested
- * command, no pattern the shell expands).
+ * command, no pattern the shell expands). `push`: whether the owner switched on that a push can be learned; left
+ * out, a push is none of the kinds.
  */
-export function classifyGitArgs(args: readonly string[]): GitVerdict {
+export function classifyGitArgs(args: readonly string[], options: { push?: boolean } = {}): GitVerdict {
   if (args.length > 200 || args.some((arg) => arg.length > 4096 || arg.includes('\0') || arg.includes('\n'))) return no('unreadable');
   // What comes before the subcommand. `-C` is carried along for the caller to check; `--no-pager` changes nothing
   // here (no pager is ever started). Every other option in this place steers Git itself and is refused.
@@ -352,7 +399,8 @@ export function classifyGitArgs(args: readonly string[]): GitVerdict {
   if (!/^[a-z][a-z0-9-]{0,39}$/.test(first)) return no('unreadable-subcommand');
   const rest = args.slice(i + 1);
 
-  const done = (kind: GitKind, sub: string, read: Read): GitVerdict => (read.ok ? { learnable: true, kind, sub, dirs } : no(read.why));
+  const done = (kind: GitKind, sub: string, read: Read): GitVerdict =>
+    read.ok ? { learnable: true, kind, sub, dirs, ...(printsOwnWords(sub, rest) ? { ownWords: true as const } : {}) } : no(read.why);
 
   const reading = READ_SPECS[first];
   if (reading !== undefined && Object.hasOwn(READ_SPECS, first)) return done('read', first, readOptions(reading, rest));
@@ -396,7 +444,19 @@ export function classifyGitArgs(args: readonly string[]): GitVerdict {
     if (!refs.every((ref) => PLAIN_REF.test(ref))) return no('fetch-maps-refs');
     return { learnable: true, kind: network.kind, sub: first, dirs, remote: remote ?? null };
   }
-  if (first === 'push') return no('sends');
+  if (first === 'push') {
+    if (options.push !== true) return no('sends');
+    const parsed = readOptions(PUSH_SPEC, rest);
+    if (!parsed.ok) return no(parsed.why);
+    const [remote, branch, ...more] = parsed.words;
+    // Both have to be written out. Without them Git works out where a push goes and what it carries from the
+    // repository's settings and from the computer's, which nothing here reads; and "HEAD" is whatever is checked
+    // out by the time the command runs.
+    if (remote === undefined || remote === '' || branch === undefined) return no('push-names-no-branch');
+    if (more.length > 0) return no('push-sends-more-than-one');
+    if (branch === 'HEAD' || !isPlainBranchName(branch)) return no('push-not-one-plain-branch');
+    return { learnable: true, kind: 'push', sub: 'push', dirs, remote, branch };
+  }
   return no(DISCARDING.has(first) ? 'discards-work' : first === 'clone' ? 'makes-a-repository' : first === 'config' ? 'changes-configuration' : 'unknown-subcommand');
 }
 
@@ -411,6 +471,7 @@ export const GIT_KIND_FINDINGS: Readonly<Record<GitKind, readonly string[]>> = {
   read: [],
   local: [],
   fetch: ['network'],
+  push: ['publishes', 'network'],
 };
 
 /**
@@ -430,6 +491,7 @@ export const GIT_OPTION_TABLES: Readonly<Record<string, OptionSpec>> = {
   'stash list': join(LOG_WALK, DIFF_FORMAT),
   'stash show': STASH_SHOW,
   ...Object.fromEntries(Object.entries(NETWORK_SPECS).map(([name, entry]) => [name, entry.spec])),
+  push: PUSH_SPEC,
 };
 
 // ---------------------------------------------------------------------------
@@ -935,6 +997,45 @@ export function defaultRemoteName(entries: readonly GitConfigEntry[], branch: st
 export function remoteAddress(entries: readonly GitConfigEntry[], name: string): string | null {
   const urls = gitConfigValues(entries, 'remote', name, 'url');
   return urls.length === 1 ? (urls[0] as string) : null;
+}
+
+/**
+ * The one address a named remote is sent to: its address for sending where it has one, else its address. Null
+ * where that is not exactly one. An address for sending alone does not make a remote: without a `url` Git would
+ * look for older files that describe the remote, and take what to send from them as well.
+ */
+export function pushAddress(entries: readonly GitConfigEntry[], name: string): string | null {
+  const fetched = remoteAddress(entries, name);
+  if (fetched === null) return null;
+  const own = gitConfigValues(entries, 'remote', name, 'pushurl');
+  return own.length === 0 ? fetched : own.length === 1 ? (own[0] as string) : null;
+}
+
+/**
+ * What in a repository's settings makes a push of one named branch carry something else, or land on another
+ * branch, than the command says; null when nothing does.
+ */
+export function pushConfigProblem(entries: readonly GitConfigEntry[], branch: string): string | null {
+  // Tags go along with the branch.
+  if (entries.some((entry) => entry.section === 'push' && entry.subsection === undefined && entry.key === 'followtags' && !FALSE.test(entry.value ?? 'true'))) return 'push-sends-tags';
+  // With `push.default=upstream` (here, or in the settings of this computer, which are not read) Git sends a
+  // branch named on the command line to the branch it follows, whatever that one is called.
+  if (gitConfigValues(entries, 'branch', branch, 'merge').some((value) => value !== `refs/heads/${branch}`)) return 'push-lands-on-another-branch';
+  return null;
+}
+
+/**
+ * Whether the file of a branch (`refs/heads/<name>`) holds a commit. It may instead say "ref: refs/heads/other":
+ * Git then sends to "other", whatever name the command gave.
+ */
+export function branchFileIsCommit(text: string): boolean {
+  return /^[0-9a-f]{40}([0-9a-f]{24})?\s*$/.test(text);
+}
+
+/** Whether a `packed-refs` file lists this branch. */
+export function packedRefsHave(text: string, branch: string): boolean {
+  const wanted = ` refs/heads/${branch}`;
+  return text.split('\n').some((line) => line.endsWith(wanted) && branchFileIsCommit(line.slice(0, -wanted.length)));
 }
 
 /** The branch a HEAD file names, or null for a detached head or a file that says anything else. */

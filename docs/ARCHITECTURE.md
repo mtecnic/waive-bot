@@ -2213,7 +2213,7 @@ Unit: `test/unit/approvalsUi/placement.test.ts`, `test/unit/approvalsUi/cardKeys
 
 ## 15. Learned trust for mail and Git (as built, 2026-12-16, after two independent reviews)
 
-Two requests ask at every level and had no standing answer: a mail being sent (`send-needs-approval`), and a Git command that runs outside the Windows container (`outside-container`). `LEARNED_TRUST_REASONS` in `approvals/rules.ts` names them, and for a request that carries one of them, and no other, the inbox now looks whether a rule made of the owner's own counted answers covers it. A Git rule is narrower than a mail rule: it answers only while the owner is at the app (never for an unattended run), and never for a push. SECURITY.md ("Learned trust") says what the owner is promised; this section says where each part lives.
+Two requests ask at every level and had no standing answer: a mail being sent (`send-needs-approval`), and a Git command that runs outside the Windows container (`outside-container`). `LEARNED_TRUST_REASONS` in `approvals/rules.ts` names them, and for a request that carries one of them, and no other, the inbox now looks whether a rule made of the owner's own counted answers covers it. A Git rule is narrower than a mail rule: it answers only while the owner is at the app (never for an unattended run), and never for a push. Two settings lift one of these each and are off by default; section 24 says what is then different, and this section describes both off. SECURITY.md ("Learned trust") says what the owner is promised; this section says where each part lives.
 
 ### 15.1 Parts
 
@@ -2575,3 +2575,35 @@ Results that come back within four seconds of each other are read in one turn; t
 - Whether a run has somebody present (`unattended`) is the agent host's word to the main process, as is the level chosen in a conversation.
 - After "Allow next time" for something such a turn left on the Approvals page, nothing starts by itself. The bot tries again when the owner writes in that conversation, or in the next self-started turn there if another job comes back; the grant (`next-run`) is for the exact payload, once, and does not ask which of the two it is. The card and the message on Discord say so. (A mail or a calendar entry that was left is carried out when it is allowed, as before.)
 - The host learns that the owner is typing from the page. A message pasted and sent at once is covered by the other rule: the owner's message stops the turn.
+
+## 24. Two settings for Git by learned rule (as built, 2026-12-24)
+
+`approvals.learning.gitPush` and `approvals.learning.gitAlone` (`src/shared/learnedTrust.ts`), both `false` unless the owner sets them. With both off everything in section 15 is as it was. SECURITY.md ("Two switches for Git, both off") says what the owner is promised and what they give up.
+
+### 24.1 Parts
+
+| Part | Where | What it does |
+|---|---|---|
+| Which pushes are a kind | `shared/gitTrust.ts` | `classifyGitArgs(args, { push })`. Without `push` a push is "never" (`sends`), as before. With it: options from `PUSH_SPEC` only, then exactly two words, a remote and a branch (`isPlainBranchName`; not `HEAD`). The verdict carries both. `GIT_KIND_FINDINGS.push` lets the labels `publishes` and `network` through and no other. |
+| Where it goes and what it carries | `shared/gitTrust.ts`, `main/approvals/gitCheck.ts` | `pushAddress`: the remote's one `pushurl`, else its one `url`; a remote without a `url` has none. `pushConfigProblem`: `push.followTags` (`push-sends-tags`) and a `branch.<name>.merge` that is another branch (`push-lands-on-another-branch`; with `push.default` set to `upstream` outside the repository Git would follow it). `branchFileIsCommit` and `packedRefsHave`: the name is a branch here and holds a commit; a file that says `ref: …` is a pointer to another branch, and Git would send that one (`push-not-a-branch-here`). |
+| The pattern | `shared/learnedTrust.ts` | `{ type: 'git', repo, kind: 'push', remote, branch }`. `branch` is part of `atomKey`, so nothing else covers it and it covers nothing else. |
+| The gate | `main/approvals/learnedGate.ts` | `gitPattern` for a push holds, in this order: the rule on risky combinations (for what is sent as well as for the network), what the conversation has read (`untrusted-content`; at every level, any mail sender, and also when nothing is reported), the day's number (`daily-cap`). With `gitAlone` an unattended request has a pattern, and the window is not asked about. `couldHaveMatched`: a declined push takes push rules only. |
+| The day's number | `main/approvals/learned.ts` | `takePush` writes the time of a push into `learned.json` (`pushes`) before it is let through, one at a time; not written, not let through. `pushesLately` counts 24 hours back, `LEARNED_PUSH_DAILY_CAP` is 20. A file without the list reads as none. |
+| Switched off again | `main/approvals/learned.ts`, `main/index.ts` | `reconcile` drops push rules and push counts while `gitPush` is false. A rule still stored answers nothing meanwhile, because a push then has no pattern. |
+| Nobody present | `main/approvals/inbox.ts`, `agent-host/tools/builtin/shell.ts`, `gitRoute.ts` | `gitMayRunAlone`: the command tool puts an unattended Git command to the main process only when `gitAlone` is on, and looks again before it runs. The inbox refuses as before unless learning and `gitAlone` are on and the turn is not one for a messaging platform; then it looks for a rule, and refuses after that (`outside-container-unattended`), never queues. The bot reads `gitNeedsRule`. |
+| What a command printed | `shared/gitTrust.ts` (`printsOwnWords`), `gitCheck.ts`, `inbox.ts`, `ApprovalDecision.ownWords`, `agent-host/tools/executor.ts` (`noteTakenIn`) | Without this, `git add` before a push would hold the push: everything printed outside the container counts as other people's words. `status`, `add`, `commit` without `-C`, and `diff` with options only are marked in the judgement, and the mark goes with the decision when a learned rule answered. The executor then does not count that one output. A yes by hand never carries it: nobody looked through the repository at that moment. |
+| What the bot is told | `agent-host/context/systemPrompt.ts` (`nulClosedLine`), `index.ts` (`promptExtras`) | With `gitAlone`: that unattended Git runs only where the owner stopped being asked. With `gitPush`: to write out the remote and the one branch. Nothing about counts or rules. Nothing of it where the bot is set not to learn. |
+| The page | `renderer/src/features/settings/AgentSettings.tsx`, `settingsUi.ts` | Two checkboxes under learned trust, not usable while learning is off, each with what it gives up. |
+
+### 24.2 Tests
+
+`learnedTrust/gitKind.test.ts` (which pushes are a kind, and that the switch changes nothing else), `gitCheck.test.ts` (branch, settings, address, whose words), `gitReal.test.ts` (real Git sends to another branch, sends tags along, follows a pointer; and the check sees each), `inbox.test.ts` ("a Git push by learned rule", "Git while the owner is away"), `store.test.ts` (the day's number over a restart, a file that cannot be written, switched off), `toolExecutor.test.ts` (whose words), `gitRoute.test.ts` (the command tool and the prompt), `test/e2e/learnedTrust.spec.ts` (the page).
+
+### 24.3 Limits and unverified points
+
+- Never tried on a Windows desktop, with a real model or against a real Git server. The end-to-end part needs the Windows container without NUL.
+- Git's system-wide settings are not read. `push.default`, `push.followTags`, `url.*.pushInsteadOf` and `remote.pushDefault` can stand there. A push that names both its remote and its branch leaves the first and the last without effect, apart from the case above; the two others would take effect.
+- A push counts as reading other people's words once it has run, so a second one in the same conversation asks. A scheduled run is a conversation of its own.
+- What others wrote into files of the repository is not counted when a bot reads it with a file tool (15.5).
+- A window in which Git asks for a sign-in waits until the command's time limit when nobody is there.
+- The trifecta (`shared/trifecta.ts`) does not count Git outside the container as a way out. What keeps the three apart for a push is the look at what its conversation has read.
