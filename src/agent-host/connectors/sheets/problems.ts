@@ -3,36 +3,49 @@ import { LIST_IT_NOTE, NO_OTHER_WAY_NOTE, PERMANENT_NOTE, REFUSAL_PREFIX, refusa
 import { NOT_AN_ANSWER, NOT_ANSWERING } from '../framing';
 import type { SheetsProblem } from './client';
 
+/**
+ * What a tool of this connection answers. The line for the model is not optional here: a tab or a spreadsheet is
+ * named by whoever may edit it, and that name may stand in the line for the page and nowhere near a model's.
+ */
+export type SheetsOutput = ToolOutput & { modelSummary: string };
+
 /** What a bot is told, and what the conversation shows, when Google Sheets gave no usable answer. Fixed sentences: nothing the service said is repeated. */
 
-export const refused = (text: string, summary: string): ToolOutput => ({ ok: false, status: 'policy_refused', modelText: `${REFUSAL_PREFIX}${text}`, summary, meta: { spillExempt: true } });
-export const failed = (text: string, summary: string): ToolOutput => ({ ok: false, status: 'error', modelText: `${REFUSAL_PREFIX}${text}`, summary, meta: { spillExempt: true } });
+const said = (status: ToolOutput['status'] & string, text: string, summary: string, page: string): SheetsOutput => ({ ok: false, status, modelText: `${REFUSAL_PREFIX}${text}`, summary: page, modelSummary: summary, meta: { spillExempt: true } });
+/** `summary` is read by models as well, so no name out of a spreadsheet stands in it. `page`: the same with the name, for the person. */
+export const refused = (text: string, summary: string, page = summary): SheetsOutput => said('policy_refused', text, summary, page);
+export const failed = (text: string, summary: string, page = summary): SheetsOutput => said('error', text, summary, page);
 
-export function signInNeeded(name: string): ToolOutput {
+export function signInNeeded(name: string): SheetsOutput {
   return refused(
     `Nobody is signed in to "${name}", or that sign-in has ended, so nothing was sent. ${PERMANENT_NOTE} ${NO_OTHER_WAY_NOTE} Say in your reply that the user needs to sign in with Google again for "${name}" on the Your data page. ${LIST_IT_NOTE}`,
     `Not sent: ${name} needs a new sign-in`,
   );
 }
 
-export function notAnswering(name: string): ToolOutput {
-  return { ok: false, status: 'error', modelText: `FAILED: ${NOT_ANSWERING}: the address where this connection signs in gave no usable answer. ${NOT_AN_ANSWER} ${RETRY_NOTE} Try once more later in this task, or say in your reply that "${name}" could not be reached.`, summary: `${name} is not answering (signing in got no answer)`, meta: { spillExempt: true } };
+export function notAnswering(name: string): SheetsOutput {
+  const summary = `${name} is not answering (signing in got no answer)`;
+  return { ok: false, status: 'error', modelText: `FAILED: ${NOT_ANSWERING}: the address where this connection signs in gave no usable answer. ${NOT_AN_ANSWER} ${RETRY_NOTE} Try once more later in this task, or say in your reply that "${name}" could not be reached.`, summary, modelSummary: summary, meta: { spillExempt: true } };
 }
 
 const UNSURE = ' It is not known whether the change was made: read the rows again before you ask for it a second time.';
 
 /** `writes`: the request was the change itself, so an answer that never came leaves it open whether it was made. */
-export function problemOutput(problem: SheetsProblem, name: string, writes: boolean): ToolOutput {
-  const down = (cause: string, short: string, unsure: boolean, status?: ToolOutput['status']): ToolOutput => ({
-    ok: false,
-    status: status ?? 'error',
-    modelText: `FAILED: ${NOT_ANSWERING}: ${cause}. ${NOT_AN_ANSWER}${unsure ? UNSURE : ''} ${RETRY_NOTE} Try once more later in this task, or say in your reply that "${name}" could not be reached.`,
-    summary: `${name} is not answering (${short})${unsure ? '; it is not known whether the change was made' : ''}`,
-    meta: { spillExempt: true },
-  });
+export function problemOutput(problem: SheetsProblem, name: string, writes: boolean): SheetsOutput {
+  const down = (cause: string, short: string, unsure: boolean, status?: ToolOutput['status']): SheetsOutput => {
+    const summary = `${name} is not answering (${short})${unsure ? '; it is not known whether the change was made' : ''}`;
+    return {
+      ok: false,
+      status: status ?? 'error',
+      modelText: `FAILED: ${NOT_ANSWERING}: ${cause}. ${NOT_AN_ANSWER}${unsure ? UNSURE : ''} ${RETRY_NOTE} Try once more later in this task, or say in your reply that "${name}" could not be reached.`,
+      summary,
+      modelSummary: summary,
+      meta: { spillExempt: true },
+    };
+  };
   switch (problem.why) {
     case 'cancelled':
-      return { ok: false, status: 'cancelled', modelText: refusalText('cancelled'), summary: 'Stopped', meta: { spillExempt: true } };
+      return { ok: false, status: 'cancelled', modelText: refusalText('cancelled'), summary: 'Stopped', modelSummary: 'Stopped', meta: { spillExempt: true } };
     case 'not-allowed':
       return refused(
         `The app did not send that request, because "${name}" does not cover it (any more). Nothing was sent. ${PERMANENT_NOTE} ${NO_OTHER_WAY_NOTE} Say in your reply what could not be done. ${LIST_IT_NOTE}`,

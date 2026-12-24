@@ -42,7 +42,7 @@ const placesOf = (settings: Settings): Map<string, string> => new Map(settings.c
 
 /** Follows the settings from now on. Returns the way to stop. Call it once the inbox has read its files. */
 export function forgetWithConnections(store: SettingsSource, inbox: Pick<ApprovalInbox, 'forgetConnection' | 'grants' | 'list'>): () => void {
-  const forget = (id: string, why: ConnectionGone, only?: (ruleKey: string) => boolean): void => {
+  const forget = (id: string, why: ConnectionGone, only?: (ruleKey: string, scope?: string) => boolean): void => {
     inbox.forgetConnection(id, why, only).catch((err: unknown) => console.error('[approvals] could not withdraw the permissions of a connection', err instanceof Error ? err.name : typeof err));
   };
   let before = placesOf(store.get());
@@ -54,6 +54,9 @@ export function forgetWithConnections(store: SettingsSource, inbox: Pick<Approva
     for (const [id, keys] of sheetKeys(settings)) {
       const left = (ruleKey: string): boolean => !keys.has(ruleKey);
       if (waiting.some((ruleKey) => connectionOfRuleKey(ruleKey) === id && left(ruleKey))) forget(id, 'connection-narrowed', left);
+      // An early build offered "Always" for a change to a spreadsheet. None is given any more and none is honoured
+      // (`mustAlwaysAsk`); one that is still in the file is taken out, so that the Approvals page lists nothing that means nothing.
+      if (inbox.grants().some((grant) => connectionOfRuleKey(grant.ruleKey) === id && grant.scope === 'always-allow')) forget(id, 'not-given-any-more', (_ruleKey, scope) => scope === 'always-allow');
     }
   };
   forgetSheets(store.get());

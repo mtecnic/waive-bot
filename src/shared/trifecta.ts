@@ -1,7 +1,8 @@
 import type { BotDefinition } from './bots';
 import { DEFAULT_BOT_ID } from './bots';
-import { connectorsForBot, connectorToolName, DB_TOOL_EXECUTE, FILES_TOOL_APPEND, filesAllowAppend, operationAccess, SHEETS_CHANGE_TOOLS } from './connectorTools';
+import { connectorsForBot, connectorToolName, DB_TOOL_EXECUTE, FILES_TOOL_APPEND, filesAllowAppend, operationAccess, SHEETS_CHANGE_TOOLS, SHEETS_TOOL_ADD_ROWS } from './connectorTools';
 import type { ConnectorConfig } from './connectors';
+import { nameInQuotes } from './googleSheets';
 import { homeActionClass, homeStaysInside } from './homeAssistant';
 import { mailAccessFor } from './mailAccess';
 import { mcpOfTool, mcpToolName } from './mcp';
@@ -31,6 +32,11 @@ import type { Settings } from './settings';
  * the owner's own network, and "Full auto" counts changes through a connection
  * or a database, coding programs, steps in other apps and invitations as
  * well. The rule is then what holds those back (main/approvals/inbox.ts).
+ *
+ * A spreadsheet the owner ticked for "Bots may add rows here without asking"
+ * is such a way out at every level that lets a bot change anything. It counts
+ * for all the rest of what the rule holds; the ticked rows themselves are not
+ * asked about again, because the owner said yes to just that.
  */
 export type TrifectaLeg = 'untrusted-content' | 'private-data' | 'outbound';
 
@@ -259,6 +265,15 @@ function ownSources(settings: Settings, bot: BotDefinition, facts: TrifectaFacts
     else if (unasked) add('outbound', `calls the add-on program "${server.label}" without asking, and nothing on this computer keeps that program off the internet`);
   }
   for (const platform of platforms) add('outbound', `answers people on ${platform} with tools`);
+  if (levelAtLeast(bot.preset, 'ask')) {
+    // Rows go where everybody the spreadsheet is shared with can read them. The owner ticked this one by one.
+    for (const connector of connectorsForBot(settings.connectors, bot.tools)) {
+      if (connector.kind !== 'google-sheets' || !connectorWriteTools(connector, tools).includes(SHEETS_TOOL_ADD_ROWS)) continue;
+      for (const sheet of connector.spreadsheets) {
+        if (sheet.addRowsUnasked === true) add('outbound', `adds rows to the spreadsheet ${nameInQuotes(sheet.name)} without asking, because you ticked that for this spreadsheet`);
+      }
+    }
+  }
   if (trusted) {
     for (const connector of connectorsForBot(settings.connectors, bot.tools)) {
       if (worksHomeOutside(connector, tools)) add('outbound', `changes things through your connection "${connector.name}" without asking`);

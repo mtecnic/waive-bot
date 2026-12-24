@@ -441,6 +441,8 @@ describe('mail, calendar and connector actions (phase 1c)', () => {
     // The kind alone is enough: a send filed under another action class is still a send.
     expect(mustAlwaysAsk(request({ ...SEND, action: 'network' }))).toBe('send-needs-approval');
     expect(mustAlwaysAsk(request({ kind: 'connector-call', action: 'connector-write' }))).toBe('connector-write');
+    expect(mustAlwaysAsk(request({ kind: 'connector-call', action: 'sheet-write' }))).toBe('sheet-write');
+    expect(mustAlwaysAsk(request({ kind: 'connector-call', action: 'sheet-write' }), 'full')).toBeNull();
     expect(mustAlwaysAsk(request({ kind: 'db-statement', action: 'db-write' }))).toBe('db-write');
     expect(mustAlwaysAsk(request({ kind: 'calendar-event', action: 'calendar-write', facts: { hasAttendees: true } }))).toBe('event-with-attendees');
     expect(mustAlwaysAsk(request({ kind: 'calendar-event', action: 'calendar-write', facts: { hasAttendees: false } }))).toBeNull();
@@ -453,10 +455,12 @@ describe('mail, calendar and connector actions (phase 1c)', () => {
     expect(mustAlwaysAsk(request({ kind: 'tool-call', action: 'mail-draft' }))).toBeNull();
   });
 
-  it.each(['ask', 'auto', 'trusted'] as const)('under "%s" no standing permission ever covers a send, a connector write, a database write or an invitation', (preset) => {
+  it.each(['ask', 'auto', 'trusted'] as const)('under "%s" no standing permission ever covers a send, a connector write, a changed spreadsheet, a database write or an invitation', (preset) => {
     const cases = [
       request(SEND),
       request({ kind: 'connector-call', action: 'connector-write', ruleKey: 'connector:crm__update' }),
+      request({ kind: 'connector-call', action: 'sheet-write', ruleKey: 'connector:sheets:add_rows:made-up-orders-sheet' }),
+      request({ kind: 'connector-call', action: 'sheet-write', ruleKey: 'connector:sheets:change_cells:made-up-orders-sheet' }),
       request({ kind: 'db-statement', action: 'db-write', ruleKey: 'db:books' }),
       request({ kind: 'calendar-event', action: 'calendar-write', ruleKey: 'calendar:office', facts: { hasAttendees: true } }),
       request({ kind: 'tool-call', action: 'write', ruleKey: 'mail:save-attachment:shop', facts: { releasesOutsideFile: true } }),

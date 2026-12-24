@@ -215,6 +215,11 @@ export const GoogleSheetsConnector = z.object({
         name: z.string().min(1).max(120),
         /** The tabs it had when it was last looked up. For the owner's page only: a bot is always told the tabs there are now. */
         tabs: z.array(z.string().max(200)).max(200).default([]),
+        /**
+         * The owner's tick "Bots may add rows here without asking", for this one spreadsheet. Absent means off. No
+         * ordinary save of the settings can switch it on, whoever asks for the save: see main/sheetTicks.ts.
+         */
+        addRowsUnasked: z.boolean().optional(),
       }),
     )
     .max(SHEETS_MAX_SPREADSHEETS)
@@ -223,7 +228,7 @@ export const GoogleSheetsConnector = z.object({
     .default([]),
   /**
    * Off: the sign-in asks for reading only, and no tool that changes anything exists. On: a sign-in of its own with
-   * the wider permission, and every change still asks first.
+   * the wider permission, and a change still asks first, but for rows added to a spreadsheet the owner ticked for it.
    */
   allowChanges: z.boolean().default(false),
 });
@@ -274,6 +279,9 @@ export interface FileAppendPayload {
   rows: string[][];
 }
 
+/** How many cells of a row a card shows beside the ones that change. */
+export const SHEETS_ROW_CELLS_SHOWN = 5;
+
 /** What a cell can be given: a text, a number or yes/no. Never a formula: values are sent as they are (RAW). */
 export const SheetValue = z.union([z.string(), z.number(), z.boolean()]);
 export type SheetValue = z.infer<typeof SheetValue>;
@@ -284,6 +292,8 @@ const SheetPlace = z.object({
   /** The name is the owner's list's, the id is where the change really goes. */
   spreadsheet: z.object({ name: z.string().max(120), id: SpreadsheetId }),
   tab: z.string().max(500),
+  /** Google's own number for the tab. A name can be given to another tab between the question and the change; this cannot. */
+  tabId: z.number().int().min(0),
 });
 
 /** The approval payload of rows added to a tab: the rows shown are the rows written. `null` is a cell left empty. */
@@ -300,8 +310,10 @@ export const SheetCellsPayload = SheetPlace.extend({
       cell: z.string().max(20),
       column: z.string(),
       row: z.number().int(),
-      /** What the row begins with, so that a person sees which one it is, and a row that moved is noticed. */
-      rowBegins: z.string(),
+      /** What the first few cells of the row that are not empty show, so that a person sees which row it is. */
+      rowShows: z.array(z.string()).max(SHEETS_ROW_CELLS_SHOWN),
+      /** SHA-256 over every cell of the row, what it holds and what it shows: another row in its place, or a change anywhere in it, is noticed. */
+      rowHash: z.string().regex(/^[0-9a-f]{64}$/),
       before: z.object({ shown: z.string(), holds: SheetValue.nullable() }),
       after: SheetValue,
     }),

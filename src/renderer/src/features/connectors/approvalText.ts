@@ -1,6 +1,6 @@
 import { SheetCellsPayload, SheetRowsPayload } from '../../../../shared/connectors';
 import type { SheetValue } from '../../../../shared/connectors';
-import { holdsHidden, looksLikeFormula, shownInFull, shownValue } from '../../../../shared/googleSheets';
+import { holdsHidden, looksEmpty, looksLikeFormula, nameInQuotes, shownInFull, shownValue } from '../../../../shared/googleSheets';
 import { homeActionWords } from '../../../../shared/homeAssistant';
 import type { ApprovalDescription } from '../approvals/describers';
 
@@ -46,6 +46,9 @@ function takeNote(cells: readonly { at: string; after: SheetValue | null; before
   const say = (found: string[], text: string): void => {
     if (found.length > 0) notes.push(`${places(found)}: ${text}`);
   };
+  // A cell is never cleared, but a blank or a character nobody can see does the same to the eye.
+  say(those(({ before, after }) => looksEmpty(after) && before !== undefined && before.holds !== null), 'the new text is nothing but blanks or characters that cannot be seen. What stands here now is gone, and the cell will look empty.');
+  say(those(({ before, after }) => looksEmpty(after) && (before === undefined || before.holds === null)), 'the new text is nothing but blanks or characters that cannot be seen. The cell will look empty, but it is not.');
   say(those(({ after }) => typeof after === 'string' && holdsHidden(after)), 'the new text holds characters that cannot be seen. They are shown here as codes such as [U+200B].');
   say(those(({ after }) => looksLikeFormula(after)), 'this looks like a formula, but it is written as plain text and works nothing out.');
   say(those(({ before }) => looksLikeFormula(before?.holds ?? null)), 'there is a formula here now. The change replaces it with a fixed value that no longer updates.');
@@ -79,10 +82,10 @@ function describeSheetChange(payload: unknown): ApprovalDescription | null {
       lines: [
         ...where,
         ...noted(takeNote(found.cells.map((cell) => ({ at: cell.cell, after: cell.after, before: cell.before })))),
-        ...found.cells.map(({ cell, column, rowBegins, before, after }) => ({
+        ...found.cells.map(({ cell, column, rowShows, before, after }) => ({
           label: `Cell ${cell}`,
           // One fact per line, each begun by the app's own word: a line break in a cell is shown as a sign and cannot start another.
-          value: [`Column: ${shownInFull(column)}`, `Row begins with: ${rowBegins === '' ? '(an empty row)' : shownInFull(rowBegins)}`, `Now: ${nowWords(before)}`, `New: ${shownValue(after)}`].join('\n'),
+          value: [`Column: ${shownInFull(column)}`, `Row begins with: ${rowShows.length === 0 ? '(an empty row)' : rowShows.map((text) => nameInQuotes(text, 200)).join(', ')}`, `Now: ${nowWords(before)}`, `New: ${shownValue(after)}`].join('\n'),
         })),
       ],
     };

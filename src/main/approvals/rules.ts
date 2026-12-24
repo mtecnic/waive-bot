@@ -237,8 +237,8 @@ export const PRESET_RULES: Record<PermissionPreset, Record<ActionClass, RuleOutc
  * without asking. While the rule on risky combinations (SEC5) holds a bot back, each of them is judged by the
  * row of "Auto inside its folder" instead, whatever the bot's level: the two loosest levels then add nothing
  * that reaches outside. (A web request and an add-on tool marked as only reading are held more strictly still,
- * as they always were: asked every time, with no standing answer. For the owner's home and for a spreadsheet no
- * "always" answers either. Both parts are in the inbox.)
+ * as they always were: asked every time, with no standing answer. For the owner's home no "always" answers either.
+ * Both parts are in the inbox.)
  */
 export const GATE_HELD_CLASSES: ReadonlySet<ActionClass> = new Set<ActionClass>([
   'network',
@@ -284,8 +284,8 @@ export function ruleFor(level: PermissionPreset, action: ActionClass, messaging 
 /** The kinds of action on the owner's home (shared/homeAssistant.ts). */
 export const HOME_CLASSES: ReadonlySet<ActionClass> = new Set<ActionClass>(['home-control', 'home-switch', 'home-secure']);
 
-/** Why permissions for a connection are taken back: it is gone, it leads somewhere else, or the owner took a spreadsheet or the right to change away from it. */
-export type ConnectionGone = 'connection-removed' | 'connection-moved' | 'connection-narrowed';
+/** Why permissions for a connection are taken back: it is gone, it leads somewhere else, or the owner took a spreadsheet or the right to change away from it. The last: a kind of permission that is not given any more. */
+export type ConnectionGone = 'connection-removed' | 'connection-moved' | 'connection-narrowed' | 'not-given-any-more';
 
 /**
  * The connection a rule key belongs to, by the id the owner's settings have for it, or null for any other key:
@@ -396,10 +396,12 @@ export const LEARNED_TRUST_REASONS: readonly string[] = ['send-needs-approval', 
  *   program asked a person, and a level is not one.
  *
  * At every level except "Full auto":
- * - a call that changes something on a connected API, a database statement
- *   that is not a read, text typed into a web page, one of the owner's
- *   coding programs being started, a click or keystroke in another app, and
- *   a calendar event that invites people.
+ * - a call that changes something on a connected API, a row or a cell of
+ *   the owner's spreadsheets, a database statement that is not a read, text
+ *   typed into a web page, one of the owner's coding programs being started,
+ *   a click or keystroke in another app, and a calendar event that invites
+ *   people. (Rows added to a spreadsheet have one more way: the owner's tick
+ *   for that spreadsheet, which is looked at by the inbox, not here.)
  *
  * `level` is the level in force. Left out, the strictest reading applies,
  * which is also what decides whether a standing "always" or "for this task"
@@ -434,6 +436,9 @@ export function mustAlwaysAsk(request: ApprovalRequestInput, level?: PermissionP
     return null;
   }
   if (request.action === 'connector-write') return 'connector-write';
+  // Rows and cells of the owner's spreadsheets are what any other change through a connection is. The one way past
+  // the owner is their tick for one spreadsheet, for added rows only, which the inbox looks at (main/sheetTicks.ts).
+  if (request.action === 'sheet-write') return 'sheet-write';
   if (request.action === 'db-write') return 'db-write';
   // What is typed into a stranger's page, or a form sent to it, is different every time: no earlier yes saw this one.
   if (request.action === 'browser-act') return 'browser-act';

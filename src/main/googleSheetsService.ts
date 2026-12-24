@@ -1,13 +1,15 @@
 import { z } from 'zod';
 import type { AuditInput } from '../shared/audit';
+import { DEFAULT_BOT_ID } from '../shared/bots';
 import type { ConnectorConfig, GoogleSheetsConnector } from '../shared/connectors';
 import { GOOGLE_SHEETS_ORIGIN, parseSheetLink, sheetsScopes, spreadsheetUrl } from '../shared/googleSheets';
 import type { OkMessage, SheetLookUp } from '../shared/ipc';
 import { missingScopes } from '../shared/oauth';
-import type { Settings } from '../shared/settings';
 import type { ConnectorSecrets } from './connectorSecrets';
 import type { OAuthService } from './oauth/oauthService';
 import { connectorBinding } from './secretBinding';
+import type { SettingsStore } from './settingsStore';
+import { withoutSheetTicks } from './sheetTicks';
 
 /**
  * What the owner does for a Google Sheets connection in the app: sign in,
@@ -19,8 +21,8 @@ import { connectorBinding } from './secretBinding';
  */
 
 export interface GoogleSheetsServiceDeps {
-  settings(): Settings;
-  secrets: Pick<ConnectorSecrets, 'storeSheetsSignIn' | 'forgetSheetsSignIn' | 'sheetsToken'>;
+  store: Pick<SettingsStore, 'get' | 'update' | 'tickSheet'>;
+  secrets: Pick<ConnectorSecrets, 'has' | 'storeSheetsSignIn' | 'forgetSheetsSignIn' | 'sheetsToken'>;
   oauth: Pick<OAuthService, 'googleConfig' | 'runFlow'>;
   vaultAvailable(): Promise<boolean>;
   fetch: typeof fetch;
@@ -34,6 +36,8 @@ export interface GoogleSheetsService {
   signIn(connectorId: string): Promise<OkMessage>;
   signOut(connectorId: string): Promise<void>;
   lookUp(connectorId: string, link: string): Promise<SheetLookUp>;
+  /** The owner's tick "Bots may add rows here without asking" for one spreadsheet of the list. */
+  letAddRows(connectorId: string, spreadsheetId: string, on: boolean): Promise<OkMessage>;
 }
 
 const REQUEST_TIMEOUT_MS = 20_000;
@@ -56,6 +60,10 @@ export const SHEETS_COPY = {
     'Google did not let the app open this spreadsheet. Either the Google account you signed in with may not open it, or the Google Sheets API is not switched on in your Google project: in the Google Cloud console choose "APIs & Services", "Library", "Google Sheets API", Enable.',
   notFound: 'Google knows no spreadsheet under this link. Check that you copied the whole address. An Excel file that is only kept in Google Drive cannot be used: save it as a Google spreadsheet first.',
   notAnswering: 'Google did not answer. Check your internet connection and try again.',
+  notListed: 'This spreadsheet is not in the list any more, or bots may not ask for changes here. Nothing was changed.',
+  tickSignInFirst: 'Sign in with Google first. Then you can let bots add rows without asking.',
+  tickSigningIn: 'Finish or cancel the sign-in in your browser first.',
+  notSwitched: 'The change could not be saved. Please try again.',
 } as const;
 
 /** How each way a sign-in can end is said here. The codes are those of the sign-in service (shared/oauth.ts). */
@@ -99,43 +107,89 @@ async function readCapped(res: Response): Promise<unknown> {
 export function createGoogleSheetsService(deps: GoogleSheetsServiceDeps): GoogleSheetsService {
   const base = deps.apiBase ?? GOOGLE_SHEETS_ORIGIN;
   const find = (connectorId: string): GoogleSheetsConnector | undefined =>
-    deps.settings().connectors.find((entry: ConnectorConfig): entry is GoogleSheetsConnector => entry.id === connectorId && entry.kind === 'google-sheets');
+    deps.store.get().connectors.find((entry: ConnectorConfig): entry is GoogleSheetsConnector => entry.id === connectorId && entry.kind === 'google-sheets');
 
   const record = async (connectorId: string, action: string, status: string, detail?: string): Promise<void> => {
     await deps.audit.append({ kind: 'connector', action, status, resource: `connector ${connectorId}`, ...(detail !== undefined ? { detail } : {}) }).catch(() => undefined);
   };
 
+  /** Connections with a sign-in under way: nothing is ticked for them until it is known how it ends. */
+  const signingIn = new Set<string>();
+
+  /**
+   * Ends the ticks for adding rows without asking. They were given for the spreadsheets as one Google account has
+   * them. The app does not ask Google who signed in, so it cannot tell another account from the same one: every
+   * new sign-in counts as another, and signing out ends them too.
+   */
+  const endTicks = async (connectorId: string): Promise<void> => {
+    // Always asked for, also when none is seen here: one may be waiting its turn to be saved.
+    await deps.store.update((current) => withoutSheetTicks(current, connectorId));
+  };
+
+  const signInTo = async (connectorId: string): Promise<OkMessage> => {
+    const connector = find(connectorId);
+    if (connector === undefined) return { ok: false, message: SHEETS_COPY.notSaved };
+    const fail = async (why: string, message: string): Promise<OkMessage> => {
+      await record(connectorId, 'sheets-sign-in', 'failed', why);
+      return { ok: false, message };
+    };
+    const binding = connectorBinding(connector, '');
+    const scopes = sheetsScopes(connector);
+    const config = await deps.oauth.googleConfig(scopes);
+    if (binding === null || config === null) return fail('no-client-id', SHEETS_COPY.noRegistration);
+    if (!(await deps.vaultAvailable().catch(() => false))) return fail('no-vault', SHEETS_COPY.noVault);
+    const tokens = await deps.oauth.runFlow(config);
+    if ('error' in tokens) return fail(tokens.error, FLOW_WORDS[tokens.error] ?? FLOW_FAILED);
+    // What is not kept is dropped here and not withdrawn at Google: the owner's mailbox may be signed in with the
+    // same registration, and whether withdrawing one sign-in ends the other could not be tried.
+    if (missingScopes(scopes, tokens.scopes).length > 0) return fail('permission-missing', SHEETS_COPY.notAllowed);
+    if (tokens.refreshToken === undefined) return fail('no-refresh-token', SHEETS_COPY.notKept);
+    let kept: boolean;
+    try {
+      // Before the new sign-in is kept, never after: what was ticked for one account is not in force for another, not even for a moment.
+      await endTicks(connectorId);
+      kept = await deps.secrets.storeSheetsSignIn(connectorId, tokens, config.clientId, binding);
+    } catch {
+      return fail('not-stored', SHEETS_COPY.notStored);
+    }
+    if (!kept) return fail('changed-meanwhile', SHEETS_COPY.changedMeanwhile);
+    await record(connectorId, 'sheets-sign-in', 'ok', connector.allowChanges ? 'reading and changing' : 'reading');
+    return { ok: true };
+  };
+
   return {
     async signIn(connectorId) {
-      const connector = find(connectorId);
-      if (connector === undefined) return { ok: false, message: SHEETS_COPY.notSaved };
-      const fail = async (why: string, message: string): Promise<OkMessage> => {
-        await record(connectorId, 'sheets-sign-in', 'failed', why);
-        return { ok: false, message };
-      };
-      const binding = connectorBinding(connector, '');
-      const scopes = sheetsScopes(connector);
-      const config = await deps.oauth.googleConfig(scopes);
-      if (binding === null || config === null) return fail('no-client-id', SHEETS_COPY.noRegistration);
-      if (!(await deps.vaultAvailable().catch(() => false))) return fail('no-vault', SHEETS_COPY.noVault);
-      const tokens = await deps.oauth.runFlow(config);
-      if ('error' in tokens) return fail(tokens.error, FLOW_WORDS[tokens.error] ?? FLOW_FAILED);
-      // What is not kept is dropped here and not withdrawn at Google: the owner's mailbox may be signed in with the
-      // same registration, and whether withdrawing one sign-in ends the other could not be tried.
-      if (missingScopes(scopes, tokens.scopes).length > 0) return fail('permission-missing', SHEETS_COPY.notAllowed);
-      if (tokens.refreshToken === undefined) return fail('no-refresh-token', SHEETS_COPY.notKept);
-      let kept: boolean;
+      if (signingIn.has(connectorId)) return { ok: false, message: FLOW_WORDS['busy'] ?? FLOW_FAILED };
+      signingIn.add(connectorId);
       try {
-        kept = await deps.secrets.storeSheetsSignIn(connectorId, tokens, config.clientId, binding);
-      } catch {
-        return fail('not-stored', SHEETS_COPY.notStored);
+        return await signInTo(connectorId);
+      } finally {
+        signingIn.delete(connectorId);
       }
-      if (!kept) return fail('changed-meanwhile', SHEETS_COPY.changedMeanwhile);
-      await record(connectorId, 'sheets-sign-in', 'ok', connector.allowChanges ? 'reading and changing' : 'reading');
-      return { ok: true };
     },
 
-    signOut: (connectorId) => deps.secrets.forgetSheetsSignIn(connectorId),
+    async signOut(connectorId) {
+      await deps.secrets.forgetSheetsSignIn(connectorId);
+      await endTicks(connectorId);
+    },
+
+    async letAddRows(connectorId, spreadsheetId, on) {
+      const connector = find(connectorId);
+      if (connector === undefined || !connector.spreadsheets.some((sheet) => sheet.id === spreadsheetId)) return { ok: false, message: SHEETS_COPY.notListed };
+      try {
+        if (!on) {
+          await deps.store.update((current) => withoutSheetTicks(current, connectorId, spreadsheetId));
+          return { ok: true };
+        }
+        // One sign-in for the whole connection: which bot is named makes no difference.
+        if (!(await deps.secrets.has(connectorId, DEFAULT_BOT_ID))) return { ok: false, message: SHEETS_COPY.tickSignInFirst };
+        // Asked last, with nothing awaited between this and the tick: one that is set now is ended by a sign-in that starts later.
+        if (signingIn.has(connectorId)) return { ok: false, message: SHEETS_COPY.tickSigningIn };
+        return (await deps.store.tickSheet({ connectorId, spreadsheetId })) ? { ok: true } : { ok: false, message: SHEETS_COPY.notListed };
+      } catch {
+        return { ok: false, message: SHEETS_COPY.notSwitched };
+      }
+    },
 
     async lookUp(connectorId, link) {
       const connector = find(connectorId);

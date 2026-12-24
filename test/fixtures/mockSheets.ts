@@ -26,6 +26,8 @@ export interface MockTab {
   hidden?: boolean;
   /** A tab without cells: a chart on a page of its own. */
   chart?: boolean;
+  /** Google's number for the tab. Left out: one of its own, which it keeps when it is renamed or moved. */
+  id?: number;
 }
 
 export interface MockSpreadsheet {
@@ -86,6 +88,13 @@ function masked(value: unknown, paths: string[][]): unknown {
 }
 
 export async function startMockSheets(books: Record<string, MockSpreadsheet>): Promise<MockSheets> {
+  const numbers = new WeakMap<MockTab, number>();
+  let nextNumber = 0;
+  const numberOf = (tab: MockTab): number => {
+    if (tab.id !== undefined) return tab.id;
+    if (!numbers.has(tab)) numbers.set(tab, (nextNumber += 1000));
+    return numbers.get(tab) ?? 0;
+  };
   const mock: MockSheets = {
     origin: '',
     books,
@@ -127,7 +136,7 @@ export async function startMockSheets(books: Record<string, MockSpreadsheet>): P
         spreadsheetUrl: `https://docs.google.com/spreadsheets/d/${id}/edit`,
         sheets: book.tabs.map((tab, index) => ({
           properties: {
-            sheetId: index * 1000,
+            sheetId: numberOf(tab),
             title: tab.title,
             index,
             sheetType: tab.chart === true ? 'OBJECT' : 'GRID',

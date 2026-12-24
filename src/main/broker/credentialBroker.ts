@@ -90,6 +90,8 @@ export interface CredentialBrokerDeps {
   hostOverrides: HostTestOverrides;
   /** The settings as they are now, for a credential whose use is judged request by request (Google Sheets). */
   settings(): Settings;
+  /** Google Sheets: whether the sign-in this token was handed out under still stands (connectorSecrets.ts). Asked for every request. */
+  sheetsTokenStands(connectorId: string, accessToken: string): boolean;
   audit: Pick<AuditLog, 'append'>;
   now(): Date;
   log(message: string, err?: unknown): void;
@@ -549,13 +551,14 @@ export function createCredentialBroker(deps: CredentialBrokerDeps): CredentialBr
       if (connector?.kind === 'google-sheets') {
         const token = ConnectorCredential.safeParse(safeJson(value));
         if (!token.success || token.data.oauth === undefined) return null;
-        const who = { connectorId: connector.id, botId: request.botId, settings: deps.settings };
+        const { accessToken, expiresAt } = token.data.oauth;
+        const who = { connectorId: connector.id, botId: request.botId, settings: deps.settings, signedIn: () => deps.sheetsTokenStands(connector.id, accessToken) };
         const destination: BrokerDestination = {
           origins: compact([GOOGLE_SHEETS_ORIGIN, originOf(deps.hostOverrides.googleSheetsApiBase)]),
           refuse: (asked, handle) => sheetsRefusal(asked, handle, who),
           label: `connector ${connector.id} for ${request.botId}`,
         };
-        const out: ConnectorCredential = { oauth: { accessToken: mint(token.data.oauth.accessToken, destination), expiresAt: token.data.oauth.expiresAt } };
+        const out: ConnectorCredential = { oauth: { accessToken: mint(accessToken, destination), expiresAt } };
         return JSON.stringify(out);
       }
       // A database speaks its own protocol and a tunnelled service is reached through SSH in the host: neither can go through here.

@@ -1,7 +1,7 @@
 import { askedEveryTime, GRANT_ALWAYS_WORDS, grantWords, offersAlways, REPOSITORY_CONCERN_LEAD, repositoryConcernLabel, warningLabels } from '../../shared/approvalCard';
 import { isDeferredKind } from '../../shared/approvals';
 import type { ApprovalItem } from '../../shared/approvals';
-import { SheetRowsPayload } from '../../shared/connectors';
+import { SheetCellsPayload, SheetRowsPayload } from '../../shared/connectors';
 import type { DiscordApprovalAnswer } from '../../shared/discordApprovals';
 import { HOME_SECURE_WAIT_WORDS } from '../../shared/homeAssistant';
 import { MailSendPayload } from '../../shared/mail';
@@ -165,14 +165,8 @@ interface Target {
   full: boolean;
 }
 
-/** The owner's name of the spreadsheet a request is about, for the words on what "Always" would cover. Nothing for any other id than the request's own. */
-function sheetNameIn(payload: unknown, id: string): string | undefined {
-  const about = SheetRowsPayload.pick({ spreadsheet: true }).safeParse(payload);
-  return about.success && about.data.spreadsheet.id === id ? about.data.spreadsheet.name : undefined;
-}
-
 /** What the request is aimed at. Every branch reads the stored payload; none of them shows a body, a file's content or a result. */
-function targetOf(style: DmStyle, item: Pick<ApprovalItem, 'kind' | 'payload' | 'summary' | 'ruleKey'>): Target {
+function targetOf(style: DmStyle, item: Pick<ApprovalItem, 'kind' | 'action' | 'payload' | 'summary' | 'ruleKey'>): Target {
   const payload = asRecord(item.payload);
   const tool = asText(payload?.['tool']);
 
@@ -260,6 +254,23 @@ function targetOf(style: DmStyle, item: Pick<ApprovalItem, 'kind' | 'payload' | 
       const host = inline(style, item.ruleKey.slice(4), ADDRESS_MAX, true);
       return { wants: 'open a web address', lines: [`On the site: ${host.text}`, REQUEST_WORDS.more], readable: host.whole, full: false };
     }
+  }
+
+  if (item.action === 'sheet-write') {
+    // A change to a Google spreadsheet. Whoever may edit it names its tabs, so the request's one-line name, which
+    // repeats them inside a sentence, is not used here: each name stands on a line of its own, and one that cannot
+    // be shown as it is leaves only "Decline". The counts are worked out from what would be written.
+    const cells = SheetCellsPayload.safeParse(item.payload);
+    const rows = cells.success ? null : SheetRowsPayload.safeParse(item.payload);
+    const change = cells.success ? cells.data : rows?.success === true ? rows.data : null;
+    if (change !== null) {
+      const name = inline(style, change.spreadsheet.name, LINE_MAX, true);
+      const tab = inline(style, change.tab, LINE_MAX, true);
+      const what = 'cells' in change ? `Cells to change: ${String(change.cells.length)}` : `Rows to add at the end: ${String(change.rows.length)}`;
+      return { wants: 'change a Google spreadsheet', lines: [`The spreadsheet: ${name.text}`, `The tab: ${tab.text}`, what, REQUEST_WORDS.more], readable: name.whole && tab.whole, full: false };
+    }
+    // Not in the form this app writes them in: there is nothing to show that a yes could be aimed at.
+    return { wants: 'change a Google spreadsheet', lines: [REQUEST_WORDS.more], readable: false, full: false };
   }
 
   // Every other kind (an add-on tool, a change through a connection, a calendar entry, a step in the browser or
@@ -445,7 +456,7 @@ export function approvalMessage(style: DmStyle, item: ApprovalItem, options: { c
       // What "Always" would allow from now on, in the words the Approvals page lists a standing permission with.
       // The words hold the rule's own key (a tool, the first words of a command, a site): if that cannot be shown
       // exactly, the answer is not offered.
-      const covers = inline(style, grantWords(item.ruleKey, (_connection, id) => sheetNameIn(item.payload, id)), 300, true);
+      const covers = inline(style, grantWords(item.ruleKey), 300, true);
       if (covers.whole) {
         answers.push('always');
         lines.push(`"${BUTTON_LABELS.always}" gives ${style.botName(item.botName)} this standing permission: ${covers.text}. ${GRANT_ALWAYS_WORDS}.`);

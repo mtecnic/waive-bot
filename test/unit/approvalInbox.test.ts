@@ -478,35 +478,59 @@ describe('ApprovalInbox', () => {
         expect(await inbox.request(write('change_cells'), 'locked')).toMatchObject({ outcome: 'denied' });
       });
 
-      it('"always" covers one kind of change in one spreadsheet, and nothing beside it', async () => {
+      it('there is no "always" and no "for this task" for one: either is a yes for this one change', async () => {
         const { inbox, state } = await rig(dir);
-        state.settings = connected();
-        await ask(inbox, write('add_rows'), { decision: 'allow', scope: 'always-allow' });
-        expect(await inbox.request(write('add_rows', ORDERS, { payload: { other: 'rows' } }), 'same')).toMatchObject({ outcome: 'approved', via: 'grant' });
-        expect(await runs(inbox, write('change_cells'))).toBe(false);
-        expect(await runs(inbox, write('add_rows', STOCK))).toBe(false);
+        for (const preset of ['ask', 'auto', 'trusted']) {
+          state.settings = connected({}, preset);
+          for (const scope of ['always-allow', 'allow-for-task'] as const) {
+            // The asker claims that "always" may be offered: the stored request says it may not.
+            const { decision, item } = await ask(inbox, write('add_rows'), { decision: 'allow', scope });
+            expect(item.alwaysAllowOffered, preset).toBe(false);
+            expect(decision, preset).toMatchObject({ outcome: 'approved', via: 'user', token: { scope: 'allow-once' } });
+            expect(inbox.grants(), preset).toEqual([]);
+            expect(await runs(inbox, write('add_rows')), preset).toBe(false);
+          }
+        }
       });
 
-      it('that "always" is the owner\'s: it is not there for other people on a messaging platform', async () => {
-        let owner = false;
-        const { inbox, state } = await rig(dir, { ownerAtMessaging: () => owner });
+      it('an "always" that an early build saved answers nothing at any level, and is taken out at the next start', async () => {
+        const old = (operation: 'add_rows' | 'change_cells') => ({ id: `old-${operation}`, botId: 'assistant', ruleKey: sheetRuleKey('sheets', operation, ORDERS), scope: 'always-allow', createdAt: '2026-01-01T00:00:00.000Z' });
+        const { inbox, state } = await rig(dir);
+        await ask(inbox, fetch({ ruleKey: 'net:kept.example.com' }), { decision: 'allow', scope: 'always-allow' });
+        await inbox.settled();
+        const file = (await readdir(dir)).find((name) => name.includes('grants'))!;
+        const saved = JSON.parse(await readFile(join(dir, file), 'utf8')) as { grants: unknown[] };
+        await writeFile(join(dir, file), JSON.stringify({ ...saved, grants: [...saved.grants, old('add_rows'), old('change_cells')] }));
+
+        const next = await rig(dir);
+        expect(next.inbox.grants()).toHaveLength(3);
+        for (const preset of ['ask', 'auto', 'trusted']) {
+          next.state.settings = connected({}, preset);
+          for (const operation of ['add_rows', 'change_cells'] as const) expect(await runs(next.inbox, write(operation)), `${preset} ${operation}`).toBe(false);
+        }
+        // At Full auto the level answers, and not the old yes; where the rule on risky combinations holds the bot, neither does.
+        next.state.settings = connected({}, 'full');
+        expect(await next.inbox.request(write('change_cells'), 'full')).toMatchObject({ outcome: 'approved', via: 'rule' });
+        next.state.settings = connected({}, 'full', { network: { mode: 'unrestricted' }, tools: ['web_fetch', 'read_file', 'sheets__read', 'sheets__add_rows'] });
+        expect(await runs(next.inbox, write('add_rows'))).toBe(false);
+
         state.settings = connected();
-        await ask(inbox, write('add_rows'), { decision: 'allow', scope: 'always-allow' });
-        const chat = { sessionId: 'discord-123', runId: 'run-chat' } as const;
-        expect(await inbox.request(write('add_rows', ORDERS, chat), 'stranger')).toMatchObject({ outcome: 'queued' });
-        owner = true;
-        expect(await inbox.request(write('add_rows', ORDERS, chat), 'owner')).toMatchObject({ outcome: 'approved', via: 'grant' });
+        forgetWithConnections({ get: () => state.settings, onChange: () => () => undefined }, next.inbox);
+        await next.inbox.settled();
+        expect(next.inbox.grants().map((grant) => grant.ruleKey)).toEqual(['net:kept.example.com']);
+        expect(next.audit.filter((entry) => entry.kind === 'grant' && JSON.stringify(entry).includes('not-given-any-more'))).toHaveLength(2);
       });
 
-      it('while the rule on risky combinations holds the bot, every change asks, at Full auto too, and no "always" answers', async () => {
+      it('while the rule on risky combinations holds the bot, every change asks, at Full auto too', async () => {
         const { inbox, state } = await rig(dir);
-        state.settings = connected();
-        await ask(inbox, write('add_rows'), { decision: 'allow', scope: 'always-allow' });
         // Reads what others write into the sheets, holds the owner's own data in them, and may use the network.
         for (const preset of ['ask', 'auto', 'trusted', 'full']) {
           state.settings = connected({}, preset, { network: { mode: 'unrestricted' }, tools: ['web_fetch', 'read_file', 'sheets__read', 'sheets__add_rows'] });
           void inbox.request(write('add_rows'), preset);
-          expect((await waiting(inbox, 1))[0], preset).toMatchObject({ alwaysAllowOffered: false, facts: { safetyGate: true } });
+          const [item] = await waiting(inbox, 1);
+          expect(item, preset).toMatchObject({ alwaysAllowOffered: false });
+          // The card says that it is this rule where the level alone would have let it through.
+          expect(item?.facts?.safetyGate === true, preset).toBe(preset === 'full');
           inbox.cancel(preset);
           await waiting(inbox, 0);
         }
@@ -523,7 +547,13 @@ describe('ApprovalInbox', () => {
         const listeners = new Set<(settings: Settings) => void>();
         forgetWithConnections({ get: () => current, onChange: (cb: (settings: Settings) => void) => (listeners.add(cb), () => void listeners.delete(cb)) }, inbox);
         state.settings = current;
-        for (const sheet of [ORDERS, STOCK]) await ask(inbox, write('add_rows', sheet), { decision: 'allow', scope: 'always-allow' }, sheet);
+        // Asked for with nobody there and allowed later: the one kind of permission there is for a spreadsheet, a yes for the next time.
+        for (const sheet of [ORDERS, STOCK]) {
+          expect(await inbox.request(write('add_rows', sheet, { unattended: true, sessionId: 'routine-1' }), sheet)).toMatchObject({ outcome: 'queued' });
+          expect(await inbox.decide((await waiting(inbox, 1))[0]!.id, { decision: 'allow' })).toBe(true);
+          await waiting(inbox, 0);
+        }
+        expect(inbox.grants().map((grant) => grant.scope)).toEqual(['next-run', 'next-run']);
         const waits = inbox.request(write('change_cells'), 'waits');
         await waiting(inbox, 1);
         current = connected(over);

@@ -18,6 +18,8 @@ import { trifectaGate } from '../../shared/trifecta';
 import type { TrifectaGate, TrifectaFacts } from '../../shared/trifecta';
 import type { AuditLog } from '../audit/auditLog';
 import { quarantineFile, readFileIfExists, writeFileAtomic } from '../settingsStore';
+import { sheetTickFor } from '../sheetTicks';
+import type { SheetTick } from '../sheetTicks';
 import { payloadHash } from './hash';
 import type { LearnedNotice, LearnedRule, LearnProgress } from '../../shared/learnedTrust';
 import { patternKey } from './learnedGate';
@@ -326,8 +328,6 @@ export class ApprovalInbox {
       // - a light, music, a plug, a scene or the heating of the owner's home asks every time: an "always" they gave
       //   does not answer and none is offered. The words of a stranger the bot has just read should not work the
       //   house on a yes that was given for something else;
-      // - rows and cells of a spreadsheet likewise: many sheets take in what strangers type into a form, and what a
-      //   bot writes there others may read;
       // - everything else "Trusted" and "Full auto" would run that reaches outside is judged by the row of "Auto
       //   inside its folder" (levelUnderGate).
       // Decided here by code, on settings. The rule applies when it holds back the asker or any bot above it.
@@ -337,7 +337,7 @@ export class ApprovalInbox {
       // What this level would run without asking, of the classes that reach outside.
       const widened = GATE_HELD_CLASSES.has(asked.action) && ruleFor(level, asked.action, messaging) === 'allow';
       // A lock or a door is not among these: it asks every time as it is, whatever the rule says about the bot.
-      const oneByOne = asked.action === 'home-control' || asked.action === 'home-switch' || asked.action === 'sheet-write';
+      const oneByOne = asked.action === 'home-control' || asked.action === 'home-switch';
       let gateHolds = false;
       let strictlyHeld = false;
       let alwaysHeld = false;
@@ -361,7 +361,8 @@ export class ApprovalInbox {
         ...asked,
         ...(readRegated ? { action: 'mcp-call' as const } : {}),
         // What does not offer "always" is not answered by one given earlier either (`grantCovers`).
-        ...(strictlyHeld || alwaysHeld ? { alwaysAllowOffered: false } : {}),
+        // For a spreadsheet none is ever offered, whatever the asker says: the owner has a tick for that (sheetTicks.ts).
+        ...(strictlyHeld || alwaysHeld || asked.action === 'sheet-write' ? { alwaysAllowOffered: false } : {}),
         ...(asked.facts !== undefined || gateHolds ? { facts: gateFacts } : {}),
       };
 
@@ -388,9 +389,9 @@ export class ApprovalInbox {
         ...(this.deps.commandsFullyContained !== undefined ? { commandsFullyContained: this.deps.commandsContained() && this.deps.commandsFullyContained() } : {}),
         messaging,
         // A strictly held request can be let through only by a yes to this exact payload.
-        // The same for the owner's home and their spreadsheets when other people on a messaging platform ask: "always" was said to the bot, not to them.
+        // The same for the owner's home when other people on a messaging platform ask: "always" was said to the bot, not to them.
         // (Where the rule on risky combinations holds one of these, a yes for this very action in this task still counts.)
-        grants: strictlyHeld || (messaging && asked.unattended && (HOME_CLASSES.has(asked.action) || asked.action === 'sheet-write')) ? this.grantList.filter((grant) => grant.scope === 'next-run') : holders.length > 0 ? this.grantList.filter(standing) : this.grantList,
+        grants: strictlyHeld || (messaging && asked.unattended && HOME_CLASSES.has(asked.action)) ? this.grantList.filter((grant) => grant.scope === 'next-run') : holders.length > 0 ? this.grantList.filter(standing) : this.grantList,
         nowMs: now.getTime(),
       });
 
@@ -412,6 +413,33 @@ export class ApprovalInbox {
         });
         if (!recorded) return denied('audit-unavailable');
         return { outcome: 'approved', token: this.issueToken(approvalId, hash, scope, request, now), via: resolution.via };
+      }
+
+      // Rows for a spreadsheet the owner ticked for exactly that have one way past a person (main/sheetTicks.ts). It
+      // is looked at after the level had its say, so a bot that may only read stays there. The rule on risky
+      // combinations does not take it back: the owner said yes to this way out by itself, next to a warning, and
+      // the tick counts as a way out for everything else that rule holds. It is never an answer to other people:
+      // a turn on a messaging platform counts only where this process agreed that it is the owner's own direct
+      // messages, and a request that names no conversation at all is not taken for the owner's.
+      const theOwners = asked.sessionId !== undefined && (!messaging || (!asked.unattended && this.deps.ownerAtMessaging !== undefined));
+      if (request.action === 'sheet-write' && theOwners) {
+        let tick: SheetTick | null = null;
+        try {
+          tick = sheetTickFor(request, settings, [bot, ...holders]);
+        } catch (err) {
+          // A fault while judging is "not ticked": the owner is asked.
+          logFault(err);
+        }
+        if (tick !== null) {
+          const approvalId = newId();
+          const recorded = await this.recordStrict({
+            ...auditBase(request, hash),
+            status: 'allowed-by-sheet-tick',
+            detail: `ticked by the owner for spreadsheet ${tick.spreadsheetId}; approval ${approvalId}${request.unattended ? '; nobody was present' : ''}`,
+          });
+          if (!recorded) return denied('audit-unavailable');
+          return { outcome: 'approved', token: this.issueToken(approvalId, hash, 'allow-once', request, now), via: 'rule' };
+        }
       }
 
       // A send that must be asked has one way past a person: a standing send rule the owner wrote, judged here by code.
@@ -749,10 +777,10 @@ export class ApprovalInbox {
    * whatever its scope, and a request that still waits is closed: nothing runs, and its asker is told why.
    * With `only`, just those whose key it says yes to: one spreadsheet of a connection that keeps the others.
    */
-  forgetConnection(connectionId: string, why: ConnectionGone, only: (ruleKey: string) => boolean = () => true): Promise<void> {
-    const concerns = (ruleKey: string): boolean => connectionOfRuleKey(ruleKey) === connectionId && only(ruleKey);
+  forgetConnection(connectionId: string, why: ConnectionGone, only: (ruleKey: string, scope?: ApprovalScope | 'next-run') => boolean = () => true): Promise<void> {
+    const concerns = (ruleKey: string, scope?: ApprovalScope | 'next-run'): boolean => connectionOfRuleKey(ruleKey) === connectionId && only(ruleKey, scope);
     return this.enqueue(async () => {
-      const gone = this.grantList.filter((grant) => concerns(grant.ruleKey));
+      const gone = this.grantList.filter((grant) => concerns(grant.ruleKey, grant.scope));
       if (gone.length > 0) {
         this.grantList = this.grantList.filter((grant) => !gone.includes(grant));
         await this.saveGrants();

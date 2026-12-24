@@ -108,6 +108,7 @@ import {
   ReviewDecideReq,
   ReviewIdReq,
   ReviewStatusReq,
+  SheetLetAddRowsReq,
   SheetLookUpReq,
   SignInRouteReq,
   VoiceSpeakReq,
@@ -982,6 +983,10 @@ function registerDataIpc({ store, vault, supervisor, oauth, mailboxSecrets, conn
   handle(IPC.connectorsSheetsLookUp, (payload): Promise<SheetLookUp> => {
     const { connectorId, link } = SheetLookUpReq.parse(payload);
     return googleSheets.lookUp(connectorId, link);
+  });
+  handle(IPC.connectorsSheetsLetAddRows, (payload): Promise<OkMessage> => {
+    const { connectorId, spreadsheetId, on } = SheetLetAddRowsReq.parse(payload);
+    return googleSheets.letAddRows(connectorId, spreadsheetId, on);
   });
   /**
    * The system's own file dialog, shown by the main process. For an API

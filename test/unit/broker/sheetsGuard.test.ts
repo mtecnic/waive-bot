@@ -306,8 +306,9 @@ describe('the Google Sheets token: changes', () => {
 describe('the Google Sheets token: where it cannot be', () => {
   it('the check decides alone, whoever calls it, and a connection of another kind has no way through it', () => {
     const request = { url: spreadsheetUrl(GOOGLE_SHEETS_ORIGIN, ORDERS), method: 'GET' as const, headers: { authorization: 'Bearer h', accept: json } };
-    const who = (connectorId: string, botId: string) => ({ connectorId, botId, settings: () => current });
+    const who = (connectorId: string, botId: string, signedIn = true) => ({ connectorId, botId, settings: () => current, signedIn: () => signedIn });
     expect(sheetsRefusal(request, 'h', who('sheets', 'assistant'))).toBeNull();
+    expect(sheetsRefusal(request, 'h', who('sheets', 'assistant', false))).toBe('the sign-in has ended');
     expect(sheetsRefusal(request, 'h', who('sheets', 'nobody'))).toBe('not a tool of this bot');
     expect(sheetsRefusal(request, 'h', who('shop', 'assistant'))).toBe('the connection is gone or switched off');
     expect(sheetsRefusal(request, 'other', who('sheets', 'assistant'))).toBe('a header the app does not send');

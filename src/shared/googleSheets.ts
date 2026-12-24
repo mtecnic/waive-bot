@@ -1,6 +1,6 @@
 import type { SheetValue } from './connectors';
 import { SpreadsheetId } from './connectors';
-import { HIDDEN } from './plainText';
+import { clip, HIDDEN } from './plainText';
 
 /**
  * Google Sheets: the fixed facts of the ready-made connection, and the few
@@ -156,6 +156,7 @@ export function encodeStrict(text: string): string {
 export const SPREADSHEET_FIELDS = [
   'spreadsheetId',
   'properties.title',
+  'sheets.properties.sheetId',
   'sheets.properties.title',
   'sheets.properties.index',
   'sheets.properties.hidden',
@@ -216,9 +217,10 @@ export function spreadsheetName(title: string, taken: readonly string[]): string
 }
 
 /**
- * What an "Always" for a change covers: this kind of change, in this one
- * spreadsheet. The id and not the name, because a name can be given to
- * another spreadsheet later.
+ * What a request for a change is filed under: this kind of change, in this
+ * one spreadsheet. The id and not the name, because a name can be given to
+ * another spreadsheet later. No "Always" exists for it; an "Allow next time"
+ * and the owner's tick for a spreadsheet are matched by it.
  */
 export function sheetRuleKey(connectorId: string, operation: string, spreadsheetId: string): string {
   return `connector:${connectorId}:${operation}:${spreadsheetId}`;
@@ -240,8 +242,30 @@ export function shownInFull(text: string): string {
     .replace(HIDDEN_CHAR, (char) => `[U+${(char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')}]`);
 }
 
+/** Everything Unicode calls a quotation mark or that looks like the double kind, but for the apostrophe-like ones, which cannot end “…”. */
+const QUOTES = /(?!['\u2018\u2019\u201a\u201b\u2039\u203a])[\p{Quotation_Mark}\u02ba\u02dd\u02ee\u02f6\u05f4\u2033\u2036\u275b-\u275e\u2760\u276e\u276f\u3003\u{1f676}-\u{1f678}]/gu;
+/** The longest name a sentence of the app repeats. Whole names stand on lines of their own. */
+export const NAME_IN_SENTENCE_CHARS = 60;
+
+/**
+ * A name somebody else may have chosen (a tab, a spreadsheet), between the quotation marks of a sentence of the
+ * app. Whatever it holds, it cannot end them: a quotation mark in it becomes an apostrophe, a line break and
+ * everything that cannot be seen is written out, and it is cut, with a mark, where it gets long. So what stands
+ * after the closing mark is always the app's.
+ */
+export function nameInQuotes(name: string, max: number = NAME_IN_SENTENCE_CHARS): string {
+  const plain = shownInFull(name).replace(QUOTES, "'");
+  return `“${plain.length > max ? `${clip(plain, max)}…` : plain}”`;
+}
+
 export function holdsHidden(text: string): boolean {
   return shownInFull(text) !== text.replace(LINE_BREAK, ' ↵ ');
+}
+
+/** A text that shows nothing: only blanks and characters that cannot be seen. An empty text is not one: it is no value at all. */
+const LOOKS_EMPTY = new RegExp(`^[\\s${HIDDEN}]+$`, 'u');
+export function looksEmpty(value: SheetValue | null): boolean {
+  return typeof value === 'string' && LOOKS_EMPTY.test(value);
 }
 
 /** A value on a card. A text that could be taken for a number, a yes/no or nothing at all stands in quotation marks. */

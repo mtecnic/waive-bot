@@ -350,6 +350,11 @@ export interface ToolOutput {
   modelText: string;
   /** One plain line for the page. */
   summary: string;
+  /**
+   * What a model reads in place of `summary`, where that line repeats a name somebody else may have chosen. The
+   * line stands in front of the result, outside its data frame, and in the app's own reports of a run.
+   */
+  modelSummary?: string;
   ui?: ToolUiPayload;
   /** Images to attach to the next request: files inside the workspace or scratch by path, quarantined pictures by hash. */
   images?: ToolImageRef[];
@@ -434,6 +439,8 @@ export interface ToolSpec<A = unknown> {
   maxOutputBytes: number;
   network: 'none' | 'egress';
   rateLimit?: { max: number; perMs: number };
+  /** Working out what to ask the owner already reaches the network: the call counts for the rate limit before that, and not again after a yes. */
+  approvalReads?: boolean;
   /** Where the result's content comes from; decides how it is framed and whether it may be shown verbatim. */
   contentKind?: 'own-file' | 'external' | 'command' | 'other';
   /** Calls sharing a key (a resolved path) keep their issue order even when otherwise parallel. */
@@ -522,6 +529,8 @@ export interface ExecutedCall {
   ok: boolean;
   modelText: string;
   summary: string;
+  /** See `ToolOutput.modelSummary`. */
+  modelSummary?: string;
   preview?: string;
   ui?: ToolUiPayload;
   images?: ToolOutput['images'];

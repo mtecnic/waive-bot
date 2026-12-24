@@ -23,7 +23,7 @@ import type { FrictionReport } from './friction';
 import type { BrowserResult, BrowserStatus } from './browser';
 import { MeterSnapshot } from './budgets';
 import type { UsageSummary } from './budgets';
-import { ConnectorId, ConnectorSecretInput } from './connectors';
+import { ConnectorId, ConnectorSecretInput, SpreadsheetId } from './connectors';
 import type { ConnectorTestResult, ConnectorVerifyResult, DbSchema, OpenApiImportResult } from './connectors';
 import type { StreamEvent } from './events';
 import type { DiscordStatus, DiscordTokenCheck } from './discord';
@@ -379,6 +379,7 @@ export const IPC = {
   connectorsSheetsSignIn: 'connectors:sheetsSignIn',
   connectorsSheetsSignOut: 'connectors:sheetsSignOut',
   connectorsSheetsLookUp: 'connectors:sheetsLookUp',
+  connectorsSheetsLetAddRows: 'connectors:sheetsLetAddRows',
   mailListFolders: 'mail:listFolders',
   filesReadText: 'files:readText',
   filesRevisions: 'files:revisions',
@@ -553,6 +554,7 @@ export type PrepareImageResult = { ok: true; image: ChatImage } | { ok: false; m
 
 export const ConnectorBotReq = z.object({ connectorId: ConnectorId, botId: BotId });
 export const SheetLookUpReq = z.object({ connectorId: ConnectorId, link: z.string().max(4096) });
+export const SheetLetAddRowsReq = z.object({ connectorId: ConnectorId, spreadsheetId: SpreadsheetId, on: z.boolean() });
 /** What a pasted link leads to. The title and the names of the tabs are somebody's text: shown, never trusted. */
 export type SheetLookUp = { ok: true; id: string; title: string; tabs: string[] } | { ok: false; message: string };
 export const ConnectorSetSecretReq = ConnectorBotReq.extend({ input: ConnectorSecretInput });
@@ -1060,6 +1062,8 @@ export interface WaivebotApi {
     sheetsSignOut(connectorId: string): Promise<void>;
     /** Which spreadsheet a pasted link belongs to. Nothing is saved: that is the owner's Save. */
     sheetsLookUp(connectorId: string, link: string): Promise<SheetLookUp>;
+    /** The owner's tick "Bots may add rows here without asking" for one spreadsheet in the list. The one way to set it: a save of the settings cannot. */
+    sheetsLetAddRows(connectorId: string, spreadsheetId: string, on: boolean): Promise<OkMessage>;
   };
   /** The model runner the app starts and stops itself. */
   runtime: {

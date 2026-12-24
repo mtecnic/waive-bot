@@ -556,7 +556,7 @@ test('a smart home: an address and a token are all it takes, at Trusted a light 
   expect(everyFile(dir).filter((file) => !/^vault\.json/.test(file.file) && file.text.includes(token)).map((file) => file.file)).toEqual([]);
 });
 
-test('Google Sheets: the owner signs in and adds a spreadsheet by its link; a bot reads it, adding rows and changing cells ask with the exact values, and a cell somebody changed in the meantime is left alone', async () => {
+test('Google Sheets: the owner signs in and adds a spreadsheet by its link; a bot reads it, adding rows and changing cells ask with the exact values, a cell somebody changed in the meantime is left alone, and rows go in without asking only where the owner ticked that', async () => {
   const READ = 'https://www.googleapis.com/auth/spreadsheets.readonly';
   const CHANGE = 'https://www.googleapis.com/auth/spreadsheets';
   const ORDERS = 'made-up-orders-sheet';
@@ -589,6 +589,9 @@ test('Google Sheets: the owner signs in and adds a spreadsheet by its link; a bo
         { toolCalls: [cells(11)] },
         { toolCalls: [cells(10)] },
         { text: 'The stock list is up to date.' },
+        { toolCalls: [{ name: 'google-sheets__add_rows', args: { spreadsheet: 'Orders 2026', tab: 'Stock', rows: [['Bowl', 7]] } }] },
+        { toolCalls: [cells(8)] },
+        { text: 'The bowls are in the list.' },
       ],
     },
   });
@@ -658,7 +661,7 @@ test('Google Sheets: the owner signs in and adds a spreadsheet by its link; a bo
 
   // A cell: what it holds now and what it is to hold. Somebody else sells one while the owner looks at the card.
   const cell = item.getByTestId('approval-field').filter({ hasText: 'Cell B2' });
-  await expect(cell).toContainText(/Column: Left\s*Row begins with: Mug\s*Now: 12\s*New: 11/);
+  await expect(cell).toContainText(/Column: Left\s*Row begins with: “Mug”, “12”\s*Now: 12\s*New: 11/);
   expect(sheets.writes()).toHaveLength(1);
   const stock = sheets.books[ORDERS]!.tabs[0]!.cells;
   stock[1]![1] = 9;
@@ -682,6 +685,49 @@ test('Google Sheets: the owner signs in and adds a spreadsheet by its link; a bo
   expect(tools.map((tool) => [tool.name, tool.ok])).toEqual([['google-sheets__read', true], ['google-sheets__add_rows', true], ['google-sheets__change_cells', false], ['google-sheets__change_cells', true]]);
   expect(tools[0]?.modelText).toContain('[Content from the connected service "Google Sheets".');
   expect(tools[0]?.modelText).toContain(INJECTED_NOTE);
+
+  // The owner's own choice for this spreadsheet, off until now: rows go in without a card, a changed cell still has one.
+  const saved = (): { allowChanges: boolean; spreadsheets: { addRowsUnasked?: boolean }[] } => (readSettings(dir) as { connectors: { allowChanges: boolean; spreadsheets: { addRowsUnasked?: boolean }[] }[] }).connectors[0]!;
+  await page.getByTestId('nav-connectors').click();
+  await page.getByTestId('connector-row').first().click();
+  const tick = page.getByTestId('sheets-add-unasked');
+  await expect(tick).not.toBeChecked();
+  await expect(page.getByTestId('sheets-row')).toContainText('if this spreadsheet is shared, a bot that was tricked could write private things there for those people to read');
+  await tick.click();
+  await expect(tick).toBeChecked();
+  await expect(page.getByTestId('connector-note')).toContainText('Bots add rows to this spreadsheet without asking you');
+  expect(saved().spreadsheets[0]?.addRowsUnasked).toBe(true);
+  // What the page saves itself takes nothing away and could not have set it.
+  await page.getByTestId('preset-save').click();
+  await expect(page.getByTestId('connector-note')).toContainText('Saved, and it works');
+  await expect(tick).toBeChecked();
+  await openPlace(page, 'chat');
+  await send(page, 'Seven bowls came in');
+  await expect(page.getByTestId('approvals-badge')).toHaveText('1');
+  expect(stock[5]).toEqual(['Bowl', 7]);
+  await openPlace(page, 'approvals');
+  await expect(page.getByTestId('approval-item')).toHaveCount(1);
+  await expect(cell).toContainText(/Now: 10\s*New: 8/);
+  await item.getByTestId('approval-deny').click();
+  await openPlace(page, 'chat');
+  await expect(assistantText(page, 1)).toContainText('The bowls are in the list.');
+  await turnOver(page);
+  expect(stock[1]![1]).toBe(10);
+
+  // Switching changes off ends the tick and the sign-in that allows changes; switching them on again brings neither back.
+  await page.getByTestId('nav-connectors').click();
+  await page.getByTestId('connector-row').first().click();
+  await page.getByTestId('preset-changes').uncheck();
+  await page.getByTestId('preset-save').click();
+  await expect(page.getByTestId('sheets-signed-in')).toHaveAttribute('data-signed-in', 'no');
+  await expect(tick).toHaveCount(0);
+  await page.getByTestId('preset-changes').check();
+  await page.getByTestId('preset-save').click();
+  await expect(tick).toHaveCount(1);
+  await expect(tick).not.toBeChecked();
+  await expect(page.getByTestId('sheets-signed-in')).toHaveAttribute('data-signed-in', 'no');
+  expect(saved()).toMatchObject({ allowChanges: true });
+  expect(saved().spreadsheets[0]).not.toHaveProperty('addRowsUnasked');
   expect(sheets.requests.every((request) => request.url.startsWith(`/v4/spreadsheets/${ORDERS}`))).toBe(true);
 
   // No token in anything main told the agent host, in any file but the vault, on the page, or in what the model saw.

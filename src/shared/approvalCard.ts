@@ -1,5 +1,5 @@
 import type { ApprovalItem } from './approvals';
-import { shownInFull } from './googleSheets';
+import { nameInQuotes } from './googleSheets';
 import { LEARN_HELD_WORDS } from './learnedTrust';
 import type { ShellFinding } from './tools';
 
@@ -31,7 +31,7 @@ export const OUTSIDE_CONTAINER_LABEL = 'This runs outside the protective contain
 
 /** Whether a request is asked about every single time, with no "for this task" and no "always": the main process honours neither for it. */
 export function askedEveryTime(item: Pick<ApprovalItem, 'kind' | 'facts'> & { action?: ApprovalItem['action'] }): boolean {
-  return item.kind === 'engine-run' || item.kind === 'desktop' || item.action === 'home-secure' || item.facts?.outsideContainer === true;
+  return item.kind === 'engine-run' || item.kind === 'desktop' || item.action === 'home-secure' || item.action === 'sheet-write' || item.facts?.outsideContainer === true;
 }
 
 const MANY_FILES = 200;
@@ -155,8 +155,8 @@ const TOOL_GRANT_WORDS: Record<string, string> = {
 /**
  * What a standing permission for this rule key covers, in words. The key is shown as text; it is exact and covers
  * nothing else. One wording for the list of standing permissions on the Approvals page and for the line that
- * says, before "Always" is pressed, what that answer would allow from then on. `sheetName` gives the owner's own
- * name of a spreadsheet, which the key holds by its id.
+ * says, before "Always" is pressed, what that answer would allow from then on. `sheetName` gives the name of a
+ * spreadsheet, which the key holds by its id.
  */
 export function grantWords(ruleKey: string, sheetName?: (connectorId: string, spreadsheetId: string) => string | undefined): string {
   const key = ruleKey;
@@ -164,11 +164,11 @@ export function grantWords(ruleKey: string, sheetName?: (connectorId: string, sp
   if (key.startsWith('shell:')) return `Run the command “${key.slice(6)}”`;
   if (key.startsWith('net:')) return `Open pages on ${key.slice(4)}`;
   if (key.startsWith('mcp:')) return `Use the connected tool “${key.slice(4)}”`;
-  // For a Google spreadsheet: one kind of change, in one spreadsheet (sheetRuleKey in ./googleSheets).
+  // For a Google spreadsheet (sheetRuleKey in ./googleSheets). There is no "always" for one, only "the next time".
   const [, sheets, change, sheet] = /^connector:([^:]+):(add_rows|change_cells):([^:]+)$/.exec(key) ?? [];
   if (sheets !== undefined && sheet !== undefined) {
     const named = sheetName?.(sheets, sheet);
-    return `${change === 'add_rows' ? 'Add rows to' : 'Change cells in'} the Google spreadsheet “${named !== undefined ? shownInFull(named) : sheet}”, in any of its tabs, and in no other`;
+    return `${change === 'add_rows' ? 'Add rows to' : 'Change cells in'} the Google spreadsheet ${nameInQuotes(named ?? sheet, 200)}`;
   }
   // Only given for a smart home: for a kind of action, or for one device or scene (homeRuleKey in ./homeAssistant).
   const [, connection, action, device] = /^connector:([^:]+):([^:]+)(?::([^:]+))?$/.exec(key) ?? [];

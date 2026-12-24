@@ -264,6 +264,7 @@ const IPC: typeof SharedIpc = {
   connectorsSheetsSignIn: 'connectors:sheetsSignIn',
   connectorsSheetsSignOut: 'connectors:sheetsSignOut',
   connectorsSheetsLookUp: 'connectors:sheetsLookUp',
+  connectorsSheetsLetAddRows: 'connectors:sheetsLetAddRows',
   mailListFolders: 'mail:listFolders',
   filesReadText: 'files:readText',
   filesRevisions: 'files:revisions',
@@ -578,6 +579,7 @@ const api: WaivebotApi = {
       await ipcRenderer.invoke(IPC.connectorsSheetsSignOut, { connectorId });
     },
     sheetsLookUp: (connectorId, link) => ipcRenderer.invoke(IPC.connectorsSheetsLookUp, { connectorId, link }),
+    sheetsLetAddRows: (connectorId, spreadsheetId, on) => ipcRenderer.invoke(IPC.connectorsSheetsLetAddRows, { connectorId, spreadsheetId, on }),
   },
   runtime: {
     status: () => ipcRenderer.invoke(IPC.runtimeStatus),

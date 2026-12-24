@@ -35,13 +35,14 @@ import { findBot } from '../../shared/settings';
  * have made of it does not have to be known.
  *
  * The settings are read at the moment of the request, not when the handle
- * was made: a spreadsheet taken off the list, changes switched off or a
- * tool taken from the bot count at once.
+ * was made: a spreadsheet taken off the list, changes switched off, a tool
+ * taken from the bot or signing out count at once.
  */
 
 /** Why a request was refused, for the activity log. Fixed words: nothing from the request is repeated. */
 export type SheetsRefusal =
   | 'the connection is gone or switched off'
+  | 'the sign-in has ended'
   | 'not a tool of this bot'
   | 'not one of the requests the app uses'
   | 'a header the app does not send'
@@ -102,6 +103,8 @@ export interface SheetsGuardFor {
   botId: string;
   /** Read at the moment of the request. */
   settings(): Settings;
+  /** Whether the sign-in the token came from still stands: a handle ends with it, and not when its ten minutes are over. */
+  signedIn(): boolean;
 }
 
 /** Null when the request may go out with the token in it, or why it may not. The origin was checked before this. */
@@ -109,6 +112,7 @@ export function sheetsRefusal(request: Pick<BrokerFetchRequest, 'url' | 'method'
   const settings = who.settings();
   const connector = settings.connectors.find((entry): entry is GoogleSheetsConnector => entry.id === who.connectorId && entry.kind === 'google-sheets');
   if (connector === undefined || !connector.enabled) return 'the connection is gone or switched off';
+  if (!who.signedIn()) return 'the sign-in has ended';
   const tools = new Set(findBot(settings, who.botId)?.tools ?? []);
   const has = (operation: string): boolean => sheetsOperations(connector).includes(operation) && tools.has(connectorToolName(connector.id, operation));
   if (!sheetsOperations(connector).some(has)) return 'not a tool of this bot';

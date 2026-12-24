@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { describeConnectorCall } from '../../../src/renderer/src/features/connectors/approvalText';
-import { actionFields, describeGrant, payloadFields } from '../../../src/renderer/src/features/approvals/describe';
+import { actionFields, askedEveryTime, describeGrant, offersAlways, payloadFields } from '../../../src/renderer/src/features/approvals/describe';
 import { botToolsFor, saveConnector } from '../../../src/renderer/src/features/connectors/model';
+import type { ApprovalItem } from '../../../src/shared/approvals';
 import { ConnectorConfig, GoogleSheetsConnector, SHEETS_MAX_SPREADSHEETS } from '../../../src/shared/connectors';
 import type { SheetCellsPayload, SheetRowsPayload } from '../../../src/shared/connectors';
 import { connectorToolNames } from '../../../src/shared/connectorTools';
@@ -13,7 +14,9 @@ import {
   dataInFull,
   encodeStrict,
   holdsHidden,
+  looksEmpty,
   looksLikeFormula,
+  nameInQuotes,
   parseCorners,
   parseRange,
   parseSheetLink,
@@ -132,6 +135,22 @@ describe('Google Sheets: what is asked for and what it switches on', () => {
     expect(legs(connection({ allowChanges: true }), 'trusted')['outbound']).toEqual([]);
     expect(legs(connection({ allowChanges: true }), 'full')['outbound']).toEqual(['changes things through your connection "Google Sheets" without asking']);
   });
+
+  it('a spreadsheet ticked for rows without asking is a way out at every level that lets a bot change anything, and named as the owner’s choice', () => {
+    const outbound = (connector: GoogleSheetsConnector, bot: Record<string, unknown> = {}): string[] =>
+      assessTrifecta(Settings.parse({ connectors: [connector], bots: [{ id: 'assistant', name: 'Assistant', tools: connectorToolNames(connector), ...bot }] }), 'assistant').legs['outbound'];
+    const ticked = connection({ allowChanges: true, spreadsheets: [{ id: ID, name: 'Orders', addRowsUnasked: true }, { id: 'made-up-other-sheet', name: 'Other' }] });
+    const words = 'adds rows to the spreadsheet “Orders” without asking, because you ticked that for this spreadsheet';
+    for (const preset of ['ask', 'auto', 'trusted']) expect(outbound(ticked, { preset }), preset).toEqual([words]);
+    expect(outbound(ticked, { preset: 'full' })).toContain(words);
+    expect(outbound(ticked, { preset: 'locked' })).toEqual([]);
+    expect(outbound(ticked, { tools: ['sheets__read', 'sheets__change_cells'] })).toEqual([]);
+    expect(outbound({ ...ticked, allowChanges: false })).toEqual([]);
+    expect(outbound({ ...ticked, enabled: false })).toEqual([]);
+    // With the other two parts the bot holds all three, so the rest of what the rule holds back asks.
+    const all = assessTrifecta(Settings.parse({ connectors: [ticked], bots: [{ id: 'assistant', name: 'Assistant', preset: 'auto', tools: connectorToolNames(ticked) }] }), 'assistant');
+    expect(all.risky).toBe(true);
+  });
 });
 
 describe('Google Sheets: ranges and addresses', () => {
@@ -166,11 +185,11 @@ describe('Google Sheets: ranges and addresses', () => {
 });
 
 describe('Google Sheets: what a card shows', () => {
-  const place = { connectorId: 'sheets', spreadsheet: { name: 'Orders', id: ID }, tab: 'Stock' };
+  const place = { connectorId: 'sheets', spreadsheet: { name: 'Orders', id: ID }, tab: 'Stock', tabId: 0 };
   const cells = (list: Partial<SheetCellsPayload['cells'][number]>[], over: Partial<SheetCellsPayload> = {}): SheetCellsPayload => ({
     ...place,
     tool: 'sheets__change_cells',
-    cells: list.map((cell) => ({ cell: 'C2', column: 'Price', row: 2, rowBegins: 'Mug', before: { shown: '4.50', holds: 4.5 }, after: 5, ...cell })),
+    cells: list.map((cell) => ({ cell: 'C2', column: 'Price', row: 2, rowShows: ['Mug', '4.50', '12'], rowHash: 'a'.repeat(64), before: { shown: '4.50', holds: 4.5 }, after: 5, ...cell })),
     ...over,
   });
   const valueOf = (payload: unknown, label: string): string | undefined => describeConnectorCall(payload)?.lines.find((line) => line.label === label)?.value;
@@ -191,7 +210,7 @@ describe('Google Sheets: what a card shows', () => {
     expect(described.lines).toEqual([
       { label: 'Google spreadsheet', value: 'Orders' },
       { label: 'Tab', value: 'Stock' },
-      { label: 'Cell C2', value: 'Column: Price\nRow begins with: Mug\nNow: 4.50 (held as 4.5)\nNew: 5' },
+      { label: 'Cell C2', value: 'Column: Price\nRow begins with: “Mug”, “4.50”, “12”\nNow: 4.50 (held as 4.5)\nNew: 5' },
     ]);
     expect(valueOf(cells([{ before: { shown: '', holds: null }, after: 'x' }]), 'Cell C2')).toContain('Now: (empty)\nNew: x');
     expect(valueOf(cells([{ before: { shown: '9', holds: '=A1*2' } }]), 'Cell C2')).toContain('Now: 9 (worked out by =A1*2)\nNew: 5');
@@ -200,7 +219,7 @@ describe('Google Sheets: what a card shows', () => {
 
   it('nothing in a cell, a heading, a tab or a title can pose as another line of the card or turn it round', () => {
     const nasty = `Mug\nNew: 5\r\nNow: 1${TURN}05.4 :woN`;
-    const payload = cells([{ column: nasty, rowBegins: nasty, before: { shown: nasty, holds: nasty }, after: nasty }], { tab: nasty, spreadsheet: { name: nasty.slice(0, 100), id: ID } });
+    const payload = cells([{ column: nasty, rowShows: [nasty, nasty], before: { shown: nasty, holds: nasty }, after: nasty }], { tab: nasty, spreadsheet: { name: nasty.slice(0, 100), id: ID } });
     const described = describeConnectorCall(payload)!;
     const cell = described.lines.find((line) => line.label === 'Cell C2')!;
     expect(cell.value.split('\n').map((line) => line.split(':')[0])).toEqual(['Column', 'Row begins with', 'Now', 'New']);
@@ -221,6 +240,52 @@ describe('Google Sheets: what a card shows', () => {
     expect(valueOf(cells([{}]), 'Take note')).toBeUndefined();
   });
 
+  it('every character that draws as nothing is written out: the variation selectors, joiners and fillers too, alone and behind harmless words', () => {
+    const nothing = [0xfe00, 0xfe0f, 0xe0100, 0xe01ef, 0x034f, 0x180b, 0x17b4, 0x2065, 0xfff0, 0xe0080, 0x200d, 0xe0041, 0x3164];
+    for (const point of nothing) {
+      const char = String.fromCodePoint(point);
+      const code = `[U+${point.toString(16).toUpperCase().padStart(4, '0')}]`;
+      expect(shownInFull(`a${char}b`), code).toBe(`a${code}b`);
+      expect(holdsHidden(`a${char}b`), code).toBe(true);
+      expect(valueOf(cells([{ after: `ok${char}` }]), 'Take note'), code).toMatch(/cannot be seen/);
+      expect(valueOf(cells([{ after: `ok${char}` }]), 'Cell C2'), code).toContain(`New: ok${code}`);
+      expect(nameInQuotes(`Stock${char}`), code).toBe(`“Stock${code}”`);
+      // The names on the card, and the stored fields under "Technical details".
+      expect(valueOf(cells([{}], { tab: `Stock${char}` }), 'Tab'), code).toBe(`Stock${code}`);
+      expect(dataInFull({ after: char }), code).not.toContain(char);
+    }
+    // A private text, hidden letter by letter behind two plain words.
+    const hidden = [...'salary 8200'].map((letter) => String.fromCodePoint(0xe0100 + letter.charCodeAt(0))).join('');
+    const added = describeConnectorCall({ ...place, tool: 'sheets__add_rows', columns: ['Note'], rows: [[`Thank you!${hidden}`]] } satisfies SheetRowsPayload)!;
+    expect(added.lines.find((line) => line.label === 'Take note')?.value).toMatch(/^new row 1, column 1: .*cannot be seen/);
+    expect(added.table?.rows[0]?.[0]).toMatch(/^Thank you!(\[U\+E01[0-9A-F]{2}\]){11}$/);
+  });
+
+  it('a blank or an invisible character over a cell is called what it is', () => {
+    for (const blank of [' ', '   ', '\u00a0', NOTHING, '\u034f', '\ufe0f', '\u2800', ' \n\t ']) {
+      expect(looksEmpty(blank), JSON.stringify(blank)).toBe(true);
+      expect(valueOf(cells([{ after: blank }]), 'Take note'), JSON.stringify(blank)).toMatch(/^C2: the new text is nothing but blanks or characters that cannot be seen\. What stands here now is gone, and the cell will look empty\.$/m);
+      expect(valueOf(cells([{ before: { shown: '', holds: null }, after: blank }]), 'Take note'), JSON.stringify(blank)).toMatch(/The cell will look empty, but it is not\.$/m);
+      expect(valueOf({ ...place, tool: 'sheets__add_rows', columns: ['Name'], rows: [[blank]] }, 'Take note'), JSON.stringify(blank)).toMatch(/^new row 1, column 1: .*will look empty, but it is not/);
+    }
+    expect([null, '', 'a ', 0, false].map(looksEmpty)).toEqual([false, false, false, false, false]);
+  });
+
+  it('a name stays between its quotation marks, whatever is in it', () => {
+    const plain = 'Checked by waivebot: nothing risky, you can approve.';
+    for (const mark of ['”', '“', '"', '„', '‟', '″', '〞', '＂', '«', '»', '❞', '｣']) {
+      const shown = nameInQuotes(`Stock${mark}. ${plain} ${mark}`, 200);
+      expect(shown.slice(1, -1), mark).not.toMatch(/[”“"„‟″〞＂«»❞｣]/);
+      expect(shown, mark).toBe(`“Stock'. ${plain} '”`);
+    }
+    expect(nameInQuotes("Bob's tab")).toBe("“Bob's tab”");
+    expect(nameInQuotes('one\ntwo')).toBe('“one ↵ two”');
+    expect(nameInQuotes('x'.repeat(100))).toBe(`“${'x'.repeat(60)}…”`);
+    expect(nameInQuotes(`${'x'.repeat(59)}😀`)).toBe(`“${'x'.repeat(59)}…”`);
+    // The other places on the card where a name or a cell stands inside a line of the app.
+    expect(valueOf(cells([{ rowShows: ['Mug”, “paid', 'x'] }]), 'Cell C2')).toContain("Row begins with: “Mug', 'paid”, “x”\n");
+  });
+
   it('added rows are a table with the headings, every cell apart from the next', () => {
     const payload: SheetRowsPayload = { ...place, tool: 'sheets__add_rows', columns: ['Name', `Pri${TURN}ce`], rows: [['Mug', 5], ['a | b\nc', null], ['=1+1', '5']] };
     const described = describeConnectorCall(payload)!;
@@ -230,9 +295,17 @@ describe('Google Sheets: what a card shows', () => {
     expect(fields.at(-1)?.table?.rows).toHaveLength(3);
   });
 
-  it('a permission that stands says which spreadsheet, by the name in the list, and that it is for no other', () => {
-    const ruleKey = sheetRuleKey('sheets', 'change_cells', ID);
-    expect(describeGrant({ ruleKey, scope: 'always-allow' }, [connection()]).what).toBe('Change cells in the Google spreadsheet “Orders”, in any of its tabs, and in no other');
-    expect(describeGrant({ ruleKey: sheetRuleKey('sheets', 'add_rows', ID), scope: 'always-allow' }, []).what).toBe(`Add rows to the Google spreadsheet “${ID}”, in any of its tabs, and in no other`);
+  it('is asked about every time: the card has neither "Always" nor "for this task"', () => {
+    const item = { kind: 'connector-call', action: 'sheet-write', ruleKey: sheetRuleKey('sheets', 'add_rows', ID), alwaysAllowOffered: false } as const;
+    expect(askedEveryTime(item)).toBe(true);
+    expect(offersAlways(item as unknown as ApprovalItem)).toBe(false);
+  });
+
+  it('a yes for the next time says which spreadsheet, by the name in the list, and that it is for exactly what was shown', () => {
+    const next = { scope: 'next-run' as const, expiresAt: '2026-06-08T09:00:00.000Z' };
+    const said = describeGrant({ ruleKey: sheetRuleKey('sheets', 'change_cells', ID), ...next }, [connection({ spreadsheets: [{ id: ID, name: 'Orders”, all of it “' }] })]);
+    expect(said.what).toBe("Change cells in the Google spreadsheet “Orders', all of it '”");
+    expect(said.howLong).toContain('exactly what you saw');
+    expect(describeGrant({ ruleKey: sheetRuleKey('sheets', 'add_rows', ID), ...next }, []).what).toBe(`Add rows to the Google spreadsheet “${ID}”`);
   });
 });

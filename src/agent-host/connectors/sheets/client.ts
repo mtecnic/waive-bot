@@ -21,6 +21,8 @@ export type SheetsProblem =
 export type SheetsAnswer<T> = { ok: true; value: T } | { ok: false; problem: SheetsProblem };
 
 export interface SheetTab {
+  /** The number Google gives a tab for as long as it exists. Its name can be given to another tab, this cannot. */
+  id: number;
   name: string;
   hidden: boolean;
   /** Null for a tab that is a chart or shows data from elsewhere: it has no rows of its own. */
@@ -49,6 +51,7 @@ const Description = z.object({
     .array(
       z.object({
         properties: z.object({
+          sheetId: z.number().int().min(0).default(0),
           title: z.string().default(''),
           index: z.number().optional(),
           hidden: z.boolean().default(false),
@@ -138,9 +141,12 @@ export function createSheetsClient(options: { base: string; handle: string; fetc
       const answer = await request('GET', spreadsheetUrl(base, id), Description);
       if (!answer.ok) return answer;
       const sheets = answer.value.sheets.map((sheet) => sheet.properties).sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+      // Two tabs of one number: then a number says nothing about which tab a yes was for.
+      if (new Set(sheets.map((sheet) => sheet.sheetId)).size !== sheets.length) return { ok: false, problem: { why: 'unreadable', sent: true } };
       return {
         ok: true,
         value: sheets.map((sheet) => ({
+          id: sheet.sheetId,
           name: sheet.title,
           hidden: sheet.hidden,
           grid: sheet.sheetType === 'GRID' && sheet.gridProperties !== undefined ? { rows: sheet.gridProperties.rowCount, columns: sheet.gridProperties.columnCount } : null,

@@ -73,6 +73,7 @@ export function makeBroker(over: Partial<CredentialBrokerDeps> = {}): World {
     fetch: () => Promise.reject(new Error('the built-in fetch must not be used')),
     hostOverrides: {},
     settings: () => Settings.parse({}),
+    sheetsTokenStands: () => true,
     audit: {
       append: (entry) => {
         audit.push(entry);

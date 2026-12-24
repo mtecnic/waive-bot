@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { GoogleSheetsConnector } from '../../../../shared/connectors';
 import { SHEETS_MAX_SPREADSHEETS } from '../../../../shared/connectors';
-import { SHEET_LINK_EXAMPLE, sheetLink, shownInFull, spreadsheetName } from '../../../../shared/googleSheets';
+import { nameInQuotes, SHEET_LINK_EXAMPLE, sheetLink, shownInFull, spreadsheetName } from '../../../../shared/googleSheets';
 import type { Settings } from '../../../../shared/settings';
 import { BotGrants } from './BotGrants';
 import { botsUsing, removeConnector, saveConnector, uniqueConnectorId } from './model';
@@ -28,6 +28,10 @@ const NOT_SAVED = 'The change could not be saved. Please try again.';
  * Google Sheets: signing in, which spreadsheets, which bots, and whether
  * they may ask for changes. The list of spreadsheets is the whole reach of
  * the connection, and this page is the only place where it is changed.
+ *
+ * The tick "Bots may add rows here without asking" is not saved with the rest:
+ * it has a call of its own, and the main process leaves out one that comes in
+ * any other way (main/sheetTicks.ts).
  */
 export function GoogleSheetsEditor({ settings, saveSettings, saved, onSaved, onClose }: GoogleSheetsEditorProps) {
   const [name, setName] = useState(saved?.name ?? GOOGLE_SHEETS_CHOICE.name);
@@ -109,9 +113,10 @@ export function GoogleSheetsEditor({ settings, saveSettings, saved, onSaved, onC
     run('signing-in', async () => {
       const id = await saveForm();
       if (id === null) return;
+      const ticked = latest.current.connectors.some((entry) => entry.id === id && entry.kind === 'google-sheets' && entry.spreadsheets.some((sheet) => sheet.addRowsUnasked === true));
       const result = await window.waivebot.connectors.sheetsSignIn(id).catch(() => ({ ok: false, message: 'The sign-in could not be started. Please try again.' }));
       setSignedIn(await window.waivebot.connectors.hasSecret(id, anyBot).catch(() => false));
-      if (result.ok) say(true, 'You are signed in. Now add the spreadsheets that bots may use.');
+      if (result.ok) say(true, ticked ? 'You are signed in. Bots ask again before they add rows: set the ticks below again where you want them.' : 'You are signed in. Now add the spreadsheets that bots may use.');
       else say(false, result.message ?? 'The sign-in did not finish. Nothing was saved.');
     });
 
@@ -148,11 +153,11 @@ export function GoogleSheetsEditor({ settings, saveSettings, saved, onSaved, onC
       const { id, title, tabs } = found;
       const there = latest.current.connectors.find((entry) => entry.id === savedId);
       const already = there?.kind === 'google-sheets' ? there.spreadsheets.find((sheet) => sheet.id === id) : undefined;
-      if (already !== undefined) return say(false, `This spreadsheet is in the list already, as “${already.name}”.`);
+      if (already !== undefined) return say(false, `This spreadsheet is in the list already, as ${nameInQuotes(already.name)}.`);
       const stored = await store(savedId, (now) => ({ ...now, spreadsheets: [...now.spreadsheets, { id, name: spreadsheetName(title, now.spreadsheets.map((sheet) => sheet.name)), tabs }] }));
       if (!stored) return say(false, NOT_SAVED);
       setLink('');
-      say(true, `Added “${shownInFull(title)}”.`);
+      say(true, `Added ${nameInQuotes(title)}.`);
     });
 
   /** The name and the tabs as they are now. A name a bot knows changes only here, when the owner asks for it. */
@@ -164,9 +169,17 @@ export function GoogleSheetsEditor({ settings, saveSettings, saved, onSaved, onC
       if (!found.ok) return say(false, found.message);
       const stored = await store(savedId, (now) => ({
         ...now,
-        spreadsheets: now.spreadsheets.map((sheet) => (sheet.id !== sheetId ? sheet : { id: sheetId, name: spreadsheetName(found.title, now.spreadsheets.filter((other) => other.id !== sheetId).map((other) => other.name)), tabs: found.tabs })),
+        spreadsheets: now.spreadsheets.map((sheet) => (sheet.id !== sheetId ? sheet : { ...sheet, name: spreadsheetName(found.title, now.spreadsheets.filter((other) => other.id !== sheetId).map((other) => other.name)), tabs: found.tabs })),
       }));
       say(stored, stored ? 'The name and the tabs are up to date.' : NOT_SAVED);
+    });
+
+  const letAddRows = (sheetId: string, on: boolean): Promise<void> =>
+    run('saving', async () => {
+      if (savedId === undefined) return;
+      const result = await window.waivebot.connectors.sheetsLetAddRows(savedId, sheetId, on).catch(() => ({ ok: false, message: NOT_SAVED }));
+      if (!result.ok) say(false, result.message ?? NOT_SAVED);
+      else say(true, on ? 'Saved. Bots add rows to this spreadsheet without asking you.' : 'Saved. Bots ask you again before they add rows to this spreadsheet.');
     });
 
   const removeSheet = (sheetId: string): Promise<void> =>
@@ -208,7 +221,7 @@ export function GoogleSheetsEditor({ settings, saveSettings, saved, onSaved, onC
           <input type="checkbox" data-testid="preset-changes" checked={changes} disabled={!idle} onChange={(e) => setChanges(e.target.checked)} />
           <span>
             Let bots ask for changes
-            <span className="muted connector-check-note">They can then ask to add rows and to change cells. You see the exact values first, and for a cell also what it holds now. They can never delete, clear, format or share anything. Switching this on or off needs a new sign-in with Google.</span>
+            <span className="muted connector-check-note">They can then ask to add rows and to change cells. You see the exact values first, and for a cell also what it holds now. Only for adding rows you can choose, for each spreadsheet below, not to be asked. They can never delete, clear, format or share anything. Switching this on or off needs a new sign-in with Google.</span>
           </span>
         </label>
       </fieldset>
@@ -263,14 +276,30 @@ export function GoogleSheetsEditor({ settings, saveSettings, saved, onSaved, onC
                     {sheet.tabs.map((tab, index) => (
                       <span key={index}>
                         {index > 0 && ', '}
-                        <bdi>“{shownInFull(tab)}”</bdi>
+                        <bdi>{nameInQuotes(tab, 100)}</bdi>
                       </span>
                     ))}
                   </span>
+                  {saved.allowChanges && (
+                    <label className="connector-check">
+                      <input
+                        type="checkbox"
+                        data-testid="sheets-add-unasked"
+                        checked={sheet.addRowsUnasked === true}
+                        disabled={!idle || (!signedIn && sheet.addRowsUnasked !== true)}
+                        onChange={(e) => void letAddRows(sheet.id, e.target.checked)}
+                      />
+                      <span>
+                        Bots may add rows here without asking
+                        <span className="muted connector-check-note">Careful: if this spreadsheet is shared, a bot that was tricked could write private things there for those people to read. This is only for adding rows, not for changing cells.</span>
+                      </span>
+                    </label>
+                  )}
                 </li>
               ))}
             </ul>
           )}
+          {saved.allowChanges && saved.spreadsheets.length > 0 && <p className="muted">Such a tick counts for every bot you let use this connection below, also when it works while you are away. It ends when you sign in again or sign out, and when you switch changes off or remove the spreadsheet.</p>}
           {!signedIn && <p className="muted">Sign in first. Then you can add spreadsheets here.</p>}
           {full ? (
             <p className="muted">The list is full. Remove a spreadsheet to add another one.</p>
