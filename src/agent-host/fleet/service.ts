@@ -478,6 +478,9 @@ export function createFleetService(deps: FleetServiceDeps): FleetService {
         // Nobody is watching: whatever needs a yes is put in the approvals list and is not done.
         unattended: true,
         ...(parent !== undefined ? { parent } : {}),
+        // Run again it has no parent, and the words are still the other bot's: this run starts as one that has read
+        // such words, like the first one did (learned trust).
+        ...(task.again === true ? { outsideInput: true } : {}),
         surfaceRules: [
           '# How this task reached you',
           task.fromBotId === undefined

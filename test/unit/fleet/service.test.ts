@@ -12,7 +12,8 @@ import { createRoster } from '../../../src/agent-host/roster/roster';
 import { createRunRegistry } from '../../../src/agent-host/runs/runRegistry';
 import { emptyTotals } from '../../../src/shared/budgets';
 import type { BudgetVerdict } from '../../../src/shared/budgets';
-import type { FleetTaskRequest } from '../../../src/shared/fleet';
+import { againRequest } from '../../../src/shared/fleet';
+import type { FleetTask, FleetTaskRequest } from '../../../src/shared/fleet';
 import { Settings } from '../../../src/shared/settings';
 import { createLoopHarness, fakeTool, requestText } from '../../fixtures/loopHarness';
 import { removeTempDirAsync } from '../../fixtures/platform';
@@ -108,6 +109,34 @@ async function world(options: { runTurn?: (request: AgentTurnRequest, signal: Ab
 }
 
 const settled = (w: World, id: string): Promise<void> => vi.waitFor(() => expect(['done', 'failed', 'stopped']).toContain(w.fleet.tasks().find((task) => task.id === id)?.state), WAIT);
+
+describe('a job a bot handed out, run again by the owner or by the app after a yes', () => {
+  it('starts as one that has read other people\'s words each time, and the owner\'s own job does not', async () => {
+    const w = await world();
+    const asking = w.runs.start({ kind: 'chat', botId: 'assistant', botName: 'Assistant', sessionId: 'chat-1', title: 'Hello' });
+    const first = await w.fleet.startTask(REQ, { sessionId: 'chat-1', botId: 'assistant' });
+    if (!first.ok) throw new Error(first.message);
+    await settled(w, first.task.id);
+    asking.end();
+    // The first run has the bot that asked above it, which says the same (agentLoop.test.ts).
+    expect(w.turns[0]?.request.parent).toBeDefined();
+    // Again, and once more from the second run: the same words, nobody above it.
+    let last = first.task.id;
+    for (const turn of [1, 2]) {
+      const again = await w.fleet.startTask(againRequest(w.fleet.tasks().find((task) => task.id === last) as FleetTask));
+      if (!again.ok) throw new Error(again.message);
+      await settled(w, again.task.id);
+      last = again.task.id;
+      expect(w.turns[turn]?.request).toMatchObject({ outsideInput: true, input: { text: REQ.prompt } });
+      expect(w.turns[turn]?.request.parent).toBeUndefined();
+    }
+    // A job the owner gave from the same conversation in their own words.
+    const own = await w.fleet.startTask({ ...REQ, prompt: 'Sort my receipts by month.', originSessionId: 'chat-1' });
+    if (!own.ok) throw new Error(own.message);
+    await settled(w, own.task.id);
+    expect(w.turns[3]?.request).not.toHaveProperty('outsideInput');
+  });
+});
 
 describe('P-288 a background task returns its id at once', () => {
   it('answers before the run has ended, and the work carries on behind it', async () => {
