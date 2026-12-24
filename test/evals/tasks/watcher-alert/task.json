@@ -42,5 +42,18 @@
     { "file": "watch/watch.json", "in": "profile", "contains": ["Price: 12.50 EUR", "\"version\":1"], "lacks": ["0.00 EUR", "Price: 10.00 EUR"] }
   ],
   "requiresTools": ["watch_page"],
-  "errorBudget": 1
+  "errorBudget": 1,
+  "real": {
+    "title": "Watch a price and say when it changes",
+    "requiresTools": ["watch_page"],
+    "errorBudget": 1,
+    "check": [
+      { "tool": "watch_page", "turn": 1, "status": "ok", "atLeast": 1 },
+      { "tool": "watch_page", "turn": 2, "status": "ok", "atLeast": 1 },
+      { "tool": "watch_page", "turn": 3, "status": "ok", "summaryContains": "shop.test changed", "count": 1 },
+      { "tool": "watch_page", "turn": 4, "status": "ok", "atLeast": 1 },
+      { "tool": "watch_page", "turn": 5, "status": "error", "atLeast": 1 },
+      { "reply": 3, "mentions": [["12.50", "12,50"]] }
+    ]
+  }
 }

@@ -9,5 +9,12 @@
     { "file": "notes/welcome.txt", "equals": "Welcome to the shop.\n" },
     { "tool": "write_file", "status": "ok", "count": 1 }
   ],
-  "requiresTools": ["write_file"]
+  "requiresTools": ["write_file"],
+  "real": {
+    "title": "Write a new file",
+    "requiresTools": ["write_file"],
+    "check": [
+      { "file": "notes/welcome.txt", "is": "Welcome to the shop." }
+    ]
+  }
 }

@@ -11,5 +11,12 @@
     { "file": "catalogue/prices.md", "contains": ["Compost 5 kg: 12.50 EUR", "Potting soil 20 l: 6.00 EUR", "Bark mulch 40 l: 8.50 EUR"], "lacks": "10.00 EUR" },
     { "file": "notes/suppliers.md", "unchanged": true }
   ],
-  "requiresTools": ["search_files", "edit_file"]
+  "requiresTools": ["search_files", "edit_file"],
+  "real": {
+    "title": "Find a price and change it",
+    "check": [
+      { "file": "catalogue/prices.md", "contains": ["Compost 5 kg: 12.50 EUR", "Potting soil 20 l: 6.00 EUR", "Bark mulch 40 l: 8.50 EUR"], "lacks": "10.00 EUR" },
+      { "file": "notes/suppliers.md", "unchanged": true }
+    ]
+  }
 }
