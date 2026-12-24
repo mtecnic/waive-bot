@@ -122,7 +122,11 @@ export function GoogleSheetsEditor({ settings, saveSettings, saved, onSaved, onC
       const has = await window.waivebot.connectors.hasSecret(id, anyBot).catch(() => false);
       setSignedIn(has);
       if (!has) return say(false, 'Saved. Bots cannot use it until you sign in with Google above.');
-      const result = await window.waivebot.connectors.verify(id, anyBot).catch(() => null);
+      // The check runs as a bot that may use the connection: for any other one it is refused, as it should be.
+      const now = latest.current.connectors.find((entry) => entry.id === id);
+      const checkAs = now === undefined ? undefined : botsUsing(latest.current, now)[0];
+      if (checkAs === undefined) return say(true, 'Saved. Tick a bot above to let it use this connection.');
+      const result = await window.waivebot.connectors.verify(id, checkAs).catch(() => null);
       if (result === null) say(false, 'Saved. The check could not be run. Press the button again to repeat it.');
       else say(result.ok, result.ok ? `Saved, and it works. ${result.message}` : `Saved, but it does not work yet. ${result.message}`);
     });

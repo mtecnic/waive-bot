@@ -623,6 +623,15 @@ test('Google Sheets: the owner signs in and adds a spreadsheet by its link; a bo
   await page.getByTestId('sheets-sign-in').click();
   await expect(page.getByTestId('sheets-signed-in')).toHaveAttribute('data-signed-in', 'yes');
   expect(google.requestsTo('/authorize').map((request) => request.query.scope)).toEqual([READ, CHANGE]);
+  // With no bot ticked there is nobody to check it as; the check then runs as a ticked bot, whichever that is.
+  await page.getByTestId('preset-save').click();
+  await expect(page.getByTestId('connector-note')).toContainText('Saved. Tick a bot above');
+  await page.getByTestId('connector-bot-clerk').click();
+  await expect(page.getByTestId('connector-bot-clerk')).toBeChecked();
+  await page.getByTestId('preset-save').click();
+  await expect(page.getByTestId('connector-note')).toContainText('Saved, and it works');
+  await page.getByTestId('connector-bot-clerk').click();
+  await expect(page.getByTestId('connector-bot-clerk')).not.toBeChecked();
   // Ticking a bot is saved at once, and the box shows what has been saved.
   await page.getByTestId('connector-bot-assistant').click();
   await expect(page.getByTestId('connector-bot-assistant')).toBeChecked();

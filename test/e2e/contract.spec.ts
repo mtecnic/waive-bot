@@ -704,6 +704,9 @@ test('phase 3: reviews, coding programs, workflows, the desktop, voice, the rela
       'mcp.authStatus': () => w.mcp.authStatus(7),
       'connectors.setOAuthClientSecret': () => w.connectors.setOAuthClientSecret('Bad Id', 'long-enough-secret'),
       'connectors.hasOAuthClientSecret': () => w.connectors.hasOAuthClientSecret(''),
+      'connectors.sheetsSignIn': () => w.connectors.sheetsSignIn('Bad Id'),
+      'connectors.sheetsSignOut': () => w.connectors.sheetsSignOut(''),
+      'connectors.sheetsLookUp': () => w.connectors.sheetsLookUp('sheets', { link: 'x' }),
       'mail.listFolders': () => w.mail.listFolders('Bad Id'),
       'files.readText': () => w.files.readText('Bad Bot', 'a.md'),
       'files.revisions': () => w.files.revisions('assistant', ''),
@@ -757,6 +760,7 @@ test('phase 3: reviews, coding programs, workflows, the desktop, voice, the rela
       voiceKeyBad: await refused(() => w.serviceSecrets.set('voice', 'microphone', 'x')),
       oauthSecretForNothing: await refused(() => w.connectors.setOAuthClientSecret('no-such', 'long-enough-secret')),
       hasOAuthSecret: await w.connectors.hasOAuthClientSecret('no-such'),
+      sheets: [await w.connectors.sheetsSignIn('no-such'), await w.connectors.sheetsLookUp('no-such', 'https://docs.google.com/spreadsheets/d/made-up-orders-sheet/edit')].map((answer) => [answer.ok, Object.keys(answer).sort().join()]),
     };
     out.settings = await w.settings.get();
     return out;
@@ -811,6 +815,8 @@ test('phase 3: reviews, coding programs, workflows, the desktop, voice, the rela
   expect(answers.voiceKeyOther).toBe(false);
   expect([answers.voiceKeyNowhere, answers.voiceKeyBad, answers.oauthSecretForNothing]).toEqual(['refused', 'refused', 'refused']);
   expect(answers.hasOAuthSecret).toBe(false);
+  // Google Sheets: without such a connection no browser opens and nothing is looked up; the answer is a no and a sentence.
+  expect(answers.sheets).toEqual([[false, 'message,ok'], [false, 'message,ok']]);
   const everything = JSON.stringify(answers);
   expect(everything).not.toContain(CANARY_VOICE);
   expect(everything).not.toContain('smuggled');
