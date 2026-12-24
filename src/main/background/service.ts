@@ -1,9 +1,10 @@
+import { existsSync } from 'node:fs';
 import { app, Menu, nativeImage, Notification, powerSaveBlocker, Tray } from 'electron';
 import type { BrowserWindow, MenuItemConstructorOptions } from 'electron';
 import type { ApprovalItem } from '../../shared/approvals';
 import type { AuditEntry } from '../../shared/audit';
 import { BACKGROUND_TEXTS, keepRunningWanted } from '../../shared/background';
-import type { BackgroundPage, BackgroundStatus } from '../../shared/background';
+import type { BackgroundPage, BackgroundStatus, WakeStatus } from '../../shared/background';
 import { IPC } from '../../shared/ipc';
 import type { RoutineRun } from '../../shared/routines';
 import type { RunSummary } from '../../shared/runs';
@@ -16,6 +17,9 @@ import type { Notifier, OsNotice } from './notifications';
 import { createSleepGuard } from './sleepGuard';
 import { trayIconBitmap } from './trayIcon';
 import { trayMenuModel, trayTooltip } from './trayMenu';
+import { createWaker } from './waker';
+import type { WakeAlarmEvents } from './waker';
+import { readWinWakePolicy, startWinAlarm } from './winWake';
 import type { TrayAction, TrayFacts, TrayMenuEntry } from './trayMenu';
 
 /** The id Windows files the app's notifications and its start-up entry under. The same as the installer's appId. */
@@ -43,14 +47,20 @@ export interface BackgroundServiceOptions {
   quitting(): boolean;
   /** The command line this process was started with. */
   argv: readonly string[];
+  /** The helper program that can wake a sleeping computer, where there is one (Windows). */
+  wakeHelper?: string;
+  /** When the next task is due that the computer is to be woken for, as the scheduler has it now. ISO 8601. */
+  nextWake(): Promise<string | undefined>;
+  /** The computer is awake for a task: the scheduler looks now. */
+  woken(): void;
   /**
    * Test builds only. 'none': behave as a computer with no notification
    * area. 'fake': keep the icon and its menu in memory instead of showing
    * them, so a test can read and click them. 'real': the computer's own
    * notification area. In all three, notifications are kept in memory and
-   * never shown.
+   * never shown. `wake: 'fake'`: an alarm that a test sets off, in place of the system's.
    */
-  test?: { tray: 'none' | 'fake' | 'real'; packagedUi?: boolean };
+  test?: { tray: 'none' | 'fake' | 'real'; packagedUi?: boolean; wake?: 'fake' };
   log(message: string, err?: unknown): void;
 }
 
@@ -70,7 +80,11 @@ export interface BackgroundService {
   onAudit(entry: Pick<AuditEntry, 'kind' | 'action' | 'status'>): void;
   onRuns(runs: readonly RunSummary[]): void;
   onSettingsChanged(): void;
+  /** The scheduled tasks changed, one of them has run, or there is an agent host again: which is the next to wake for? */
+  onRoutinesChanged(): void;
   status(): BackgroundStatus;
+  /** The same, after another look at what the power plan allows. */
+  statusNow(): Promise<BackgroundStatus>;
   dispose(): void;
 }
 
@@ -205,11 +219,43 @@ export function createBackgroundService(options: BackgroundServiceOptions): Back
     ...(options.test !== undefined ? { groupMs: 300 } : {}),
   });
 
-  const sleep = createSleepGuard({
-    wanted: () => background().preventSleep,
-    blocker: { start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: (id) => powerSaveBlocker.stop(id) },
+  const blocker = { start: (): number => powerSaveBlocker.start('prevent-app-suspension'), stop: (id: number): void => void powerSaveBlocker.stop(id) };
+  const sleep = createSleepGuard({ wanted: () => background().preventSleep, blocker, log });
+
+  // Waking the computer for a scheduled task. The scheduler knows when; what is asked of it is asked again after
+  // every change, and only the newest answer counts.
+  const wakeHelper = options.wakeHelper !== undefined && existsSync(options.wakeHelper) ? options.wakeHelper : null;
+  let wake: WakeStatus = { available: wakeHelper !== null || options.test?.wake === 'fake' };
+  /** Test builds only: the alarm that was set last. */
+  let fakeAlarm: WakeAlarmEvents | null = null;
+  const waker = createWaker({
+    start(at, on) {
+      if (wakeHelper !== null && options.test?.wake !== 'fake') return startWinAlarm(wakeHelper, at, on, log);
+      fakeAlarm = on;
+      return { stop: () => void (fakeAlarm = null) };
+    },
+    blocker,
+    now: () => Date.now(),
+    timers: { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout) },
+    woken: () => options.woken(),
     log,
   });
+  let wakeAsked = 0;
+  const lookForWake = (): void => {
+    if (!wake.available) return;
+    const mine = (wakeAsked += 1);
+    if (background().paused) return waker.next(null);
+    options.nextWake().then(
+      (at) => {
+        if (mine === wakeAsked) waker.next(at === undefined ? null : Date.parse(at));
+      },
+      // No agent host just now: what is set stays, and it is asked again when there is one.
+      () => undefined,
+    );
+  };
+  const lookAtPowerPlan = async (): Promise<void> => {
+    if (wakeHelper !== null) wake = { available: true, ...(await readWinWakePolicy(wakeHelper, 3000)) };
+  };
 
   const loginPlan = (): ReturnType<typeof loginItemPlan> => loginItemPlan({ platform: process.platform, isPackaged: app.isPackaged, execPath: process.execPath, wanted: background().startWithSystem });
 
@@ -262,6 +308,9 @@ export function createBackgroundService(options: BackgroundServiceOptions): Back
       notices: () => recorded.map((entry) => entry.notice),
       clickNotice: (index: number) => recorded[index]?.click(),
       sleepBlocked: () => sleep.active(),
+      wakeSetFor: () => waker.setFor(),
+      wakeNow: () => fakeAlarm?.due(),
+      heldAwake: () => waker.holding(),
       status: () => service.status(),
     };
   }
@@ -291,6 +340,7 @@ export function createBackgroundService(options: BackgroundServiceOptions): Back
       if (more) notifier.approvalWaiting();
     },
     onRoutineRunFinished(run) {
+      lookForWake();
       if (run.reminder !== undefined && run.status === 'success') return notifier.reminderDue();
       const outcome = taskOutcomeOfRun(run.status);
       if (outcome !== null) notifier.taskEnded('scheduled', outcome);
@@ -301,11 +351,19 @@ export function createBackgroundService(options: BackgroundServiceOptions): Back
       if (found.kind === 'safety') notifier.safetyStop();
       else notifier.taskEnded(found.source, found.outcome);
     },
-    onRuns: (runs) => sleep.onRuns(runs),
+    onRuns(runs) {
+      sleep.onRuns(runs);
+      waker.onRuns(runs);
+      // A task that has begun has given up its time, and another may be next while it works or waits for an answer.
+      if (waker.passed()) lookForWake();
+    },
+    onRoutinesChanged: lookForWake,
     onSettingsChanged() {
       syncTray();
       syncLoginItem();
       sleep.onSettingsChanged();
+      // After whoever else is told, the agent host among them: right after "Resume" it would still say "paused".
+      setImmediate(lookForWake);
     },
     status() {
       const trayAvailable = availability.available && !trayFailed;
@@ -316,12 +374,18 @@ export function createBackgroundService(options: BackgroundServiceOptions): Back
         keepRunning: keepRunning(),
         closeAction: keepRunning() && trayAvailable ? 'hide' : 'quit',
         startWithSystem: plan.available ? { available: true } : { available: false, reason: plan.reason },
+        wake,
         notificationsSupported: options.test !== undefined || Notification.isSupported(),
       };
+    },
+    async statusNow() {
+      await lookAtPowerPlan();
+      return service.status();
     },
     dispose() {
       notifier.dispose();
       sleep.release();
+      waker.dispose();
       tray?.destroy();
       tray = null;
       live.clear();

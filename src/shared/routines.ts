@@ -160,6 +160,12 @@ export const Routine = z.object({
    * stores or says about it counts for nothing.
    */
   alsoSendTo: ResultPlaces.optional(),
+  /**
+   * Whether a sleeping computer is woken for it (Windows only, main/background/waker.ts). Set on the page's form
+   * alone: the tools a bot schedules with have no field for it and only ever make new tasks. It means nothing for
+   * a task that has no time of its own, and the scheduler leaves it out there.
+   */
+  wakeComputer: z.boolean().optional(),
 });
 export type Routine = z.infer<typeof Routine>;
 
@@ -263,6 +269,8 @@ export interface SchedulerStatus {
   reason?: string;
   /** ISO 8601. */
   nextRunAt?: string;
+  /** The same, among the tasks the computer is to be woken for (`Routine.wakeComputer`). */
+  nextWakeAt?: string;
   onlyWhileOpen: true;
 }
 

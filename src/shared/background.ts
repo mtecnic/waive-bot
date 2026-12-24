@@ -53,6 +53,13 @@ export function keepRunningWanted(background: Pick<BackgroundSettings, 'keepRunn
   return background.keepRunning ?? platform === 'win32';
 }
 
+/** `allowed*`: what the power plan in use says about timers that wake the computer. Left out when it is not known. */
+export interface WakeStatus {
+  available: boolean;
+  allowedPlugged?: boolean;
+  allowedBattery?: boolean;
+}
+
 /** What the Settings page is told about this computer. Nothing here is a choice; the choices are in the settings. */
 export interface BackgroundStatus {
   /** Whether this computer has a notification area the app could put its icon in. */
@@ -64,6 +71,8 @@ export interface BackgroundStatus {
   /** What closing the window does right now. */
   closeAction: 'hide' | 'quit';
   startWithSystem: { available: boolean; reason?: string };
+  /** Whether this app can wake the computer for a scheduled task, and whether the power plan in use lets it. */
+  wake: WakeStatus;
   /** Whether the system shows notifications from this app at all. */
   notificationsSupported: boolean;
 }

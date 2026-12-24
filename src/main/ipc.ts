@@ -201,7 +201,7 @@ export interface IpcDeps {
   /** Things found out while starting that the owner should be told once, beside the settings store's own. */
   startupNotices?(): Promise<string[]>;
   /** Running without a window: what this computer offers, and a page a click outside the window asked for. */
-  background?: { status(): BackgroundStatus; takePendingPage(): BackgroundPage | null };
+  background?: { statusNow(): Promise<BackgroundStatus>; takePendingPage(): BackgroundPage | null };
   /** What the system said about the quick-entry shortcut the last time it was registered; undefined when it is active or off. */
   quickEntryProblem?(): string | undefined;
   /**
@@ -604,7 +604,7 @@ export function registerIpc(deps: IpcDeps): () => void {
     return result.canceled ? null : (result.filePaths[0] ?? null);
   };
   handle(IPC.appPickFolder, (payload, event) => pickFolder(PickFolderReq.parse(payload).purpose, event));
-  handle(IPC.backgroundStatus, (): BackgroundStatus => deps.background?.status() ?? { trayAvailable: false, keepRunning: false, closeAction: 'quit', startWithSystem: { available: false }, notificationsSupported: false });
+  handle(IPC.backgroundStatus, async (): Promise<BackgroundStatus> => (await deps.background?.statusNow()) ?? { trayAvailable: false, keepRunning: false, closeAction: 'quit', startWithSystem: { available: false }, wake: { available: false }, notificationsSupported: false });
   handle(IPC.backgroundPendingPage, () => deps.background?.takePendingPage() ?? null);
   handle(IPC.appStartupNotices, async () => {
     let found: string[] = [];

@@ -536,6 +536,8 @@ export function createScheduler(options: SchedulerOptions): SchedulerApi {
     } else if (routine.trigger.kind === 'once' && !Number.isFinite(Date.parse(routine.trigger.at))) {
       throw new CronError('The date and time of this task cannot be read.');
     }
+    // Something that happens on a sleeping computer happens when it is awake again.
+    if (routine.wakeComputer !== true || isEventTrigger(routine.trigger)) delete routine.wakeComputer;
     if (routine.remind !== undefined && isEventTrigger(routine.trigger)) throw new CronError(SCHEDULER_TEXTS.reminderNeedsTime);
     if (routine.remind !== undefined && routine.prompt.length > MAX_REMINDER_CHARS) throw new CronError(SCHEDULER_TEXTS.reminderTooLong);
     return routine;
@@ -657,14 +659,17 @@ export function createScheduler(options: SchedulerOptions): SchedulerApi {
       if (store === null) return { available: false, reason: options.unavailableReason ?? SCHEDULER_TEXTS.noStore, onlyWhileOpen: true };
       if (!options.enabled()) return { available: false, reason: options.offReason?.() ?? SCHEDULER_TEXTS.off, onlyWhileOpen: true };
       let nextRunAt: string | undefined;
+      let nextWakeAt: string | undefined;
       try {
-        for (const stored of store.list()) {
-          if (stored.routine.enabled && stored.nextRunAt !== null && (nextRunAt === undefined || stored.nextRunAt < nextRunAt)) nextRunAt = stored.nextRunAt;
+        for (const { routine, nextRunAt: at } of store.list()) {
+          if (!routine.enabled || at === null) continue;
+          if (nextRunAt === undefined || at < nextRunAt) nextRunAt = at;
+          if (routine.wakeComputer === true && (nextWakeAt === undefined || at < nextWakeAt)) nextWakeAt = at;
         }
       } catch {
         return { available: false, reason: SCHEDULER_TEXTS.noStore, onlyWhileOpen: true };
       }
-      return { available: true, ...(nextRunAt !== undefined ? { nextRunAt } : {}), onlyWhileOpen: true };
+      return { available: true, ...(nextRunAt !== undefined ? { nextRunAt } : {}), ...(nextWakeAt !== undefined ? { nextWakeAt } : {}), onlyWhileOpen: true };
     },
 
     save(input) {

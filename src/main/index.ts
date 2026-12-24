@@ -7,7 +7,7 @@ import { againRequest, FleetTaskRequest } from '../shared/fleet';
 import type { FleetBoard } from '../shared/fleet';
 import { isAllowedExternalUrl } from '../shared/externalLinks';
 import { IPC } from '../shared/ipc';
-import type { FireResult, Routine } from '../shared/routines';
+import type { FireResult, Routine, SchedulerStatus } from '../shared/routines';
 import { commandsAreContained, commandsFullyContained, programsHeldOffline, RunnerCapabilities } from '../shared/sandbox';
 import type { TrifectaFacts } from '../shared/trifecta';
 import { grantFor } from '../shared/mail';
@@ -594,6 +594,10 @@ async function main(): Promise<void> {
 
   /** Each question to the host about its runner; only the answer to the latest one counts. */
   let runnerAsked = 0;
+  // The helper program on Windows: beside the archive in an installed copy; in a checkout, in the build folder two
+  // levels above this bundle (out/main), wherever the app was started from. It holds the command container and the
+  // timer that wakes the computer.
+  const windowsHelper = process.platform !== 'win32' ? undefined : app.isPackaged ? join(process.resourcesPath, 'win', 'waivebot-run.exe') : join(__dirname, '..', '..', 'build', 'win', 'waivebot-run.exe');
   const host = new AgentHostSupervisor({
     store,
     vault,
@@ -627,10 +631,8 @@ async function main(): Promise<void> {
     signIn,
     mcpAuth,
     policyEnv,
-    // The command container's helper on Windows: beside the archive in an installed copy; in a checkout, in the
-    // build folder two levels above this bundle (out/main), wherever the app was started from. The host uses it
-    // only if the file is there (and only after its self-test passed).
-    ...(process.platform === 'win32' ? { windowsHelperPath: app.isPackaged ? join(process.resourcesPath, 'win', 'waivebot-run.exe') : join(__dirname, '..', '..', 'build', 'win', 'waivebot-run.exe') } : {}),
+    // The host uses it only if the file is there (and only after its self-test passed).
+    ...(windowsHelper !== undefined ? { windowsHelperPath: windowsHelper } : {}),
     appVersion: app.getVersion(),
     // Keeping the computer awake follows what is really running; scheduled runs that end may be announced, and
     // their result sent to the owner where they chose that for the task.
@@ -641,7 +643,10 @@ async function main(): Promise<void> {
       results.onRunFinished(run);
     },
     // A task whose result the owner is sent is compared with what they saved as soon as it changes.
-    onRoutinesChanged: () => results.onRoutinesChanged(),
+    onRoutinesChanged: () => {
+      results.onRoutinesChanged();
+      background?.onRoutinesChanged();
+    },
     onHostState: (state) => {
       commandsContained = false;
       commandsHeld = false;
@@ -651,6 +656,7 @@ async function main(): Promise<void> {
       // The page asks again for whatever it could not get while the host was away (its model lists).
       tellWindow(IPC.appHostReady, null);
       askRunner();
+      background?.onRoutinesChanged();
     },
     // The host's runner has just become another one (its container's check ended, or disagrees with the result
     // remembered from an earlier start). What was believed is dropped BEFORE anything else the host sends is
@@ -686,6 +692,7 @@ async function main(): Promise<void> {
   supervisor = host;
   // Running without a window: the icon in the notification area, notifications, starting with Windows.
   packagedUi = overrides.background?.packagedUi === true;
+  const lookAtTimes = (): void => void host.rpc({ method: 'routines.wake' }).catch(() => undefined);
   const service = createBackgroundService({
     settings: () => store.get(),
     updateSettings,
@@ -698,12 +705,15 @@ async function main(): Promise<void> {
     },
     quitting: () => quitRequested,
     argv: process.argv,
+    ...(windowsHelper !== undefined ? { wakeHelper: windowsHelper } : {}),
+    nextWake: async () => ((await host.rpc({ method: 'routines.status' })) as SchedulerStatus).nextWakeAt,
+    woken: lookAtTimes,
     ...(overrides.background !== undefined ? { test: overrides.background } : {}),
     log,
   });
   background = service;
   // The computer woke up: scheduled times that passed while it slept are looked at now, not at the next tick.
-  powerMonitor.on('resume', () => void host.rpc({ method: 'routines.wake' }).catch(() => undefined));
+  powerMonitor.on('resume', lookAtTimes);
   registerIpc({
     store,
     vault,
@@ -730,7 +740,7 @@ async function main(): Promise<void> {
     mcpAuth,
     relay,
     quickEntryProblem: () => quickEntry.problem(),
-    background: { status: () => service.status(), takePendingPage: () => service.takePendingPage() },
+    background: { statusNow: () => service.statusNow(), takePendingPage: () => service.takePendingPage() },
     startupNotices: async () => {
       const notice = await browserNotice;
       // The quick-entry key may be held by another program; said once at start, where the owner will see it.

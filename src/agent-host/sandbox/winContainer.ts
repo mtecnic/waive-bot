@@ -97,7 +97,7 @@ import { REAL_WIN_TREE_OPS } from './winTree';
 export const HELPER_EXIT_BASE = 0x7f00;
 export const HELPER_EXIT_LAST = 0x7f3f;
 /** What the helper's self-test must say it is. Raised together with `Program.Version` in the helper. */
-export const HELPER_VERSION = 'waivebot-run 4';
+export const HELPER_VERSION = 'waivebot-run 5';
 const HELPER_EXIT_TIMEOUT = HELPER_EXIT_BASE + 7;
 
 export function isHelperExit(code: number | null): boolean {
