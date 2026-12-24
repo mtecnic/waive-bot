@@ -365,7 +365,7 @@ State: Works (tested here)
 - **Bots**: named bots, each with its own instructions, model, tools, folder and saved logins. One bot's logins cannot be used by another.
 - **Ready-made helpers**: handle my inbox, morning briefing, sort invoices and documents, watch a site or price, ask my own data.
 - **Team page**: who is working, waiting or resting, with Stop, the conversation, and a side chat for each task. Resting bots collapse.
-- **Hand-offs**: a bot can hand a task to another bot in the background and gets a summary back. You can name a bot with @ to give it a task.
+- **Hand-offs**: a bot can hand a task to another bot in the background and gets a summary back. You can name a bot with @ to give it a task; a name inside a file you attach calls nobody.
 - **Carrying on by itself**: when a job a bot handed out comes back and you are not talking to that bot, it reads the result and goes on with what you had asked for. The conversation says so first, in the app's words: "A background job came back, so Assistant carried on by itself.", with the name of the job.
   - *It gets no new power.* Whatever needs your yes waits on the Approvals page and is not done, as with a scheduled task. An "Allow for this task" you gave while you were there does not answer for it, and a looser level you chose in that chat does not count. "Allow next time" is for exactly what you were shown, once, whichever comes first: you write there, or the bot carries on by itself again.
   - *It stays on your model.* It runs on the model you last used in that conversation and on no other, not even one you set up to fall back on. If that model cannot be reached, the result waits for you.
