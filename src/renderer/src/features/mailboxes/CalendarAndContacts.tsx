@@ -68,7 +68,7 @@ export function CalendarAndContacts(props: { mailbox: MailboxConfig }) {
       if (!done.ok) return setProblem(done.message ?? DAV_COPY.failed);
       setResult(null);
       setDraft((current) => ({ ...current, password: '' }));
-      setNote(first ? DAV_COPY.saved : DAV_COPY.savedAgain);
+      setNote(first ? DAV_COPY.saved : (done.message ?? DAV_COPY.savedAgain));
     });
 
   const remove = (): Promise<void> =>

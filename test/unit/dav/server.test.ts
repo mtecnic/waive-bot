@@ -5,11 +5,11 @@ import type { DavClient } from '../../../src/agent-host/dav/client';
 import { checkDav } from '../../../src/agent-host/dav/discover';
 import { CalendarCannotError, CalendarChangedError } from '../../../src/agent-host/calendar/types';
 import type { CalendarConnector } from '../../../src/agent-host/calendar/types';
-import { davDestination } from '../../../src/main/broker/credentialBroker';
+import { davCheckDestination } from '../../../src/main/broker/credentialBroker';
 import type { MailUse } from '../../../src/shared/mail';
 import { icsOf } from '../../fixtures/mockDav';
 import type { MockDavHabits } from '../../fixtures/mockDav';
-import { CALENDAR, HOLIDAYS, never, OWN, PASSWORD, removeCertificate, startDavRig, WORK } from './rig';
+import { BOOK, CALENDAR, HOLIDAYS, never, OWN, PASSWORD, removeCertificate, startDavRig, WORK } from './rig';
 import type { DavRig } from './rig';
 
 let rig: DavRig;
@@ -20,7 +20,7 @@ afterAll(removeCertificate);
 async function check(address: string, habits: Partial<MockDavHabits> = {}, password = PASSWORD) {
   rig = await startDavRig({ habits });
   const handle = (): string => {
-    const destination = davDestination(address, { label: 'being checked', readOnly: true });
+    const destination = davCheckDestination(address, 'being checked');
     if (destination === null) throw new Error('no destination');
     return rig.broker.mint(password, destination);
   };
@@ -142,6 +142,113 @@ describe('the rule about where the password goes, held in the main process as we
     // Only the mail servers get the mail's own use; there is no stand-in for it, and none for a mailbox without addresses.
     expect(rig.handle('read')).toBeNull();
   });
+
+  /** Sends one request with a stand-in, as code that has taken over the agent host could. True when it reached the server. */
+  const sent = async (password: string, method: string, url: string, more: { body?: string; headers?: Record<string, string> } = {}): Promise<boolean> => {
+    const before = rig.server.requests.length;
+    const authorization = `Basic ${Buffer.from(`owner@shop.example:${password}`).toString('base64')}`;
+    await rig.deps.brokerFetch(url, { method, headers: { authorization, ...more.headers }, ...(more.body !== undefined ? { body: more.body } : {}) }).catch(() => undefined);
+    return rig.server.requests.length > before;
+  };
+  const standIn = (use: MailUse): string => (JSON.parse(rig.handle(use) ?? '{"password":""}') as { password: string }).password;
+  const search = (root: string): string => `<?xml version="1.0" encoding="utf-8"?>\n<c:${root} xmlns:c="urn:x" xmlns:d="DAV:"><d:href>/dav/77/work/s.ics</d:href></c:${root}>`;
+
+  it('lets a stand-in into the chosen calendars or the chosen address books, and nowhere else on the server', async () => {
+    rig = await startDavRig({ dav: { calendars: [{ href: CALENDAR, name: 'Family' }, { href: HOLIDAYS, name: 'Holidays', readOnly: true }] } });
+    const query = { body: search('calendar-query') };
+    const books = { body: search('addressbook-query') };
+    const allowed: [MailUse, string, string, { body?: string }?][] = [
+      ['calendar-read', 'REPORT', CALENDAR, query],
+      ['calendar-read', 'GET', `${CALENDAR}a.ics`],
+      ['calendar-read', 'PROPFIND', `${HOLIDAYS}a%20b.ics`],
+      ['calendar-write', 'PUT', `${CALENDAR}new.ics`, { body: 'x' }],
+      ['calendar-write', 'DELETE', `${CALENDAR}new.ics`],
+      ['calendar-write', 'REPORT', HOLIDAYS, query],
+      ['contacts-read', 'REPORT', BOOK, books],
+    ];
+    for (const [use, method, url, more] of allowed) expect(await sent(standIn(use), method, url, more), `${use} ${method} ${url}`).toBe(true);
+
+    const refused: [MailUse, string, string, { body?: string }?][] = [
+      // A calendar that was not chosen, the folder above, and what else the password opens there.
+      ...(['calendar-read', 'calendar-write', 'contacts-read'] as const).flatMap((use): [MailUse, string, string][] => [
+        [use, 'GET', `${WORK}s.ics`],
+        [use, 'PROPFIND', WORK],
+        [use, 'PROPFIND', `${OWN}dav/77/`],
+        [use, 'PROPFIND', OWN],
+        [use, 'PROPFIND', `${OWN}remote.php/dav/files/77/`],
+        [use, 'GET', `${OWN}remote.php/dav/files/77/accounts.xlsx`],
+      ]),
+      ['calendar-write', 'PUT', `${WORK}s.ics`],
+      ['calendar-write', 'DELETE', `${WORK}s.ics`],
+      // Neither side reaches into the other, and a calendar that can only be looked at stays that way.
+      ['calendar-write', 'PUT', `${BOOK}a.vcf`],
+      ['calendar-write', 'GET', `${BOOK}a.vcf`],
+      ['contacts-read', 'GET', `${CALENDAR}a.ics`],
+      ['contacts-read', 'PUT', `${CALENDAR}a.ics`],
+      ['calendar-write', 'PUT', `${HOLIDAYS}a.ics`],
+      ['calendar-write', 'DELETE', `${HOLIDAYS}a.ics`],
+      // The calendar as a whole is never replaced or deleted, nor anything deeper in it.
+      ['calendar-write', 'DELETE', CALENDAR],
+      ['calendar-write', 'PUT', CALENDAR],
+      ['calendar-write', 'DELETE', CALENDAR.slice(0, -1)],
+      ['calendar-write', 'PUT', `${CALENDAR}folder/a.ics`],
+      ['calendar-write', 'POST', `${CALENDAR}a.ics`],
+      ['calendar-write', 'PATCH', `${CALENDAR}a.ics`],
+      // Ways of writing another place so that it looks like this one.
+      ...['../work/s.ics', '%2e%2e/work/s.ics', '.%2E/work/s.ics', '..%2fwork%2fs.ics', '..%5Cwork%5Cs.ics', '..\\work\\s.ics', '..;/work/s.ics', '..;', '.;x', '/work/s.ics', 'a.ics%00', 'a.ics?x=1', '?export'].map((name): [MailUse, string, string] => ['calendar-write', 'DELETE', `${CALENDAR}${name}`]),
+      ['calendar-read', 'PROPFIND', `${OWN}dav/77/family-of-somebody-else/`],
+      // A search that names places of its own in what it asks, or hides what it is.
+      ['calendar-read', 'REPORT', CALENDAR],
+      ['calendar-read', 'REPORT', CALENDAR, books],
+      ['contacts-read', 'REPORT', BOOK, query],
+      ...[search('calendar-multiget'), search('expand-property'), `<!--${search('calendar-query')}-->${search('calendar-multiget')}`, `${search('calendar-multiget')}${search('calendar-query')}`, `<?xml version="1.0" encoding="utf-8"?><!DOCTYPE x>${search('calendar-query')}`, `<?xml version="1.0" encoding="utf-16"?>${search('calendar-query').slice(38)}`].map((body): [MailUse, string, string, { body: string }] => ['calendar-read', 'REPORT', CALENDAR, { body }]),
+    ];
+    for (const [use, method, url, more] of refused) expect(await sent(standIn(use), method, url, more), `${use} ${method} ${url} ${more?.body ?? ''}`).toBe(false);
+    expect(rig.server.requests).toHaveLength(allowed.length);
+    expect(rig.audit.at(-1)).toMatchObject({ kind: 'broker', status: 'refused', detail: 'refused destination; calendar of mailbox post (another place on the same server)' });
+  });
+
+  it('puts the password into the sign-in and nowhere a server would show it to others', async () => {
+    rig = await startDavRig();
+    const password = standIn('calendar-write');
+    expect(await sent(password, 'PUT', `${CALENDAR}${password}`)).toBe(false);
+    expect(await sent(password, 'PUT', `${CALENDAR}a.ics`, { headers: { 'user-agent': password } })).toBe(false);
+    expect(rig.server.requests).toEqual([]);
+  });
+
+  it('gives no stand-in where nothing is chosen, whatever else the mailbox has', async () => {
+    rig = await startDavRig({ dav: { calendars: [] } });
+    expect([rig.handle('calendar-read'), rig.handle('calendar-write')]).toEqual([null, null]);
+    expect(rig.handle('contacts-read')).not.toBeNull();
+  });
+
+  it('passes on no header that names another method or another place', async () => {
+    rig = await startDavRig();
+    const headers = { 'X-HTTP-Method-Override': 'DELETE', 'X-HTTP-Method': 'DELETE', 'X-Method-Override': 'DELETE', 'X-Original-URL': '/dav/77/work/s.ics', 'X-Rewrite-URL': '/dav/77/work/s.ics', destination: `${WORK}s.ics`, 'if-match': '"v1"', depth: '0' };
+    for (const use of ['calendar-read', 'calendar-write'] as const) {
+      expect(await sent(standIn(use), 'GET', `${CALENDAR}a.ics`, { headers })).toBe(true);
+      const got = rig.server.requests.at(-1)?.headers ?? {};
+      expect(Object.keys(got).filter((name) => name.startsWith('x-') || name === 'destination')).toEqual([]);
+      expect(got).toMatchObject({ 'if-match': '"v1"', depth: '0' });
+    }
+  });
+
+  it('while an address is being checked, only asks what is there', async () => {
+    rig = await startDavRig();
+    const destination = davCheckDestination(OWN, 'being checked');
+    if (destination === null) throw new Error('no destination');
+    const handle = rig.broker.mint(PASSWORD, destination);
+    expect(await sent(handle, 'PROPFIND', `${OWN}dav/77/`)).toBe(true);
+    for (const method of ['GET', 'HEAD', 'REPORT', 'PUT', 'DELETE', 'POST']) expect(await sent(handle, method, `${CALENDAR}a.ics`, method === 'REPORT' ? { body: search('calendar-query') } : {}), method).toBe(false);
+    rig.broker.revoke(handle);
+    expect(await sent(handle, 'PROPFIND', `${OWN}dav/77/`)).toBe(false);
+  });
+
+  it('tells the owner to check again when the server has moved a calendar', async () => {
+    rig = await startDavRig({ habits: { instead: { status: 301, headers: { location: '/dav/77/moved/' } } } });
+    await expect(calendarOf().list(PERIOD, never())).rejects.toThrow(/not a calendar or address book the owner chose.*press "Check"/);
+    expect(rig.server.requests).toHaveLength(1);
+  });
 });
 
 const NOW = new Date('2026-03-01T12:00:00Z');
@@ -197,7 +304,7 @@ describe('reading a calendar', () => {
   });
 
   it('puts several calendars together and says which one an entry is in', async () => {
-    rig = await startDavRig();
+    rig = await startDavRig({ dav: { calendars: [{ href: CALENDAR, name: 'Family' }, { href: WORK, name: 'Work' }] } });
     rig.server.put('/dav/77/family/', 'x.ics', icsOf('UID:x', 'DTSTART:20260304T090000Z', 'SUMMARY:F'));
     rig.server.put('/dav/77/work/', 'x.ics', icsOf('UID:x', 'DTSTART:20260303T090000Z', 'SUMMARY:W'));
     const both = calendarOf({ calendars: [{ href: CALENDAR, name: 'Family' }, { href: WORK, name: 'Work' }] });
@@ -297,7 +404,7 @@ describe('writing to a calendar', () => {
   });
 
   it('leaves alone what repeats, what other people are on, and what can only be looked at', async () => {
-    rig = await startDavRig({ habits: { expand: 'ignore' } });
+    rig = await startDavRig({ dav: { calendars: [{ href: CALENDAR, name: 'Family' }, { href: HOLIDAYS, name: 'H', readOnly: true }] }, habits: { expand: 'ignore' } });
     rig.server.put('/dav/77/family/', 'r.ics', icsOf('UID:r', 'DTSTART:20260302T080000Z', 'SUMMARY:Daily', 'RRULE:FREQ=DAILY'));
     const people = rig.server.put('/dav/77/family/', 'p.ics', icsOf('UID:p', 'DTSTART:20260302T080000Z', 'SUMMARY:Meeting', 'ORGANIZER:mailto:owner@shop.example', 'ATTENDEE:mailto:jo@shop.example'));
     rig.server.put('/dav/77/holidays/', 'h.ics', icsOf('UID:h', 'DTSTART:20260302T080000Z', 'SUMMARY:Holiday'));

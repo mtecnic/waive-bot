@@ -1,7 +1,7 @@
 import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkDav } from '../../../src/agent-host/dav/discover';
 import { rawReleasePolicy } from '../../../src/main/broker/credentialBroker';
 import { createDavSetup, CHECK_VALID_MS } from '../../../src/main/mail/davSetup';
@@ -14,6 +14,7 @@ import { davAddressFrom, davMayGo } from '../../../src/shared/dav';
 import type { SecretResolveRequest } from '../../../src/shared/ipc';
 import { MailCheckDavReq } from '../../../src/shared/ipc';
 import type { MailboxConfig, MailUse } from '../../../src/shared/mail';
+import { mailAccessFor } from '../../../src/shared/mailAccess';
 import { Settings } from '../../../src/shared/settings';
 import { FakeCipher } from '../oauth/helpers';
 import { BOOK, CALENDAR, HOLIDAYS, never, OWN, PASSWORD, removeCertificate, startDavRig, WORK } from './rig';
@@ -56,6 +57,7 @@ beforeEach(async () => {
     vaultAvailable: () => Promise.resolve(true),
     secrets,
     mint: (secret, destination) => rig.broker.mint(secret, destination),
+    revoke: (handle) => rig.broker.revoke(handle),
     check: (request) => checkDav(request, { fetch: rig.deps.brokerFetch }, never()),
     audit: record,
     now: () => new Date(now),
@@ -68,6 +70,12 @@ afterEach(async () => {
 afterAll(removeCertificate);
 
 const choice = { mailboxId: 'post', calendars: [CALENDAR], newEntriesIn: CALENDAR, addressBooks: [BOOK] };
+/** What the owner does under "Who can do what" once it is set up: nobody is allowed anything before that. */
+const allow = (): void => {
+  const grants = rig.settings.mail.mailboxes[0]?.grants;
+  settings = Settings.parse({ ...settings, mail: { mailboxes: [{ ...mailbox(), grants }] } });
+};
+const access = (): (string | undefined)[][] => mailbox().grants.map((grant) => [grant.botId, grant.calendar, grant.contacts]);
 const resolve = (use: MailUse, over = settings) => secrets.resolve({ mailboxId: 'post', botId: 'planner', use }, over);
 const pointed = (change: Record<string, unknown>): Settings => Settings.parse({ ...settings, mail: { mailboxes: [{ ...mailbox(), dav: { ...mailbox().dav, ...change } }] } });
 
@@ -118,6 +126,30 @@ describe('the check', () => {
     expect((await setup.check({ ...both, username: 'a:b' }, ask)).message).toContain('colon');
   });
 
+  it('is one at a time: no second question while one is open', async () => {
+    let say: (yes: boolean) => void = () => undefined;
+    let opened = 0;
+    const slow = (): Promise<boolean> => ((opened += 1), new Promise((resolve) => (say = resolve)));
+    const first = setup.check(both, slow);
+    await vi.waitFor(() => expect(opened).toBe(1));
+    for (const calendarUrl of [OWN, 'https://elsewhere.example/']) expect(await setup.check({ mailboxId: 'post', calendarUrl }, slow)).toMatchObject({ ok: false, message: expect.stringContaining('still running') as string });
+    expect(opened).toBe(1);
+    say(false);
+    expect((await first).ok).toBe(false);
+    // Over, whichever way it ended: the next one is asked again.
+    expect((await setup.check(both, ask)).ok).toBe(true);
+    await expect(setup.check({ mailboxId: 'post', calendarUrl: 'https://elsewhere.example/' }, () => Promise.reject(new Error('x')))).resolves.toMatchObject({ ok: false });
+    expect((await setup.check(both, ask)).ok).toBe(true);
+  });
+
+  it('leaves no stand-in behind, whether it worked or not', async () => {
+    await setup.check(both, ask);
+    expect(rig.broker.stats().handles).toBe(0);
+    rig.server.habits.password = OTHER;
+    await setup.check(both, ask);
+    expect(rig.broker.stats().handles).toBe(0);
+  });
+
   it('is only for a mailbox with a password, and only for https', async () => {
     const google = settings;
     settings = Settings.parse({ mail: { mailboxes: [{ id: 'post', label: 'P', provider: 'gmail', address: 'a@shop.example' }] } });
@@ -154,6 +186,41 @@ describe('the choice', () => {
     expect((await setup.save(choice)).ok).toBe(false);
   });
 
+  it('starts with nobody, also where a bot was allowed the calendar while there was none', async () => {
+    // As the ready-made briefing kept it in earlier versions, on any mailbox.
+    settings = Settings.parse({ ...settings, mail: { mailboxes: [{ ...mailbox(), grants: [{ botId: 'planner', read: true, calendar: 'read', contacts: 'read' }] }] } });
+    expect(mailAccessFor(settings, 'planner').calendar).toBe('none');
+    await setup.check(both, ask);
+    expect(await setup.save(choice)).toEqual({ ok: true });
+    expect(mailbox().grants).toMatchObject([{ botId: 'planner', read: true, calendar: 'none', contacts: 'none' }]);
+    expect(await resolve('calendar-read')).toEqual({ value: null, reason: 'not-granted' });
+  });
+
+  it('keeps what bots were allowed when only the choice changes, and nothing for another server or account', async () => {
+    const again = async (over: Record<string, unknown> = {}, pick = choice): Promise<unknown> => {
+      await setup.check({ ...both, ...over }, ask);
+      return setup.save(pick);
+    };
+    await again({}, { ...choice, addressBooks: [] });
+    allow();
+    // The address book is new, the calendar is not.
+    expect(await again()).toMatchObject({ ok: true, message: expect.stringContaining('new to your bots') as string });
+    expect(access()).toEqual([['planner', 'write', 'none'], ['looker', 'read', 'none']]);
+    allow();
+    expect(await again({}, { ...choice, calendars: [CALENDAR, WORK] })).toEqual({ ok: true });
+    expect(access()).toEqual([['planner', 'write', 'read'], ['looker', 'read', 'none']]);
+
+    // The same address, signed in as somebody else.
+    rig.server.habits.username = 'somebody';
+    expect(await again({ username: 'somebody', password: PASSWORD })).toMatchObject({ ok: true, message: expect.stringContaining('new to your bots') as string });
+    expect(access()).toEqual([['planner', 'none', 'none'], ['looker', 'none', 'none']]);
+    allow();
+    // Another server for the calendar; the contacts stay where they are.
+    const at = 'https://elsewhere.example/dav/77/family/';
+    expect(await again({ username: 'somebody', password: PASSWORD, calendarUrl: 'https://elsewhere.example/' }, { ...choice, calendars: [at], newEntriesIn: at })).toMatchObject({ ok: true });
+    expect(access()).toEqual([['planner', 'none', 'read'], ['looker', 'none', 'none']]);
+  });
+
   it('is no longer good half an hour later, nor for a mailbox that was pointed elsewhere since', async () => {
     await setup.check(both, ask);
     now += CHECK_VALID_MS + 1;
@@ -167,6 +234,7 @@ describe('the choice', () => {
   it('forgets everything when it is taken out, what bots were allowed included', async () => {
     await setup.check({ ...both, password: PASSWORD }, ask);
     await setup.save(choice);
+    allow();
     expect(await vault.scopedSecretKeys('maildav')).toEqual(['post']);
     await setup.remove('post');
     expect(mailbox().dav).toBeUndefined();
@@ -179,9 +247,34 @@ describe('the choice', () => {
 });
 
 describe('the password in the vault', () => {
+  it('is given for a bot that may use it, and never without the name of one', async () => {
+    await setup.check(both, ask);
+    await setup.save(choice);
+    for (const named of [true, false]) {
+      if (named) allow();
+      else settings = Settings.parse({ ...settings, mail: { mailboxes: [{ ...mailbox(), grants: [] }] } });
+      for (const use of ['calendar-read', 'calendar-write', 'contacts-read'] as const) {
+        expect((await resolve(use)).value !== null, use).toBe(named);
+        expect(await secrets.resolve({ mailboxId: 'post', use }, settings), use).toEqual({ value: null, reason: 'not-granted' });
+        expect(audit.at(-1)).toMatchObject({ kind: 'credential', status: 'refused', resource: `mailbox post for ${use}`, detail: 'no-bot-named' });
+      }
+    }
+  });
+
+  it('one of its own is for the user name it was typed for, also where that is the mailbox’s', async () => {
+    await setup.check({ ...both, password: PASSWORD }, ask);
+    await setup.save(choice);
+    allow();
+    expect(mailbox().dav?.username).toBeUndefined();
+    expect((await resolve('calendar-read')).value).toMatchObject({ username: 'owner@shop.example' });
+    const renamed = Settings.parse({ ...settings, mail: { mailboxes: [{ ...mailbox(), imap: { ...mailbox().imap, username: 'somebody@shop.example' } }] } });
+    expect(await resolve('calendar-read', renamed)).toEqual({ value: null, reason: 'needs-sign-in' });
+  });
+
   it('goes to the addresses it was agreed for: one changed in settings gets nothing', async () => {
     await setup.check(both, ask);
     await setup.save(choice);
+    allow();
     expect((await resolve('calendar-write')).value).toEqual({ kind: 'password', username: 'owner@shop.example', password: PASSWORD });
     expect((await resolve('contacts-read')).value).toMatchObject({ password: PASSWORD });
     const at = 'https://elsewhere.example/';
@@ -204,6 +297,7 @@ describe('the password in the vault', () => {
     Object.assign(rig.server.habits, { username: 'dav-user', password: OTHER });
     await setup.check({ ...both, username: 'dav-user', password: OTHER }, ask);
     await setup.save(choice);
+    allow();
     expect((await resolve('calendar-read')).value).toEqual({ kind: 'password', username: 'dav-user', password: OTHER });
     const mail = await secrets.resolve({ mailboxId: 'post', use: 'sync' }, settings);
     expect(mail.value).toEqual({ kind: 'password', username: 'owner@shop.example', password: PASSWORD });
@@ -225,6 +319,7 @@ describe('the password in the vault', () => {
   it('a new password for the mail counts for the calendar as well, where the two are the same', async () => {
     await setup.check(both, ask);
     await setup.save(choice);
+    allow();
     await secrets.store(mailbox(), { kind: 'password', username: 'owner@shop.example', password: 'canary-renewed' });
     expect((await resolve('calendar-read')).value).toMatchObject({ password: 'canary-renewed' });
   });
@@ -232,6 +327,7 @@ describe('the password in the vault', () => {
   it('is asked for by the use the bot was allowed, and leaves main only as a stand-in', async () => {
     await setup.check(both, ask);
     await setup.save(choice);
+    allow();
     const looker = (use: MailUse) => secrets.resolve({ mailboxId: 'post', botId: 'looker', use }, settings);
     expect((await looker('calendar-read')).value).not.toBeNull();
     for (const use of ['calendar-write', 'contacts-read', 'read', 'send'] as const) expect(await looker(use), use).toEqual({ value: null, reason: 'not-granted' });

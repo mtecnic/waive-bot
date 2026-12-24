@@ -122,7 +122,7 @@ async function start(enforce: 'all' | undefined) {
       { kind: 'http-api', id: 'keyed', name: 'Keyed', baseUrl: `${up.origin}/api`, auth: { type: 'api-key', in: 'query', name: 'api_key' } },
       { kind: 'database', id: 'books', name: 'Books', engine: 'postgresql', host: 'db.example.test', port: 5432, database: 'books', username: 'reader' },
     ],
-    mail: { mailboxes: [{ id: 'office', label: 'Office', provider: 'gmail', address: 'office@example.com' }, { id: 'old', label: 'Old', provider: 'imap', address: 'old@example.com', dav: { calendarUrl: 'https://crm.example.test/dav', calendars: [{ href: 'https://crm.example.test/dav/a/', name: 'A' }] } }] },
+    mail: { mailboxes: [{ id: 'office', label: 'Office', provider: 'gmail', address: 'office@example.com' }, { id: 'old', label: 'Old', provider: 'imap', address: 'old@example.com', dav: { calendarUrl: 'https://crm.example.test/dav', calendars: [{ href: 'https://crm.example.test/dav/a/', name: 'A' }] }, grants: [{ botId: 'assistant', calendar: 'read' }] }] },
     search: { providers: [{ id: 'brave', kind: 'brave', label: 'Brave' }] },
     mcp: { servers: [{ id: 'remote', label: 'Remote', transport: { kind: 'http', url: `${up.origin}/mcp`, auth: 'bearer' } }] },
   });
@@ -236,12 +236,12 @@ describe('nothing main posts to the agent host holds a secret (D3, X-04)', () =>
     }
 
     // The calendar of a password mailbox: inside Basic, over https only, and never as it is, closed or not.
-    const calendar = { scope: 'mailbox', mailboxId: 'old', use: 'calendar-read' };
+    const calendar = { scope: 'mailbox', mailboxId: 'old', botId: 'assistant', use: 'calendar-read' };
     const dav = JSON.parse((await w.secret({ ...calendar, via: 'broker' })) ?? '{}') as { username: string; password: string };
     expect(dav.password).toMatch(/^wbh_/);
     expect(await w.secret(calendar)).toBeNull();
     if (site !== null) {
-      await w.request('https://crm.example.test/dav/a/', { authorization: `Basic ${Buffer.from(`${dav.username}:${dav.password}`).toString('base64')}` }, 'REPORT', '<x/>');
+      await w.request('https://crm.example.test/dav/a/', { authorization: `Basic ${Buffer.from(`${dav.username}:${dav.password}`).toString('base64')}` }, 'REPORT', '<?xml version="1.0" encoding="utf-8"?>\n<c:calendar-query xmlns:c="urn:ietf:params:xml:ns:caldav"/>');
       expect(Buffer.from((site.seen.at(-1)?.headers.authorization ?? '').replace('Basic ', ''), 'base64').toString('utf8')).toBe(`old@example.com:${CANARY.mailPassword}`);
     }
 

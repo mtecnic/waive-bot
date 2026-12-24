@@ -156,7 +156,9 @@ export class MailboxSecrets {
    * The credential for one use, or the reason there is none.
    * - the mailbox must exist and be switched on;
    * - a named bot must exist and have been granted exactly this use;
-   * - with no bot, the use must be one the mailbox was connected for;
+   * - with no bot, the use must be one the mailbox was connected for, and
+   *   never the calendar or contacts of a password mailbox: the app itself
+   *   reads neither, so such a request comes from nobody the owner allowed;
    * - the stored entry must have been saved for the account and servers the
    *   mailbox points at now.
    */
@@ -178,6 +180,8 @@ export class MailboxSecrets {
       if (findBot(settings, req.botId) === undefined) return refuse('not-granted', 'unknown-bot');
       // The background fetch belongs to the app, not to any bot.
       if (req.use === 'sync' || !accessCovers(grantFor(settings, req.botId, mailbox.id), req.use)) return refuse('not-granted', 'not-granted');
+    } else if (mailbox.provider === 'imap' && isDavUse(req.use)) {
+      return refuse('not-granted', 'no-bot-named');
     } else if (!featureCovers(mailbox, req.use)) {
       return refuse('not-granted', 'feature-off');
     }

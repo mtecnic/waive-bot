@@ -132,7 +132,7 @@ export function davBinding(mailbox: Pick<MailboxConfig, 'id' | 'provider' | 'add
   if (calendar === null && contacts === null) return null;
   const mail = mailboxBinding(mailbox);
   if (!dav.ownPassword && mail === null) return null;
-  return `maildav|${mailbox.id}|${calendar ?? '-'}|${contacts ?? '-'}|${dav.username ?? ''}|${dav.ownPassword ? 'own' : mail}`;
+  return `maildav|${mailbox.id}|${calendar ?? '-'}|${contacts ?? '-'}|${dav.username ?? mailbox.imap?.username ?? ''}|${dav.ownPassword ? 'own' : mail}`;
 }
 
 /**

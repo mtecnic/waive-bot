@@ -227,6 +227,18 @@ describe('morning briefing', () => {
   });
 });
 
+describe('morning briefing without a calendar', () => {
+  it('is not allowed the calendar, so one that is connected later stays closed to it', () => {
+    const settings = base();
+    for (const mailbox of settings.mail.mailboxes) {
+      delete mailbox.dav;
+      mailbox.features.calendar = true;
+    }
+    const result = applied(applyWorkflow(settings, 'morning-briefing', { mailboxId: 'office' }));
+    expect(result.settings.mail.mailboxes.find((entry) => entry.id === 'office')?.grants.find((grant) => grant.botId === 'briefing')).toMatchObject({ read: true, calendar: 'none', contacts: 'none' });
+  });
+});
+
 describe('paperwork', () => {
   it('adds a Paperwork bot that works in the chosen folder and files figures into a list there', () => {
     const result = applied(applyWorkflow(base(), 'paperwork', { folder: '/home/owner/Invoices' }));

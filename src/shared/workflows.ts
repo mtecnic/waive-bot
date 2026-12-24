@@ -442,7 +442,7 @@ export function applyWorkflow(settings: Settings, id: WorkflowId, params: Workfl
       if (!Number.isInteger(hour) || hour < 0 || hour > 23) return refuse('Choose an hour of the day between 0 and 23.');
       const withCalendar = mailbox.features.calendar && hasCalendar(mailbox);
       let next = withBot(settings, { id: botId, name: template.botName, prompt: briefingPrompt(withCalendar), tools: [...template.tools], preset: 'locked', network: { mode: 'off' } });
-      next = withGrant(next, mailbox.id, { botId, read: true, draft: false, organise: false, send: false, calendar: 'read', contacts: 'none' });
+      next = withGrant(next, mailbox.id, { botId, read: true, draft: false, organise: false, send: false, calendar: withCalendar ? 'read' : 'none', contacts: 'none' });
       const routine: Routine = {
         id: `wf-briefing-${botId}`.slice(0, 96),
         botId,

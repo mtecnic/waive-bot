@@ -776,6 +776,7 @@ async function main(): Promise<void> {
       vaultAvailable: () => vault.available(),
       secrets: mailboxSecrets,
       mint: (secret, destination) => broker.mint(secret, destination),
+      revoke: (handle) => broker.revoke(handle),
       check: (request) => host.rpc({ method: 'mail.checkDav', ...request }) as Promise<DavCheckResult>,
       audit,
       now,
