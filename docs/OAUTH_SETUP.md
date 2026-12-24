@@ -1,8 +1,8 @@
-# Setting up sign-in for Gmail and Microsoft 365
+# Setting up sign-in for Gmail, Google Sheets and Microsoft 365
 
-Waivebot does not ship with an app registration of its own. To connect a Gmail or Microsoft 365 mailbox, the owner registers an app with Google or Microsoft once and enters its client id in the app (Mail, "Connect a mailbox"). A mailbox at any other provider needs none of this: it is connected with its server details and an app password.
+Waivebot does not ship with an app registration of its own. To connect a Gmail or Microsoft 365 mailbox, the owner registers an app with Google or Microsoft once and enters its client id in the app (Mail, "Connect a mailbox"). A mailbox at any other provider needs none of this: it is connected with its server details and an app password. The Google Sheets connection (Your data, "Add a connection") uses the same Google registration as Gmail; there is no second client id to enter.
 
-**Read this first: nothing on this page has been run against Google or Microsoft.** The sign-in, the two mail connections and the two calendars were built from the providers' published documentation and are tested against stand-in servers that run on the developer's machine (`test/fixtures/mockOAuth.ts`, `mockGoogle.ts`, `mockGraph.ts`). The console steps below describe the providers' pages as documented; their wording changes often. Section 7 lists exactly what is and is not verified.
+**Read this first: nothing on this page has been run against Google or Microsoft.** The sign-in, the two mail connections, the two calendars and the Google Sheets connection were built from the providers' published documentation and are tested against stand-in servers that run on the developer's machine (`test/fixtures/mockOAuth.ts`, `mockGoogle.ts`, `mockGraph.ts`, `mockSheets.ts`). The console steps below describe the providers' pages as documented; their wording changes often. Section 7 lists exactly what is and is not verified.
 
 Registration is a long-lead item. For personal use ("testing" mode at Google, your own tenant at Microsoft) it takes about ten minutes. Offering the app to other people is different: Google's verification for the mail permissions and Microsoft's publisher verification can each take weeks.
 
@@ -17,13 +17,13 @@ Registration is a long-lead item. For personal use ("testing" mode at Google, yo
 
 So a registration must be of the "desktop" or "public client" kind and must allow a loopback redirect.
 
-## 2. Google (Gmail and Google Calendar)
+## 2. Google (Gmail, Google Calendar and Google Sheets)
 
 1. Open the Google Cloud console (`https://console.cloud.google.com`) and create a project.
-2. Under "APIs & Services", "Library", enable the **Gmail API**. Enable the **Google Calendar API** too if the calendar will be used.
+2. Under "APIs & Services", "Library", enable the **Gmail API**. Enable the **Google Calendar API** too if the calendar will be used, and the **Google Sheets API** if bots are to use spreadsheets. For spreadsheets alone the Gmail API is not needed.
 3. Under "OAuth consent screen" (Google now also calls this "Google Auth Platform"), choose the user type:
    - **Internal** (Google Workspace only): everyone in your organisation can sign in; no review.
-   - **External**: leave the app in **Testing** and add each address that will sign in as a **test user**. In Testing mode Google ends the sign-in after **seven days**, and the mailbox then shows "sign in again". To avoid that the app has to be published, which for the mail permissions means Google's verification (and for the restricted ones a security assessment).
+   - **External**: leave the app in **Testing** and add each address that will sign in as a **test user**. In Testing mode Google ends the sign-in after **seven days**, and the mailbox then shows "sign in again" (a Google Sheets connection says "Not signed in"). To avoid that the app has to be published, which for the mail permissions means Google's verification (and for the restricted ones a security assessment).
 4. Add the permissions (scopes) from the table in section 4 that match the features you will switch on.
 5. Under "Credentials", "Create credentials", choose **OAuth client ID**, application type **Desktop app**. No redirect address needs to be entered: Google allows any `http://127.0.0.1:<port>` address for this client type.
 6. Copy the **client ID** and the **client secret** into the app.
@@ -65,6 +65,21 @@ Three things the providers decide, not the app:
 
 If a permission is unticked on Google's consent page, the mailbox is not connected at all (and the sign-in just made is withdrawn) rather than left half working.
 
+### Google Sheets
+
+The Google Sheets connection has a sign-in of its own, made with the same registration. It asks for exactly one permission and not for `openid` or `email`:
+
+| "Let bots ask for changes" | Permission | What Google says it allows |
+|---|---|---|
+| Off (the default) | `spreadsheets.readonly` | See all your Google Sheets spreadsheets |
+| On | `spreadsheets` | See, edit, create, and delete all your Google Sheets spreadsheets |
+
+- **Google has no permission here for single spreadsheets.** Both cover every spreadsheet of the account. That only the ones in your list are used, and that nothing is ever deleted, is enforced by the app and not by Google (`SECURITY.md`, "Google Sheets"). If that is not enough for you, sign in with a Google account that can open only the spreadsheets meant for bots.
+- Ticking or unticking the box ends the use of the sign-in there is, reading included, until you have signed in again. A sign-in for reading is never widened, and one that may change things is not kept for reading only.
+- Google Drive is never asked for. That is why a spreadsheet is added by its link and not picked from a list.
+- A sign-in that comes back without the permission, or without a lasting token, is not kept.
+- Add the permission you use on the consent screen (section 2, step 4). Which review Google asks for before an app with one of these permissions may be published was not looked up: read that at Google before you publish one.
+
 ## 5. Whose address it is
 
 - **Google:** the address is taken from Google's userinfo answer and accepted only when `email_verified` is exactly `true`. Anyone can open a Google account on an address they do not control; an unverified one is refused and the sign-in is withdrawn.
@@ -78,7 +93,8 @@ If a permission is unticked on Google's consent page, the mailbox is not connect
 | Client id, tenant | Settings file (`integrations.oauth`). A client id is public by design. |
 | Google client secret | Secure storage, `oauthclient:google`. Write-only from the page. |
 | Refresh token, last access token, expiry, granted permissions | Secure storage, `mailbox:<id>`, bound to the mailbox's id, provider and address (for a password mailbox: also its user name, servers, ports and any certificate exception), so an entry saved for one account is never released for another. Never leaves the main process. |
-| Access token in use | Handed to the agent host for one request at a time, and to a bot's work only when that bot was granted that use of that mailbox. Refreshed when under a minute remains. |
+| Google Sheets: refresh token, last access token, expiry, granted permission, the client id it was made with | Secure storage, one entry per connection (not per bot), bound to the connection and to whether changes are allowed. Neither token leaves the main process: the agent host gets a stand-in, and the main process puts the token on each request it has checked. |
+| Access token in use (mail and calendar) | Handed to the agent host for one request at a time, and to a bot's work only when that bot was granted that use of that mailbox. Refreshed when under a minute remains. |
 | PKCE verifier, `state` | Memory of the main process, for the length of one sign-in. |
 
 Every save, release, refusal and removal is written to the activity log by name only.
@@ -87,6 +103,8 @@ Disconnecting a mailbox in the app deletes the saved sign-in from this computer,
 
 - **Google:** the app also calls Google's revoke address, which ends the sign-in at Google.
 - **Microsoft:** Microsoft offers an app no way to revoke its own sign-in, so the deletion is local only. To end it at Microsoft, remove the app at `https://account.microsoft.com` (Privacy, "Apps and services") for a personal account, or in "My Apps" / by an administrator for a work account.
+
+**Google Sheets.** "Sign out" and deleting the connection make the app forget the sign-in on this computer. The app does **not** ask Google to end it: the same registration may hold the sign-in of your mailbox, and whether ending one also ends the other could not be tried. To end it at Google, take the app's access back in your Google account. The other way round is possible too: disconnecting a Gmail mailbox calls Google's revoke address, and if Google then ends everything given to this registration, the Google Sheets connection asks for a new sign-in.
 
 When a provider ends the sign-in itself (password change, access removed, Google's seven-day limit in Testing mode), the next refresh is answered `invalid_grant` and the mailbox shows "sign in again". A network fault during a refresh does not do that; it is tried again.
 
@@ -100,12 +118,15 @@ Tested, against stand-in servers on loopback only (`test/unit/oauth`, `test/unit
 - each Gmail and Graph mail operation the app uses, each calendar operation, and the mapping of 401, 403, 404/410, 429 and 5xx answers;
 - since stage 5, sending a large message in pieces (a Graph upload session per file, Gmail's resumable upload), with a piece that fails picked up again (`test/unit/mailRest/graphLarge.test.ts`, `gmailLarge.test.ts`).
 
+- Google Sheets (`test/unit/connectors/googleSheetsSignIn.test.ts`): which permission is asked for with changes off and on, a permission left unticked, a sign-in without a lasting token, no registration, a change of the connection while the browser is open, renewal, a sign-in Google has ended, signing out during a renewal.
+
 These tests run on the build machine and on the hosted Linux and Windows CI runners; the other side is a stand-in in all three places.
 
 Not tested anywhere:
 
 - **any real Google or Microsoft endpoint**: no real account, token or API call was involved at any point;
 - the console steps in sections 2 and 3, including Microsoft's handling of the `http://127.0.0.1/oauth/callback` redirect address;
+- whether a second Google sign-in with another permission and the same registration leaves the first one as it is (Gmail and Google Sheets side by side), and what revoking one does to the other;
 - Google's Testing-mode seven-day expiry and its verification process; Microsoft admin consent and conditional-access policies;
 - the providers' real error bodies, throttling behaviour and size limits (the app's limits are readings of the documentation: 25 MB of attachments on one message for every kind of mailbox; a draft kept in the mailbox of at most 25 MB for Gmail, and for Microsoft one whose files together are at most 25 MB (a draft over 3 MB goes up in pieces, as a large message does); a Gmail message of at most 35 MB as it is uploaded);
 - Graph's change feed and immutable ids on a real mailbox, and Gmail's history expiry on a real mailbox;
@@ -115,7 +136,7 @@ The first real sign-in with each provider should be watched closely, with a mail
 
 ## 8. Where the owner reads these steps
 
-The installer carries the built app only (`electron-builder.yml`: `out/**`), not this file. The steps of sections 2 and 3 are therefore written out in full in the app itself (Mail, "Connect a mailbox", "Show the steps"; `src/renderer/src/features/mailboxes/mailboxCopy.ts`, `SETUP_GUIDE`), and the app never refers the owner to this file. When a step here changes, change it there too. The form checks the shape of a client ID before saving it (Google: ends in `.apps.googleusercontent.com`; Microsoft: a GUID).
+The installer carries the built app only (`electron-builder.yml`: `out/**`), not this file. The steps of sections 2 and 3 are therefore written out in full in the app itself (Mail, "Connect a mailbox", "Show the steps"; `src/renderer/src/features/mailboxes/mailboxCopy.ts`, `SETUP_GUIDE`), and the app never sends the owner to this file alone: the one message that names it (Google Sheets, when there is no registration) names those steps first. When a step here changes, change it there too. The form checks the shape of a client ID before saving it (Google: ends in `.apps.googleusercontent.com`; Microsoft: a GUID).
 
 ## 9. Sign in with ChatGPT (OpenAI's sign-in programme)
 
@@ -159,7 +180,7 @@ A connection under "Your data" can use OAuth2: the service's authorization and t
 
 ## 12. Shipping a registration with the app
 
-By default every owner makes their own registration (sections 2 and 3). Someone who packages the app for others can put a registration into the build instead, so that "Sign in with Google" or "Sign in with Microsoft" works without that step. **The repository holds no client id, and none must be committed.**
+By default every owner makes their own registration (sections 2 and 3). Someone who packages the app for others can put a registration into the build instead, so that "Sign in with Google" (for Gmail and for Google Sheets) or "Sign in with Microsoft" works without that step. **The repository holds no client id, and none must be committed.**
 
 How:
 
