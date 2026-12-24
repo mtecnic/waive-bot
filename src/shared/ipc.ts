@@ -66,6 +66,7 @@ import type { MemoryEntry, MemoryProposal, MemorySearchHit, MemoryWriteResult } 
 import type { DetectedRuntime, HealthProgress, HealthReport, ModelInfo, ScanProgress, SystemInfo } from './models';
 import type { OAuthFlowResult } from './oauth';
 import type { ContextFixOffer, ContextFixResult, IdentifyResult, SelfCheckRow } from './providersExtra';
+import type { DueReminder, RemindersToDiscord } from './reminders';
 import { Routine, RoutineEvent, RoutineRun } from './routines';
 import type { RunNowResult, SchedulerStatus } from './routines';
 import { RunSummary } from './runs';
@@ -160,6 +161,13 @@ export const IPC = {
    * is half-way through filling in.
    */
   routinesRunFinished: 'routines:runFinished',
+  remindersDue: 'reminders:due',
+  remindersDone: 'reminders:done',
+  remindersLater: 'reminders:later',
+  remindersToDiscord: 'reminders:toDiscord',
+  remindersSetToDiscord: 'reminders:setToDiscord',
+  /** main -> renderer: the reminders in the bar, whenever one came due or was dealt with. */
+  remindersChanged: 'reminders:changed',
   usageSummary: 'usage:summary',
   /** main -> renderer: MeterSnapshot while a run spends tokens. */
   usageMeter: 'usage:meter',
@@ -905,6 +913,19 @@ export interface WaivebotApi {
     status(): Promise<SchedulerStatus>;
     onChanged(cb: () => void): () => void;
     onRunFinished(cb: (event: RoutineRunFinished) => void): () => void;
+  };
+  /** Reminders that came due (shared/reminders.ts). Setting one up is a scheduled task like any other: `routines`. */
+  reminders: {
+    /** The ones the owner has not dealt with yet, oldest first. */
+    due(): Promise<DueReminder[]>;
+    done(id: string): Promise<void>;
+    /** The same words once more, in this many minutes. */
+    later(id: string, minutes: number): Promise<void>;
+    /** Whether they also go to the owner's direct messages on Discord. */
+    toDiscord(): Promise<RemindersToDiscord>;
+    /** Rejects with a plain sentence when it cannot be switched on. */
+    setToDiscord(on: boolean): Promise<RemindersToDiscord>;
+    onChanged(cb: (due: DueReminder[]) => void): () => void;
   };
   usage: {
     summary(): Promise<UsageSummary>;

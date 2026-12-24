@@ -54,6 +54,7 @@ export const TOOL_WORDS: Record<string, ToolWords> = {
   daily_note: { doing: 'Adding to today’s notes', done: 'Added to today’s notes', failed: 'Could not add to today’s notes', want: 'add to today’s notes' },
   delegate: { doing: 'Asking another bot', done: 'Asked another bot', failed: 'The other bot could not help', want: 'ask another bot' },
   schedule_task: { doing: 'Setting up a scheduled task', done: 'Set up a scheduled task', failed: 'Could not set up a scheduled task', want: 'set up a scheduled task' },
+  remind_me: { doing: 'Setting a reminder', done: 'Set a reminder', failed: 'Could not set a reminder', want: 'set a reminder' },
   mail_search: { doing: 'Searching your mail', done: 'Searched your mail', failed: 'Could not search your mail', want: 'search your mail' },
   mail_read: { doing: 'Reading a message', done: 'Read a message', failed: 'Could not read a message', want: 'read a message' },
   mail_attachment: { doing: 'Reading an attachment', done: 'Read an attachment', failed: 'Could not read an attachment', want: 'read an attachment' },

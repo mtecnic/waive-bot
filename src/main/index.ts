@@ -59,6 +59,7 @@ import { registerIpc } from './ipc';
 import { configureUserDataDir, documentsDir, testOverrides, userDataDir } from './paths';
 import { relayTestSwitches } from './testOverrides';
 import { bindingForKey, INTEGRATION_ORIGINS, NO_DESTINATION, webhookBinding } from './secretBinding';
+import { DueReminders } from './reminders/due';
 import { ResultDelivery } from './results/delivery';
 import { selectCipher } from './safeStorageCipher';
 import { SettingsStore } from './settingsStore';
@@ -408,6 +409,13 @@ async function main(): Promise<void> {
   await results.load().catch((err: unknown) => log('where results are sent could not be read', err));
   // The owner's mark on Discord may have moved, and "Pause all bots" may have ended.
   store.onChange(() => results.onSettingsChanged());
+  // Reminders that came due stay in a bar in the window until the owner has dealt with them.
+  const reminders = new DueReminders({
+    file: join(dir, 'reminders', 'due.json'),
+    saveRoutine: (routine) => hostRpc({ method: 'routines.save', routine }),
+    onChanged: (due) => tellWindow(IPC.remindersChanged, due),
+  });
+  await reminders.load();
   const importer = createImporter({
     homeDir: homedir(),
     ...(overrides.importHomes !== undefined ? { homes: overrides.importHomes } : {}),
@@ -626,6 +634,7 @@ async function main(): Promise<void> {
     onRuns: (runs) => background?.onRuns(runs),
     onRoutineRunFinished: (run) => {
       background?.onRoutineRunFinished(run);
+      reminders.onRunFinished(run);
       results.onRunFinished(run);
     },
     // A task whose result the owner is sent is compared with what they saved as soon as it changes.
@@ -699,6 +708,7 @@ async function main(): Promise<void> {
     approvals,
     learned: learnedRules,
     results,
+    reminders,
     audit,
     botSecrets,
     oauth,

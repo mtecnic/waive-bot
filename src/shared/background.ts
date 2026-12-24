@@ -11,12 +11,14 @@ export const NotificationSettings = z.object({
   approvals: z.boolean().default(true),
   /** A scheduled or background task finished, did not finish, or was missed. */
   tasks: z.boolean().default(true),
+  /** A reminder is due. */
+  reminders: z.boolean().default(true),
   /** A bot was stopped by a spending limit or by the rule against repeating one step. */
   safety: z.boolean().default(true),
 });
 export type NotificationSettings = z.infer<typeof NotificationSettings>;
 
-export const NOTIFICATION_KINDS = ['approvals', 'tasks', 'safety'] as const;
+export const NOTIFICATION_KINDS = ['approvals', 'reminders', 'tasks', 'safety'] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 
 export const BackgroundSettings = z.object({

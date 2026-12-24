@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { catchUpPolicy, DEFAULT_CATCH_UP_LATE_MINUTES, MAX_CATCH_UP_LATE_MINUTES, MIN_CATCH_UP_LATE_MINUTES } from '../../../../shared/routines';
+import { catchUpPolicy, DEFAULT_CATCH_UP_LATE_MINUTES, MAX_CATCH_UP_LATE_MINUTES, MAX_REMINDER_CHARS, MIN_CATCH_UP_LATE_MINUTES, reminderName } from '../../../../shared/routines';
 import type { Routine, RoutineRun, SchedulerStatus } from '../../../../shared/routines';
 import type { RunnerCapabilities } from '../../../../shared/sandbox';
 import { EmptyHint } from '../../shell/EmptyHint';
@@ -10,6 +10,9 @@ import { grantFor } from '../../../../shared/mailAccess';
 import { ownerOf } from '../gateway/model';
 import { withGrant } from '../mailboxes/mailboxCopy';
 import { updateMailbox } from '../mailboxes/settingsActions';
+import { REMINDER_COPY } from '../reminders/copy';
+import { RemindersToDiscordField } from '../reminders/RemindersToDiscordField';
+import { onAfterSave, writtenBy } from '../reminders/saved';
 import { WebhookFields } from '../webhooks/WebhookFields';
 import { WEBHOOK_COPY } from '../webhooks/webhookCopy';
 import { useRoutineDraft } from './draftStore';
@@ -131,9 +134,14 @@ export function RoutinesView() {
   /** What a run left in the approvals list for the owner. Its changes were not made; "Finished" alone would hide that. */
   const waitingFor = (run: RoutineRun): number => (run.sessionId === undefined ? 0 : approvals.filter((item) => item.state === 'queued' && item.sessionId === run.sessionId).length);
 
+  /** A reminder was shown: "Finished" would sound as if somebody had done it. */
+  const labelOf = (routine: Routine, run: RoutineRun): string => (routine.remind !== undefined && run.status === 'success' ? 'Shown to you' : runLabelWithWaiting(run, waitingFor(run)));
+
   const attention = useMemo(() => {
     const now = new Date();
     return routines
+      // Of a reminder whose time passed while the app was closed, the newest is told late.
+      .filter((routine) => routine.remind === undefined)
       .map((routine) => ({
         routine,
         runs: (histories[routine.id] ?? []).filter((run) => needsAttention(run, now) && Date.parse(run.scheduledFor) > dismissedAt),
@@ -141,20 +149,21 @@ export function RoutinesView() {
       .filter((entry) => entry.runs.length > 0);
   }, [routines, histories, dismissedAt]);
 
-  const startNew = (): void => {
+  const startNew = (remind = false): void => {
     setError(null);
     setNotice(null);
-    setDraft({ id: null, saveId: newId(), name: '', prompt: '', botId: bots?.[0]?.id ?? 'assistant', heartbeat: false, when: EMPTY_WHEN, maxRunsPerHour: DEFAULT_MAX_RUNS });
+    setDraft({ id: null, saveId: newId(), name: '', prompt: '', botId: bots?.[0]?.id ?? 'assistant', heartbeat: false, when: remind ? { ...EMPTY_WHEN, kind: 'once' } : EMPTY_WHEN, maxRunsPerHour: DEFAULT_MAX_RUNS, ...(remind ? { remind } : {}) });
   };
 
   const startEdit = (routine: Routine): void => {
     setError(null);
     setNotice(null);
-    // A task whose bot was deleted opens on the first bot there is, so saving it gives it one that exists.
-    const botId = botOf(routine.botId) === undefined ? (bots?.[0]?.id ?? routine.botId) : routine.botId;
+    // A task whose bot was deleted opens on the first bot there is, so saving it gives it one that exists. A
+    // reminder needs none; its bot is only who wrote it.
+    const botId = botOf(routine.botId) === undefined && routine.remind === undefined ? (bots?.[0]?.id ?? routine.botId) : routine.botId;
     const perHour = routine.rateCap.perMs === 3_600_000 ? routine.rateCap.maxRuns : DEFAULT_MAX_RUNS;
     const policy = catchUpPolicy(routine);
-    setDraft({ id: routine.id, saveId: routine.id, name: routine.name, prompt: routine.prompt, botId, heartbeat: routine.heartbeat, when: fromTrigger(routine.trigger), maxRunsPerHour: perHour, catchUp: policy.enabled, catchUpHours: Math.max(1, Math.round(policy.maxLateMs / 3_600_000)), toDiscord: routine.alsoSendTo?.includes('discord-dm') === true });
+    setDraft({ id: routine.id, saveId: routine.id, name: routine.name, prompt: routine.prompt, botId, heartbeat: routine.heartbeat, when: fromTrigger(routine.trigger), maxRunsPerHour: perHour, catchUp: policy.enabled, catchUpHours: Math.max(1, Math.round(policy.maxLateMs / 3_600_000)), toDiscord: routine.alsoSendTo?.includes('discord-dm') === true, ...(routine.remind !== undefined ? { remind: true } : {}) });
   };
 
   const patchWhen = (patch: Partial<WhenForm>): void => setDraft((current) => (current === null ? current : { ...current, when: { ...current.when, ...patch } }));
@@ -200,10 +209,12 @@ export function RoutinesView() {
 
   const save = async (): Promise<void> => {
     if (draft === null) return;
-    const name = draft.name.trim();
+    const remind = draft.remind === true;
     const prompt = draft.prompt.trim();
+    const name = remind ? reminderName(prompt) : draft.name.trim();
+    if (remind && prompt === '') return setError('Write what you want to be reminded of.');
     if (name === '') return setError('Give the task a name.');
-    if (prompt.length < MIN_PROMPT_CHARS) return setError('Write out the whole task. It starts fresh each time and only knows what is written here.');
+    if (!remind && prompt.length < MIN_PROMPT_CHARS) return setError('Write out the whole task. It starts fresh each time and only knows what is written here.');
     const existing = routines.find((routine) => routine.id === draft.id);
     const trigger = toTrigger(draft.when, timezone, new Date());
     if (!trigger.ok) return setError(trigger.error);
@@ -223,23 +234,24 @@ export function RoutinesView() {
         id,
         botId: draft.botId,
         name,
-        enabled: existing?.enabled ?? true,
+        enabled: remind ? onAfterSave(existing, trigger.trigger) : (existing?.enabled ?? true),
         trigger: trigger.trigger,
         prompt,
         // A task that mail starts has its own limit on the form: a busy mailbox must not be able to start it without end.
         rateCap: byMail ? { maxRuns, perMs: 3_600_000 } : (existing?.rateCap ?? { maxRuns: DEFAULT_MAX_RUNS, perMs: 3_600_000 }),
         tokenBudget: existing?.tokenBudget ?? 200_000,
-        heartbeat: draft.heartbeat,
-        // Only a task with a time can miss one.
-        ...(byMail ? {} : { catchUp: { enabled: draft.catchUp ?? true, maxLateMinutes: catchUpMinutes(draft.catchUpHours) } }),
+        heartbeat: !remind && draft.heartbeat,
+        ...(remind ? { remind: writtenBy(existing, prompt) } : {}),
+        // Only a task with a time can miss one, and a reminder is always told late.
+        ...(byMail || remind ? {} : { catchUp: { enabled: draft.catchUp ?? true, maxLateMinutes: catchUpMinutes(draft.catchUpHours) } }),
         // The main process keeps this one and refuses it when it cannot be done.
-        ...(draft.toDiscord === true ? { alsoSendTo: ['discord-dm'] } : {}),
+        ...(!remind && draft.toDiscord === true ? { alsoSendTo: ['discord-dm'] } : {}),
       };
       const saved = await window.waivebot.routines.save(routine);
       if (!alive.current) return;
       setDraft(null);
       setSelected(saved.id);
-      setNotice(`Saved "${saved.name}".`);
+      setNotice(!remind ? `Saved "${saved.name}".` : saved.enabled ? REMINDER_COPY.set(saved.name) : REMINDER_COPY.savedOff(saved.name));
       await loadList();
     } catch (err) {
       if (alive.current) setError(plainError(err));
@@ -270,6 +282,8 @@ export function RoutinesView() {
       if (!alive.current) return;
       if (result.started) {
         setSelected(routine.id);
+        // It is in the bar below by now.
+        if (routine.remind !== undefined) return void (await loadHistory(routine.id));
         setNotice(`"${routine.name}" has started. Its result will appear in the history below.`);
         await loadHistory(routine.id);
       } else {
@@ -300,9 +314,14 @@ export function RoutinesView() {
     <section className="feature-view routines" data-testid="routines-view">
       <header className="routines-head">
         <h2>Scheduled tasks</h2>
-        <button type="button" className="primary" data-testid="routine-new" onClick={startNew}>
-          New task
-        </button>
+        <div className="routines-new">
+          <button type="button" data-testid="reminder-new" onClick={() => startNew(true)}>
+            New reminder
+          </button>
+          <button type="button" className="primary" data-testid="routine-new" onClick={() => startNew()}>
+            New task
+          </button>
+        </div>
       </header>
 
       <p className="routines-note" data-testid="routines-only-while-open">
@@ -358,7 +377,7 @@ export function RoutinesView() {
         <EmptyHint
           icon="routines"
           action={
-            <button type="button" data-testid="routine-new-empty" onClick={startNew}>
+            <button type="button" data-testid="routine-new-empty" onClick={() => startNew()}>
               New task
             </button>
           }
@@ -382,11 +401,11 @@ export function RoutinesView() {
                   <span className="routine-title">{routine.name}</span>
                   <span className="muted">
                     {describeTrigger(routine.trigger, timezone, mailboxName, foldersName)}
-                    {bot !== undefined ? ` · ${bot}` : ''}
+                    {routine.remind !== undefined ? ` · only reminds you${routine.remind === 'bot' ? `, set by ${bot ?? 'a bot that was deleted'}` : ''}` : bot !== undefined ? ` · ${bot}` : ''}
                     {routine.heartbeat ? ' · quiet when there is nothing to report' : ''}
                     {routine.alsoSendTo?.includes('discord-dm') === true ? <span data-testid="routine-sends">{` · ${SEND_RESULT_COPY.inList}`}</span> : null}
                   </span>
-                  {bot === undefined && (
+                  {bot === undefined && routine.remind === undefined && (
                     <span className="routine-orphan" data-testid="routine-orphan">
                       Its bot was deleted, so it cannot run. Press Edit to choose another bot.
                     </span>
@@ -418,13 +437,13 @@ export function RoutinesView() {
                   )}
                   {latest !== undefined && (
                     <span className="muted" data-testid="routine-last">
-                      Last: {runLabelWithWaiting(latest, waitingFor(latest))} ({when(latest.finishedAt ?? latest.startedAt ?? latest.scheduledFor)})
+                      Last: {labelOf(routine, latest)} ({when(latest.finishedAt ?? latest.startedAt ?? latest.scheduledFor)})
                     </span>
                   )}
                 </button>
                 <span className="routine-actions">
                   <button type="button" data-testid="routine-run-now" onClick={() => void runNow(routine)}>
-                    Run now
+                    {routine.remind !== undefined ? 'Show now' : 'Run now'}
                   </button>
                   <button type="button" data-testid="routine-edit" onClick={() => startEdit(routine)}>
                     Edit
@@ -448,42 +467,65 @@ export function RoutinesView() {
             void save();
           }}
         >
-          <h3>{draft.id === null ? 'New scheduled task' : 'Edit scheduled task'}</h3>
-          <label>
-            Name
-            <input data-testid="routine-name" value={draft.name} maxLength={120} onChange={(event) => setDraft({ ...draft, name: event.target.value })} placeholder="Morning order summary" />
-          </label>
-          <label>
-            What should the bot do?
-            <textarea
-              data-testid="routine-prompt"
-              value={draft.prompt}
-              rows={6}
-              maxLength={20_000}
-              onChange={(event) => setDraft({ ...draft, prompt: event.target.value })}
-              placeholder="Look in the Orders folder, add up yesterday’s orders and write the total to summary.md."
-            />
-          </label>
-          <p className="muted" data-testid="routine-standalone-hint">
-            This task starts fresh each time. It does not remember any chat or its earlier runs, so it must say everything the bot needs: what to do, which files or websites, and where to put the result. Never write “as discussed”.
-          </p>
+          <h3>{draft.remind === true ? (draft.id === null ? 'New reminder' : 'Edit reminder') : draft.id === null ? 'New scheduled task' : 'Edit scheduled task'}</h3>
+          {draft.remind === true ? (
+            <>
+              <label>
+                What do you want to be reminded of?
+                <textarea data-testid="reminder-words" value={draft.prompt} rows={2} maxLength={MAX_REMINDER_CHARS} onChange={(event) => setDraft({ ...draft, prompt: event.target.value })} placeholder="Call the supplier about the late delivery." />
+              </label>
+              {writtenBy(routines.find((routine) => routine.id === draft.id), draft.prompt.trim()) === 'bot' && (
+                <p className="muted" data-testid="reminder-by-bot">
+                  {REMINDER_COPY.byBot(botOf(draft.botId))}
+                </p>
+              )}
+              <p className="muted">You are shown these words when it is time. No bot runs and no model is asked, so nothing is looked up. If waivebot is closed then, you are told when it is open again.</p>
+            </>
+          ) : (
+            <>
+              <label>
+                Name
+                <input data-testid="routine-name" value={draft.name} maxLength={120} onChange={(event) => setDraft({ ...draft, name: event.target.value })} placeholder="Morning order summary" />
+              </label>
+              <label>
+                What should the bot do?
+                <textarea
+                  data-testid="routine-prompt"
+                  value={draft.prompt}
+                  rows={6}
+                  maxLength={20_000}
+                  onChange={(event) => setDraft({ ...draft, prompt: event.target.value })}
+                  placeholder="Look in the Orders folder, add up yesterday’s orders and write the total to summary.md."
+                />
+              </label>
+              <p className="muted" data-testid="routine-standalone-hint">
+                This task starts fresh each time. It does not remember any chat or its earlier runs, so it must say everything the bot needs: what to do, which files or websites, and where to put the result. Never write “as discussed”.
+              </p>
+            </>
+          )}
           <label>
             When
             <select data-testid="routine-when" value={draft.when.kind} onChange={(event) => chooseKind(event.target.value as WhenKind)}>
               <option value="daily">Every day at a set time</option>
               <option value="weekly">Every week on a set day</option>
               <option value="once">Once, at a set date and time</option>
-              <option value="mail" data-testid="routine-when-mail">
-                When mail arrives
-              </option>
-              <option value="folder" data-testid="routine-trigger-folder">
-                When a new file arrives in a shared folder
-              </option>
+              {draft.remind !== true && (
+                <>
+                  <option value="mail" data-testid="routine-when-mail">
+                    When mail arrives
+                  </option>
+                  <option value="folder" data-testid="routine-trigger-folder">
+                    When a new file arrives in a shared folder
+                  </option>
+                </>
+              )}
               {/* Set apart at the end of the list: both need technical knowledge that the choices above do not. */}
-              <optgroup label="More ways to start a task (technical)" data-testid="routine-when-technical">
-                <option value="webhook" data-testid="routine-trigger-webhook">
-                  When another app calls in
-                </option>
+              <optgroup label={draft.remind === true ? 'Technical' : 'More ways to start a task (technical)'} data-testid="routine-when-technical">
+                {draft.remind !== true && (
+                  <option value="webhook" data-testid="routine-trigger-webhook">
+                    When another app calls in
+                  </option>
+                )}
                 <option value="cron">Advanced schedule</option>
               </optgroup>
             </select>
@@ -558,49 +600,55 @@ export function RoutinesView() {
             </label>
           )}
           {draft.when.kind !== 'once' && draft.when.kind !== 'mail' && draft.when.kind !== 'folder' && draft.when.kind !== 'webhook' && <p className="muted">Times are in this computer’s time zone ({timezone}).</p>}
-          <label>
-            Which bot
-            <select data-testid="routine-bot" value={draft.botId} onChange={(event) => setDraft({ ...draft, botId: event.target.value })}>
-              {(bots ?? []).map((bot) => (
-                <option key={bot.id} value={bot.id}>
-                  {bot.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          {draft.when.kind !== 'mail' && draft.when.kind !== 'folder' && draft.when.kind !== 'webhook' && (
+          {draft.remind === true ? (
+            <RemindersToDiscordField onOpenMessaging={() => setView('gateway')} />
+          ) : (
             <>
-              <label className="routine-check">
-                <input type="checkbox" data-testid="routine-catch-up" checked={draft.catchUp ?? true} onChange={(event) => setDraft({ ...draft, catchUp: event.target.checked })} />
-                If a time passes while waivebot or this computer is off, run once when it is back
+              <label>
+                Which bot
+                <select data-testid="routine-bot" value={draft.botId} onChange={(event) => setDraft({ ...draft, botId: event.target.value })}>
+                  {(bots ?? []).map((bot) => (
+                    <option key={bot.id} value={bot.id}>
+                      {bot.name}
+                    </option>
+                  ))}
+                </select>
               </label>
-              {(draft.catchUp ?? true) && (
-                <label>
-                  ...but not if that would be more than this many hours late
-                  <input
-                    type="number"
-                    data-testid="routine-catch-up-hours"
-                    min={1}
-                    max={Math.floor(MAX_CATCH_UP_LATE_MINUTES / 60)}
-                    value={draft.catchUpHours ?? DEFAULT_CATCH_UP_LATE_MINUTES / 60}
-                    onChange={(event) => setDraft({ ...draft, catchUpHours: Number(event.target.value) })}
-                  />
-                </label>
+              {draft.when.kind !== 'mail' && draft.when.kind !== 'folder' && draft.when.kind !== 'webhook' && (
+                <>
+                  <label className="routine-check">
+                    <input type="checkbox" data-testid="routine-catch-up" checked={draft.catchUp ?? true} onChange={(event) => setDraft({ ...draft, catchUp: event.target.checked })} />
+                    If a time passes while waivebot or this computer is off, run once when it is back
+                  </label>
+                  {(draft.catchUp ?? true) && (
+                    <label>
+                      ...but not if that would be more than this many hours late
+                      <input
+                        type="number"
+                        data-testid="routine-catch-up-hours"
+                        min={1}
+                        max={Math.floor(MAX_CATCH_UP_LATE_MINUTES / 60)}
+                        value={draft.catchUpHours ?? DEFAULT_CATCH_UP_LATE_MINUTES / 60}
+                        onChange={(event) => setDraft({ ...draft, catchUpHours: Number(event.target.value) })}
+                      />
+                    </label>
+                  )}
+                  <p className="muted">However many times were missed, the task runs once for them, not once for each. The run is told that it is late.</p>
+                </>
               )}
-              <p className="muted">However many times were missed, the task runs once for them, not once for each. The run is told that it is late.</p>
+              <label className="routine-check">
+                <input type="checkbox" data-testid="routine-heartbeat" checked={draft.heartbeat} onChange={(event) => setDraft({ ...draft, heartbeat: event.target.checked })} />
+                Only tell me when there is something to report
+              </label>
+              <SendResultField
+                toDiscord={draft.toDiscord === true}
+                onChange={(toDiscord) => setDraft({ ...draft, toDiscord })}
+                problem={settings === null ? 'not-connected' : discordOwnerProblem(settings.integrations.discord)}
+                ownerName={settings === null ? undefined : ownerOf(settings, 'discord')?.name}
+                onOpenMessaging={() => setView('gateway')}
+              />
             </>
           )}
-          <label className="routine-check">
-            <input type="checkbox" data-testid="routine-heartbeat" checked={draft.heartbeat} onChange={(event) => setDraft({ ...draft, heartbeat: event.target.checked })} />
-            Only tell me when there is something to report
-          </label>
-          <SendResultField
-            toDiscord={draft.toDiscord === true}
-            onChange={(toDiscord) => setDraft({ ...draft, toDiscord })}
-            problem={settings === null ? 'not-connected' : discordOwnerProblem(settings.integrations.discord)}
-            ownerName={settings === null ? undefined : ownerOf(settings, 'discord')?.name}
-            onOpenMessaging={() => setView('gateway')}
-          />
           <div className="routine-editor-actions">
             <button type="submit" className="primary" data-testid="routine-save" disabled={busy}>
               Save
@@ -621,7 +669,7 @@ export function RoutinesView() {
             <ul>
               {shownHistory.map((run) => (
                 <li key={run.id} className={`routine-run status-${run.status}${run.lateByMs !== undefined && run.status !== 'missed' ? ' late' : ''}`} data-testid="routine-run" data-status={run.status} data-late={run.lateByMs !== undefined && run.status !== 'missed' ? 'true' : 'false'}>
-                  <span className="routine-run-label">{runLabelWithWaiting(run, waitingFor(run))}</span>
+                  <span className="routine-run-label">{labelOf(selectedRoutine, run)}</span>
                   <span className="muted">
                     {run.eventKey !== undefined ? 'Started' : 'Due'} {when(run.scheduledFor)}
                   </span>

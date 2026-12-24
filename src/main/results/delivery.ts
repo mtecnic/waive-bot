@@ -4,8 +4,9 @@ import { z } from 'zod';
 import type { AuditInput } from '../../shared/audit';
 import { DISCORD_OWNER_NEEDS, discordOwner, discordOwnerProblem } from '../../shared/discordOwner';
 import type { DiscordOwner, DiscordOwnerProblem } from '../../shared/discordOwner';
-import { RESULT_KEEP_MS, RESULT_MAX_PER_HOUR, RESULT_MAX_PER_HOUR_OUTSIDE } from '../../shared/discordResults';
+import { REMINDER_MAX_PER_HOUR, REMINDER_MAX_PER_HOUR_BOT, RESULT_KEEP_MS, RESULT_MAX_PER_HOUR, RESULT_MAX_PER_HOUR_OUTSIDE } from '../../shared/discordResults';
 import type { DiscordResultPost, DiscordResultPosted } from '../../shared/discordResults';
+import type { RemindersToDiscord } from '../../shared/reminders';
 import { isEventTrigger, Routine, RUN_SUMMARY_CHARS } from '../../shared/routines';
 import type { ResultPlace, RoutineRun } from '../../shared/routines';
 import type { SessionItem } from '../../shared/sessions';
@@ -13,7 +14,7 @@ import type { Settings } from '../../shared/settings';
 import { payloadHash } from '../approvals/hash';
 import type { AuditLog } from '../audit/auditLog';
 import { quarantineFile, writeFileAtomic } from '../settingsStore';
-import { RESULT_WORDS, resultLine, resultMessages, wholeAnswer } from './words';
+import { reminderMessage, RESULT_WORDS, resultLine, resultMessages, wholeAnswer } from './words';
 import type { ResultLine } from './words';
 
 /**
@@ -45,6 +46,11 @@ import type { ResultLine } from './words';
  * - *What the log says.* A message on its way when the owner takes the choice back is called off, and the log
  *   waits for what became of it: "sent", "not sent" and "may have been sent" are each said only when they are so.
  *   A line is written once the file here says the same, so the log never has an end that a restart takes back.
+ *
+ * Reminders (`Routine.remind`) go the same way with one choice of the owner's for all of them, made on the same
+ * page and ended by the same moves of the mark. It is for no particular text, because a reminder is set by a
+ * sentence in a chat and its words are the whole of it: at most 500 characters, marked as a bot's where a bot
+ * wrote them, and to nobody but the owner. They go before the results that wait.
  *
  * Nothing here is ever shown to a model, and nothing written on Discord comes back here.
  */
@@ -79,7 +85,7 @@ const HOUR_MS = 60 * 60 * 1000;
 const RETRY_MS = 60 * 1000;
 /** How many runs are remembered as dealt with. The agent host reports a run once; this is for the case that it does not. */
 const MAX_HANDLED = 500;
-/** Results waiting at one time (the bot was offline for a long time). Beyond this they count as held back. */
+/** Results waiting at one time (the bot was offline for a long time), and as many reminders apart from them. Beyond this they count as held back. */
 const MAX_WAITING = 50;
 /** The shortest time a look again is asked for. */
 const MIN_WAKE_MS = 1000;
@@ -99,7 +105,7 @@ type Choice = z.infer<typeof Choice>;
 const Waiting = z.object({
   /** The run's id; for the line that counts what was held back, how many there were. */
   id: z.string(),
-  kind: z.enum(['result', 'line', 'count']),
+  kind: z.enum(['result', 'line', 'count', 'reminder']),
   routineId: z.string().optional(),
   botId: z.string().optional(),
   /** Whom it is for (`DiscordOwner.key`). */
@@ -115,21 +121,25 @@ const Waiting = z.object({
   cut: z.boolean(),
   /** From a task that something from outside starts (`isEventTrigger`): those share a smaller part of the hour. */
   outside: z.boolean(),
+  /** A reminder in a bot's words: those share a smaller part of the hour as well. */
+  byBot: z.boolean().optional(),
 });
 type Waiting = z.infer<typeof Waiting>;
 
 const State = z.object({
   version: z.literal(1),
   choices: z.array(Choice),
+  /** The owner's choice to be sent every reminder, and whom it was made for (`DiscordOwner.key`). A file from before there were any has none. */
+  reminders: z.object({ key: z.string() }).nullable().default(null),
   waiting: z.array(Waiting),
   handled: z.array(z.string()),
   /** When each result of the last hour was sent, or may have been, epoch milliseconds. Kept, so a restart does not start the count afresh. */
-  sentAt: z.array(z.object({ at: z.number(), outside: z.boolean() })),
-  heldBack: z.object({ count: z.number().int().min(1), since: z.number(), key: z.string(), outside: z.boolean() }).nullable(),
+  sentAt: z.array(z.object({ at: z.number(), outside: z.boolean(), reminder: z.boolean().optional(), byBot: z.boolean().optional() })),
+  heldBack: z.object({ count: z.number().int().min(1), since: z.number(), key: z.string(), outside: z.boolean(), reminders: z.boolean().optional() }).nullable(),
 });
 type State = z.infer<typeof State>;
 
-const EMPTY: State = { version: 1, choices: [], waiting: [], handled: [], sentAt: [], heldBack: null };
+const EMPTY: State = { version: 1, choices: [], reminders: null, waiting: [], handled: [], sentAt: [], heldBack: null };
 const DM: ResultPlace = 'discord-dm';
 
 /** Why something was certainly not sent, as the activity log has it. Fixed words; the page says them in full (activity/describe.ts). */
@@ -137,7 +147,7 @@ type Reason = DiscordOwnerProblem | 'owner-changed' | 'task-unknown' | 'task-cha
 
 /** What the owner's choice is for: what the task does and says it is. Not when it is switched on, or its limits. */
 function markOf(routine: Routine): string {
-  return payloadHash({ botId: routine.botId, name: routine.name, prompt: routine.prompt, heartbeat: routine.heartbeat, trigger: routine.trigger });
+  return payloadHash({ botId: routine.botId, name: routine.name, prompt: routine.prompt, heartbeat: routine.heartbeat, trigger: routine.trigger, ...(routine.remind !== undefined ? { remind: routine.remind } : {}) });
 }
 
 /** What the owner is sent about a run that ended like this: its answer, one line, or nothing. */
@@ -297,11 +307,52 @@ export class ResultDelivery {
   /** The owner deleted the task: its choice goes with it, and so does what still waited to be sent. */
   removed(routineId: string): Promise<void> {
     return this.inOrder(async () => {
+      const reminders = this.state.waiting.filter((entry) => entry.kind === 'reminder' && entry.routineId === routineId);
+      for (const entry of reminders) this.giveUp(entry, 'switched-off');
+      if (reminders.length > 0) await this.persist();
       const choice = this.choiceOf(routineId);
       if (choice === undefined) return;
       this.end(choice, 'switched-off');
       await this.persist();
     });
+  }
+
+  /** Whether reminders are sent too, as the page shows it. */
+  remindersToDiscord(): RemindersToDiscord {
+    return { on: this.state.reminders !== null, problem: discordOwnerProblem(this.deps.settings().integrations.discord) };
+  }
+
+  /** The owner's switch for all reminders. Rejects, and changes nothing, when it cannot be done. */
+  setRemindersToDiscord(on: boolean): Promise<RemindersToDiscord> {
+    return this.inOrder(async () => {
+      const before = this.state.reminders;
+      if (!on) {
+        if (before !== null) this.endReminders('switched-off');
+        if ((before !== null || this.unwritten) && !(await this.persist())) throw new Error(NOT_SAVED);
+        return this.remindersToDiscord();
+      }
+      const discord = this.deps.settings().integrations.discord;
+      const owner = discordOwner(discord);
+      const problem = discordOwnerProblem(discord);
+      if (owner === null || problem !== null) throw new Error(`Reminders cannot be sent to Discord yet. ${DISCORD_OWNER_NEEDS[problem ?? 'no-owner']}`);
+      if (before?.key === owner.key) return this.remindersToDiscord();
+      const choice = { key: owner.key };
+      this.state.reminders = choice;
+      const line = this.record({ status: 'result-sending-on', detail: 'reminders' });
+      if (!(await this.persist())) {
+        // Taken back before any later write can hold it, as for a task.
+        this.lines = this.lines.filter((other) => other !== line);
+        if (this.state.reminders === choice) this.state.reminders = null;
+        throw new Error(NOT_SAVED);
+      }
+      return this.remindersToDiscord();
+    });
+  }
+
+  private endReminders(why: Reason): void {
+    this.state.reminders = null;
+    this.record({ status: 'result-sending-off', detail: `reminders; ${why}` });
+    for (const entry of this.state.waiting.filter((candidate) => candidate.kind === 'reminder')) this.giveUp(entry, why);
   }
 
   private choiceOf(routineId: string): Choice | undefined {
@@ -342,8 +393,10 @@ export class ResultDelivery {
     this.ownerSeen = key;
     const gone = this.state.choices.filter((choice) => choice.places[DM] !== undefined && choice.places[DM].key !== owner?.key);
     for (const choice of gone) this.end(choice, 'owner-changed');
+    const reminders = this.state.reminders !== null && this.state.reminders.key !== owner?.key;
+    if (reminders) this.endReminders('owner-changed');
     if (this.state.heldBack !== null && this.state.heldBack.key !== owner?.key) this.state.heldBack = null;
-    return gone.length > 0;
+    return gone.length > 0 || reminders;
   }
 
   /**
@@ -380,7 +433,48 @@ export class ResultDelivery {
 
   /** A scheduled run ended, or was missed. A quiet check-in that found nothing is never reported here (scheduler/engine.ts). */
   onRunFinished(run: RoutineRun): void {
-    void this.inOrder(() => this.finished(run)).catch(logFault);
+    void this.inOrder(() => (run.reminder !== undefined ? this.reminderDue(run, run.reminder) : this.finished(run))).catch(logFault);
+  }
+
+  /** A reminder came due. Its words are in the run, so nothing has to be asked of the host. */
+  private async reminderDue(run: RoutineRun, { by, botId }: NonNullable<RoutineRun['reminder']>): Promise<void> {
+    const choice = this.state.reminders;
+    if (choice === null || run.status !== 'success' || this.state.handled.includes(run.id)) return;
+    this.tidy();
+    this.state.handled = [...this.state.handled, run.id].slice(-MAX_HANDLED);
+    const settings = this.deps.settings();
+    const problem = discordOwnerProblem(settings.integrations.discord);
+    const due = Date.parse(run.scheduledFor);
+    const written = reminderMessage({
+      text: run.summary ?? '',
+      by,
+      bot: settings.bots.find((bot) => bot.id === botId)?.name ?? 'a bot',
+      at: Number.isFinite(due) ? due : this.now(),
+      late: run.lateByMs !== undefined,
+      secrets: this.deps.secrets(),
+    });
+    if (problem !== null || written === null) this.notSent({ runId: run.id, routineId: run.routineId, why: problem ?? 'nothing-to-show', botId, reminder: true });
+    else {
+      const entry: Waiting = { id: run.id, kind: 'reminder', routineId: run.routineId, botId, key: choice.key, at: this.now(), messages: [written.message], sent: 0, posting: false, characters: written.characters, cut: false, outside: false, ...(by === 'bot' ? { byBot: true } : {}) };
+      // Before the results that wait, after the reminders before it, and never between two messages of one result.
+      const results = this.state.waiting.findIndex((other) => other.kind !== 'reminder' && other.sent === 0 && !other.posting);
+      this.state.waiting.splice(results === -1 ? this.state.waiting.length : results, 0, entry);
+      this.makeRoom(entry);
+    }
+    await this.persist();
+    this.kick();
+  }
+
+  /**
+   * Beyond `MAX_WAITING` one has to go: from outside first, so that those cannot push out what the owner's other
+   * tasks have to say, and of the reminders first one that a bot wrote. Reminders and results never make room for
+   * each other.
+   */
+  private makeRoom(newest: Waiting): void {
+    const same = (other: Waiting): boolean => (other.kind === 'reminder') === (newest.kind === 'reminder');
+    if (this.state.waiting.filter(same).length <= MAX_WAITING) return;
+    const unsent = this.unsent().filter(same);
+    this.holdBack(unsent.find((other) => other.outside || other.byBot === true) ?? unsent[0] ?? newest);
   }
 
   private async finished(run: RoutineRun): Promise<void> {
@@ -442,8 +536,7 @@ export class ResultDelivery {
     // The mark may have moved while the answer was being read. Nothing else ends a choice before this run's turn is over.
     if (this.choiceOf(run.routineId) !== choice) return refuse('owner-changed');
     this.state.waiting.push(entry);
-    // Those from outside go first, so that they cannot push out what the owner's other tasks have to say.
-    if (this.state.waiting.length > MAX_WAITING) this.holdBack(this.unsent().find((other) => other.outside) ?? this.unsent()[0] ?? entry);
+    this.makeRoom(entry);
     await this.persist();
     this.kick();
   }
@@ -608,7 +701,7 @@ export class ResultDelivery {
     const discord = this.deps.settings().integrations.discord;
     const owner = discordOwner(discord);
     if (!this.state.waiting.includes(entry) || owner === null || owner.key !== entry.key) return null;
-    if (entry.kind !== 'count' && this.choiceOf(entry.routineId ?? '') === undefined) return null;
+    if (entry.kind === 'reminder' ? this.state.reminders?.key !== entry.key : entry.kind !== 'count' && this.choiceOf(entry.routineId ?? '') === undefined) return null;
     return discordOwnerProblem(discord) === null ? owner : 'not-connected';
   }
 
@@ -617,17 +710,22 @@ export class ResultDelivery {
     return this.state.waiting.filter((entry) => entry.kind !== 'count' && entry.sent === 0 && !entry.posting);
   }
 
-  /** The oldest result there is no more room for in this hour, those from outside first by their own smaller share. */
+  /** The oldest one there is no more room for in this hour: those from outside, and those a bot wrote, first by their own smaller share. */
   private tooMany(): Waiting | undefined {
-    const unsent = this.unsent();
-    const outside = unsent.filter((entry) => entry.outside);
+    const reminders = this.unsent().filter((entry) => entry.kind === 'reminder');
+    const told = this.state.sentAt.filter((sent) => sent.reminder === true);
+    const byBot = reminders.filter((entry) => entry.byBot === true);
+    if (byBot.length > REMINDER_MAX_PER_HOUR_BOT - told.filter((sent) => sent.byBot === true).length) return byBot[0];
+    if (reminders.length > REMINDER_MAX_PER_HOUR - told.length) return byBot[0] ?? reminders[0];
+    const results = this.unsent().filter((entry) => entry.kind !== 'reminder');
+    const outside = results.filter((entry) => entry.outside);
     if (outside.length > RESULT_MAX_PER_HOUR_OUTSIDE - this.state.sentAt.filter((sent) => sent.outside).length) return outside[0];
-    return unsent.length > RESULT_MAX_PER_HOUR - this.state.sentAt.length ? unsent[0] : undefined;
+    return results.length > RESULT_MAX_PER_HOUR - this.state.sentAt.filter((sent) => sent.reminder !== true).length ? results[0] : undefined;
   }
 
   /** Counts a result for the hour's limit when its first message has gone, or may have. */
   private countSent(entry: Waiting): void {
-    if (entry.sent === 0 && entry.kind !== 'count') this.state.sentAt.push({ at: this.now(), outside: entry.outside });
+    if (entry.sent === 0 && entry.kind !== 'count') this.state.sentAt.push({ at: this.now(), outside: entry.outside, ...(entry.kind === 'reminder' ? { reminder: true } : {}), ...(entry.byBot === true ? { byBot: true } : {}) });
   }
 
   /**
@@ -645,12 +743,12 @@ export class ResultDelivery {
 
     const before = [...this.state.waiting];
     this.state.sentAt = this.state.sentAt.filter((sent) => sent.at > now - HOUR_MS);
-    // The count is for an owner who is still sent results. Once no task sends any, there is nothing to say.
-    if (this.state.choices.length === 0) this.state.heldBack = null;
+    // The count is for an owner who is still sent something. Once nothing is, there is nothing to say.
+    if (this.state.choices.length === 0 && this.state.reminders === null) this.state.heldBack = null;
     const held = this.state.heldBack;
     if (held !== null && held.since + HOUR_MS <= now) {
       this.state.heldBack = null;
-      const line = RESULT_WORDS.heldBack(held.count, held.outside);
+      const line = RESULT_WORDS.heldBack(held.count, held.outside, held.reminders);
       // Not between two messages of one result.
       const first = this.state.waiting[0];
       this.state.waiting.splice(first !== undefined && (first.sent > 0 || first.posting) ? 1 : 0, 0, { id: `${held.count} held back`, kind: 'count', key: held.key, at: held.since, messages: [line], sent: 0, posting: false, characters: line.length, cut: false, outside: false });
@@ -661,7 +759,9 @@ export class ResultDelivery {
 
   private holdBack(entry: Waiting): void {
     const held = this.state.heldBack;
-    this.state.heldBack = held === null || held.key !== entry.key ? { count: 1, since: this.now(), key: entry.key, outside: entry.outside } : { ...held, count: held.count + 1, outside: held.outside || entry.outside };
+    const same = held !== null && held.key === entry.key ? held : null;
+    const reminders = same?.reminders === true || entry.kind === 'reminder';
+    this.state.heldBack = { count: (same?.count ?? 0) + 1, since: same?.since ?? this.now(), key: entry.key, outside: same?.outside === true || entry.outside, ...(reminders ? { reminders } : {}) };
     this.giveUp(entry, 'held-back');
   }
 
@@ -672,7 +772,7 @@ export class ResultDelivery {
       ...(entry.botId !== undefined ? { botId: entry.botId } : {}),
       runId: entry.id,
       status: 'result-sent',
-      detail: `routine ${entry.routineId ?? ''}; ${entry.characters} characters in ${entry.messages.length} message${entry.messages.length === 1 ? '' : 's'}${entry.cut ? '; cut' : ''}`,
+      detail: `${about(entry)}; ${entry.characters} characters in ${entry.messages.length} message${entry.messages.length === 1 ? '' : 's'}${entry.cut ? '; cut' : ''}`,
     });
   }
 
@@ -688,7 +788,7 @@ export class ResultDelivery {
     }
     this.state.waiting = this.state.waiting.filter((other) => other !== entry);
     if (entry.kind === 'count' || entry.routineId === undefined) return;
-    this.notSent({ runId: entry.id, routineId: entry.routineId, why, part: partOf(entry), botId: entry.botId });
+    this.notSent({ runId: entry.id, routineId: entry.routineId, why, part: partOf(entry), botId: entry.botId, reminder: entry.kind === 'reminder' });
   }
 
   /** Takes an entry out whose message was handed over and never answered for. It may have arrived, so it counts as sent, and is not sent again. */
@@ -696,15 +796,15 @@ export class ResultDelivery {
     this.countSent(entry);
     this.state.waiting = this.state.waiting.filter((other) => other !== entry);
     if (entry.kind === 'count') return void this.record({ status: 'result-count-maybe-sent', detail: entry.id });
-    this.record({ ...(entry.botId !== undefined ? { botId: entry.botId } : {}), runId: entry.id, status: 'result-maybe-sent', detail: `routine ${entry.routineId ?? ''}; may-not-have-arrived${partOf(entry)}` });
+    this.record({ ...(entry.botId !== undefined ? { botId: entry.botId } : {}), runId: entry.id, status: 'result-maybe-sent', detail: `${about(entry)}; may-not-have-arrived${partOf(entry)}` });
   }
 
-  private notSent(what: { runId: string; routineId: string; why: Reason; part?: string; botId?: string | undefined }): void {
+  private notSent(what: { runId: string; routineId: string; why: Reason; part?: string; botId?: string | undefined; reminder?: boolean }): void {
     this.record({
       ...(what.botId !== undefined ? { botId: what.botId } : {}),
       runId: what.runId,
       status: 'result-not-sent',
-      detail: `routine ${what.routineId}; ${what.why}${what.part ?? ''}`,
+      detail: `${what.reminder === true ? 'reminder' : 'routine'} ${what.routineId}; ${what.why}${what.part ?? ''}`,
     });
   }
 
@@ -765,6 +865,9 @@ export class ResultDelivery {
 const NOT_SAVED = 'Where this result is sent could not be saved on this computer. Try again.';
 const OWNER_MOVED = 'The task is saved, but its result is not sent to Discord: the account marked as yours, or the bot there, changed at the same moment. Choose it again.';
 const OTHER_TASK = 'The result is not sent to Discord: the task that was saved is not the one on your form. Look at it and save it again.';
+
+/** What a line of the activity log is about. */
+const about = (entry: Waiting): string => `${entry.kind === 'reminder' ? 'reminder' : 'routine'} ${entry.routineId ?? ''}`;
 
 /** For a result of which some messages have arrived. */
 const partOf = (entry: Waiting): string => (entry.sent > 0 ? `; ${entry.sent} of ${entry.messages.length} messages were sent` : '');
