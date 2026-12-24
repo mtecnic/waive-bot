@@ -1,9 +1,9 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { writeFileSync } from 'node:fs';
+import { readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { closeApp, closeCurrent, launch } from './harness';
-import { chatBodies, killHost, readWorkspaceFile, send, toolCard, transcriptRecords, turnOver, waitForNewHost, waitForPicker, wireText } from './helpers';
+import { assistantText, chatBodies, chatRequests, killHost, readWorkspaceFile, send, toolCard, transcriptRecords, turnOver, waitForNewHost, waitForPicker, wireText } from './helpers';
 
 test.afterEach(closeCurrent);
 
@@ -119,4 +119,30 @@ test('the app is closed while a write waits for an answer: after the restart the
   await expect(second.page.getByTestId('turn-ending')).toContainText('This task was interrupted when waivebot was closed. Send a message to carry on.');
   // "Stopped" is what the Stop button does; it is not said here.
   await expect(second.page.getByTestId('message-assistant').last()).not.toContainText('Stopped');
+});
+
+test('a conversation deleted while the bot is answering in it stops there, leaves the screen and stays deleted', async () => {
+  const { page, server, dir } = await launch();
+  await waitForPicker(page, 'mock/mock-model');
+  server.setScenario({ name: 'slow', delayMs: 250, text: 'one two three four five six seven eight nine ten eleven twelve' });
+  await send(page, 'hello');
+  await expect(assistantText(page, 0)).toContainText('one');
+  const row = page.getByTestId('session-row');
+  await expect(row).toHaveCount(1);
+  await row.hover();
+  await row.getByTestId('session-delete').click();
+  await row.getByTestId('session-delete-confirm').click();
+  await expect(row).toHaveCount(0);
+  await expect(page.getByTestId('message-user')).toHaveCount(0);
+  await expect.poll(() => chatRequests(server)[0]?.clientDisconnected).toBe(true);
+
+  // The next conversation is another one, and the only one: the answer that was stopped did not write its own anew.
+  server.setScenario('text');
+  await turnOver(page);
+  await send(page, 'again');
+  await expect(assistantText(page, 0)).toHaveText('You said: again');
+  await turnOver(page);
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText('again');
+  expect(readdirSync(join(dir, 'sessions')).filter((name) => name.endsWith('.jsonl'))).toHaveLength(1);
 });
