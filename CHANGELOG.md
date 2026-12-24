@@ -114,6 +114,10 @@ Every line below is built. What kind of test stands behind it, and on which mach
 - A busy server is retried, a second key or a backup model can take over, and a model that stops answering is timed out.
 - "Look on my network" asks private addresses around this PC for a model server, and only when you choose it.
 
+### New versions
+
+- The app can tell you when a newer version is out. It is off until you switch it on, asks github.com once a day, and never installs anything by itself.
+
 ### Safety
 
 - Keys and logins are encrypted by the operating system, tied to the address they were saved for, and never shown to the page or the model.

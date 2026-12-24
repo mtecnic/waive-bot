@@ -35,6 +35,10 @@ const IPC: typeof SharedIpc = {
   backgroundStatus: 'background:status',
   backgroundPendingPage: 'background:pendingPage',
   backgroundNavigate: 'background:navigate',
+  updatesStatus: 'updates:status',
+  updatesLook: 'updates:look',
+  updatesOpen: 'updates:open',
+  updatesChanged: 'updates:changed',
   appHostReady: 'app:hostReady',
   sessionsList: 'sessions:list',
   sessionsRead: 'sessions:read',
@@ -354,6 +358,12 @@ const api: WaivebotApi = {
     status: () => ipcRenderer.invoke(IPC.backgroundStatus),
     pendingPage: () => ipcRenderer.invoke(IPC.backgroundPendingPage),
     onNavigate: (cb) => subscribe(IPC.backgroundNavigate, cb),
+  },
+  updates: {
+    status: () => ipcRenderer.invoke(IPC.updatesStatus),
+    look: () => ipcRenderer.invoke(IPC.updatesLook),
+    open: () => ipcRenderer.invoke(IPC.updatesOpen),
+    onChanged: (cb) => subscribe(IPC.updatesChanged, cb),
   },
   sessions: {
     list: () => ipcRenderer.invoke(IPC.sessionsList),

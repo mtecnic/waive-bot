@@ -35,6 +35,7 @@ import { BotSecrets } from './botSecrets';
 import { createCredentialBroker } from './broker/credentialBroker';
 import { createBackgroundService } from './background/service';
 import type { BackgroundService } from './background/service';
+import { createVersionNotice } from './updates/versionNotice';
 import { createHostTap } from './hostTap';
 import { createDavSetup } from './mail/davSetup';
 import { BrowserService } from './browser/browserService';
@@ -564,6 +565,16 @@ async function main(): Promise<void> {
     },
     log,
   });
+  // Asks nobody until the owner switched it on.
+  const versionNotice = createVersionNotice({
+    settings: () => store.get(),
+    current: app.getVersion(),
+    fetch: (url, init) => fetch(url, init),
+    openExternal: (url) => shell.openExternal(url),
+    onChanged: (status) => tellWindow(IPC.updatesChanged, status),
+    now: () => Date.now(),
+    ...(overrides.releasesOrigin !== undefined ? { origin: overrides.releasesOrigin } : {}),
+  });
   // The microphone may be used by the app's own page only while the owner has voice switched on.
   setVoiceSwitch(() => store.get().voice.enabled);
   // Who may use which mailbox is part of the settings; every change of it is written to the activity log (E18).
@@ -578,7 +589,7 @@ async function main(): Promise<void> {
     botsBefore = settings.bots;
     for (const entry of trust) void audit.append(entry).catch((err: unknown) => log('a change of a bot\'s level could not be written to the activity log', err));
     webhooks.onSettingsChanged(settings.webhooks);
-    for (const tell of [() => desktop.onSettingsChanged(), () => relay.onSettingsChanged(), () => quickEntry.sync(), () => background?.onSettingsChanged()]) {
+    for (const tell of [() => desktop.onSettingsChanged(), () => relay.onSettingsChanged(), () => quickEntry.sync(), () => background?.onSettingsChanged(), () => versionNotice.onSettingsChanged()]) {
       try {
         tell();
       } catch (err) {
@@ -606,6 +617,7 @@ async function main(): Promise<void> {
   });
   disposeHelpers = () => {
     background?.dispose();
+    versionNotice.dispose();
     parser.dispose();
     images.dispose();
     browser.dispose();
@@ -796,6 +808,7 @@ async function main(): Promise<void> {
     relay,
     quickEntryProblem: () => quickEntry.problem(),
     background: { statusNow: () => service.statusNow(), takePendingPage: () => service.takePendingPage() },
+    updates: versionNotice,
     startupNotices: async () => {
       const notice = await browserNotice;
       // The quick-entry key may be held by another program; said once at start, where the owner will see it.

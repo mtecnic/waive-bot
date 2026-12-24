@@ -589,6 +589,16 @@ Gaps: sending traces out was tried against a stand-in only.
 
 State: Works (tested here)
 
+### Hearing about a newer version
+
+Off until you switch it on (Settings, "New versions"). waivebot then asks github.com for the number of the newest version, shortly after it starts and once a day. When there is one, a bar at the top names it and opens its page in your browser if you want. "Not now" keeps the bar away until the next version.
+
+GitHub sees the internet address of your computer, as with any page you open. Nothing about you, your bots or the version you have is sent. waivebot never downloads or installs a version by itself.
+
+Gaps: no version has been published yet, so there is nothing it could tell you about today. The real page was asked by hand once and gave the answer the app expects for "none published".
+
+State: Works (tested here, against a stand-in)
+
 ### Bringing a Hermes or OpenClaw setup across
 
 Hermes and OpenClaw are two other open-source agent apps. There is no screenshot of this part.
@@ -722,7 +732,7 @@ What was skipped, and why. On the Linux runner: the six tests that retake the pi
 ### Other things to know
 
 - **Nothing runs while the app is not running.** Scheduled tasks, messaging bots, watched folders and the model runner live inside the app. On Windows, closing the window does not quit it (it stays in the notification area, see [Working with the window closed](#working-with-the-window-closed)); Quit does. There is no Windows service, and nothing runs before you sign in to Windows.
-- **The installer is not signed and there is no auto-update.** What a release still needs is listed in [Before a release](#before-a-release).
+- **The installer is not signed and there is no auto-update.** The app can tell you that a newer version is out, once you switch that on; you install it yourself. What a release still needs is listed in [Before a release](#before-a-release).
 - **The tests are not shown to be stable.** Before 2026-12-15 a few unit tests that waited a fixed length of time failed now and then and passed when run again (in `mailWire/imap.test.ts` and `discordIntegration.test.ts`; one run ended with an unhandled error from `approvalInbox.test.ts`), and three more failed on the slower hosted Windows machine. Those tests now wait for the thing they check. The run read for this file passed in full, which is one run and does not show that they are fixed. One end-to-end test ("Handle my inbox" in `workflows.spec.ts`) has failed now and then, cause not found.
 - Of the 101 written requirements, 55 are built, 44 are built in part and 2 are an interface only. "Built" never means checked on a Windows desktop or against a real service. The list is in [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md).
 

@@ -7,6 +7,7 @@ import { IMAGE_MAX_BYTES, IMAGE_MAX_EDGE } from '../shared/attachments';
 import type { ExtractionResult, ParserReply, PreviewResult } from '../shared/attachments';
 import { AuditListReq } from '../shared/audit';
 import type { BackgroundPage, BackgroundStatus } from '../shared/background';
+import type { VersionNotice } from './updates/versionNotice';
 import type { DavCheckResult } from '../shared/dav';
 import { discordOff } from '../shared/discord';
 import type { DiscordStatus, DiscordTokenCheck } from '../shared/discord';
@@ -208,6 +209,8 @@ export interface IpcDeps {
   startupNotices?(): Promise<string[]>;
   /** Running without a window: what this computer offers, and a page a click outside the window asked for. */
   background?: { statusNow(): Promise<BackgroundStatus>; takePendingPage(): BackgroundPage | null };
+  /** Being told about a newer version of the app (updates/versionNotice.ts). */
+  updates: Pick<VersionNotice, 'status' | 'look' | 'open'>;
   /** What the system said about the quick-entry shortcut the last time it was registered; undefined when it is active or off. */
   quickEntryProblem?(): string | undefined;
   /**
@@ -612,6 +615,10 @@ export function registerIpc(deps: IpcDeps): () => void {
   handle(IPC.appPickFolder, (payload, event) => pickFolder(PickFolderReq.parse(payload).purpose, event));
   handle(IPC.backgroundStatus, async (): Promise<BackgroundStatus> => (await deps.background?.statusNow()) ?? { trayAvailable: false, keepRunning: false, closeAction: 'quit', startWithSystem: { available: false }, wake: { available: false }, notificationsSupported: false });
   handle(IPC.backgroundPendingPage, () => deps.background?.takePendingPage() ?? null);
+  // None of the three takes anything from the page: the address asked and the page opened are made in main.
+  handle(IPC.updatesStatus, () => deps.updates.status());
+  handle(IPC.updatesLook, () => deps.updates.look());
+  handle(IPC.updatesOpen, () => deps.updates.open());
   handle(IPC.appStartupNotices, async () => {
     let found: string[] = [];
     try {

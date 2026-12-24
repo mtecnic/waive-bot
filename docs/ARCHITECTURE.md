@@ -2781,3 +2781,17 @@ Anybody who can send an invitation writes a file the app reads, and all bots sha
 - The list of standing permissions says "one calendar of the mailbox", not its name.
 - A write whose answer never came is reported as not made, as with the other calendars.
 - "Risky combinations" (10.9) count reading a calendar or contacts, of every provider, as reading what strangers wrote. From "Trusted" on they count writing to a calendar of a password mailbox as a way out, because the owner may have picked one that others see. Two things they do not count: an "Always" the owner gave below "Trusted" (as with the tools of an add-on), and at "Trusted" the calendar of a Google or Microsoft mailbox, which can be shared with others as well.
+
+## 26. Telling the owner about a newer version (as built, 2026-12-24)
+
+| Part | File | What it does |
+|---|---|---|
+| Rules and types | `shared/updates.ts` | The one address, the settings (`updates.check`, false; `updates.notNow`), how versions are read and compared (three numbers, nothing else), and the address of a version's page, made from its numbers. |
+| The look | `main/updates/versionNotice.ts` | `GET https://github.com/mtecnic/waive-bot/releases/latest` with `redirect: 'manual'`. GitHub answers 302 and names the newest release in `location`, or the list of releases when there is none. `readLatest` takes exactly those two forms on that site; everything else is "no usable answer". The body is not read. Times: 30 seconds after the start, then when 24 hours have passed (1 hour after a failure), looked at every ten minutes because a timer stands still while a computer sleeps. Switching it off ends a request under way and forgets what was known. |
+| The bridge | `updates:status`, `updates:look`, `updates:open`, `updates:changed` | None takes anything from the page. With the switch off, `look` asks nobody. `open` opens the address made in main, so github.com did not have to join the list of sites a link in a chat may open. |
+| The window | `renderer/src/features/updates/` | The section "New versions" in Settings and the bar at the top. |
+| The list of places | `shared/egress.ts` | github.com, while the switch is on. |
+
+A stand-in for the site (`WAIVEBOT_TEST_RELEASES`, http on this computer only) is ignored in the installed app, as every test switch is.
+
+**Limits.** The app relies on the form of GitHub's answer. Should that change, or should the project move, Settings says that no usable answer came, and no bar appears. The app cannot tell that a version was withdrawn once it has seen it, until the next look.
