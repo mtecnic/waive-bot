@@ -118,7 +118,8 @@ export function sessionStateBlock(bot: BotDefinition, ctx: SessionStateContext):
     );
   }
 
-  const delegates = has('delegate') ? ctx.delegates : [];
+  // Two tools hand work over: one waits for the answer, the other lets the task run beside the conversation.
+  const delegates = has('delegate', 'hand_off') ? ctx.delegates : [];
   // Only a turn that is work on a goal is ever offered this, so only such a turn is told about it.
   const handsOutTasks = ctx.goalTools !== undefined && has('delegate_tasks');
   if (handsOutTasks) lines.push('- Handing out tasks: ON. You are working on a goal and may hand parts of it out; who to and how is said further down.');
