@@ -108,6 +108,9 @@ describe('finding what an address leads to', () => {
     expect(await words({ instead: { status: 503 } })).toContain('having trouble right now');
     expect(await words({ instead: { status: 501 } })).toContain('no calendar service there');
     expect(await words({ instead: { status: 302, headers: { location: '/again/' } } })).toContain('no calendar service there');
+    // An address that is not one leads nowhere, and is no failure of the app.
+    expect(await words({ principalHref: 'https://' })).toContain('no calendar service there');
+    expect(await words({ homeHref: 'https://[' })).toContain('no calendar service there');
     rig = await startDavRig();
   });
 });

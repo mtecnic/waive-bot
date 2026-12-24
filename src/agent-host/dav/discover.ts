@@ -56,6 +56,15 @@ function plainName(text: string | undefined, href: string): string {
   }
 }
 
+/** An address from an answer, made whole. Whether the app may go there is the client's to say. */
+function whole(href: string, base: string): string {
+  try {
+    return new URL(href, base).href;
+  } catch {
+    throw new MailConnectorError('protocol', 'The server named an address that is not one.');
+  }
+}
+
 export async function discover(client: DavClient, kind: Kind, signal: AbortSignal): Promise<DavFound[]> {
   const spec = SPEC[kind];
   const look = (url: string, depth: '0' | '1'): Promise<{ resources: DavResource[]; url: string }> => client.multistatus({ method: 'PROPFIND', url, depth, body: LOOK }, signal);
@@ -81,12 +90,12 @@ export async function discover(client: DavClient, kind: Kind, signal: AbortSigna
     if (homes.length === 0) {
       const principal = hrefsIn(here, DAV, 'current-user-principal')[0] ?? hrefsIn(here, DAV, 'principal-URL')[0];
       if (principal === undefined) return null;
-      const who = await look(new URL(principal, at.url).href, '0');
+      const who = await look(whole(principal, at.url), '0');
       homes = hrefsIn(who.resources[0], spec.ns, spec.home).map((href) => ({ href, base: who.url }));
     }
     if (homes.length === 0) return null;
     for (const home of homes.slice(0, MAX_HOMES)) {
-      const listed = await look(new URL(home.href, home.base).href, '1');
+      const listed = await look(whole(home.href, home.base), '1');
       for (const resource of listed.resources) take(resource, listed.url);
     }
     return true;

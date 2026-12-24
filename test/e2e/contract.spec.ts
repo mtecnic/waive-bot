@@ -248,6 +248,8 @@ test('every new channel refuses a malformed payload', async () => {
       'mail.setOAuthClient': () => w.mail.setOAuthClient('gmail', 42),
       'mail.hasOAuthClientSecret': () => w.mail.hasOAuthClientSecret('yahoo'),
       'mail.disconnect': () => w.mail.disconnect('Bad Id', { purge: 'yes' }),
+      'mail.saveDav': () => w.mail.saveDav({ mailboxId: 'inbox', calendars: 'all', addressBooks: [] }),
+      'mail.removeDav': () => w.mail.removeDav('Bad Id'),
       'mail.syncNow': () => w.mail.syncNow('../escape'),
       'mail.purge': () => w.mail.purge(''),
       'mail.listMessages': () => w.mail.listMessages({ mailboxId: 'inbox', limit: 9999 }),
@@ -316,11 +318,15 @@ test('every new channel refuses a malformed payload', async () => {
     return out;
   })()`)) as Record<string, string>;
   expect(Object.values(outcomes).filter((v) => v !== 'refused')).toEqual([]);
-  expect(Object.keys(outcomes)).toHaveLength(99);
+  expect(Object.keys(outcomes)).toHaveLength(101);
 
   // Connecting a mailbox with bad details is answered, not thrown: the form shows the sentence.
   const imap = (await page.evaluate(`window.waivebot.mail.connectImap({ label: '', address: 'nobody', imap: {}, password: '', features: {} })`)) as { ok: boolean; code?: string };
   expect(imap).toMatchObject({ ok: false, code: 'invalid' });
+  // So is an address for the calendar that cannot be used.
+  const dav = (await page.evaluate(`window.waivebot.mail.checkDav({ mailboxId: 'inbox', calendarUrl: 'http://dav.shop.example/' })`)) as { ok: boolean; message: string };
+  expect(dav.ok).toBe(false);
+  expect(dav.message).toContain('https://');
 
   // Those that travel over the chat port are dropped by the agent host; the chat still works after them.
   await page.evaluate(`(() => {

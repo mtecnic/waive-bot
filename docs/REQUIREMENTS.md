@@ -1121,3 +1121,21 @@ Not one of the numbered requirements. It uses the ready-made form of C8 for dail
 **Requirement whose status changed:** none.
 
 **Tests.** `test/unit/connectors/homeAssistant.test.ts`, "the owner's home" in `test/unit/approvalInbox.test.ts`, "plain http and where a name leads at that moment" in `test/unit/broker/credentialBroker.test.ts` and the last test of `test/e2e/connectors.spec.ts`, against `test/fixtures/mockHome.ts`, whose answers follow the code of Home Assistant 2026.12.3. **Never tried against a real Home Assistant.**
+
+## Calendars and contacts beyond Google and Microsoft (2026-12-24)
+
+**Requirements it serves:** E19 (calendar), which spoke of the Google and Microsoft connections only, and E4 (permission per bot and mailbox). How it is built is in `ARCHITECTURE.md` section 23.
+
+- *What it does (built).* A mailbox connected with a password can have a calendar and an address book: iCloud and Fastmail with ready-made addresses, Nextcloud and other servers that speak CalDAV and CardDAV with an address the owner types. A check says what is there, and the owner chooses which calendars and address books may be used and where new entries go.
+- *Nothing changes by itself.* It is off for every mailbox until it is set up, and then for every bot until the owner allows it. No existing bot gets the new tool with an update.
+- *The calendar* has the same tools and the same questions as before. Repeats are worked out by the server or, for the usual forms, by the app.
+- *Contacts* can be looked up by name, organisation, email or phone, by a bot that has the permission for it. They are never changed.
+- *The password* goes to the address the owner entered and nowhere else, iCloud's own hosts excepted, and to a new address only after the owner agreed outside the page.
+
+**Left out.** Inviting people, answering invitations, changing or cancelling an entry that repeats or has other people on it, adding or changing contacts, lists of tasks, servers with a certificate the owner made or without `Basic` sign-in.
+
+**Not proven.** No real iCloud, Fastmail, Nextcloud or other server was ever contacted. The stand-in follows the standards and what servers are described as doing.
+
+**Tests.** `test/unit/dav/` and `test/e2e/dav.spec.ts`, against `test/fixtures/mockDav.ts`.
+
+**Existing tests changed, because behaviour changed on purpose.** The new permission `contacts: 'none'` is now part of a bot's access and stands in the expected values of `sharedMail.test.ts`, `placeholders1c.test.ts`, `oauth/mailboxesUi.test.ts` and `workflows/applyWorkflow.test.ts`; `mailTools/mailPage.test.ts` expects the new box and `placeholders3.test.ts` the new namespace of the vault; `placeholders.test.ts` counts one more built-in tool. "A password mailbox has no calendar" became "has a calendar only once one was chosen" in `oauth/mailboxesUi.test.ts`, and the mailbox with a calendar in `applyWorkflow.test.ts`, which is one with a password, now has one chosen. `repoScan.test.ts` knows the four ready-made addresses, `toolDescriptions.test.ts` and its snapshot the new tool, `broker/invariant.test.ts` the new secret, and `BRIDGE_MEMBERS` in `test/e2e/helpers.ts` the three new calls; `contract.spec.ts` sends each of them something malformed. No test was skipped or removed.
