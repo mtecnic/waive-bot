@@ -1,3 +1,4 @@
+import { hasCalendar, hasContacts } from '../../../../shared/dav';
 import type { MailServerSuggestion } from '../../../../shared/mailPresets';
 import type { OAuthClientSource } from '../../../../shared/oauth';
 import type { CertificateInfo, ImapSettings, MailboxConfig, MailboxStatus, MailConnectResult, MailConnectTrust, MailFeatures, MailFolderInfo, MailGrant, MailTrustNote } from '../../../../shared/mail';
@@ -43,7 +44,7 @@ export function featureCaveat(provider: ProviderChoice, feature: FeatureName): s
   if (provider !== 'imap' && feature === 'calendar') {
     return 'The provider has one permission for the whole calendar, with nothing narrower. What stops an entry being added, changed or cancelled is this app: each of those waits for your approval unless you set the bot to Trusted or Full auto, and one that tells other people waits at every level except Full auto.';
   }
-  if (provider === 'imap' && feature === 'calendar') return 'A mailbox connected with a password has no calendar the app can reach.';
+  if (provider === 'imap' && feature === 'calendar') return 'For a mailbox connected with a password, choose the calendars further down first, under "Calendar and contacts". Nobody can be invited through these.';
   return null;
 }
 
@@ -262,10 +263,10 @@ export type FeatureChange =
  * What switching a feature means for this mailbox. Permissions only ever
  * grow through a sign-in page the owner sees; switching off needs none.
  */
-export function featureChange(mailbox: Pick<MailboxConfig, 'provider' | 'features'>, feature: FeatureName, on: boolean): FeatureChange {
+export function featureChange(mailbox: Pick<MailboxConfig, 'provider' | 'features' | 'dav'>, feature: FeatureName, on: boolean): FeatureChange {
   const features: MailFeatures = { ...mailbox.features, [feature]: on };
   if (mailbox.provider === 'imap') {
-    if (feature === 'calendar' && on) return { kind: 'unavailable', note: featureCaveat('imap', 'calendar') ?? '' };
+    if (feature === 'calendar' && on && !hasCalendar(mailbox)) return { kind: 'unavailable', note: featureCaveat('imap', 'calendar') ?? '' };
     return { kind: 'save', features };
   }
   if (on && featuresWiden(mailbox.features, features)) {
@@ -284,17 +285,18 @@ export function featureChange(mailbox: Pick<MailboxConfig, 'provider' | 'feature
 
 export type GrantUse = 'read' | 'draft' | 'organise' | 'send';
 
-export const GRANT_COPY: Readonly<Record<GrantUse | 'calendar', string>> = {
+export const GRANT_COPY: Readonly<Record<GrantUse | 'calendar' | 'contacts', string>> = {
   read: 'Read',
   draft: 'Write drafts',
   organise: 'Tidy up',
   send: 'Send',
   calendar: 'Calendar',
+  contacts: 'Look people up in the contacts',
 };
 
 export const CALENDAR_GRANT_COPY: Readonly<Record<MailGrant['calendar'], string>> = { none: 'No', read: 'Look only', write: 'Look, add and change' };
 
-const NO_GRANT = { read: false, draft: false, organise: false, send: false, calendar: 'none' } as const;
+const NO_GRANT = { read: false, draft: false, organise: false, send: false, calendar: 'none', contacts: 'none' } as const;
 
 export function grantOf(mailbox: Pick<MailboxConfig, 'grants'>, botId: string): MailGrant {
   return mailbox.grants.find((grant) => grant.botId === botId) ?? { botId, ...NO_GRANT };
@@ -307,19 +309,20 @@ export function grantOf(mailbox: Pick<MailboxConfig, 'grants'>, botId: string): 
  */
 export function withGrant(mailbox: MailboxConfig, botId: string, patch: Partial<Omit<MailGrant, 'botId'>>): MailboxConfig {
   let next: MailGrant = { ...grantOf(mailbox, botId), ...patch };
-  if (patch.read === false) next = { botId, ...NO_GRANT, calendar: next.calendar };
+  if (patch.read === false) next = { botId, ...NO_GRANT, calendar: next.calendar, contacts: next.contacts };
   // Any use of the mail itself needs reading it.
   if ((next.draft || next.organise || next.send) && !next.read) next = { ...next, read: true };
   const others = mailbox.grants.filter((grant) => grant.botId !== botId);
-  const empty = !next.read && !next.draft && !next.organise && !next.send && next.calendar === 'none';
+  const empty = !next.read && !next.draft && !next.organise && !next.send && next.calendar === 'none' && next.contacts === 'none';
   return { ...mailbox, grants: empty ? others : [...others, next] };
 }
 
 /** Whether a tick box for this use can be offered at all: the mailbox itself must have the feature. */
-export function grantOffered(mailbox: Pick<MailboxConfig, 'features' | 'provider'>, use: GrantUse | 'calendar'): boolean {
+export function grantOffered(mailbox: Pick<MailboxConfig, 'features' | 'provider' | 'dav'>, use: GrantUse | 'calendar' | 'contacts'): boolean {
   if (use === 'organise') return mailbox.features.organise;
   if (use === 'send') return mailbox.features.send;
-  if (use === 'calendar') return mailbox.features.calendar && mailbox.provider !== 'imap';
+  if (use === 'calendar') return mailbox.features.calendar && hasCalendar(mailbox);
+  if (use === 'contacts') return hasContacts(mailbox);
   return true;
 }
 

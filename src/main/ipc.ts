@@ -1,5 +1,5 @@
 import { BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
-import type { IpcMainInvokeEvent, OpenDialogOptions } from 'electron';
+import type { IpcMainInvokeEvent, MessageBoxOptions, OpenDialogOptions } from 'electron';
 import { randomBytes } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { tooLargeMessage } from '../shared/attachmentLimits';
@@ -7,6 +7,7 @@ import { IMAGE_MAX_BYTES, IMAGE_MAX_EDGE } from '../shared/attachments';
 import type { ExtractionResult, ParserReply, PreviewResult } from '../shared/attachments';
 import { AuditListReq } from '../shared/audit';
 import type { BackgroundPage, BackgroundStatus } from '../shared/background';
+import type { DavCheckResult } from '../shared/dav';
 import { discordOff } from '../shared/discord';
 import type { DiscordStatus, DiscordTokenCheck } from '../shared/discord';
 import { isAllowedExternalUrl } from '../shared/externalLinks';
@@ -29,6 +30,7 @@ import {
   ContextFixReq,
   MailAttachmentReq,
   MailAutodetectReq,
+  MailCheckDavReq,
   MailboxIdReq,
   MailConnectImapReq,
   MailConnectOAuthReq,
@@ -38,6 +40,7 @@ import {
   MailMessageReq,
   MailOAuthProviderReq,
   MailReleaseAttachmentReq,
+  MailSaveDavReq,
   MailSaveDraftReq,
   MailSetOAuthClientReq,
   MAX_PICKED_TEXT_BYTES,
@@ -126,7 +129,7 @@ import type { McpAuth } from './oauth/mcpAuth';
 import type { SignInRoutes } from './oauth/signInRoutes';
 import type { RelayClient } from './relay/client';
 import type { ConnectorPickFilePurpose, ExportBotResult, IntegrationId, OkMessage, PickedFile, PickFolderPurpose, PrepareImageResult, SheetLookUp } from '../shared/ipc';
-import { MailboxConfig } from '../shared/mail';
+import { MailboxConfig, reconnectedMailbox } from '../shared/mail';
 import { domainOfAddress } from '../shared/mailPresets';
 import type { MailAutodetectResult } from '../shared/mailPresets';
 import { autodetectMail, systemSrvResolver } from './mail/autodetect';
@@ -150,6 +153,7 @@ import type { GoogleSheetsService } from './googleSheetsService';
 import type { Importer } from './importer/importer';
 import type { ImageService } from './images/imageService';
 import type { MailboxSecrets } from './mailboxSecrets';
+import type { DavSetup } from './mail/davSetup';
 import { oauthProviderOf } from './oauth/oauthService';
 import type { OAuthService } from './oauth/oauthService';
 import type { ParserSupervisor } from './parser/parserSupervisor';
@@ -200,6 +204,8 @@ export interface IpcDeps {
   signIn: SignInRoutes;
   mcpAuth: McpAuth;
   relay: RelayClient;
+  /** Calendar and contacts of a password mailbox: check, choose, remove (src/main/mail/davSetup.ts). */
+  davSetup: DavSetup;
   /** Looks up a domain's published mail settings. Tests replace it; the app asks the domain itself (src/main/mail/autodetect.ts). */
   mailAutodetect?(address: string): Promise<MailAutodetectResult>;
   /** Things found out while starting that the owner should be told once, beside the settings store's own. */
@@ -755,7 +761,7 @@ export function registerIpc(deps: IpcDeps): () => void {
  * in through these channels goes to the vault (and, to be checked, to the
  * host for that one call); no channel returns one.
  */
-function registerDataIpc({ store, vault, supervisor, oauth, mailboxSecrets, connectorSecrets, googleSheets, parser, images, pickFileOverride, audit, mailAutodetect }: IpcDeps): void {
+function registerDataIpc({ store, vault, supervisor, oauth, mailboxSecrets, connectorSecrets, googleSheets, parser, images, pickFileOverride, audit, mailAutodetect, davSetup }: IpcDeps): void {
   handle(IPC.providersContextFixOffer, (payload) =>
     supervisor.rpc({ method: 'providers.contextFixOffer', model: ContextFixReq.parse(payload).model }),
   );
@@ -771,10 +777,7 @@ function registerDataIpc({ store, vault, supervisor, oauth, mailboxSecrets, conn
     // same moment must not be undone by this one, nor undo it.
     store.update((current) => {
       const existing = current.mail.mailboxes.find((entry) => entry.id === mailbox.id);
-      const next: MailboxConfig =
-        existing === undefined
-          ? mailbox
-          : { ...mailbox, grants: existing.grants, ownDomains: existing.ownDomains, retentionDays: existing.retentionDays, pollMinutes: existing.pollMinutes, maxSendsPerDay: existing.maxSendsPerDay };
+      const next = existing === undefined ? mailbox : reconnectedMailbox(existing, mailbox);
       const mailboxes = existing === undefined ? [...current.mail.mailboxes, next] : current.mail.mailboxes.map((entry) => (entry.id === next.id ? next : entry));
       return { ...current, mail: { ...current.mail, mailboxes } };
     });
@@ -875,6 +878,29 @@ function registerDataIpc({ store, vault, supervisor, oauth, mailboxSecrets, conn
     await saveMailbox(mailbox);
     return { ok: true, mailboxId: mailbox.id };
   });
+  handle(IPC.mailCheckDav, async (payload, event): Promise<DavCheckResult> => {
+    const parsed = MailCheckDavReq.safeParse(payload);
+    if (!parsed.success) return { ok: false, message: 'An address has to start with https:// and may hold no user name, password or question mark.' };
+    return davSetup.check(parsed.data, async ({ address, hosts }) => {
+      // The system's own box: the page can neither draw it nor answer it, and the host it names is the one the
+      // password goes to.
+      const options: MessageBoxOptions = {
+        type: 'question',
+        buttons: ["Don't send it", 'Use this password there'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+        title: 'Use the password of this mailbox?',
+        message: `The password of ${address} will be sent to ${hosts.join(' and ')}.`,
+        detail: 'Say yes only if that is where your calendar and contacts are. Whoever runs that address gets the password. You can also enter a separate password for calendar and contacts.',
+      };
+      const win = BrowserWindow.fromWebContents(event.sender);
+      const answer = win === null ? await dialog.showMessageBox(options) : await dialog.showMessageBox(win, options);
+      return answer.response === 1;
+    });
+  });
+  handle(IPC.mailSaveDav, (payload) => davSetup.save(MailSaveDavReq.parse(payload)));
+  handle(IPC.mailRemoveDav, (payload) => davSetup.remove(MailboxIdReq.parse(payload).mailboxId));
   handle(IPC.mailDisconnect, async (payload) => {
     const { mailboxId, purge } = MailDisconnectReq.parse(payload);
     const current = store.get();

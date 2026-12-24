@@ -1,6 +1,7 @@
 import type { BotDefinition } from './bots';
 import { connectorToolName, connectorToolNames, DB_TOOL_EXECUTE, FILES_TOOL_APPEND, operationAccess, SHEETS_READ_TOOLS } from './connectorTools';
 import type { ConnectorConfig } from './connectors';
+import { hasCalendar } from './dav';
 import { ID_PATTERN } from './ids';
 import type { MailboxConfig, MailGrant } from './mail';
 import type { Routine } from './routines';
@@ -152,13 +153,13 @@ const LABEL_LIST = INBOX_LABELS.map((label) => `"${label}"`).join(', ');
  */
 export interface WorkflowGap {
   feature: 'organise' | 'calendar';
-  /** False when this kind of mailbox can never have it (a password mailbox has no calendar). */
+  /** False when it cannot simply be switched on (a password mailbox has a calendar only once one was set up for it). */
   available: boolean;
   /** For the owner, in full sentences. */
   text: string;
 }
 
-export function workflowGaps(id: WorkflowId, mailbox: Pick<MailboxConfig, 'provider' | 'features'> | undefined): WorkflowGap[] {
+export function workflowGaps(id: WorkflowId, mailbox: Pick<MailboxConfig, 'provider' | 'features' | 'dav'> | undefined): WorkflowGap[] {
   if (mailbox === undefined) return [];
   if (id === 'inbox-triage' && !mailbox.features.organise) {
     return [
@@ -169,9 +170,9 @@ export function workflowGaps(id: WorkflowId, mailbox: Pick<MailboxConfig, 'provi
       },
     ];
   }
-  if (id === 'morning-briefing' && !mailbox.features.calendar) {
-    return mailbox.provider === 'imap'
-      ? [{ feature: 'calendar', available: false, text: 'A mailbox connected with a password has no calendar here, so the briefing covers your mail only.' }]
+  if (id === 'morning-briefing' && !(mailbox.features.calendar && hasCalendar(mailbox))) {
+    return !hasCalendar(mailbox)
+      ? [{ feature: 'calendar', available: false, text: 'No calendar is set up for this mailbox, so the briefing covers your mail only. If your provider offers one, set it up for this mailbox under Mail, then Mailboxes, "Calendar and contacts".' }]
       : [
           {
             feature: 'calendar',
@@ -421,7 +422,7 @@ export function applyWorkflow(settings: Settings, id: WorkflowId, params: Workfl
       const canLabel = mailbox.features.organise;
       let next = withBot(settings, { id: botId, name: template.botName, prompt: inboxPrompt(canLabel), tools: [...template.tools], preset: 'auto', network: { mode: 'off' } });
       // Send stays off: the helper has no send tool, and the grant says the same thing a second time.
-      next = withGrant(next, mailbox.id, { botId, read: true, draft: true, organise: true, send: false, calendar: 'none' });
+      next = withGrant(next, mailbox.id, { botId, read: true, draft: true, organise: true, send: false, calendar: 'none', contacts: 'none' });
       const routine: Routine = {
         id: `wf-inbox-${botId}-${mailbox.id}`.slice(0, 96),
         botId,
@@ -440,9 +441,9 @@ export function applyWorkflow(settings: Settings, id: WorkflowId, params: Workfl
       if (mailbox === undefined) return refuse('Connect a mailbox first. The briefing is written from your mail and calendar.');
       const hour = params.hour ?? 7;
       if (!Number.isInteger(hour) || hour < 0 || hour > 23) return refuse('Choose an hour of the day between 0 and 23.');
-      const withCalendar = mailbox.features.calendar;
+      const withCalendar = mailbox.features.calendar && hasCalendar(mailbox);
       let next = withBot(settings, { id: botId, name: template.botName, prompt: briefingPrompt(withCalendar), tools: [...template.tools], preset: 'locked', network: { mode: 'off' } });
-      next = withGrant(next, mailbox.id, { botId, read: true, draft: false, organise: false, send: false, calendar: 'read' });
+      next = withGrant(next, mailbox.id, { botId, read: true, draft: false, organise: false, send: false, calendar: withCalendar ? 'read' : 'none', contacts: 'none' });
       const routine: Routine = {
         id: `wf-briefing-${botId}`.slice(0, 96),
         botId,
@@ -473,7 +474,7 @@ export function applyWorkflow(settings: Settings, id: WorkflowId, params: Workfl
         network: { mode: 'off' },
         ...(folder !== undefined && folder !== '' ? { workspaceRoot: folder } : {}),
       });
-      if (mailbox !== undefined) next = withGrant(next, mailbox.id, { botId, read: true, draft: false, organise: false, send: false, calendar: 'none' });
+      if (mailbox !== undefined) next = withGrant(next, mailbox.id, { botId, read: true, draft: false, organise: false, send: false, calendar: 'none', contacts: 'none' });
       return { ok: true, settings: next, botId };
     }
 

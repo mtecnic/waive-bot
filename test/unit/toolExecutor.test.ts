@@ -549,6 +549,7 @@ describe('executor: policy and approval (P-162, P-181, P-183, P-231)', () => {
       [{ outcome: 'denied', by: 'policy', reasonCode: 'connection-removed' }, 'policy_refused', 'connectionChanged'],
       [{ outcome: 'denied', by: 'policy', reasonCode: 'connection-moved' }, 'policy_refused', 'connectionChanged'],
       [{ outcome: 'denied', by: 'policy', reasonCode: 'connection-narrowed' }, 'policy_refused', 'connectionNarrowed'],
+      [{ outcome: 'denied', by: 'policy', reasonCode: 'calendar-removed' }, 'policy_refused', 'calendarRemoved'],
       [{ outcome: 'expired' }, 'skipped', 'approvalNoAnswer'],
       [{ outcome: 'cancelled' }, 'cancelled', 'cancelled'],
       [{ outcome: 'queued', approvalId: 'ap-9' }, 'skipped', 'approvalQueued'],

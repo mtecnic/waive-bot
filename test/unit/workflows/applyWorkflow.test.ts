@@ -11,7 +11,7 @@ const base = (): Settings =>
   Settings.parse({
     mail: {
       mailboxes: [
-        { id: 'office', label: 'Office', provider: 'imap', address: 'office@example.com', features: { organise: true, send: true, calendar: true }, grants: [{ botId: 'assistant', read: true, send: true }] },
+        { id: 'office', label: 'Office', provider: 'imap', address: 'office@example.com', features: { organise: true, send: true, calendar: true }, dav: { calendarUrl: 'https://dav.example.com/', calendars: [{ href: 'https://dav.example.com/a/', name: 'A' }] }, grants: [{ botId: 'assistant', read: true, send: true }] },
         { id: 'second', label: 'Second', provider: 'gmail', address: 'second@example.com' },
       ],
     },
@@ -111,7 +111,7 @@ describe('inbox triage', () => {
     expect(bot.tools).not.toContain('mail_send');
     expect(bot.tools).not.toContain('mail_attach');
     // The mailbox allows sending and another bot holds a send grant: the helper still gets none.
-    expect(grantFor(result.settings, 'inbox', 'office')).toEqual({ read: true, draft: true, organise: true, send: false, calendar: 'none' });
+    expect(grantFor(result.settings, 'inbox', 'office')).toEqual({ read: true, draft: true, organise: true, send: false, calendar: 'none', contacts: 'none' });
     expect(grantFor(result.settings, 'inbox', 'second')).toMatchObject({ read: false, send: false });
     expect(grantFor(result.settings, 'assistant', 'office')).toMatchObject({ read: true, send: true });
     expect(bot.prompt).toMatch(/cannot send/);
@@ -170,7 +170,7 @@ describe('inbox triage', () => {
     const settings = base();
     const gmail = settings.mail.mailboxes.find((m) => m.id === 'second');
     expect(workflowGaps('morning-briefing', gmail)).toEqual([expect.objectContaining({ feature: 'calendar', available: true })]);
-    // A password mailbox has no calendar at all: nothing to switch on.
+    // A password mailbox nobody set a calendar up for: nothing to switch on.
     expect(workflowGaps('morning-briefing', { provider: 'imap', features: { organise: true, send: true, calendar: false } })).toEqual([
       expect.objectContaining({ feature: 'calendar', available: false, text: expect.stringContaining('mail only') as never }),
     ]);
@@ -190,7 +190,7 @@ describe('inbox triage', () => {
     const widened: Settings = {
       ...start,
       bots: [...start.bots, { ...start.bots[0]!, id: 'inbox', name: 'My inbox bot', tools: ['mail_send', 'run_command'], network: { mode: 'unrestricted' }, model: 'local/some-model' }],
-      mail: { ...start.mail, mailboxes: start.mail.mailboxes.map((m) => (m.id === 'office' ? { ...m, grants: [...m.grants, { botId: 'inbox', read: true, draft: true, organise: true, send: true, calendar: 'write' as const }] } : m)) },
+      mail: { ...start.mail, mailboxes: start.mail.mailboxes.map((m) => (m.id === 'office' ? { ...m, grants: [...m.grants, { botId: 'inbox', read: true, draft: true, organise: true, send: true, calendar: 'write' as const, contacts: 'none' as const }] } : m)) },
     };
     const once = applied(applyWorkflow(widened, 'inbox-triage', { mailboxId: 'office' }));
     const bot = botOf(once);
@@ -219,11 +219,23 @@ describe('morning briefing', () => {
     const bot = botOf(result);
     expect([bot.name, bot.preset]).toEqual(['Briefing', 'locked']);
     expect(bot.tools).toEqual(['mail_search', 'mail_read', 'calendar_events']);
-    expect(grantFor(result.settings, 'briefing', 'office')).toEqual({ read: true, draft: false, organise: false, send: false, calendar: 'read' });
+    expect(grantFor(result.settings, 'briefing', 'office')).toEqual({ read: true, draft: false, organise: false, send: false, calendar: 'read', contacts: 'none' });
     expect(result.routine?.trigger).toEqual({ kind: 'cron', expression: '0 6 * * *', timezone: 'Europe/Berlin' });
     expect(() => parseCron('0 6 * * *')).not.toThrow();
     expect(applyWorkflow(base(), 'morning-briefing', { mailboxId: 'office', hour: 24 }).ok).toBe(false);
     expect(applied(applyWorkflow(base(), 'morning-briefing', { mailboxId: 'office' })).routine?.trigger).toMatchObject({ expression: '0 7 * * *', timezone: 'UTC' });
+  });
+});
+
+describe('morning briefing without a calendar', () => {
+  it('is not allowed the calendar, so one that is connected later stays closed to it', () => {
+    const settings = base();
+    for (const mailbox of settings.mail.mailboxes) {
+      delete mailbox.dav;
+      mailbox.features.calendar = true;
+    }
+    const result = applied(applyWorkflow(settings, 'morning-briefing', { mailboxId: 'office' }));
+    expect(result.settings.mail.mailboxes.find((entry) => entry.id === 'office')?.grants.find((grant) => grant.botId === 'briefing')).toMatchObject({ read: true, calendar: 'none', contacts: 'none' });
   });
 });
 
@@ -243,7 +255,7 @@ describe('paperwork', () => {
   it('adds the mail reading tools and a read-only grant when a mailbox is chosen', () => {
     const result = applied(applyWorkflow(base(), 'paperwork', { folder: '/x', mailboxId: 'second' }));
     expect(botOf(result).tools).toEqual(expect.arrayContaining(['mail_search', 'mail_read', 'mail_attachment']));
-    expect(result.settings.mail.mailboxes.find((m) => m.id === 'second')?.grants).toEqual([{ botId: 'paperwork', read: true, draft: false, organise: false, send: false, calendar: 'none' }]);
+    expect(result.settings.mail.mailboxes.find((m) => m.id === 'second')?.grants).toEqual([{ botId: 'paperwork', read: true, draft: false, organise: false, send: false, calendar: 'none', contacts: 'none' }]);
   });
 
   it('needs a folder the first time and keeps the one it has after that', () => {

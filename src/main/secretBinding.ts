@@ -116,6 +116,26 @@ export function mailboxBinding(mailbox: Pick<MailboxConfig, 'id' | 'provider' | 
 }
 
 /**
+ * Where the sign-in for a password mailbox's calendar and contacts may be
+ * used: this mailbox, these two addresses, this user name. Where it is the
+ * mailbox's own password that goes there, the mail account and its servers
+ * are part of it too: the owner agreed to send THAT password there, not
+ * whichever one the mailbox has after it was pointed at another provider.
+ * Settings are writable by the page, so an address changed there yields no
+ * password. Null while nothing is set up.
+ */
+export function davBinding(mailbox: Pick<MailboxConfig, 'id' | 'provider' | 'address' | 'imap' | 'dav'>): string | null {
+  const dav = mailbox.dav;
+  if (mailbox.provider !== 'imap' || dav === undefined) return null;
+  const calendar = originOf(dav.calendarUrl);
+  const contacts = originOf(dav.contactsUrl);
+  if (calendar === null && contacts === null) return null;
+  const mail = mailboxBinding(mailbox);
+  if (!dav.ownPassword && mail === null) return null;
+  return `maildav|${mailbox.id}|${calendar ?? '-'}|${contacts ?? '-'}|${dav.username ?? mailbox.imap?.username ?? ''}|${dav.ownPassword ? 'own' : mail}`;
+}
+
+/**
  * Where a connector's credential may be used, for one bot: the API's origin,
  * its other allowed hosts and how it signs in, or the database it connects
  * to (with the one certificate the owner chose to trust for it, if any),

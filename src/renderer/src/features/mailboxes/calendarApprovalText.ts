@@ -1,4 +1,5 @@
 import { CalendarChangeInput, CalendarEventInput } from '../../../../shared/calendar';
+import type { CalendarPlace } from '../../../../shared/calendar';
 import type { ApprovalDescription, DescribeContext } from '../approvals/describers';
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
@@ -29,6 +30,9 @@ function lastDay(end: string): string {
   return Number.isFinite(ms) ? new Date(ms - 86_400_000).toISOString().slice(0, 10) : end;
 }
 
+/** Which calendar, where a mailbox can have several. One can be private and the next one shared, so the yes is for this one only. */
+const placeLines = (place: CalendarPlace | undefined): ApprovalDescription['lines'] => (place === undefined ? [] : [{ label: 'Calendar', value: place.name === '' ? place.address : place.name }]);
+
 /**
  * A calendar entry about to be created, in full and in the owner's words:
  * what, when, where, who would be invited, and the notes. Every word comes
@@ -46,6 +50,7 @@ export function describeCalendarEvent(payload: unknown, context?: DescribeContex
   const lines: ApprovalDescription['lines'] = [
     // By its address, as on the mailbox's own card. The internal id says nothing to the owner, and two ids can look alike.
     { label: 'Calendar of', value: context?.mailboxAddress?.(entry.mailboxId) ?? `a mailbox that is no longer connected (${entry.mailboxId})` },
+    ...placeLines(entry.calendar),
     { label: 'Title', value: entry.title },
   ];
   if (allDay) {
@@ -146,7 +151,7 @@ const people = (count: number): string => (count === 1 ? '1 person' : `${count} 
 export function describeCalendarChange(payload: unknown, context?: DescribeContext, options: CalendarTextOptions = {}): ApprovalDescription | null {
   const parsed = CalendarChangeInput.safeParse(payload);
   if (!parsed.success) return { title: 'Change a calendar entry', lines: [] };
-  const { op, before, patch, notifyAttendees, mailboxId } = parsed.data;
+  const { op, before, patch, notifyAttendees, mailboxId, calendar } = parsed.data;
   const address = context?.mailboxAddress?.(mailboxId);
   const name = before.title.trim() === '' ? '(no title)' : before.title;
   const own = address?.toLowerCase();
@@ -155,7 +160,7 @@ export function describeCalendarChange(payload: unknown, context?: DescribeConte
   const told = [...new Set([...guestsNow, ...guestsAfter])].sort();
   const telling = notifyAttendees ? `${people(told.length)} will be told` : 'nobody else is told';
 
-  const lines: ApprovalDescription['lines'] = [{ label: 'Calendar of', value: address ?? `a mailbox that is no longer connected (${mailboxId})` }];
+  const lines: ApprovalDescription['lines'] = [{ label: 'Calendar of', value: address ?? `a mailbox that is no longer connected (${mailboxId})` }, ...placeLines(calendar)];
   const now = span(before.start, before.end, undefined, options);
   const from = moment(before.start, undefined, options);
 

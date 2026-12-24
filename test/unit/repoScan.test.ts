@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { DAV_PRESETS } from '../../src/shared/dav';
 import { EXTERNAL_ORIGIN_ALLOWLIST } from '../../src/shared/externalLinks';
 import { OAUTH_ENDPOINTS } from '../../src/shared/oauth';
 import { PRESETS } from '../../src/shared/presets';
@@ -117,6 +118,9 @@ const DOCUMENTED_HOSTS: ReadonlySet<string> = new Set([
   'www.googleapis.com',
   'graph.microsoft.com',
   'discord.com',
+  // The calendar and contacts addresses offered for a password mailbox of those providers, contacted only once the owner
+  // pressed "Check" (docs/ARCHITECTURE.md 23; src/shared/dav.ts).
+  ...DAV_PRESETS.flatMap((preset) => [preset.calendarUrl, preset.contactsUrl]).map(hostOfUrl),
   // The messaging platforms and hosted search services of phase 2, each contacted only once the owner set it up
   // (docs/ARCHITECTURE.md 9.1 and 9.8; src/shared/gateway.ts, src/shared/search.ts).
   'api.telegram.org',

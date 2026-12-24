@@ -781,9 +781,17 @@ export class ApprovalInbox {
    * With `only`, just those whose key it says yes to: one spreadsheet of a connection that keeps the others.
    */
   forgetConnection(connectionId: string, why: ConnectionGone, only: (ruleKey: string, scope?: ApprovalScope | 'next-run') => boolean = () => true): Promise<void> {
-    const concerns = (ruleKey: string, scope?: ApprovalScope | 'next-run'): boolean => connectionOfRuleKey(ruleKey) === connectionId && only(ruleKey, scope);
+    return this.forgetWhere((ruleKey, scope) => connectionOfRuleKey(ruleKey) === connectionId && only(ruleKey, scope), why);
+  }
+
+  /** The same for a calendar the owner no longer lets bots use: the next one they choose starts with nothing allowed. */
+  forgetCalendars(gone: (ruleKey: string) => boolean): Promise<void> {
+    return this.forgetWhere(gone, 'calendar-removed');
+  }
+
+  private forgetWhere(meant: (ruleKey: string, scope?: ApprovalScope | 'next-run') => boolean, why: ConnectionGone | 'calendar-removed'): Promise<void> {
     return this.enqueue(async () => {
-      const gone = this.grantList.filter((grant) => concerns(grant.ruleKey, grant.scope));
+      const gone = this.grantList.filter((grant) => meant(grant.ruleKey, grant.scope));
       if (gone.length > 0) {
         this.grantList = this.grantList.filter((grant) => !gone.includes(grant));
         await this.saveGrants();
@@ -794,7 +802,7 @@ export class ApprovalInbox {
         }
       }
       for (const item of [...this.items.values()]) {
-        if (!concerns(item.ruleKey)) continue;
+        if (!meant(item.ruleKey)) continue;
         await this.record(item, 'cancelled', `approval ${item.id}; ${why}`);
         await this.settle(item, denied(why));
       }

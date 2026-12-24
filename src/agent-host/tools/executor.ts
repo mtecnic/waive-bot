@@ -73,6 +73,7 @@ const DENIED_BECAUSE: ReadonlyMap<string, readonly [key: RefusalKey, summary: st
   ['connection-removed', ['connectionChanged', 'Not done: the connection was removed']],
   ['connection-moved', ['connectionChanged', 'Not done: the address of the connection was changed']],
   ['connection-narrowed', ['connectionNarrowed', 'Not done: the connection no longer covers this']],
+  ['calendar-removed', ['calendarRemoved', 'Not done: bots may no longer use that calendar']],
 ]);
 
 /**

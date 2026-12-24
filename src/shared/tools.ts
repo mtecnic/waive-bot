@@ -188,6 +188,8 @@ export const BUILTIN_TOOL_NAMES = [
   'research_checkpoint',
   // Goals. Only a bot working on a goal is offered it, and then only where the owner allowed handing out tasks.
   'delegate_tasks',
+  // Looks people up in the address books of a password mailbox. Off for every bot until the owner switches it on.
+  'contacts_search',
 ] as const;
 export type BuiltinToolName = (typeof BUILTIN_TOOL_NAMES)[number];
 

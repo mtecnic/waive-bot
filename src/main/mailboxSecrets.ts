@@ -1,15 +1,16 @@
 import { z } from 'zod';
 import type { AuditInput } from '../shared/audit';
+import { hasCalendar, hasContacts } from '../shared/dav';
 import { ID_PATTERN } from '../shared/ids';
 import type { SecretRefusal } from '../shared/ipc';
 import type { MailboxConfig, MailboxCredential, MailNeed, MailUse } from '../shared/mail';
-import { accessCovers, grantFor } from '../shared/mailAccess';
+import { accessCovers, grantFor, isDavUse } from '../shared/mailAccess';
 import { OAuthProviderId } from '../shared/oauth';
 import type { Settings } from '../shared/settings';
 import { findBot } from '../shared/settings';
 import type { SettingsSource } from './botSecrets';
 import type { OAuthService } from './oauth/oauthService';
-import { mailboxBinding } from './secretBinding';
+import { davBinding, mailboxBinding } from './secretBinding';
 import type { Vault } from './vault';
 
 /**
@@ -29,6 +30,15 @@ export const StoredMailboxCredential = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('password'), username: z.string().min(1).max(320), password: z.string().min(1).max(1024) }),
 ]);
 export type StoredMailboxCredential = z.infer<typeof StoredMailboxCredential>;
+
+/**
+ * What the vault holds for a password mailbox's calendar and contacts:
+ * either a password of their own, or the note that the owner agreed to use
+ * the mailbox's own password at those addresses. The note holds no copy, so
+ * a password renewed for the mail is renewed here with it.
+ */
+export const StoredDavCredential = z.discriminatedUnion('kind', [z.object({ kind: z.literal('password'), password: z.string().min(1).max(1024) }), z.object({ kind: z.literal('mailbox') })]);
+export type StoredDavCredential = z.infer<typeof StoredDavCredential>;
 
 export interface MailboxSecretRequest {
   mailboxId: string;
@@ -95,14 +105,60 @@ export class MailboxSecrets {
       if (stored !== null && stored.kind === 'oauth') await this.oauth.revoke(stored.provider, stored.refreshToken).catch(() => false);
     }
     await this.vault.deleteScopedSecret('mailbox', mailboxId);
+    await this.vault.deleteScopedSecret('maildav', mailboxId);
     await this.record({ kind: 'credential', status: 'removed', resource: `mailbox ${mailboxId.slice(0, 64)}` });
+  }
+
+  /** Saves what the calendar and contacts of this mailbox sign in with, for the addresses it has right now. */
+  async storeDav(mailbox: MailboxConfig, credential: StoredDavCredential): Promise<void> {
+    const binding = davBinding(mailbox);
+    if (!ID_PATTERN.test(mailbox.id) || binding === null) throw new Error('The calendar and contacts of this mailbox are not set up completely, so the sign-in was not saved.');
+    const parsed = StoredDavCredential.parse(credential);
+    if (parsed.kind === 'password') this.vault.noteReleased(parsed.password);
+    await this.vault.setScopedSecret('maildav', mailbox.id, JSON.stringify(parsed), binding);
+    await this.record({ kind: 'credential', status: 'saved', resource: `mailbox ${mailbox.id}`, detail: parsed.kind === 'password' ? 'calendar and contacts' : 'calendar and contacts, with the password of the mailbox' });
+  }
+
+  async removeDav(mailboxId: string): Promise<void> {
+    if (!(await this.vault.hasScopedSecret('maildav', mailboxId))) return;
+    await this.vault.deleteScopedSecret('maildav', mailboxId);
+    await this.record({ kind: 'credential', status: 'removed', resource: `mailbox ${mailboxId.slice(0, 64)}`, detail: 'calendar and contacts' });
+  }
+
+  /** The mailbox's own password, for setting up its calendar and contacts. Stays in the main process. */
+  async mailPassword(mailbox: MailboxConfig): Promise<string | null> {
+    const binding = mailboxBinding(mailbox);
+    const stored = binding === null ? null : await this.read(mailbox.id, binding);
+    if (stored === null || stored.kind !== 'password') return null;
+    this.vault.noteReleased(stored.password);
+    return stored.password;
+  }
+
+  /** What the calendar and contacts sign in with, if it was saved for exactly these addresses. Stays in the main process. */
+  async davPassword(mailbox: MailboxConfig): Promise<string | null> {
+    const binding = davBinding(mailbox);
+    const raw = binding === null ? null : await this.vault.getScopedSecret('maildav', mailbox.id, binding);
+    if (raw === null) return null;
+    let stored: ReturnType<typeof StoredDavCredential.safeParse>;
+    try {
+      stored = StoredDavCredential.safeParse(JSON.parse(raw));
+    } catch {
+      return null;
+    }
+    if (!stored.success) return null;
+    if (stored.data.kind === 'mailbox') return mailbox.dav?.ownPassword === true ? null : this.mailPassword(mailbox);
+    if (mailbox.dav?.ownPassword !== true) return null;
+    this.vault.noteReleased(stored.data.password);
+    return stored.data.password;
   }
 
   /**
    * The credential for one use, or the reason there is none.
    * - the mailbox must exist and be switched on;
    * - a named bot must exist and have been granted exactly this use;
-   * - with no bot, the use must be one the mailbox was connected for;
+   * - with no bot, the use must be one the mailbox was connected for, and
+   *   never the calendar or contacts of a password mailbox: the app itself
+   *   reads neither, so such a request comes from nobody the owner allowed;
    * - the stored entry must have been saved for the account and servers the
    *   mailbox points at now.
    */
@@ -124,8 +180,25 @@ export class MailboxSecrets {
       if (findBot(settings, req.botId) === undefined) return refuse('not-granted', 'unknown-bot');
       // The background fetch belongs to the app, not to any bot.
       if (req.use === 'sync' || !accessCovers(grantFor(settings, req.botId, mailbox.id), req.use)) return refuse('not-granted', 'not-granted');
+    } else if (mailbox.provider === 'imap' && isDavUse(req.use)) {
+      return refuse('not-granted', 'no-bot-named');
     } else if (!featureCovers(mailbox, req.use)) {
       return refuse('not-granted', 'feature-off');
+    }
+
+    // The calendar and contacts of a password mailbox have addresses of their own, and an entry in the vault that says
+    // which password may go there. It is looked up by the use, so neither can ever stand in for the other.
+    if (mailbox.provider === 'imap' && isDavUse(req.use)) {
+      let password: string | null;
+      try {
+        password = await this.davPassword(mailbox);
+      } catch {
+        return refuse('vault', 'vault-error');
+      }
+      const username = mailbox.dav?.username ?? mailbox.imap?.username;
+      if (password === null || username === undefined) return refuse('needs-sign-in', 'nothing-saved-for-this-address');
+      await this.record({ kind: 'credential', ...(req.botId !== undefined ? { botId: req.botId } : {}), status: 'released', resource: `mailbox ${mailbox.id} for ${req.use}` });
+      return { value: { kind: 'password', username, password } };
     }
 
     const binding = mailboxBinding(mailbox);
@@ -160,11 +233,12 @@ export class MailboxSecrets {
    * inherits nothing. Returns the function that stops watching.
    */
   attach(store: SettingsSource): () => void {
-    void this.prune(store.get());
+    // Only at the start is an entry without its addresses taken away: later, one may just have been saved, a moment before them.
+    void this.prune(store.get(), true);
     return store.onChange((settings) => void this.prune(settings));
   }
 
-  async prune(settings: Settings): Promise<number> {
+  async prune(settings: Settings, withoutAddresses = false): Promise<number> {
     let removed = 0;
     try {
       const known = new Set(settings.mail.mailboxes.map((mailbox) => mailbox.id));
@@ -174,6 +248,8 @@ export class MailboxSecrets {
         removed += 1;
         await this.record({ kind: 'credential', status: 'removed', resource: `mailbox ${key.slice(0, 64)}`, detail: 'mailbox-deleted' });
       }
+      const setUp = new Set(settings.mail.mailboxes.filter((mailbox) => !withoutAddresses || mailbox.dav !== undefined).map((mailbox) => mailbox.id));
+      for (const key of await this.vault.scopedSecretKeys('maildav')) if (!setUp.has(key)) await this.removeDav(key);
     } catch (err) {
       // Only the name: an error from the vault could echo what it was handling.
       console.error('[mailbox-secrets] could not clear old sign-ins', err instanceof Error ? err.name : typeof err);
@@ -278,6 +354,8 @@ function featureCovers(mailbox: MailboxConfig, use: MailUse): boolean {
       return mailbox.features.send;
     case 'calendar-read':
     case 'calendar-write':
-      return mailbox.features.calendar;
+      return mailbox.features.calendar && hasCalendar(mailbox);
+    case 'contacts-read':
+      return hasContacts(mailbox);
   }
 }

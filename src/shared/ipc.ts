@@ -10,6 +10,8 @@ import { BROKER_MAX_BODY_BYTES, BROKER_MAX_HEADERS, BROKER_MAX_URL_CHARS } from 
 import type { BrokerErrorKind } from './broker';
 import { BrowserCommand } from './browser';
 import type { CanvasReadResult, CanvasSaveResult, FileRevision } from './canvas';
+import { DavAddress, MAX_DAV_COLLECTIONS } from './dav';
+import type { DavCheckResult } from './dav';
 import { DesktopCommand } from './desktop';
 import type { DesktopResult, DesktopStatus } from './desktop';
 import { EngineId } from './engines';
@@ -381,6 +383,9 @@ export const IPC = {
   connectorsSheetsLookUp: 'connectors:sheetsLookUp',
   connectorsSheetsLetAddRows: 'connectors:sheetsLetAddRows',
   mailListFolders: 'mail:listFolders',
+  mailCheckDav: 'mail:checkDav',
+  mailSaveDav: 'mail:saveDav',
+  mailRemoveDav: 'mail:removeDav',
   filesReadText: 'files:readText',
   filesRevisions: 'files:revisions',
   filesRevisionText: 'files:revisionText',
@@ -515,6 +520,28 @@ export const MailConnectImapReq = z.object({
   features: MailFeatures,
 });
 export type MailConnectImapReq = z.infer<typeof MailConnectImapReq>;
+
+/** Looks at the owner's calendar and contacts addresses with their sign-in. Nothing is saved by it. */
+export const MailCheckDavReq = z.object({
+  mailboxId: MailboxId,
+  calendarUrl: DavAddress.optional(),
+  contactsUrl: DavAddress.optional(),
+  /** Absent: the mailbox's own user name. */
+  username: z.string().trim().min(1).max(320).optional(),
+  /** A password for calendar and contacts alone. Kept in the vault once saved, never returned. Absent: the one in use. */
+  password: z.string().min(1).max(1024).optional(),
+  /** Goes back to the mailbox's own password where one of its own was saved before. */
+  useMailboxPassword: z.boolean().optional(),
+});
+export type MailCheckDavReq = z.infer<typeof MailCheckDavReq>;
+/** The owner's choice among what the last check of this mailbox found. Anything the check did not find is refused. */
+export const MailSaveDavReq = z.object({
+  mailboxId: MailboxId,
+  calendars: z.array(z.string().max(1000)).max(MAX_DAV_COLLECTIONS),
+  newEntriesIn: z.string().max(1000).optional(),
+  addressBooks: z.array(z.string().max(1000)).max(MAX_DAV_COLLECTIONS),
+});
+export type MailSaveDavReq = z.infer<typeof MailSaveDavReq>;
 
 export const MailAutodetectReq = z.object({ address: EmailAddress });
 export const MailboxIdReq = z.object({ mailboxId: MailboxId });
@@ -1031,6 +1058,13 @@ export interface WaivebotApi {
     releaseAttachment(mailboxId: string, messageId: string, attachmentId: string, botId: string): Promise<ReleaseAttachmentResult>;
     /** The folders the mailbox's server has, for choosing which to keep besides the inbox. Empty when it cannot be asked. */
     listFolders(mailboxId: string): Promise<MailFolderInfo[]>;
+    /**
+     * Calendar and contacts of a password mailbox. `checkDav` signs in at the addresses given and lists what is
+     * there; `saveDav` keeps the owner's choice from that list; `removeDav` forgets addresses, choice and password.
+     */
+    checkDav(req: MailCheckDavReq): Promise<DavCheckResult>;
+    saveDav(req: MailSaveDavReq): Promise<OkMessage>;
+    removeDav(mailboxId: string): Promise<void>;
   };
   /** Files the owner hands to the app. Every one goes through the isolated parser; none is opened by the page. */
   attachments: {
@@ -1526,7 +1560,8 @@ export const BrokerFetchRequest = z.object({
   type: z.literal('broker.fetch'),
   requestId: RequestId,
   url: z.string().min(1).max(BROKER_MAX_URL_CHARS),
-  method: z.enum(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']),
+  // The last two are the reading methods of calendar and contacts servers (RFC 4918, RFC 3253).
+  method: z.enum(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'PROPFIND', 'REPORT']),
   headers: z.record(z.string().min(1).max(256), z.string().max(16_384)).refine((headers) => Object.keys(headers).length <= BROKER_MAX_HEADERS, 'Too many headers.'),
   body: z
     .instanceof(Uint8Array)
@@ -1860,6 +1895,13 @@ export const HostRpcCall = z.discriminatedUnion('method', [
   z.object({ method: z.literal('voice.speak'), text: z.string().min(1).max(MAX_TTS_CHARS), part: VoiceSpeakReq.shape.part }),
   z.object({ method: z.literal('voice.test'), kind: VoiceKind }),
   z.object({ method: z.literal('mail.listFolders'), mailboxId: MailboxId }),
+  /** `handles` stand for the password: each is good only at its own address, and only through the broker. */
+  z.object({
+    method: z.literal('mail.checkDav'),
+    username: z.string().min(1).max(320),
+    calendar: z.object({ url: DavAddress, handle: z.string().min(1).max(200) }).optional(),
+    contacts: z.object({ url: DavAddress, handle: z.string().min(1).max(200) }).optional(),
+  }),
   z.object({ method: z.literal('files.readText'), botId: BotId, path: FileTextReq.shape.path, sessionId: SessionId.optional() }),
   z.object({ method: z.literal('files.revisions'), botId: BotId, path: FileTextReq.shape.path }),
   z.object({ method: z.literal('files.revisionText'), botId: BotId, revId: OpaqueId }),

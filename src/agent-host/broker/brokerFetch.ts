@@ -25,7 +25,7 @@ export interface BrokerRequestInit extends RequestInit {
   timeoutMs?: number;
 }
 
-const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
+const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'PROPFIND', 'REPORT'] as const;
 type Method = (typeof METHODS)[number];
 
 function refuse(message: string): TypeError {

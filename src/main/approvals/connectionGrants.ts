@@ -1,5 +1,7 @@
+import { calendarOfRuleKey, placeKey } from '../../agent-host/calendar/ruleKey';
 import type { ConnectorConfig } from '../../shared/connectors';
 import { dbTarget, SHEETS_CHANGE_TOOLS } from '../../shared/connectorTools';
+import { davCalendars } from '../../shared/dav';
 import { sheetRuleKey } from '../../shared/googleSheets';
 import type { Settings } from '../../shared/settings';
 import type { SettingsSource } from '../botSecrets';
@@ -70,4 +72,28 @@ export function forgetWithConnections(store: SettingsSource, inbox: Pick<Approva
     }
     before = now;
   });
+}
+
+/** Whether a rule key is about a calendar that bots cannot use any more: its mailbox is gone, or it is not among the chosen ones. */
+export function calendarIsGone(settings: Settings, ruleKey: string): boolean {
+  const about = calendarOfRuleKey(ruleKey);
+  if (about === null) return false;
+  const mailbox = settings.mail.mailboxes.find((entry) => entry.id === about.mailboxId);
+  if (mailbox === undefined) return true;
+  // The calendar of a signed-in mailbox is the one it has. A key without a calendar on a password mailbox names none.
+  if (mailbox.provider !== 'imap') return about.place !== undefined;
+  return !davCalendars(mailbox).some((calendar) => placeKey(calendar.href) === about.place);
+}
+
+/**
+ * The same for calendars: an "Always" for adding entries goes when the owner takes the calendar away, chooses
+ * others, or disconnects the mailbox. It does not come back with a mailbox or a calendar set up later.
+ */
+export function forgetWithCalendars(store: SettingsSource, inbox: Pick<ApprovalInbox, 'forgetCalendars' | 'grants' | 'list'>): () => void {
+  const look = (settings: Settings): void => {
+    if (![...inbox.grants(), ...inbox.list()].some((entry) => calendarIsGone(settings, entry.ruleKey))) return;
+    inbox.forgetCalendars((ruleKey) => calendarIsGone(settings, ruleKey)).catch((err: unknown) => console.error('[approvals] could not withdraw the permissions of a calendar', err instanceof Error ? err.name : typeof err));
+  };
+  look(store.get());
+  return store.onChange(look);
 }
