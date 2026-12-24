@@ -306,6 +306,27 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     }
   });
 
+  it('a PowerShell line that holds more than it seems to asks: other quotes, other line ends, an argument glued to a quoted one', async () => {
+    const inPowershell = (command: string): Promise<GitJudgement> =>
+      judgeGitRequest({ request: { payload: { tool: 'run_command', shell: 'powershell', command, cwd: repo, stdin: null, timeoutMs: 120000, network: { mode: 'off' }, outsideContainer: true } }, policy: policy() });
+    expect(await inPowershell("git commit -m 'done'")).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'local' } });
+    // Each of these runs a second command, or hands Git a word that is not the one the line seems to hold.
+    for (const line of [
+      "git commit -m 'x\u2019; git push; \u2018y'",
+      'git commit -m \u201cx"; git push; "y\u201d',
+      'git status\rgit push',
+      'git status # x\rgit push',
+      "git log 'main'--output=notes.txt",
+      "git log $(1)#'\n; git push #'",
+      'git log a>&git push',
+      'git log -a$HOME',
+      'git log -a`; git push',
+      '$y=git push',
+      'return git push',
+    ])
+      expect((await inPowershell(line)).ok, JSON.stringify(line)).toBe(false);
+  });
+
   it('asks for every kind of Git command that is never learned', async () => {
     expect(await why('git config user.name x')).toBe('git-changes-configuration');
     expect(await why('git -c core.pager=evil log')).toBe('git-sets-configuration');

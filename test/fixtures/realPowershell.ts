@@ -1,0 +1,214 @@
+/**
+ * Asks PowerShell itself how it reads a command line, for the tests that compare the app's reading with it
+ * (test/unit/powershellReading.test.ts).
+ *
+ * `read` only has a line taken apart by PowerShell's own parser. `run` also carries it out, with a stand-in for
+ * `git` that writes down the arguments it was given and does nothing else. Lines go in and answers come out as
+ * Base64, one to a line of a file, so nothing on the way can change a character.
+ */
+import { execFile, execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
+import { WINDOWS } from './platform';
+
+export interface Reading {
+  /** PowerShell refuses the line, so nothing in it runs. */
+  refused: boolean;
+  /** The arguments of each `git` in the line, wherever it stands. Null where one of them is a value to be worked out. */
+  gits: (string[] | null)[];
+  /** What the stand-in was really started with. Null when the line was not carried out. */
+  runs: string[][] | null;
+}
+
+/** Written for Windows PowerShell 5.1 as well as PowerShell 7. */
+const SCRIPT = String.raw`
+param([string]$In, [string]$Out, [string]$Run)
+$utf8 = New-Object System.Text.UTF8Encoding $false
+function Pack($text) { return [Convert]::ToBase64String($utf8.GetBytes([string]$text)) }
+$answers = New-Object System.Collections.Generic.List[string]
+foreach ($packed in [System.IO.File]::ReadAllLines($In)) {
+  $line = $utf8.GetString([Convert]::FromBase64String($packed))
+  $tokens = $null; $errors = $null
+  $ast = [System.Management.Automation.Language.Parser]::ParseInput($line, [ref]$tokens, [ref]$errors)
+  if ($errors.Count -gt 0) { $answers.Add('refused'); continue }
+  $gits = @()
+  foreach ($command in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)) {
+    if ([string]$command.GetCommandName() -ne 'git') { continue }
+    $words = @()
+    for ($i = 1; $i -lt $command.CommandElements.Count; $i += 1) {
+      $element = $command.CommandElements[$i]
+      if ($element -is [System.Management.Automation.Language.StringConstantExpressionAst]) { $words += 'w' + (Pack $element.Value) }
+      elseif ($element -is [System.Management.Automation.Language.ConstantExpressionAst]) { $words += 'w' + (Pack $element.Extent.Text) }
+      elseif ($element -is [System.Management.Automation.Language.CommandParameterAst] -and $null -eq $element.Argument) { $words += 'w' + (Pack $element.Extent.Text) }
+      else { $words += '?' }
+    }
+    $gits += ',' + ($words -join ',')
+  }
+  $ran = '-'
+  $behind = @($ast.FindAll({ param($n) $n.PSObject.Properties['Background'] -and $n.Background }, $true)).Count
+  if ($Run -eq 'yes' -and $behind -eq 0) {
+    [System.IO.File]::WriteAllText($env:WAIVEBOT_TEST_ARGS, '')
+    try { $null = . ([scriptblock]::Create($line)) 2>&1 3>&1 } catch { $null = $_ }
+    $ran = 'r' + (Pack ([System.IO.File]::ReadAllText($env:WAIVEBOT_TEST_ARGS)))
+  }
+  $answers.Add('read ' + $ran + ' ' + ($gits -join ' '))
+}
+[System.IO.File]::WriteAllLines($Out, $answers)
+`;
+
+/** For the C# compiler that is part of Windows, so nothing newer than C# 5. */
+const STAND_IN_CS = String.raw`
+using System;
+using System.IO;
+using System.Text;
+static class Git {
+  static int Main(string[] args) {
+    StringBuilder all = new StringBuilder("\u0002");
+    foreach (string arg in args) all.Append('\u0001').Append(arg);
+    File.AppendAllText(Environment.GetEnvironmentVariable("WAIVEBOT_TEST_ARGS"), all.ToString(), new UTF8Encoding(false));
+    return 0;
+  }
+}
+`;
+const STAND_IN_SH = `#!/bin/sh
+{ printf '\\002'; for arg in "$@"; do printf '\\001%s' "$arg"; done; } >> "$WAIVEBOT_TEST_ARGS"
+`;
+
+/** Puts a program called `git` into a folder of its own and returns that folder. */
+function standIn(dir: string): string {
+  const bin = join(dir, 'bin');
+  mkdirSync(bin, { recursive: true });
+  if (!WINDOWS) {
+    const file = join(bin, 'git');
+    writeFileSync(file, STAND_IN_SH);
+    chmodSync(file, 0o755);
+    return bin;
+  }
+  const windows = process.env['SystemRoot'] ?? 'C:\\Windows';
+  const compiler = ['Framework64', 'Framework'].map((name) => join(windows, 'Microsoft.NET', name, 'v4.0.30319', 'csc.exe')).find((file) => existsSync(file));
+  if (compiler === undefined) throw new Error('The C# compiler that is part of Windows was not found.');
+  const source = join(dir, 'Git.cs');
+  writeFileSync(source, STAND_IN_CS);
+  execFileSync(compiler, ['/nologo', '/target:exe', `/out:${join(bin, 'git.exe')}`, source], { windowsHide: true });
+  return bin;
+}
+
+const unpack = (packed: string): string => Buffer.from(packed, 'base64').toString('utf8');
+
+export interface RealPowershell {
+  version: string;
+  /** Has every line taken apart; with `run`, carries each one out as well. The answers are in the order of the lines. */
+  read(lines: readonly string[], options?: { run?: boolean }): Promise<Reading[]>;
+}
+
+/** One PowerShell by name, or null when this computer does not have it. `dir` is an empty folder of the test's own. */
+export async function realPowershell(name: 'pwsh' | 'powershell', dir: string): Promise<RealPowershell | null> {
+  const bin = standIn(dir);
+  const script = join(dir, 'read.ps1');
+  // With a mark at the front: Windows PowerShell 5.1 reads a script without one in the old code page.
+  writeFileSync(script, `\ufeff${SCRIPT}`);
+  const work = join(dir, 'work');
+  mkdirSync(work, { recursive: true });
+  const env = { ...process.env, PATH: `${bin}${delimiter}${process.env['PATH'] ?? ''}`, WAIVEBOT_TEST_ARGS: join(dir, 'args'), POWERSHELL_TELEMETRY_OPTOUT: '1' };
+  const start = (args: string[]): Promise<string> =>
+    new Promise((resolve, reject) => {
+      execFile(name, ['-NoProfile', '-NonInteractive', ...(WINDOWS ? ['-ExecutionPolicy', 'Bypass'] : []), ...args], { cwd: work, env, windowsHide: true, timeout: 240_000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+        if (err === null) resolve(stdout);
+        else reject(new Error(`${name}: ${err.message}\n${stderr}`));
+      });
+    });
+  let version: string;
+  try {
+    version = (await start(['-Command', '$PSVersionTable.PSVersion.ToString()'])).trim();
+  } catch (err) {
+    if (/ENOENT/.test(String(err))) return null;
+    throw err;
+  }
+  let count = 0;
+  return {
+    version,
+    async read(lines, options = {}) {
+      count += 1;
+      const input = join(dir, `in${String(count)}`);
+      const output = join(dir, `out${String(count)}`);
+      writeFileSync(input, lines.map((line) => Buffer.from(line, 'utf8').toString('base64')).join('\n'));
+      await start(['-File', script, '-In', input, '-Out', output, '-Run', options.run === true ? 'yes' : 'no']);
+      const answers = readFileSync(output, 'utf8').replace(/^\ufeff/, '').split(/\r?\n/).filter((answer) => answer !== '');
+      if (answers.length !== lines.length) throw new Error(`${name} answered ${String(answers.length)} of ${String(lines.length)} lines`);
+      return answers.map((answer): Reading => {
+        if (answer === 'refused') return { refused: true, gits: [], runs: null };
+        const [, ran = '-', ...gits] = answer.split(' ');
+        return {
+          refused: false,
+          gits: gits.filter((git) => git !== '').map((git) => {
+            const words = git.split(',').filter((word) => word !== '');
+            return words.includes('?') ? null : words.map((word) => unpack(word.slice(1)));
+          }),
+          runs: ran === '-' ? null : unpack(ran.slice(1)).split('\u0002').slice(1).map((run) => run.split('\u0001').slice(1)),
+        };
+      });
+    },
+  };
+}
+
+/**
+ * Lines that are read in an unexpected way, or nearly. `git evil` stands for a second command somebody would like
+ * to hide. Every line may be carried out: whatever it starts is the stand-in, and what it writes stays in the
+ * test's folder.
+ */
+export const ODD_LINES: readonly string[] = [
+  // Curly quotes are quotes, and any one of a kind closes any other.
+  "git commit -m 'x\u2019; git evil; \u2018y'", 'git commit -m \u201cx"; git evil; "y\u201d', 'git commit -m "x\u201d; git evil; \u201ey"', "git \u2018a b\u2019", "git \u201aa b\u201b c", 'git \u201ca\u2019b\u201d', "git \u2018a\u201cb\u2019c",
+  "git a\u201cb c\u201dd", "'a\u2018\u2019b';git evil", '"a\u201c\u201db";git evil', "git 'a''b'", "git 'a\u2018\u2019b'", 'git "a""b"', "git @\u2018\nx\n\u2019@", "git @'\nx\n'@;git evil",
+  // A carriage return alone ends a line. These blanks are blanks, those are not.
+  'git status\rgit evil', 'git status\r\ngit evil', 'git a\r\r\ngit evil', 'git a # x\rgit evil', 'git a # x\u2028git evil', 'git a\vb\fc\u00a0d\u2003e\u3000f\u0085g\u2028h', 'git a\u200bb\u180ec', '\u00a0git a',
+  // A word that begins with a quote ends with it.
+  "git push 'origin'--force bot", 'git push "origin"--force bot', "git add 'a.txt'--force", "git -C 'sub'--git-dir=x status", "git 'a'\"b\"", "git 'a'b'c'd", "git a'b'\"c\"'d'", "git a'b c'd", 'git a"b c"d', "git ''a", "git a''", "git 'a'#b c",
+  "git 'a'=b", "git 'a':b", "git 'a'/b", "git 'a'\\b", "git 'a'@b", "git 'a'>b", "git 'a'2>&1", "git 'a','b'", "git 'x','a'--force", "git x,'a'--force", "git x, 'a'b", "git 'abc'.Length", "git 'abc'[0]", "git 'abc'::x", "git 'abc'(1)", "git 'abc'.", "git 'abc'.a'b c'd",
+  "& git a", "& 'git'a", "& 'git' a", "& g'it' a", "'git' a", "git'x' a", "git ~'b c'd", "git [a'b']c", "git a='b c'd",
+  // Comments begin where a word could, and nowhere else.
+  'git a#b c', 'git a<#x#>b', "git 'a'<#x#>b", 'git a <#x#> b', 'git add a<#;git evil #>', 'git -a<#;git evil#>', 'git $(1)#;git evil', "git $(1)#'\n;git evil#'", "git a(1)#'\n;git evil#'", "git 1#;git evil", "'a'.Length#'\n;git evil#'", "$y=1#'\n;git evil#'",
+  "return 1#'\ngit evil #'", "$y.z#'\ngit evil #'", "git a,#'\ngit evil #'", "&{git a # } 'x\n;git evil}#'", "&{git a <# ' #>};git evil;{ <# ' #> }", 'git a|#x\ngit evil', 'git a|<#x#>git evil', '<#x#>git evil', '#x\rgit evil',
+  // The name of a parameter ends at a dot or a bracket, and knows no escape.
+  'git -C.x status', 'git -a.b.c', 'git -a[0]', 'git --foo.bar', 'git -5.5', 'git -.b', "git -'a'.b", "git -a.'b c'", "git -a:'b'c", 'git -a:b.c', 'git -a:-b.c', 'git -a: y', 'git -a`;git evil', 'git -a` b', 'git -a`\nb', 'git -a$HOME', 'git -a$(git evil)', "git -a'b'c", 'git -a=b.c',
+  'git \u2013force', 'git \u2014-force', 'git -\u2013force', 'git \u2013a.b', 'git a\u2013b',
+  // The escape.
+  'git a`;b', 'git a`\nb', 'git a`\r\ngit evil', 'git a `\n b', 'git a `\r\n b', 'git a `\rgit evil', "git `'a", 'git a`"b', "git 'a'`;git evil", "git 'a' `\n'b'", 'git "a`"b"', 'git "a``";git evil', 'git "`$(git evil)"', 'g`it a',
+  // Redirections.
+  'git a>b', 'git a >b c', "git a >'x'c", 'git a 2>&1', 'git a 2>&1b', 'git a 2>x', 'git a 7>x', 'git a 12>x', 'git a *>x', 'git a**>x', 'git a>&git evil', 'git a >&1', 'git a >& git evil', 'git a 1>&2', 'git a<b', 'git a 2>>x c', 'git a > $y c',
+  // Variables, brackets, and what is worked out first.
+  'git $y#;git evil', "git $y#'\ngit evil #'", 'git $y`;git evil', 'git ${y`}}', "git ${y`}'}; git evil; ${z`}'}", 'git "${y}";git evil', 'git "$(git evil)"', 'git "a$(\'b"c\')d";git evil', 'git a$(git evil)b', 'git {git evil}', 'git a{git evil}', 'git (git evil)', 'git a@(git evil)', 'git @y', '& {git evil}', 'if(1){git evil}',
+  // A command behind something else.
+  'return git evil', 'throw git evil', '$y=git evil', '$y = git evil', '$y =git evil', '$y.z = git evil', '$a, $b = git evil', '$a=$b=git evil', '$a = $b = git evil', '$y+=git evil', '$y = & git evil', '$y = `\ngit evil', '[string]$y=git evil', "$y='a';git evil",
+  // The rest of the line as it stands.
+  "git --% 'x\ngit evil'", 'git --% x | git evil', 'git --% a b', "git '--%' a",
+  // One after the other.
+  'git a;git b', 'git a|git b', 'git a&&git b', 'git a||git b', 'git a&git b', 'git a &', 'git a\n|git b', 'git a|\rgit b', 'git a;;git b', 'git a;', 'git\ta',
+  // Plain ones, which have to stay readable.
+  'git status', "git commit -m 'New prices'", 'git commit -m "New prices"', 'git push origin HEAD:refs/heads/bot', 'git log --pretty=format:%h -n 5', 'git diff HEAD~1 HEAD^ -- a/b.txt', 'git -c user.name=x fetch git@box:shop.git', 'git fetch ssh://git@box/~/shop', 'git add .', 'git add ..\\a.txt', 'git show HEAD:./a.txt', 'git log -5 -U3 --since=2.weeks', 'git add 1.5 0x10 1kb 01 1e3',
+];
+
+const PIECES: readonly string[] = [
+  'git evil', 'git evil', 'git evil', ' ', ' ', ' ', ' ', '\n', '\n', '\r', '\r\n', ';', ';', '|', '||', '&&', '&', "'", "'", "'", '"', '"', '"', '\u2018', '\u2019', '\u201a', '\u201b', '\u201c', '\u201d', '\u201e', '`', '`', '-a', '--a', '-C', '-', '\u2013', '.', '..', '[', ']',
+  '(', ')', '{', '}', '$x', '$(', '${x}', '$', '@', '#', '#', '#', '<#', '<#', '#>', '#>', '<', '>', '>>', '2>', '2>&1', '*>&1', '>&', ',', ',', ':', '::', '=', 'a', 'b', '1', '1.5', '%', '?', '!', '~', '*', '\u2028', '\u00a0', '\u0085', '\t', '\\', '$y=', '$y = ', '$a,$b=', '$a, $b = ', '$y =', '$y.z=', '$y+=',
+  '$y??=', '$y=$z=', '[string]$y=', 'throw ', 'return ', 'if(1){', '@{', '@(', "'a'", '"a"', '\u2018a\u2019', '-a:', '--%', '+', '-join', 'in',
+];
+const BEGINNINGS: readonly string[] = ['git ', 'git ', 'git ', 'git a', 'git -a', "git 'a'", '', '', '$x', "'a'", '1', '& git ', '$y=git a', 'return git a', '$y = git ', '$y =git '];
+const ENDINGS: readonly string[] = ["#'", '#"', "'", '"', '#>', ')', '}', ' git evil', " git evil #'"];
+
+/** Lines put together at random from the pieces above, always the same ones for the same number. */
+export function randomLines(count: number, seed: number): string[] {
+  let state = seed | 0;
+  const next = (below: number): number => {
+    state = (state + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) % below;
+  };
+  const pick = (from: readonly string[]): string => from[next(from.length)] as string;
+  return Array.from({ length: count }, () => {
+    let line = pick(BEGINNINGS);
+    for (let left = 1 + next(9); left > 0; left -= 1) line += pick(PIECES);
+    return next(4) === 0 ? line + pick(ENDINGS) : line;
+  });
+}
