@@ -177,6 +177,33 @@ describe('an address or an invitation put together out of pieces', () => {
   });
 });
 
+describe('an address that is not alone', () => {
+  it('ends where the link it was written in ends, whatever follows the bracket', () => {
+    expect(shown('[a](https://x.example/p)|[b](https://y.example/q)')).toBe('a (<https://x.example/p>)\\|b (<https://y.example/q>)');
+    expect(shown('[a](https://x.example/p)and more')).toBe('a (<https://x.example/p>)and more');
+    expect(shown('[https://x.example/p](https://x.example/p)/q')).toBe('<https://x.example/p>/q');
+    expect(shown('[http:](http:)//x.example/p')).toBe('<http://x.example/p>');
+  });
+
+  it('is found as quickly behind thousands of brackets', () => {
+    const started = performance.now();
+    for (const tail of [')', '(', '()', ')(', ').', '))(']) shown(`https://a.example/${tail.repeat(Math.floor(11_900 / tail.length))}`);
+    // It took more than a second for one of them when the brackets were counted again for each.
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(shown('(see https://a.example/x(1)).')).toBe('(see <https://a.example/x(1)>).');
+    expect(shown('https://a.example/x))).')).toBe('<https://a.example/x>))).');
+  });
+});
+
+describe('a line that opens a block of code', () => {
+  it('goes, with the name of a language; with anything more on it, it is shown', () => {
+    expect(shown('```ts\nconst a = 1;\n```')).toBe('const a = 1;');
+    expect(shown('```The total is 240 euros.')).toBe('The total is 240 euros.');
+    expect(shown('Hello.\n```The total is 240 euros.\nBye.')).toBe('Hello.\nThe total is 240 euros.\nBye.');
+    expect(shown('```Done')).toBe('Done');
+  });
+});
+
 describe('a secret of the vault\'s', () => {
   // Put together here, so that no key-shaped string stands in this file.
   const SECRET = ['wbt', 'live', 'Abcdef123456'].join('_');
@@ -217,6 +244,42 @@ describe('a secret of the vault\'s', () => {
     expect(letters(out)).not.toContain(letters(SECOND));
     expect(out).toContain(MARK);
     expect(out).toMatch(/Before\. .*After\./s);
+  });
+
+  // Nine letters and digits, as an ordinary password has them.
+  const PASSWORD = ['Blue', 'Fox91!'].join('');
+  it.each([
+    ['a sign', `${PASSWORD.slice(0, 5)}-${PASSWORD.slice(5)}`],
+    ['a full stop and a blank', `${PASSWORD.slice(0, 5)}. ${PASSWORD.slice(5)}`],
+    ['a line break', `${PASSWORD.slice(0, 5)}\n${PASSWORD.slice(5)}`],
+    ['a backslash in an address', `https://x.example/${PASSWORD.slice(0, 5)}\\${PASSWORD.slice(5)}`],
+    ['the end of a sentence missing', PASSWORD.slice(0, 9)],
+  ])('a shorter one of letters and digits is found with %s in it', (_what, text) => {
+    const out = post(`Before. ${text} After.`, { secrets: [PASSWORD] });
+    expect(letters(out)).not.toContain(letters(PASSWORD));
+    expect(out).toContain(MARK);
+  });
+
+  it('is found in an address with signs that cannot be read, and in one encoded more than once', () => {
+    const percent = (text: string): string => [...text].map((char) => `%${char.charCodeAt(0).toString(16)}`).join('');
+    const half = `${SECRET.slice(0, 9)}${percent(SECRET.slice(9, 11))}${SECRET.slice(11)}`;
+    for (const address of [half, `${half}?%ff`, `${half}?a=%zz&b=%`, half.replace(/%/g, '%25'), half.replace(/%/g, '%2525'), `${SECRET.slice(0, 9)}%ff${percent(SECRET.slice(9))}%e2%82`]) {
+      const out = post(`Before. https://x.example/${address} After.`);
+      expect(out, address).toContain(`> Before. ${MARK} After.`);
+    }
+  });
+
+  it('is looked for in the whole of an address, also in what is not shown of it', () => {
+    // The address is too long to be shown whole, and the part that is shown would end one character before the key does.
+    const start = 'https://x.example/';
+    const long = `${start}${'a'.repeat(120 - start.length + 'https://'.length - SECRET.length)}${SECRET}/${'b'.repeat(500)}`;
+    for (const address of [long, long.replace(SECRET, `/${SECRET.slice(1)}${SECRET.slice(0, 1)}`).replace('/b', `/${SECRET}b`)]) {
+      const out = post(`Before. ${address} After.`);
+      expect(letters(out)).not.toContain(letters(SECRET).slice(0, 12));
+      expect(out).toContain(`> Before. ${MARK} After.`);
+    }
+    // What is left out of an address of Discord's own does not bring two halves together.
+    expect(letters(post(`https://discord.gg/${SECRET.slice(0, 9)}#filler ${SECRET.slice(9)}`))).not.toContain(letters(SECRET));
   });
 
   it('is taken out of the task’s and the bot’s name as well, also in the one line for a run without a result', () => {

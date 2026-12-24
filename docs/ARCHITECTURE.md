@@ -2461,7 +2461,7 @@ Unit: `test/unit/results/delivery.test.ts` (the delivery with the real scheduler
 - The host's word is taken for the answer and whose words it is, for when the run began, for the task as it is now, and for the post.
 - `result-maybe-sent` is recorded also when the message did arrive.
 - A post that has begun cannot be taken back: what the owner does in that moment stops the rest, not this message.
-- Secrets are recognised only among `Vault.releasedValues` (saved or handed out since the app started, the newest 500), from six characters on, and not when they are encoded, reversed or spelled out.
-- After the clock was set back, a run already going at that moment can be recorded as `earlier-run`.
+- Secrets are recognised only among `Vault.releasedValues` (saved or handed out since the app started, the newest 500), from six characters on, and not when they are encoded, reversed or spelled out, or have other letters or digits between their parts. Signs and blanks in the middle are seen through only from 12 letters and digits on, or from 8 when the secret has both.
+- After the clock was set back, a run already going at that moment can be recorded as `earlier-run`. The other way round, a run that began before the owner's last change can count as begun after it, and its result is sent.
 - A host that ends while a run is going reports that run as `stale` at its next start, and the owner then gets that line.
 - Telegram and Slack are not built.

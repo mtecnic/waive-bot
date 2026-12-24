@@ -44,7 +44,9 @@ const ADDRESS_MAX = 400;
 const TEXT_MAX = 12_000;
 
 const MASKED_LINK = /!?\[([^[\]\n]{0,300})\]\(\s*<?([^\s<>()]+(?:\([^\s()]*\)[^\s()<>]*)*)>?(?:\s+["'][^"'\n]{0,300}["'])?\s*\)/g;
-const ADDRESS = /https?:\/\/[^\s<>"'`]+/giu;
+/** Stands behind the address of a masked link, so that what follows its bracket is not read as part of it. A private-use character, as in secrets.ts. */
+const TARGET_END = '\ue002';
+const ADDRESS = /https?:\/\/[^\s<>"'`\ue002]+/giu;
 const DISCORD_HOST = /(?:^|\.)discord(?:app)?\.[a-z]+\.?$/i;
 /** The start of an address of Discord's own, wherever it stands: an invitation inside another address is one too. */
 const DISCORD_ADDRESS = /(discord(?:app)?)\.(?=(?:gg|com|gifts?|new)(?![a-z0-9]))/giu;
@@ -74,8 +76,8 @@ function escaped(text: string): string {
   );
 }
 
-/** An address as it is shown: whole and pressable (between `ADDRESS_START` and `ADDRESS_END`), or as words like any others. */
-function shownAddress(raw: string): string {
+/** An address the way it is reached, between `ADDRESS_START` and `ADDRESS_END`; the words as they stand when it is none. */
+function markedAddress(raw: string): string {
   let url: URL;
   try {
     url = new URL(raw);
@@ -85,19 +87,29 @@ function shownAddress(raw: string): string {
   url.username = '';
   url.password = '';
   // The parser leaves a backslash after the "?" as it is; here it could be read as one that escapes the closing bracket.
-  const href = url.href.replace(/\\/g, '%5C');
-  if (DISCORD_HOST.test(url.hostname) || href.search(DISCORD_ADDRESS) !== -1) return `${url.host}${url.pathname}${url.search}`.slice(0, ADDRESS_MAX);
-  if (href.length > ADDRESS_MAX) return `${`${url.host}${url.pathname}`.slice(0, 120)} … (a very long address, not shown whole)`;
-  return `${ADDRESS_START}${href}${ADDRESS_END}`;
+  return `${ADDRESS_START}${url.href.replace(/\\/g, '%5C')}${ADDRESS_END}`;
 }
+
+const MARKED = new RegExp(`${ADDRESS_START}([^${ADDRESS_END}]*)${ADDRESS_END}`, 'gu');
+
+/** The line with every address that is not to be pressed turned into words like any others. The rest keep their marks. */
+const withoutUnpressable = (line: string): string =>
+  line.replace(MARKED, (marked, href: string) => {
+    const url = new URL(href);
+    if (DISCORD_HOST.test(url.hostname) || href.search(DISCORD_ADDRESS) !== -1) return `${url.host}${url.pathname}${url.search}`.slice(0, ADDRESS_MAX);
+    return href.length > ADDRESS_MAX ? `${`${url.host}${url.pathname}`.slice(0, 120)} … (a very long address, not shown whole)` : marked;
+  });
 
 /** Punctuation that ends a sentence, or closes a bracket opened before the address, is not part of the address. */
 function endOfAddress(found: string): number {
+  // Counted once: a page can make a bot write thousands of brackets.
+  const opened = found.split('(').length;
+  let closed = found.split(')').length;
   let end = found.length;
   for (; end > 0; end -= 1) {
     const last = found[end - 1] as string;
-    if (last === ')' && found.slice(0, end).split('(').length > found.slice(0, end - 1).split(')').length) break;
-    if (!/[.,;:!?*_~|)\]}]/.test(last)) break;
+    if (!/[.,;:!?*_~|)\]}]/.test(last) || (last === ')' && opened >= closed)) break;
+    if (last === ')') closed -= 1;
   }
   return end;
 }
@@ -117,7 +129,10 @@ function plainLine(raw: string): string {
     // Backticks go before anything else is looked for: an address may be written half inside a piece of code.
     .replace(/`{1,2}([^`]+)`{1,2}/g, (_all, code: string) => setAside(code))
     .replace(/`/g, '')
-    .replace(MASKED_LINK, (_all, label: string, target: string) => (label.trim() === '' || label.trim() === target ? target : `${label.trim()} (${target})`));
+    .replace(MASKED_LINK, (_all, label: string, target: string) => {
+      const end = /^https?:\/\//i.test(target) ? TARGET_END : '';
+      return label.trim() === '' || label.trim() === target ? `${target}${end}` : `${label.trim()} (${target}${end})`;
+    });
   const plain = eachAddress(line, setAside)
     .replace(/^(\s*)(?:#{1,6}|-#)\s+/, '$1')
     .replace(/^(\s*)[*+•]\s+/, '$1- ')
@@ -125,7 +140,7 @@ function plainLine(raw: string): string {
     .replace(/(?<!\w)__(?=\S)(.*?\S)__(?![\w.])/g, '$1')
     .replace(/(?<![\w*])\*(?=[^\s*])([^*]*[^\s*])\*(?![\w*])/g, '$1')
     .replace(/(?<!\w)_(?=[^\s_])([^_]*[^\s_])_(?!\w)/g, '$1');
-  return eachAddress(putBack(plain), shownAddress);
+  return eachAddress(putBack(plain), markedAddress).replaceAll(TARGET_END, '');
 }
 
 /** A plain line as pieces that are safe to post and are not cut in two (words, spaces, addresses). */
@@ -137,20 +152,29 @@ function piecesOf(line: string): string[] {
     .filter((piece) => piece !== '');
 }
 
+/** A line that only opens or closes a block of code, with the name of a language at most. */
+const FENCE = /^\s*(?:`{3,}|~{3,})\s*[\w+#.-]*\s*$/;
+
 /** The bot's text as lines of such pieces: no code fences, no rules across the page, at most one empty line in a row, and no secret. */
-function linesOf(text: string, secrets: readonly string[], cut: boolean): string[][] {
+function linesOf(text: string, secrets: readonly string[], cut: boolean, fences = false): string[][] {
   const plain = withoutMarkedSecrets(text, secrets)
     .split('\n')
-    .filter((raw) => !/^\s*(?:`{3}|~{3})[^`~]*$/.test(raw))
-    .map((raw) => (/^\s*([-*_])(?:\s*\1){2,}\s*$/.test(raw) ? '' : plainLine(raw)));
+    .filter((raw) => fences || !FENCE.test(raw))
+    .map((raw) => (/^\s*([-*_])(?:\s*\1){2,}\s*$/.test(raw) ? '' : plainLine(raw)))
+    .join('\n');
+  // Secrets are looked for in the whole of an address, before any of it is left out, and again when something was:
+  // that can bring two halves together.
+  const whole = withoutSecrets(plain, secrets, cut);
+  const shown = whole.split('\n').map(withoutUnpressable).join('\n');
   const lines: string[][] = [];
-  for (const line of withoutSecrets(plain.join('\n'), secrets, cut).split('\n')) {
+  for (const line of (shown === whole ? whole : withoutSecrets(shown, secrets, cut)).split('\n')) {
     const pieces = piecesOf(line);
     if (pieces.length === 0 && (lines.length === 0 || lines.at(-1)?.length === 0)) continue;
     lines.push(pieces);
   }
   while (lines.at(-1)?.length === 0) lines.pop();
-  return lines;
+  // One word behind an opening fence is the whole answer, and not the name of a language.
+  return lines.length === 0 && !fences && /[\p{L}\p{N}]/u.test(text) ? linesOf(text, secrets, cut, true) : lines;
 }
 
 /** Where a piece longer than a whole message may be cut: never inside an emoji, never between a backslash and what it is for. */

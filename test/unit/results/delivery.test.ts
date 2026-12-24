@@ -704,8 +704,11 @@ describe('which runs', () => {
     await made.run({ status: 'interrupted' });
     await made.report({ status: 'rate-limited', summary: 'Skipped' });
     await made.run({ summary: '' });
+    expect(rows(made)).toEqual(['result-sending-on: routine brief']);
+    // Not empty, and still nothing to show: the log says that nothing was sent.
     await made.run({ summary: '\u200b' });
     expect(made.mock.messages).toEqual([]);
+    expect(rows(made).slice(1)).toEqual(['result-not-sent: routine brief; nothing-to-show']);
     await made.run({ status: 'partial', summary: 'Two of three folders are done.' });
     expect(sent(made)[0]).toMatch(/It stopped before it was finished\.\n.*\n> Two of three folders are done\.$/);
     await made.run({ status: 'partial', summary: '' });

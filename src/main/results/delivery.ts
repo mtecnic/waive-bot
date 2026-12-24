@@ -133,7 +133,7 @@ const EMPTY: State = { version: 1, choices: [], waiting: [], handled: [], sentAt
 const DM: ResultPlace = 'discord-dm';
 
 /** Why something was certainly not sent, as the activity log has it. Fixed words; the page says them in full (activity/describe.ts). */
-type Reason = DiscordOwnerProblem | 'owner-changed' | 'task-unknown' | 'task-changed' | 'earlier-run' | 'too-old' | 'held-back' | 'refused-by-discord' | 'switched-off' | 'not-saved';
+type Reason = DiscordOwnerProblem | 'owner-changed' | 'task-unknown' | 'task-changed' | 'earlier-run' | 'too-old' | 'held-back' | 'refused-by-discord' | 'switched-off' | 'not-saved' | 'nothing-to-show';
 
 /** What the owner's choice is for: what the task does and says it is. Not when it is switched on, or its limits. */
 function markOf(routine: Routine): string {
@@ -430,8 +430,9 @@ export class ResultDelivery {
       const { text, more } = await this.answerOf(run);
       const { messages, characters, cut } = resultMessages({ ...named, at, text, finished: run.status === 'success', more });
       if (messages.length > 0) Object.assign(entry, { kind: 'result', messages, characters, cut });
-      // Finished with nothing to say: nothing is sent. Stopped half way with nothing to say: that is worth a line.
-      else if (run.status === 'success') return void (await this.persist());
+      // Finished with nothing to say: nothing is sent, and the log says so when there was something in it all the same.
+      // Stopped half way with nothing to say: that is worth a line.
+      else if (run.status === 'success') return text.trim() === '' ? void (await this.persist()) : await refuse('nothing-to-show');
     }
     if (entry.messages.length === 0) {
       const due = Date.parse(run.scheduledFor);
