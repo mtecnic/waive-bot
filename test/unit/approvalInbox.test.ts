@@ -222,6 +222,25 @@ describe('ApprovalInbox', () => {
       expect(await inbox.request(request({ chatPreset: 'full' }), 'r-locked')).toEqual({ outcome: 'denied', by: 'policy', reasonCode: 'preset-locked' });
     });
 
+    it('with nobody present a looser level chosen in the chat does not count, and a stricter one does', async () => {
+      const { inbox, state } = await rig(dir);
+      const alone = { unattended: true, runId: 'run-later' } as const;
+      // The bot asks for everything; the owner turned this chat up while sitting there.
+      for (const chatPreset of ['trusted', 'full'] as const) {
+        expect(await runs(inbox, fetch({ chatPreset })), chatPreset).toBe(true);
+        expect((await inbox.request(fetch({ ...alone, chatPreset }), 'a')).outcome, chatPreset).toBe('queued');
+      }
+      expect((await inbox.request(change({ ...alone, chatPreset: 'full' }), 'b')).outcome).toBe('queued');
+      // In between: what the bot's own level allows runs, what only the chat's would allow does not.
+      state.settings = at('trusted');
+      expect(await inbox.request(fetch({ ...alone, chatPreset: 'full' }), 'c')).toMatchObject({ outcome: 'approved', via: 'rule' });
+      expect((await inbox.request(change({ ...alone, chatPreset: 'full' }), 'd')).outcome).toBe('queued');
+      // Turned down in the chat: that holds as well, and "Read only" there refuses.
+      state.settings = at('full');
+      expect((await inbox.request(change({ ...alone, chatPreset: 'trusted' }), 'e')).outcome).toBe('queued');
+      expect(await inbox.request(request({ ...alone, chatPreset: 'locked' }), 'f')).toEqual({ outcome: 'denied', by: 'policy', reasonCode: 'preset-locked' });
+    });
+
     it('an unattended run follows the bot\'s level for what it allows, and whatever would ask is queued as before', async () => {
       const { inbox, state } = await rig(dir);
       const night = { runId: 'routine-run-1', taskId: 'routine-task-1', sessionId: 'routine-1', unattended: true } as const;
@@ -313,6 +332,22 @@ describe('ApprovalInbox', () => {
       expect(await waiting(inbox, 3)).toHaveLength(3);
       for (const ref of ['r3', 'r4', 'r6']) inbox.cancel(ref);
       await Promise.all([otherKey, otherRun]);
+    });
+
+    it('allow for this task is for the time the owner is there: a turn the app starts later in the same task, or a job handed out in it, is asked about', async () => {
+      const { inbox } = await rig(dir);
+      await ask(inbox, request(), { decision: 'allow', scope: 'allow-for-task' });
+      await ask(inbox, command('npm test && npm run lint', { ruleKey: 'shell:compound', alwaysAllowOffered: false }), { decision: 'allow', scope: 'allow-for-task' });
+      const compound = command('npm test && npm run lint', { ruleKey: 'shell:compound', alwaysAllowOffered: false });
+
+      // Another turn of the owner's in that task: nothing is asked twice.
+      expect(await inbox.request(request({ runId: 'run-2', payload: { path: '2.txt' } }), 'r2')).toMatchObject({ outcome: 'approved', via: 'grant' });
+      expect(await inbox.request({ ...compound, runId: 'run-2' }, 'r3')).toMatchObject({ outcome: 'approved', via: 'grant' });
+      // The same bot, the same conversation, the same task, and nobody there: both are left for the owner.
+      expect(await inbox.request(request({ runId: 'run-3', unattended: true, payload: { path: '3.txt' } }), 'r4')).toMatchObject({ outcome: 'queued' });
+      expect(await inbox.request({ ...compound, runId: 'run-3', unattended: true }, 'r5')).toMatchObject({ outcome: 'queued' });
+      // The yes itself is untouched by that.
+      expect(await inbox.request(request({ runId: 'run-4', payload: { path: '4.txt' } }), 'r6')).toMatchObject({ outcome: 'approved', via: 'grant' });
     });
 
     it('allow for this task does not sweep in a request that must always be asked', async () => {

@@ -13,7 +13,7 @@ import { chatLevelNote, GATE_RISK_COPY, needsTrustConfirmation, PRESET_COPY, PRE
 import { chatLevel } from '../../src/renderer/src/features/chat/levelModel';
 import { AuditInput } from '../../src/shared/audit';
 import { BotDefinition, defaultBot } from '../../src/shared/bots';
-import { BotTrustLevel, commandsAreContained, commandsFullyContained, levelAtLeast, PermissionPreset, stricterLevel, TRUST_ORDER } from '../../src/shared/sandbox';
+import { BotTrustLevel, commandsAreContained, commandsFullyContained, levelAtLeast, levelInForce, PermissionPreset, stricterLevel, TRUST_ORDER } from '../../src/shared/sandbox';
 import type { RunnerCapabilities } from '../../src/shared/sandbox';
 import { isMessagingSession } from '../../src/shared/sessions';
 
@@ -32,6 +32,17 @@ describe('the five levels: order', () => {
     expect(levelAtLeast('trusted', 'trusted')).toBe(true);
     expect(levelAtLeast('auto', 'trusted')).toBe(false);
     expect(levelAtLeast('locked', 'ask')).toBe(false);
+  });
+
+  it('the level in force: the one chosen for the conversation while the owner is there, the stricter of the two when nobody is', () => {
+    for (const bot of TRUST_ORDER) {
+      expect(levelInForce(bot, undefined, false)).toBe(bot);
+      expect(levelInForce(bot, undefined, true)).toBe(bot);
+      for (const chosen of TRUST_ORDER) {
+        expect(levelInForce(bot, chosen, false), `${bot}, ${chosen}`).toBe(bot === 'locked' ? 'locked' : chosen);
+        expect(levelInForce(bot, chosen, true), `${bot}, ${chosen}, nobody there`).toBe(stricterLevel(bot, chosen));
+      }
+    }
   });
 
   it('reads a bot\'s level as "ask" when it is missing or unknown, and never fails on it', () => {

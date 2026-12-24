@@ -25,6 +25,7 @@ import { sessionPlatformOf } from '../transcriptStore';
 import { MEMORY_LIMITS } from '../../shared/memory';
 import type { WorkspaceMode } from '../../shared/review';
 import type { RunnerCapabilities, SandboxPolicy } from '../../shared/sandbox';
+import { levelInForce } from '../../shared/sandbox';
 import { canonicalJson } from '../../shared/canonical';
 import type { PlanStep, TodoItem } from '../../shared/tools';
 import type { CompletionPlan } from '../../providers/failover';
@@ -1631,9 +1632,8 @@ async function runTools(
   }
 
   if (ctx !== null && toRun.length > 0) {
-    // The user's switch for this chat applies from this step on.
-    const mode = t.state.get().controls.permissionMode;
-    if (t.policy !== null) ctx.policy = mode === undefined ? t.policy : { ...t.policy, preset: mode };
+    // The user's switch for this chat applies from this step on; with nobody present only a stricter one does.
+    if (t.policy !== null) ctx.policy = { ...t.policy, preset: levelInForce(t.policy.preset, t.state.get().controls.permissionMode, t.req.unattended === true) };
 
     const byId = new Map(toRun.map((call) => [call.id, call]));
     const settled = await runInLanes(
@@ -1908,7 +1908,7 @@ function planDecision(decision: ApprovalDecision): 'approved' | 'rejected' | 'qu
 }
 
 async function askForPlanApproval(t: Turn, steps: PlanStep[]): Promise<Next> {
-  const chatLevel = t.state.get().controls.permissionMode;
+  const level = levelInForce(t.bot.preset, t.state.get().controls.permissionMode, t.req.unattended === true);
   let decision: ApprovalDecision;
   try {
     decision = await t.deps.services.approvals.request(
@@ -1926,7 +1926,7 @@ async function askForPlanApproval(t: Turn, steps: PlanStep[]): Promise<Next> {
         unattended: t.req.unattended === true,
         alwaysAllowOffered: false,
         // The level chosen for this chat decides here as it does for every tool call.
-        ...(chatLevel !== undefined && chatLevel !== t.bot.preset ? { chatPreset: chatLevel } : {}),
+        ...(level !== t.bot.preset ? { chatPreset: level } : {}),
       },
       t.signal,
       // The run counts as waiting for the owner only once the main process says a person is being asked.
@@ -2448,8 +2448,8 @@ export async function runAgentTurn(
                 plan,
                 ...(budget.window !== undefined ? { windowTokens: budget.window } : {}),
                 profile: profile.kind,
-                // As the main process reads it: a read-only bot stays read only, otherwise the chat's own level counts.
-                level: bot.preset === 'locked' ? 'locked' : (state.get().controls.permissionMode ?? policy?.preset ?? bot.preset),
+                // As the main process reads it, by the same function.
+                level: levelInForce(policy?.preset ?? bot.preset, state.get().controls.permissionMode, req.unattended === true),
                 ...(req.goal !== undefined ? { goalTools: specs.map((spec) => spec.name) } : {}),
               }) ?? Promise.resolve({}),
             live.signal,

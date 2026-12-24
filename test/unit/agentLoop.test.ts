@@ -1468,6 +1468,33 @@ describe('P-237 per-chat controls apply from the next call', () => {
   });
 
   it('uses the app-wide thinking setting when the chat has no switch set', async () => {
+  it('with nobody present a looser level chosen in the chat counts nowhere: not for the tools, not for a plan, not in what the model is told', async () => {
+    /** The level in the three places that go by it, for one turn in a chat where `chosen` was picked. The bot is at "ask". */
+    const levels = async (chosen: 'locked' | 'full', unattended: boolean): Promise<{ told: unknown; tools: string[]; plan: unknown }> => {
+      const told: unknown[] = [];
+      const tools: string[] = [];
+      const h = agent({
+        script: [{ text: '1. Read\n2. Report' }, read('a.md'), { text: 'Done.' }],
+        approvals: (input) => Promise.resolve({ outcome: 'approved', via: 'user', token: { approvalId: 'a', payloadHash: 'h', scope: 'allow-once', botId: input.botId, grantedAt: '' } }),
+        handlers: {
+          read_file: (_call, ctx) => {
+            tools.push(ctx.policy.preset);
+            return {};
+          },
+        },
+        extras: { promptExtras: (input) => (told.push(input.level), Promise.resolve({})) },
+      });
+      (await h.deps.turnState.handle('session-1')).update((state) => {
+        state.controls = { permissionMode: chosen };
+      });
+      await h.run({ planFirst: true, unattended });
+      return { told: told[0], tools, plan: h.approvalRequests[0]?.chatPreset };
+    };
+    expect(await levels('full', false)).toEqual({ told: 'full', tools: ['full'], plan: 'full' });
+    expect(await levels('full', true)).toEqual({ told: 'ask', tools: ['ask'], plan: undefined });
+    expect(await levels('locked', true)).toEqual({ told: 'locked', tools: ['locked'], plan: 'locked' });
+  });
+
     const h = agent({ script: [{ text: 'Hi.' }], settings: { agent: { thinking: 'on' } } });
     await h.run();
     expect(h.requests[0]?.req.thinking).toBe('on');
