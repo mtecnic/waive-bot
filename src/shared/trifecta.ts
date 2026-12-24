@@ -214,6 +214,7 @@ function ownSources(settings: Settings, bot: BotDefinition, facts: TrifectaFacts
   // ----- The owner's private data -----
   if (mail.read && has(MAIL_READ_TOOLS)) add('private-data', 'reads your mail');
   if (mail.calendar !== 'none' && has(CALENDAR_TOOLS)) add('private-data', 'reads your calendar');
+  if (mail.contacts === 'read' && tools.has('contacts_search')) add('private-data', 'looks people up in your contacts');
   for (const connector of connectorsForBot(settings.connectors, bot.tools)) add('private-data', `uses your connection "${connector.name}"`);
   if (bot.memoryScope !== 'none' && has(MEMORY_TOOLS)) add('private-data', 'reads what it was told to remember');
   if (has(FILE_READ_TOOLS)) add('private-data', bot.extraFolders.length > 0 ? 'reads files in its folder and the extra folders' : 'reads files in its folder');

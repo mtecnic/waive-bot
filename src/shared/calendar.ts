@@ -14,6 +14,10 @@ export interface CalendarEvent {
   attendees: string[];
   organizer?: string;
   description?: string;
+  /** Which calendar it is in, where a mailbox has more than one in use. The calendar's own name: untrusted. */
+  calendar?: string;
+  /** One plain sentence, in the app's words, about an entry that takes place more than once. */
+  repeats?: string;
 }
 
 /**

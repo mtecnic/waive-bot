@@ -7,10 +7,12 @@ import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import { BROKER_HANDLE_PREFIX } from '../../shared/broker';
 import type { BrokerErrorKind } from '../../shared/broker';
 import { ConnectorCredential } from '../../shared/connectors';
+import { davPartitionsUnder } from '../../shared/dav';
 import { looksPrivate } from '../../shared/homeAssistant';
 import type { BrokerFetchRequest, BrokerHead, HostTestOverrides, SecretResolveRequest } from '../../shared/ipc';
 import { IntegrationId } from '../../shared/ipc';
 import { MailboxCredential } from '../../shared/mail';
+import { isDavUse } from '../../shared/mailAccess';
 import { providerLocation } from '../../shared/settings';
 import type { Settings } from '../../shared/settings';
 import { isLoopbackHost, sameEndpoint } from '../../shared/url';
@@ -47,8 +49,15 @@ export interface BrokerDestination {
   sign?: 'aws-sigv4';
   /** With `sign`: the region and service the signature is made for. Read from the address when absent. */
   aws?: { region: string; service: string };
-  /** Origins among `origins` that may only be read from (GET and HEAD): a listing host, where the same key could also change things. */
+  /** Origins among `origins` that may only be read from (see `READING`): a listing host, where the same key could also change things. */
   readOnlyOrigins?: string[];
+  /**
+   * Besides `origins`: hosts under this domain, over https on the usual port. Only for a provider that hands each
+   * account to one of many hosts of its own (iCloud), and then only with the password for that provider.
+   */
+  hostsUnder?: string;
+  /** Set where this handle may only be used to read, wherever it goes. */
+  readOnly?: boolean;
   /**
    * Set where plain http is only all right because the other end is this computer or a machine on the owner's own
    * network: whatever a name turns out to mean at the moment of the request, the secret goes nowhere else.
@@ -182,6 +191,7 @@ export type RawScope =
   | 'connector-database'
   | 'connector-unknown'
   | 'mailbox-password'
+  | 'mailbox-dav'
   | 'mailbox-oauth'
   | 'mailbox-unknown'
   | 'integration-discord'
@@ -205,7 +215,8 @@ export function rawScopeOf(request: SecretResolveRequest, settings: Settings): R
     case 'mailbox': {
       const mailbox = settings.mail.mailboxes.find((entry) => entry.id === request.mailboxId);
       if (mailbox === undefined) return 'mailbox-unknown';
-      return mailbox.provider === 'imap' ? 'mailbox-password' : 'mailbox-oauth';
+      if (mailbox.provider !== 'imap') return 'mailbox-oauth';
+      return isDavUse(request.use) ? 'mailbox-dav' : 'mailbox-password';
     }
     case 'integration': {
       const id = IntegrationId.safeParse(request.key);
@@ -247,15 +258,43 @@ const KIND_OF_SCOPE: Readonly<Partial<Record<RawScope, BrokeredKind>>> = {
  * the websocket needs the token itself). An OAuth mailbox's access token is
  * still released too: it can be brokered (`wrap` makes the handle), but the
  * mail code has not been moved over, so closing it would stop mail.
+ *
+ * Never, and without a switch: the password for a mailbox's calendar and
+ * contacts. It is used in https requests only, and was asked for as a handle
+ * from the first version on.
  */
 export function rawReleasePolicy(request: SecretResolveRequest, settings: Settings): boolean {
-  return KIND_OF_SCOPE[rawScopeOf(request, settings)] === undefined;
+  const scope = rawScopeOf(request, settings);
+  return scope !== 'mailbox-dav' && KIND_OF_SCOPE[scope] === undefined;
+}
+
+/** The methods that change nothing: the two of the web, and the two that calendar and contacts servers are read with. */
+const READING: ReadonlySet<BrokerFetchRequest['method']> = new Set(['GET', 'HEAD', 'PROPFIND', 'REPORT']);
+
+function isUnder(target: URL, domain: string | undefined): boolean {
+  return domain !== undefined && target.protocol === 'https:' && target.port === '' && target.hostname.toLowerCase().endsWith(`.${domain}`);
+}
+
+/**
+ * Where the password for a mailbox's calendar or contacts may be sent: the
+ * address the owner entered, and for iCloud's own address the hosts under
+ * icloud.com. The same rule as the host's own (`davMayGo`), held here as well,
+ * so a server's answer that names another place gets nothing even if the host
+ * were to follow it. Null for an address that is not https.
+ */
+export function davDestination(address: string, options: { label: string; readOnly: boolean }): BrokerDestination | null {
+  const origin = originOf(address);
+  if (origin === null || !origin.startsWith('https://')) return null;
+  const under = davPartitionsUnder(address);
+  return { origins: [origin], ...(under !== null ? { hostsUnder: under } : {}), readOnly: options.readOnly, label: options.label };
 }
 
 interface Handle {
   secret: string;
   origins: ReadonlySet<string>;
   readOnly: ReadonlySet<string>;
+  hostsUnder?: string;
+  readOnlyEverywhere: boolean;
   sign?: 'aws-sigv4';
   aws?: { region: string; service: string };
   ownNetwork: boolean;
@@ -457,6 +496,8 @@ export function createCredentialBroker(deps: CredentialBrokerDeps): CredentialBr
       readOnly: new Set(compact((destination.readOnlyOrigins ?? []).map((origin) => originOf(origin)))),
       ...(destination.sign !== undefined ? { sign: destination.sign } : {}),
       ...(destination.aws !== undefined ? { aws: destination.aws } : {}),
+      ...(destination.hostsUnder !== undefined ? { hostsUnder: destination.hostsUnder.toLowerCase() } : {}),
+      readOnlyEverywhere: destination.readOnly === true,
       ownNetwork: destination.ownNetwork === true,
       label: destination.label.slice(0, 120),
       expiresAt: deps.now().getTime() + HANDLE_TTL_MS,
@@ -551,7 +592,14 @@ export function createCredentialBroker(deps: CredentialBrokerDeps): CredentialBr
     if (request.scope === 'mailbox') {
       const mailbox = settings.mail.mailboxes.find((entry) => entry.id === request.mailboxId);
       const parsed = MailboxCredential.safeParse(safeJson(value));
-      // A password is for IMAP and SMTP, which are not http: nothing to carry it in.
+      if (mailbox !== undefined && mailbox.provider === 'imap' && isDavUse(request.use)) {
+        const address = request.use === 'contacts-read' ? mailbox.dav?.contactsUrl : mailbox.dav?.calendarUrl;
+        const destination = address === undefined ? null : davDestination(address, { readOnly: request.use !== 'calendar-write', label: `${request.use === 'contacts-read' ? 'contacts' : 'calendar'} of mailbox ${mailbox.id}` });
+        if (destination === null || !parsed.success || parsed.data.kind !== 'password') return null;
+        const out: MailboxCredential = { kind: 'password', username: parsed.data.username, password: mint(parsed.data.password, destination) };
+        return JSON.stringify(out);
+      }
+      // The mail's own password is for IMAP and SMTP, which are not http: nothing to carry it in.
       if (mailbox === undefined || mailbox.provider === 'imap' || !parsed.success || parsed.data.kind !== 'oauth') return null;
       const stands = deps.hostOverrides.mailApiBases;
       const extra = mailbox.provider === 'gmail' ? [originOf(stands?.gmail), originOf(stands?.googleCalendar)] : [originOf(stands?.graph)];
@@ -596,8 +644,8 @@ export function createCredentialBroker(deps: CredentialBrokerDeps): CredentialBr
         const entry = handles.get(found);
         // Unknown, expired or revoked: all the same from here, and all refused.
         if (entry === undefined) throw new Refusal('refused-destination', REFUSED_DESTINATION, 'a handle that is not valid (expired, revoked or made up)');
-        if (!entry.origins.has(origin)) throw new Refusal('refused-destination', REFUSED_DESTINATION, entry.label);
-        if (entry.readOnly.has(origin) && request.method !== 'GET' && request.method !== 'HEAD') throw new Refusal('refused-destination', REFUSED_DESTINATION, `${entry.label} (read-only address)`);
+        if (!entry.origins.has(origin) && !isUnder(target, entry.hostsUnder)) throw new Refusal('refused-destination', REFUSED_DESTINATION, entry.label);
+        if ((entry.readOnlyEverywhere || entry.readOnly.has(origin)) && !READING.has(request.method)) throw new Refusal('refused-destination', REFUSED_DESTINATION, `${entry.label} (read-only address)`);
         used.set(found, entry);
       }
     };
@@ -921,7 +969,7 @@ export function createCredentialBroker(deps: CredentialBrokerDeps): CredentialBr
     rawReleaseAllowed(request, settings) {
       const scope = rawScopeOf(request, settings);
       const kind = KIND_OF_SCOPE[scope];
-      const allowed = kind === undefined || !enforced(kind);
+      const allowed = scope !== 'mailbox-dav' && (kind === undefined || !enforced(kind));
       if (allowed) rawReleases[scope] = (rawReleases[scope] ?? 0) + 1;
       return allowed;
     },

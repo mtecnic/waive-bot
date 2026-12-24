@@ -65,7 +65,7 @@ const CANARY = {
   dbPassword: 'canary-db-password-64',
 };
 /** Every form a canary could be found in. The Amazon pair is looked for by its secret half. */
-const NEEDLES = [...Object.values(CANARY).filter((value) => value !== CANARY.aws), 'canaryAwsSecret', Buffer.from(`owner:${CANARY.connectorPassword}`).toString('base64')];
+const NEEDLES = [...Object.values(CANARY).filter((value) => value !== CANARY.aws), 'canaryAwsSecret', Buffer.from(`owner:${CANARY.connectorPassword}`).toString('base64'), Buffer.from(`old@example.com:${CANARY.mailPassword}`).toString('base64')];
 
 let up: Upstream;
 let site: Upstream | null = null;
@@ -122,7 +122,7 @@ async function start(enforce: 'all' | undefined) {
       { kind: 'http-api', id: 'keyed', name: 'Keyed', baseUrl: `${up.origin}/api`, auth: { type: 'api-key', in: 'query', name: 'api_key' } },
       { kind: 'database', id: 'books', name: 'Books', engine: 'postgresql', host: 'db.example.test', port: 5432, database: 'books', username: 'reader' },
     ],
-    mail: { mailboxes: [{ id: 'office', label: 'Office', provider: 'gmail', address: 'office@example.com' }, { id: 'old', label: 'Old', provider: 'imap', address: 'old@example.com' }] },
+    mail: { mailboxes: [{ id: 'office', label: 'Office', provider: 'gmail', address: 'office@example.com' }, { id: 'old', label: 'Old', provider: 'imap', address: 'old@example.com', dav: { calendarUrl: 'https://crm.example.test/dav', calendars: [{ href: 'https://crm.example.test/dav/a/', name: 'A' }] } }] },
     search: { providers: [{ id: 'brave', kind: 'brave', label: 'Brave' }] },
     mcp: { servers: [{ id: 'remote', label: 'Remote', transport: { kind: 'http', url: `${up.origin}/mcp`, auth: 'bearer' } }] },
   });
@@ -233,6 +233,16 @@ describe('nothing main posts to the agent host holds a secret (D3, X-04)', () =>
     if (site !== null) {
       await w.request('https://crm.example.test/account', { authorization: `Bearer ${bot}` });
       expect(site.seen.at(-1)?.headers.authorization).toBe(`Bearer ${CANARY.bot}`);
+    }
+
+    // The calendar of a password mailbox: inside Basic, over https only, and never as it is, closed or not.
+    const calendar = { scope: 'mailbox', mailboxId: 'old', use: 'calendar-read' };
+    const dav = JSON.parse((await w.secret({ ...calendar, via: 'broker' })) ?? '{}') as { username: string; password: string };
+    expect(dav.password).toMatch(/^wbh_/);
+    expect(await w.secret(calendar)).toBeNull();
+    if (site !== null) {
+      await w.request('https://crm.example.test/dav/a/', { authorization: `Basic ${Buffer.from(`${dav.username}:${dav.password}`).toString('base64')}` }, 'REPORT', '<x/>');
+      expect(Buffer.from((site.seen.at(-1)?.headers.authorization ?? '').replace('Basic ', ''), 'base64').toString('utf8')).toBe(`old@example.com:${CANARY.mailPassword}`);
     }
 
     // What cannot be brokered is not handed over in a handle's place, and with every kind closed it is not handed over raw either.
