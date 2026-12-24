@@ -509,6 +509,43 @@ function describeTrigger(entry: Pick<AuditEntry, 'status' | 'resource' | 'detail
   return `A new message in ${where} did not start ${task}.`;
 }
 
+/** Why a result was not sent to the owner's Discord, or is no longer to be sent there (main/results/delivery.ts has the names). */
+const RESULT_REASONS: Readonly<Record<string, string>> = {
+  'not-connected': 'Discord was not connected.',
+  'no-owner': 'No Discord account was marked as yours.',
+  'owner-changed': 'The Discord account marked as yours, or the bot there, has changed.',
+  'task-unknown': 'The task could not be found any more.',
+  'task-changed': 'The task was changed by something other than your own form.',
+  'too-old': 'It had waited for the connection for more than a day.',
+  'held-back': 'There had been too many in one hour.',
+  'refused-by-discord': 'Discord did not accept it.',
+  'may-not-have-arrived': 'It is not known whether Discord got it, and it is not sent twice.',
+  'switched-off': 'It was switched off.',
+};
+
+/** A task's result on its way to the owner's own direct messages. The row has a length, never the text. */
+function describeResult(entry: Pick<AuditEntry, 'status' | 'detail'>, taskName: string | undefined, bot: string): string {
+  const detail = entry.detail ?? '';
+  const of = taskName !== undefined ? `the task \u201c${taskName}\u201d` : `a scheduled task of ${bot}`;
+  const why = RESULT_REASONS[/^routine [^;]+; ([a-z-]+)/.exec(detail)?.[1] ?? ''];
+  switch (entry.status) {
+    case 'result-sent': {
+      const size = /; (\d+) characters in (\d+) messages?/.exec(detail);
+      return `The result of ${of} was sent to your Discord direct messages${size !== null ? ` (${size[1]} characters${size[2] === '1' ? '' : ` in ${size[2]} messages`})` : ''}.${/; cut$/.test(detail) ? ' It was too long to send all of it.' : ''}`;
+    }
+    case 'result-not-sent': {
+      const part = /; (\d+) of (\d+) messages were sent$/.exec(detail);
+      return `The result of ${of} was not sent to your Discord${part !== null ? ` in full: ${part[1]} of ${part[2]} messages were` : ''}.${why !== undefined ? ` ${why}` : ''} You can read it here in the app.`;
+    }
+    case 'result-sending-on':
+      return `You chose to have the result of ${of} sent to your Discord direct messages.`;
+    case 'result-sending-off':
+      return `The result of ${of} is no longer sent to your Discord.${why !== undefined && !/; switched-off$/.test(detail) ? ` ${why} To have it sent again, choose it again on the task\u2019s form.` : ''}`;
+    default:
+      return `The result of ${of}: ${lower(statusWords(entry.status))}.`;
+  }
+}
+
 /**
  * A scheduled time that was made up, or passed without a run. The record holds the task's id and the time it was
  * due; the name comes from the page. Written "ran late: was due at ..." so the row answers the question it raises.
@@ -517,6 +554,7 @@ function describeSchedule(entry: Pick<AuditEntry, 'status' | 'action' | 'detail'
   const detail = entry.detail ?? '';
   const id = /^routine ([^:;\s]+)/.exec(detail)?.[1];
   const taskName = id !== undefined ? names.routine?.(id) : undefined;
+  if (entry.action === 'send-result') return describeResult(entry, taskName !== '' ? taskName : undefined, bot);
   const task = taskName !== undefined && taskName !== '' ? `The task \u201c${taskName}\u201d` : `A scheduled task of ${bot}`;
   if (entry.status === 'ran-late') {
     const due = formatWhen(/; due ([^;\s]+)/.exec(detail)?.[1] ?? '');
