@@ -1,4 +1,9 @@
+import { join } from 'node:path';
+import { createElement } from 'react';
+import type { FunctionComponent } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { messagingWordsOnly } from '../../../src/agent-host/gateway/wordsOnly';
 import { describeConnectorCall } from '../../../src/renderer/src/features/connectors/approvalText';
 import { actionFields, askedEveryTime, describeGrant, offersAlways, payloadFields } from '../../../src/renderer/src/features/approvals/describe';
 import { botToolsFor, saveConnector } from '../../../src/renderer/src/features/connectors/model';
@@ -24,6 +29,7 @@ import {
   sheetLink,
   sheetRuleKey,
   sheetsScopes,
+  SHEETS_UNASKED_ROWS_A_DAY,
   shownInFull,
   shownValue,
   spreadsheetName,
@@ -31,7 +37,7 @@ import {
   tabCanBeNamed,
 } from '../../../src/shared/googleSheets';
 import { Settings } from '../../../src/shared/settings';
-import { assessTrifecta } from '../../../src/shared/trifecta';
+import { assessTrifecta, NO_TRIFECTA_GATE, trifectaGate } from '../../../src/shared/trifecta';
 
 /** The mark that turns the reading direction round, and a character with no width. */
 const TURN = '\u202e';
@@ -150,6 +156,49 @@ describe('Google Sheets: what is asked for and what it switches on', () => {
     // With the other two parts the bot holds all three, so the rest of what the rule holds back asks.
     const all = assessTrifecta(Settings.parse({ connectors: [ticked], bots: [{ id: 'assistant', name: 'Assistant', preset: 'auto', tools: connectorToolNames(ticked) }] }), 'assistant');
     expect(all.risky).toBe(true);
+  });
+
+  it('a tick leaves its bots with words only on messaging, stops standing send rules and makes internet use ask, unless the owner allowed all three', () => {
+    const held = { networkAsks: true, sendRulesOff: true, mcpReadAsks: true, gatewayWordsOnly: true };
+    const ticked = connection({ allowChanges: true, spreadsheets: [{ id: ID, name: 'Orders', addRowsUnasked: true }] });
+    const unticked = connection({ allowChanges: true });
+    const settings = (connector: GoogleSheetsConnector, bot: Record<string, unknown> = {}): Settings =>
+      Settings.parse({ connectors: [connector], bots: [{ id: 'assistant', name: 'Assistant', preset: 'ask', tools: connectorToolNames(connector), ...bot }, { id: 'clerk', name: 'Clerk', tools: ['read_file'] }] });
+    for (const preset of ['ask', 'auto', 'trusted']) {
+      expect(trifectaGate(settings(unticked, { preset }), 'assistant'), preset).toEqual(NO_TRIFECTA_GATE);
+      expect(trifectaGate(settings(ticked, { preset }), 'assistant'), preset).toEqual(held);
+      expect(trifectaGate(settings(ticked, { preset, allowRiskyCombination: true }), 'assistant'), preset).toEqual(NO_TRIFECTA_GATE);
+    }
+    // What a reply on messaging and a goal started from there go by. No measurement of this computer changes it.
+    expect(messagingWordsOnly(settings(unticked), 'assistant', null)).toBe(false);
+    expect(messagingWordsOnly(settings(ticked), 'assistant', null)).toBe(true);
+    expect(messagingWordsOnly(settings(ticked, { allowRiskyCombination: true }), 'assistant', null)).toBe(false);
+    // A bot that does not use the connection is not touched by it.
+    expect(messagingWordsOnly(settings(ticked), 'clerk', null)).toBe(false);
+  });
+
+  it('the page says beside the tick what it can lead to, when the app asks all the same, and what else it changes for the bots', async () => {
+    // The page is the renderer's, which these tests are not type-checked with.
+    const file = join(__dirname, '..', '..', '..', 'src', 'renderer', 'src', 'features', 'connectors', 'GoogleSheetsEditor.tsx');
+    const { GoogleSheetsEditor } = (await import(file)) as { GoogleSheetsEditor: FunctionComponent<Record<string, unknown>> };
+    const words = (connector: GoogleSheetsConnector): string =>
+      renderToStaticMarkup(createElement(GoogleSheetsEditor, { settings: Settings.parse({ connectors: [connector] }), saved: connector, saveSettings: () => Promise.resolve(true), onSaved: () => undefined, onClose: () => undefined }))
+        .replace(/<[^>]*>/g, ' ')
+        .replace(/\s+/g, ' ');
+    const page = words(connection({ allowChanges: true }));
+    for (const said of [
+      'Bots may add rows here without asking',
+      'a bot that was tricked could write private things there for those people to read',
+      `At most ${String(SHEETS_UNASKED_ROWS_A_DAY)} rows a day go in this way; after that the app asks again`,
+      'It also asks when a value looks like a formula, holds characters nobody can see, or is nothing but blanks',
+      'on Discord, Telegram and Slack they answer in words only, also to you',
+      'they ask before each web page, and their commands and their browser get no internet',
+      'every email waits for your OK, even where a standing rule would have let it through',
+      'This is not so for a bot where you ticked “I understand. Let this bot do all three” on its page',
+    ])
+      expect(page).toContain(said);
+    // Where there is no tick to set, nothing is said about one.
+    expect(words(connection())).not.toContain('without asking you');
   });
 });
 

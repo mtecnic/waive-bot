@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { GoogleSheetsConnector } from '../../../../shared/connectors';
 import { SHEETS_MAX_SPREADSHEETS } from '../../../../shared/connectors';
-import { nameInQuotes, SHEET_LINK_EXAMPLE, sheetLink, shownInFull, spreadsheetName } from '../../../../shared/googleSheets';
+import { nameInQuotes, SHEET_LINK_EXAMPLE, sheetLink, SHEETS_UNASKED_ROWS_A_DAY, shownInFull, spreadsheetName } from '../../../../shared/googleSheets';
 import type { Settings } from '../../../../shared/settings';
+import { OVERRIDE_LABEL } from '../safety/cardModel';
 import { BotGrants } from './BotGrants';
 import { botsUsing, removeConnector, saveConnector, uniqueConnectorId } from './model';
 
@@ -11,6 +12,18 @@ export const GOOGLE_SHEETS_CHOICE = {
   name: 'Google Sheets',
   about: 'Spreadsheets you keep in Google Sheets, one by one. Bots can read and search the ones you add and, if you allow it, ask to add rows or change cells.',
 } as const;
+
+/** What stands beside "Bots may add rows here without asking": what it can lead to, and when the app asks all the same. */
+export const TICK_NOTE =
+  `Careful: if this spreadsheet is shared, a bot that was tricked could write private things there for those people to read. At most ${String(SHEETS_UNASKED_ROWS_A_DAY)} rows a day go in this way; after that the app asks again. ` +
+  'It also asks when a value looks like a formula, holds characters nobody can see, or is nothing but blanks. This is only for adding rows, not for changing cells. It also holds back what else your bots may do: see below.';
+
+/** For all the ticks together: whom they count for, what ends them, and what the rule on risky combinations (shared/trifecta.ts) then holds back. */
+export const TICKS_COUNT_FOR =
+  'Such a tick counts for every bot you let use this connection below, also when it works while you are away. It ends when you sign in again or sign out, and when you switch changes off or remove the spreadsheet.';
+export const TICKS_HOLD_BACK =
+  'With a tick these bots read what other people write, see private things and can pass them on without asking you. So the app holds them back elsewhere: on Discord, Telegram and Slack they answer in words only, also to you; they ask before each web page, and their commands and their browser get no internet; and every email waits for your OK, even where a standing rule would have let it through. ' +
+  `This is not so for a bot where you ticked “${OVERRIDE_LABEL}” on its page.`;
 
 export interface GoogleSheetsEditorProps {
   settings: Settings;
@@ -291,7 +304,7 @@ export function GoogleSheetsEditor({ settings, saveSettings, saved, onSaved, onC
                       />
                       <span>
                         Bots may add rows here without asking
-                        <span className="muted connector-check-note">Careful: if this spreadsheet is shared, a bot that was tricked could write private things there for those people to read. This is only for adding rows, not for changing cells.</span>
+                        <span className="muted connector-check-note">{TICK_NOTE}</span>
                       </span>
                     </label>
                   )}
@@ -299,7 +312,14 @@ export function GoogleSheetsEditor({ settings, saveSettings, saved, onSaved, onC
               ))}
             </ul>
           )}
-          {saved.allowChanges && saved.spreadsheets.length > 0 && <p className="muted">Such a tick counts for every bot you let use this connection below, also when it works while you are away. It ends when you sign in again or sign out, and when you switch changes off or remove the spreadsheet.</p>}
+          {saved.allowChanges && saved.spreadsheets.length > 0 && (
+            <>
+              <p className="muted">{TICKS_COUNT_FOR}</p>
+              <p className="muted" data-testid="sheets-tick-holds-back">
+                {TICKS_HOLD_BACK}
+              </p>
+            </>
+          )}
           {!signedIn && <p className="muted">Sign in first. Then you can add spreadsheets here.</p>}
           {full ? (
             <p className="muted">The list is full. Remove a spreadsheet to add another one.</p>
