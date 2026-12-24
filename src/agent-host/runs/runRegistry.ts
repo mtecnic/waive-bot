@@ -28,8 +28,6 @@ const STATUS_INTERVAL_MS = 250;
 interface LiveRun extends Run {
   summary: RunSummary;
   ended: boolean;
-  /** Resolves when the run has ended. */
-  done: Promise<void>;
 }
 
 /**

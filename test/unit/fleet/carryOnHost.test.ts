@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -575,6 +575,61 @@ describe('a bot carries on by itself when a background job comes back', () => {
     await quiet();
     expect(await rpc({ method: 'sessions.read', id: 'session-1' })).toBeNull();
     expect((await rpc<{ id: string }[]>({ method: 'sessions.list' })).map((row) => row.id)).not.toContain('session-1');
+  });
+
+  it('a conversation deleted while the owner’s own turns are in it stays deleted, the one that was waiting included', async () => {
+    const slow = gate();
+    brain = () => ({ text: 'Too late.', after: slow.promise });
+    await boot();
+    for (const [first, second, sessionId, over] of [
+      ['t1', 't2', 'session-1', {}],
+      ['t3', 't4', 'group-1', { groupId: 'office' }],
+    ] as const) {
+      const asked = bodies.length;
+      say(first, '@Assistant Write me something long', { sessionId, ...over });
+      await until(() => bodies.length === asked + 1, 'the turn');
+      say(second, '@Assistant And then this', { sessionId, ...over });
+      await until(async () => (await rpc<{ id: string }[]>({ method: 'sessions.list' })).some((row) => row.id === sessionId), 'the conversation in the list');
+      await rpc({ method: 'sessions.remove', id: sessionId });
+      expect(await rpc<{ id: string }[]>({ method: 'sessions.list' })).toEqual([]);
+      // Nobody asked the model for the second one, and the first is over without its answer.
+      expect(bodies).toHaveLength(asked + 1);
+    }
+    slow.open();
+    await quiet();
+    expect((await readdir(join(dir, 'sessions'))).filter((name) => /^(session|group)-1\./.test(name))).toEqual([]);
+  });
+
+  it('a background job whose conversation is deleted is stopped, and its conversation stays deleted', async () => {
+    const slow = gate();
+    brain = story({ text: 'Too late.', after: slow.promise });
+    await boot();
+    say('t1', 'Ask the clerk to sort the invoices');
+    await page.over('t1');
+    await until(() => bodies.some(isClerk), 'the clerk at work');
+    const task = (await board()).tasks[0]!;
+    await rpc({ method: 'sessions.remove', id: task.sessionId });
+    slow.open();
+    await until(async () => (await board()).tasks[0]?.state === 'stopped', 'the job as stopped');
+    await quiet();
+    expect((await rpc<{ id: string }[]>({ method: 'sessions.list' })).map((row) => row.id)).toEqual(['session-1']);
+    // The conversation that had handed it out is untouched.
+    expect((await shown()).at(-1)).toBe('bot: Handed over. I carry on when it is back.');
+  });
+
+  it('a message sent after the conversation was deleted begins a new one, with nothing of the old', async () => {
+    const slow = gate();
+    brain = (body) => (lastUser(body).includes('Hello again') ? { text: 'Hello.' } : { text: 'Too late.', after: slow.promise });
+    await boot();
+    say('t1', 'Write me something long');
+    await until(() => bodies.length === 1, 'the turn');
+    const removed = rpc({ method: 'sessions.remove', id: 'session-1' });
+    say('t2', 'Hello again');
+    await removed;
+    await page.over('t2');
+    slow.open();
+    expect(await shown()).toEqual(['owner: Hello again', 'bot: Hello.']);
+    expect(textOf(bodies.at(-1)!)).not.toContain('something long');
   });
 
   it('does nothing by itself in a group chat', async () => {
