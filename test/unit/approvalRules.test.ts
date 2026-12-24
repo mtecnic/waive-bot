@@ -384,6 +384,20 @@ describe('grants (P-229, P-234, X-38)', () => {
     expect(grantCovers(grant({ scope: 'allow-for-task', taskId: 'task-1', ruleKey: 'shell:compound' }), compound)).toBe(false);
   });
 
+  it('a task grant never answers a request made with nobody present, also not in its own task', () => {
+    const forTask = grant({ scope: 'allow-for-task', taskId: 'task-1' });
+    const exact = grant({ id: 'g2', scope: 'allow-for-task', taskId: 'task-1', payloadHash: payloadHash(request().payload) });
+    const later = request({ unattended: true });
+    for (const entry of [forTask, exact]) {
+      expect(grantCovers(entry, request({ alwaysAllowOffered: true }))).toBe(true);
+      expect(grantCovers(entry, later)).toBe(false);
+      expect(resolve(later, [entry])).toEqual({ outcome: 'ask', mustAsk: null });
+    }
+    // The other two are what the owner said about later: they hold.
+    expect(grantCovers(grant(), later)).toBe(true);
+    expect(grantCovers(grant({ scope: 'next-run', payloadHash: payloadHash(later.payload) }), later)).toBe(true);
+  });
+
   it('ignores an expired grant', () => {
     const old = grant({ expiresAt: '2026-01-01T12:00:00.000Z' });
     expect(grantCovers(old, request(), NOW)).toBe(false);

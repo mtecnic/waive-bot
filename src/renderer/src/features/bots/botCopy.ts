@@ -26,6 +26,7 @@ export const TOOL_COPY: Record<BuiltinToolName, { label: string; hint: string }>
   daily_note: { label: 'Keep a daily log', hint: 'Note what was done today. The log is only found by search.' },
   delegate: { label: 'Ask another bot and wait for the answer', hint: 'Give a question or a task to one of the bots ticked under "Bots it may hand work to" and wait for its report before going on.' },
   schedule_task: { label: 'Set up scheduled tasks', hint: 'Arrange for work to run later or on a timetable while the app is open.' },
+  remind_me: { label: 'Set reminders for you', hint: 'Remind you of something at a time you name. When it is due the app shows you the words and does nothing else.' },
   mail_search: { label: 'Search your mail', hint: 'Find messages in the mailboxes you let it use. Security mail such as codes and password resets is never shown to it.' },
   mail_read: { label: 'Read mail', hint: 'Get a summary of a message or a conversation. It never sees the raw message, only a checked summary.' },
   mail_attachment: { label: 'Read mail attachments', hint: 'Get a summary of a document attached to a message. The file itself stays locked away until you release it.' },

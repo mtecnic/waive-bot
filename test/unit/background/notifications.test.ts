@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { approvalNotice, createNotifier, noticeOfAudit, NOTIFY_DEFAULTS, safetyNotice, taskNotice, taskOutcomeOfRun } from '../../../src/main/background/notifications';
+import { approvalNotice, createNotifier, noticeOfAudit, NOTIFY_DEFAULTS, reminderNotice, safetyNotice, taskNotice, taskOutcomeOfRun } from '../../../src/main/background/notifications';
 import type { OsNotice } from '../../../src/main/background/notifications';
 import type { NotificationKind } from '../../../src/shared/background';
 import { RoutineRunStatus } from '../../../src/shared/routines';
@@ -10,7 +10,7 @@ function rig(over: Partial<{ groupMs: number; gapMs: number; windowMs: number; m
   const timers: { id: number; at: number; fn: () => void }[] = [];
   let ids = 0;
   const shown: OsNotice[] = [];
-  const state = { enabled: { approvals: true, tasks: true, safety: true } as Record<NotificationKind, boolean>, watching: false, pending: 0 };
+  const state = { enabled: { approvals: true, reminders: true, tasks: true, safety: true } as Record<NotificationKind, boolean>, watching: false, pending: 0 };
   const notifier = createNotifier({
     now: () => clock.t,
     timers: {
@@ -55,6 +55,21 @@ describe('what a notification says', () => {
     expect(approvalNotice(0)).toBeNull();
   });
 
+  it('a reminder that is due: that there is one, and never its words', () => {
+    expect(reminderNotice(1)).toEqual({ kind: 'reminders', title: 'waivebot: a reminder is due', body: 'Open waivebot to read it.', page: 'routines' });
+    expect(reminderNotice(3)).toMatchObject({ title: 'waivebot: reminders are due', body: 'Open waivebot to read all 3.' });
+    expect(reminderNotice(0)).toBeNull();
+    const r = rig();
+    r.notifier.reminderDue();
+    r.notifier.reminderDue();
+    r.advance(groupMs);
+    expect(r.shown).toEqual([reminderNotice(2)]);
+    r.state.enabled.reminders = false;
+    r.notifier.reminderDue();
+    r.advance(gapMs + groupMs);
+    expect(r.shown).toHaveLength(1);
+  });
+
   it('tasks that ended: counts by how they ended, and the page that has them', () => {
     expect(taskNotice({ finished: 1, failed: 0, missed: 0, scheduled: 1, background: 0 })).toEqual({ kind: 'tasks', title: 'waivebot: a task finished', body: '1 task finished. Open waivebot to see what happened.', page: 'routines' });
     expect(taskNotice({ finished: 0, failed: 1, missed: 0, scheduled: 0, background: 1 })).toMatchObject({ title: 'waivebot: a task did not finish', body: '1 task did not finish. Open waivebot to see what happened.', page: 'fleet' });
@@ -93,6 +108,18 @@ describe('which events are news', () => {
     expect(noticeOfAudit({ kind: 'guard', action: 'check', status: 'halt' })).toEqual({ kind: 'safety' });
     expect(noticeOfAudit({ kind: 'fleet', action: 'task.end', status: 'done' })).toEqual({ kind: 'tasks', source: 'background', outcome: 'finished' });
     expect(noticeOfAudit({ kind: 'fleet', action: 'task.end', status: 'failed' })).toEqual({ kind: 'tasks', source: 'background', outcome: 'failed' });
+  });
+
+  it('a turn the app started by itself is announced like a background task, in the same fixed words, and one that made way for the owner is not', () => {
+    expect(noticeOfAudit({ kind: 'fleet', action: 'carry-on.end', status: 'done' })).toEqual({ kind: 'tasks', source: 'background', outcome: 'finished' });
+    expect(noticeOfAudit({ kind: 'fleet', action: 'carry-on.end', status: 'failed' })).toEqual({ kind: 'tasks', source: 'background', outcome: 'failed' });
+    for (const entry of [
+      { kind: 'fleet', action: 'carry-on.end', status: 'stopped' },
+      { kind: 'fleet', action: 'carry-on.start', status: 'started' },
+      { kind: 'fleet', action: 'carry-on.wait', status: 'waiting' },
+    ] as const) {
+      expect(noticeOfAudit(entry), JSON.stringify(entry)).toBeNull();
+    }
   });
 
   it('the owner\'s own pause, a task the owner stopped, one step paused for a moment and everything else are not', () => {

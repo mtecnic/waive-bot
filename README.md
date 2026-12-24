@@ -25,7 +25,7 @@ Every picture in this file is taken from the running app by a test, with made-up
 - **Handles the inbox.** Sorts new mail, writes draft replies, and sends only what you allow. It connects to any mailbox by IMAP and SMTP with a password, and to Gmail and Microsoft 365 by sign-in once you have registered an app of your own with them. One-time codes, password resets and security alerts are kept from every bot and every model.
 - **Reads your paperwork.** PDF, Word, Excel and PowerPoint files, the old Office formats included, in a separate limited process that is handed the bytes of one file and never a path.
 - **Answers from your own data.** SQLite, PostgreSQL, MySQL, MariaDB and SQL Server, web services, a WooCommerce or Shopify shop, a Stripe account, a smart home on Home Assistant, and CSV files in a folder you share. A database is read-only unless you switch changes on.
-- **Works to a schedule, or when something arrives.** A task runs at set times, when new mail matches, or when a file lands in a watched folder. If you choose it for a task, its result also reaches you as a direct message on Discord. A lead bot can split a goal into tasks, hand them to helper bots and write up the result.
+- **Works to a schedule, or when something arrives.** A task runs at set times, when new mail matches, or when a file lands in a watched folder. If you choose it for a task, its result also reaches you as a direct message on Discord. "Remind me at 5 to call Ada" works too, and needs no model at 5. A lead bot can split a goal into tasks, hand them to helper bots and write up the result.
 - **Keeps going with the window closed.** On Windows it stays in the notification area. A bot can also be reached from Discord, Telegram or Slack.
 - **Keeps a bot's commands in a container.** On Windows each command runs inside an AppContainer that the app tests at every start and uses only if every test passed; on Linux, inside namespaces. Where no container holds, every command asks first.
 - **Counts what it uses.** Ceilings for tokens and cost, per task and per day, are held by the app and not by the model.
@@ -235,7 +235,7 @@ State: Works (tested here), on the hosted Windows runner only
 
 ### Approvals, levels and learned trust
 
-**One inbox for every question, answered where you are.** A file write, a command, a web page, an email, a hand-off: each waits with its complete content. The answers are allow once, allow for this task, always allow, or don't allow; a request shows only the answers that suit it. Sending mail has no "always allow" button; that is what a sending rule, or learned trust, is for. With no answer, nothing is done.
+**One inbox for every question, answered where you are.** A file write, a command, a web page, an email, a hand-off: each waits with its complete content. The answers are allow once, allow for this task, always allow, or don't allow; a request shows only the answers that suit it. "Allow for this task" is for the time you are there: what the bot asks for later in the same task while nobody is there is put to you again. Sending mail has no "always allow" button; that is what a sending rule, or learned trust, is for. With no answer, nothing is done.
 
 **Three places to answer, all in the app's window.**
 
@@ -256,7 +256,7 @@ An action is shown as waiting only when you are really being asked: one that a r
 
 #### Five levels, per bot
 
-How much a bot does without asking is yours to set on the Bots page, and for one conversation in the chat's "Asking" picker, which shows the bot's level until you choose another:
+How much a bot does without asking is yours to set on the Bots page, and for one conversation in the chat's "Asking" picker, which shows the bot's level until you choose another. A looser level chosen in a chat counts while you are there; what runs there without you is held to the stricter of the two:
 
 | Level | Runs without asking | Still asks |
 |---|---|---|
@@ -359,6 +359,12 @@ State: Works (tested here)
 - **Ready-made helpers**: handle my inbox, morning briefing, sort invoices and documents, watch a site or price, ask my own data.
 - **Team page**: who is working, waiting or resting, with Stop, the conversation, and a side chat for each task. Resting bots collapse.
 - **Hand-offs**: a bot can hand a task to another bot in the background and gets a summary back. You can name a bot with @ to give it a task.
+- **Carrying on by itself**: when a job a bot handed out comes back and you are not talking to that bot, it reads the result and goes on with what you had asked for. The conversation says so first, in the app's words: "A background job came back, so Assistant carried on by itself.", with the name of the job.
+  - *It gets no new power.* Whatever needs your yes waits on the Approvals page and is not done, as with a scheduled task. An "Allow for this task" you gave while you were there does not answer for it, and a looser level you chose in that chat does not count. "Allow next time" is for exactly what you were shown, once, whichever comes first: you write there, or the bot carries on by itself again.
+  - *It stays on your model.* It runs on the model you last used in that conversation and on no other, not even one you set up to fall back on. If that model cannot be reached, the result waits for you.
+  - *It cannot go on for ever.* At most five times until you write again, however many jobs it handed out and however far apart they come back, and at most ten times an hour in one conversation. Your token and cost limits hold as well. When one of these is reached, the conversation says so once and the result waits for you.
+  - *You go first.* Write while it works and it stops and answers you. After you press Stop, also in the moment before it has begun, it stays quiet until you write again. "Pause all bots" holds it too.
+  - *The switch* is in Settings: "When a background job comes back, carry on without waiting for me". It is on by default. Switched off, the result waits for your next message.
 - **Group chats**: two to six bots share one conversation and can pass a question on a limited number of times.
 - **A lead bot and goals**: tick "This is the lead bot" on one bot. Give it a goal on the Team page and it plans the work as tasks, hands them to the bots it may hand work to or to copies of itself, waits for them and writes the final answer. The plan is shown as a tree: every task with its bot, its state, what it has used so far and a short result, with Stop on one task or on everything. Below the level Trusted, the lead asks for your OK before it hands out tasks, and shows the whole plan.
   - *Side by side, within limits.* Tasks run at the same time where the model server can take it: one at a time on a model on this computer or network, four on an online service, both yours to change; the rest wait their turn. A task has its own limits on tokens, minutes and model calls, the goal as a whole on tokens, minutes and model calls, and your app-wide limits apply on top. One task failing does not stop the others.
@@ -375,7 +381,7 @@ State: Works (tested here)
 
 ![Part of a bot's page: the list of things it may do, each with a tick box and a plain sentence, and a note that web search cannot work while internet access is off](docs/screenshots/bots-tools.png)
 
-Gaps: a result that arrives while nobody is talking waits for your next message; it does not wake the bot. Goals: every "bot" in the tests was a script, so nothing is known about how well a real model plans or how much a goal costs. Two bots with folders of their own share none, so a helper that is not a copy of the lead works without files unless both bots are given the same folder. A continued goal starts its unfinished tasks from the beginning. While a goal is going, scheduled tasks and other background tasks wait for it. A goal started from a messaging platform loses its "reply here" when the app restarts.
+Gaps: a bot that handed out many jobs whose results come back one by one stops after five of them and waits for you; the rest are read when you write. Carrying on by itself was tried with scripted bots only, so nothing is known about how sensibly a real model goes on, or what that costs. It happens in your own chats in the app and nowhere else: in a group chat a result waits for your next message, and what a scheduled task handed out is shown on the Team page. Goals: every "bot" in the tests was a script, so nothing is known about how well a real model plans or how much a goal costs. Two bots with folders of their own share none, so a helper that is not a copy of the lead works without files unless both bots are given the same folder. A continued goal starts its unfinished tasks from the beginning. While a goal is going, scheduled tasks and other background tasks wait for it. A goal started from a messaging platform loses its "reply here" when the app restarts.
 
 State: Works (tested here)
 
@@ -385,6 +391,20 @@ State: Works (tested here)
 - **Mail-triggered**: new mail that matches sender, recipient, subject, label or "has attachment" starts a task. The bot gets a short summary, never the message itself.
 - **Email your bot**: with "Only from these people" on, mail from listed senders is the job itself, accepted only when your mail service confirms the sender.
 - A new file in a watched folder or a signed call from another program can also start a task (see [Your data](#your-data-web-services-databases-folders-webhooks)).
+
+#### Reminders
+
+"Remind me at 5 to call Ada": tell a bot in a chat, or press "New reminder" on the Scheduled tasks page. A reminder does nothing but show you its words, so no bot runs and no model is asked when it is due; it also comes when your model server is off.
+
+- **How you see it.** A bar at the bottom of every page shows the words until you press "Done" or choose when to be reminded again (in 10 minutes, in an hour, in 3 hours, tomorrow at 9). It is still there after a restart. With the window closed a notification says that a reminder is due, without its words.
+- **On your phone.** With "Also send my reminders to my Discord direct messages" on (Scheduled tasks page, off by default), each one is sent to the account you marked "This is me" as well. This is one switch for all reminders. The words then go through Discord, which keeps them.
+- **Whose words they are.** The bar and the message say when a bot wrote a reminder, also after you gave it a new time. Deleting the bot does not switch its reminders off. A bot asks before it sets one, unless its level or your "Always allow" covers it.
+- **Once or repeating.** At a time, in so many minutes, or every day, week or month. A bot can have one repeat every 15 minutes at the most, and 200 can wait at once.
+- **An existing bot does not have this tool by itself.** Tick "Set reminders for you" on the bot's page. New bots have it.
+
+Gaps: a reminder comes only while the app is running (its window may be closed) and up to half a minute late; one that came due while the app was closed is shown when it is open again, marked as late. While "Pause all bots" is on, reminders wait too. A bot can neither list, change nor delete reminders; you do that on the page. Never tried against the real Discord.
+
+State: Works (tested here); the message on Discord against mock services only
 
 #### Send me the result: in your own direct messages on Discord
 
@@ -410,9 +430,9 @@ State: Tested against mock services only
 ### Working with the window closed
 
 - **The notification area.** With "Keep running when the window is closed" on (Settings, "When the window is closed"; on by default on Windows, off elsewhere), closing the window hides it and the app stays as an icon in the notification area. The first time, a notification says so: "waivebot is still running. It stays in the notification area so your bots can work. To quit, use the menu of its icon there." The icon's menu has Open waivebot, the number of requests waiting for your answer (it opens Approvals), Pause all bots or Resume all bots, and Quit waivebot. Starting the app a second time brings up the one that is already running.
-- **Pause all bots** stops every bot at its next step and starts nothing new until you resume. It is kept across a restart, and the window says so at the top while it is on. Scheduled times that pass meanwhile are missed. A goal that is going is put on hold ("On hold: all bots were paused" on the Team page); after you resume, nothing of it starts again by itself: choose "Continue the goal", and the lead bot is told where each task stood.
+- **Pause all bots** stops every bot at its next step and starts nothing new until you resume. It is kept across a restart, and the window says so at the top while it is on. Scheduled times that pass meanwhile are missed. A background job that comes back meanwhile is looked at once you resume. A goal that is going is put on hold ("On hold: all bots were paused" on the Team page); after you resume, nothing of it starts again by itself: choose "Continue the goal", and the lead bot is told where each task stood.
 - **Start with Windows** (off by default): the installed app starts when you sign in, in the notification area with no window. In a run from the source code the switch is shown but cannot be pressed, with the reason.
-- **Notifications** (each kind can be switched off): a request is waiting for your answer; a scheduled or background task finished, did not finish or was missed; a bot was stopped by a safety rule (a spending limit, or the rule against repeating one step). They are shown only while you are not looking at the waivebot window. Several close together become one with a count, the same kind is shown at most once a minute, and all kinds together at most six times in ten minutes. A notification holds fixed words and counts only: never what a message, a file or a request says, and never the name of a bot or a task. Clicking it opens the page with the details.
+- **Notifications** (each kind can be switched off): a request is waiting for your answer; a scheduled or background task finished, did not finish or was missed (a bot that carried on by itself counts as a background task); a reminder is due; a bot was stopped by a safety rule (a spending limit, or the rule against repeating one step). They are shown only while you are not looking at the waivebot window. Several close together become one with a count, the same kind is shown at most once a minute, and all kinds together at most six times in ten minutes. A notification holds fixed words and counts only: never what a message, a file or a request says, and never the name of a bot or a task. Clicking it opens the page with the details.
 - **Missed scheduled times.** When the app starts, or the computer wakes up, and scheduled times have passed, each task runs **once** for them, not once for each, and one task after another rather than all together. The run is told that it is late and when it was due, and the Activity page says "ran late: was due at ...". Each task has its own switch for this on its form ("If a time passes while waivebot or this computer is off, run once when it is back", on by default) and its own limit ("but not if that would be more than this many hours late", 24 by default). A time that is not made up is listed as missed, with the reason.
 - **Keep this computer awake while a bot is working** (off by default): only while a task is actually running, never while one waits for your answer.
 - **The installed app has no developer tools and no Reload**: not in its menu, not by F12, Ctrl+Shift+I or Ctrl+R. A run from the source code keeps them.
@@ -600,9 +620,10 @@ This is the single reference for the state of every feature. The tour sections a
 | Risky-combination rule | Works (tested here) | Once overridden, the bot rests on approvals alone |
 | Credential vault and broker | Tested against mock services only | Real `safeStorage` (Electron's link to the operating system's key store) never exercised; mail, database, SSH and Discord secrets still reach the agent process |
 | Memory | Works (tested here) | None of note |
-| Bots, Team page, hand-offs, group chats | Works (tested here) | A late result does not wake a bot |
+| Bots, Team page, hand-offs, group chats | Works (tested here), with scripted models only | After a late result a bot carries on by itself in your own chats in the app only, not in a group chat or for a scheduled task |
 | Lead bot and goals (tasks handed out side by side) | Works (tested here), with a scripted model only | How a real model plans is unknown; a helper that is not a copy of the lead has no folder unless both bots share one; a continued goal restarts its unfinished tasks; routines wait while a goal runs |
 | Scheduled tasks | Works (tested here) | Run only while the app is running; a missed time is made up once, at the next start |
+| Reminders | Works (tested here) | Only while the app is running, late afterwards; a bot cannot list or delete them; an existing bot gets the tool only when you tick it; sending them to Discord ran against a stand-in only |
 | Results of scheduled tasks in your Discord direct messages | Tested against mock services only | Never met the real Discord; the text is kept by Discord; a result can be missing there after a crash or a broken connection, never doubled |
 | Working with the window closed (notification area, start with Windows, notifications, pause) | Tested against mock services only | Never run on a Windows desktop or any real desktop; no service outlives the app |
 | Mail-triggered tasks | Tested against mock services only | Fixed token budget; "email your bot" not on Microsoft 365, and its sender check never met a real mail service |
@@ -719,7 +740,7 @@ Each line was checked against the code on 2026-12-07, and looked up in the code 
 - **A spending limit for outside services** other than model use, and subscription limits shown beside API spend.
 - **Sign-in to an IMAP mailbox other than by password**, and "email your bot" on Microsoft 365 mailboxes.
 - **A remote switch-off for "Sign in with ChatGPT"**, which the requirement asks for.
-- **Waking a bot when a background result arrives** while nobody is talking to it.
+- **Carrying on by itself outside your own chats in the app**: when a background result arrives in a group chat or for a scheduled task, and posting such a follow-up to Discord, Telegram or Slack.
 
 **Built, and not proven where it matters**
 
@@ -727,7 +748,7 @@ Each line was checked against the code on 2026-12-07, and looked up in the code 
 - **The notification area icon, Windows notifications and starting with Windows**: stand-ins only.
 - **Installing the app**: one owner installed it on their own Windows PC and reported that it works (2026-12-24). Which Windows version, and what was tried, was not written down.
 - **Answering a request from Discord.** Proven only against the project's stand-in for Discord, with a scripted model, on the hosted Linux and Windows runners. Not known: whether the real service reports a pressed button in a direct message the way its documentation says (if it does not, no button answers and requests wait in the app as before), and how the messages look in the real app.
-- **Results of scheduled tasks on Discord.** Proven only against the project's stand-in for Discord, with a scripted model. Not known: whether the real Discord draws no preview of a link when asked not to, how the messages look there, and whether twelve results an hour stay under its own limits.
+- **Results of scheduled tasks, and reminders, on Discord.** Proven only against the project's stand-in for Discord, with a scripted model. Not known: whether the real Discord draws no preview of a link when asked not to, how the messages look there, and whether twelve results an hour stay under its own limits.
 - **Everything that talks to an outside service except the four database engines**: stand-ins only. For databases: no hosted service, no SQL Server on Windows, no certificate from a public authority.
 - **Everything a real model does**: how well it uses the tools, splits a goal into tasks, respects "this is data", behaves at Trusted or Full auto, or what any of it costs.
 - **The Linux command container for an ordinary user**: tested as root in a container only.

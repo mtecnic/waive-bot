@@ -291,6 +291,7 @@ export function createBackgroundService(options: BackgroundServiceOptions): Back
       if (more) notifier.approvalWaiting();
     },
     onRoutineRunFinished(run) {
+      if (run.reminder !== undefined && run.status === 'success') return notifier.reminderDue();
       const outcome = taskOutcomeOfRun(run.status);
       if (outcome !== null) notifier.taskEnded('scheduled', outcome);
     },

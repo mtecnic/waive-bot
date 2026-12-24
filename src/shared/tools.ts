@@ -153,6 +153,7 @@ export const BUILTIN_TOOL_NAMES = [
   'daily_note',
   'delegate',
   'schedule_task',
+  'remind_me',
   'mail_search',
   'mail_read',
   'mail_attachment',

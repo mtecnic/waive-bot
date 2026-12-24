@@ -444,9 +444,10 @@ export function mustAlwaysAsk(request: ApprovalRequestInput, level?: PermissionP
  * command through; a grant here can never be a blanket.)
  *
  * - `always-allow` covers only requests that offered "always".
- * - `allow-for-task` covers the task it was given in; when it carries a
- *   payload hash (it was given for an action that did not offer "always") it
- *   covers only that same payload again.
+ * - `allow-for-task` covers the task it was given in, and never a request
+ *   made with nobody present; when it carries a payload hash (it was given for
+ *   an action that did not offer "always") it covers only that same payload
+ *   again.
  * - `next-run` covers the one payload the user saw in the inbox.
  *
  * `nowMs`, when given, also rejects an expired grant.
@@ -461,6 +462,9 @@ export function grantCovers(grant: Grant, request: ApprovalRequestInput, nowMs?:
     case 'always-allow':
       return request.alwaysAllowOffered;
     case 'allow-for-task':
+      // Given by the owner while they were there and looking at the work. A turn the app starts later by itself
+      // belongs to the same task, and so does a job handed out in it: neither is what the owner said yes to.
+      if (request.unattended) return false;
       if (grant.taskId === undefined || grant.taskId !== request.taskId) return false;
       return grant.payloadHash === undefined ? request.alwaysAllowOffered : grant.payloadHash === safeHash(request.payload);
     case 'next-run':
@@ -502,7 +506,7 @@ export interface ResolveInput extends RuleInput {
  *    the container nor for a lock, a door or a script of the owner's home.
  * 3. `mustAlwaysAsk` at the level in force: nothing below this line can
  *    answer for the user.
- * 4. A grant for this task.
+ * 4. A grant for this task, for a request made while the owner is there.
  * 5. An always-allow grant for this bot and exactly this rule key. For a
  *    command it counts only while commands are contained.
  * 6. The level's own rule.

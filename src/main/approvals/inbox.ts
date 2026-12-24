@@ -7,7 +7,7 @@ import type { AuditInput } from '../../shared/audit';
 import { canonicalJson } from '../../shared/canonical';
 import type { BotDefinition } from '../../shared/bots';
 import type { PermissionPreset } from '../../shared/sandbox';
-import { levelAtLeast } from '../../shared/sandbox';
+import { levelAtLeast, levelInForce } from '../../shared/sandbox';
 import { OWNER_DM_WAIT_MS } from '../../shared/discordApprovals';
 import { HOME_SECURE_WAIT_MS, homeSecureMayAsk } from '../../shared/homeAssistant';
 import { isMessagingSession } from '../../shared/sessions';
@@ -309,9 +309,10 @@ export class ApprovalInbox {
       const holders = above.filter((holder) => holder !== undefined);
 
       const now = this.deps.now();
-      // A chat may run stricter or looser than its bot, as the user set it there; a read-only bot stays read only.
-      // For work on a goal, the strictest level of the asker and every bot above it.
-      const own: PermissionPreset = bot.preset === 'locked' ? 'locked' : (asked.chatPreset ?? bot.preset);
+      // A chat may run stricter or looser than its bot, as the user set it there; a read-only bot stays read only,
+      // and with nobody present only a stricter one counts. For work on a goal, the strictest level of the asker
+      // and every bot above it.
+      const own = levelInForce(bot.preset, asked.chatPreset, asked.unattended);
       const level = holders.reduce((strictest, holder) => stricterPreset(strictest, holder.preset), own);
       // People on a messaging platform: a level gives such a turn nothing it did not have before (rules.ts).
       const messaging = isMessagingSession(asked.sessionId);
@@ -911,7 +912,7 @@ export class ApprovalInbox {
     const above = [...new Set((item.delegated?.chain ?? []).filter((id) => id !== item.botId))].map((id) => findBot(settings, id));
     if (above.some((holder) => holder === undefined)) return null;
     const holders = above.filter((holder) => holder !== undefined);
-    const own: PermissionPreset = bot.preset === 'locked' ? 'locked' : (item.chatPreset ?? bot.preset);
+    const own = levelInForce(bot.preset, item.chatPreset, item.unattended);
     const level = holders.reduce((strictest, holder) => stricterPreset(strictest, holder.preset), own);
     return this.placeOf(bot, holders, own, level, isMessagingSession(item.sessionId), settings);
   }

@@ -33,6 +33,16 @@ export interface FleetServiceDeps {
   queuedApprovals?(sessionId: string): number;
   /** Tells the page that tasks or the inbox changed. */
   onChanged(): void;
+  /**
+   * The owner's switch "When a background job comes back, carry on without waiting for me", read when a job is
+   * handed out and again when its result arrives. Absent means off.
+   */
+  carryOn?(): boolean;
+  /**
+   * A result a bot may carry on with by itself is on disk, marked `due`, for this conversation. Whether, when
+   * and how a turn is started for it is decided elsewhere (carryOn.ts); this service starts none.
+   */
+  onDue?(sessionId: string): void;
   now(): Date;
   log: Log;
 }
@@ -85,6 +95,7 @@ const StoredTask = z.object({
   summary: z.string().max(20_000).optional(),
   delivered: z.boolean(),
   needsOk: z.boolean().optional(),
+  again: z.boolean().optional(),
 });
 const StoredInboxItem = z.object({
   id: z.string().max(96),
@@ -96,6 +107,7 @@ const StoredInboxItem = z.object({
   text: z.string().max(20_000),
   ok: z.boolean(),
   needsOk: z.boolean().optional(),
+  carryOn: z.enum(['due', 'started', 'held']).optional(),
   createdAt: z.string().max(64),
 });
 const StoredFile = z.object({ version: z.literal(FILE_VERSION), tasks: z.array(z.unknown()).max(5000), inbox: z.array(z.unknown()).max(5000) });
@@ -166,10 +178,11 @@ function readStored(file: string, log: Log): { tasks: FleetTask[]; inbox: FleetI
   for (const entry of parsed.data.tasks) {
     const task = StoredTask.safeParse(entry);
     if (!task.success) continue;
-    const { fromBotId, startedAt, finishedAt, origin, summary, needsOk, ...rest } = task.data;
+    const { fromBotId, startedAt, finishedAt, origin, summary, needsOk, again, ...rest } = task.data;
     tasks.push({
       ...rest,
       ...(needsOk === true ? { needsOk: true } : {}),
+      ...(again === true ? { again: true } : {}),
       ...(fromBotId !== undefined ? { fromBotId } : {}),
       ...(startedAt !== undefined ? { startedAt } : {}),
       ...(finishedAt !== undefined ? { finishedAt } : {}),
@@ -181,8 +194,8 @@ function readStored(file: string, log: Log): { tasks: FleetTask[]; inbox: FleetI
   for (const entry of parsed.data.inbox) {
     const item = StoredInboxItem.safeParse(entry);
     if (item.success) {
-      const { needsOk, ...rest } = item.data;
-      inbox.push({ ...rest, ...(needsOk === true ? { needsOk: true } : {}) });
+      const { needsOk, carryOn, ...rest } = item.data;
+      inbox.push({ ...rest, ...(needsOk === true ? { needsOk: true } : {}), ...(carryOn !== undefined ? { carryOn } : {}) });
     }
   }
   return { tasks, inbox };
@@ -214,11 +227,14 @@ interface Live {
  *   ending does not stop it; "stop" on the task, on the run that started it,
  *   and closing the app do.
  *
- * One thing is deliberately not copied: the earlier project woke an idle
- * conversation when a result came in. Here a result that arrives while
- * nobody is talking waits, is shown to the owner, and reaches the model at
- * the start of that conversation's next turn. No model call is ever started
- * just because a result arrived: the owner is the one who decides to spend.
+ * Nothing in this file starts a model call because a result arrived. A
+ * result that arrives while nobody is talking waits, is shown to the owner,
+ * and reaches the model at the start of that conversation's next turn. Where
+ * the owner's switch says that a bot carries on by itself, the result is
+ * marked `due` here, with everything about it already on disk, and
+ * `carryOn.ts` decides whether that next turn is one the app starts. The
+ * mark is made from what the app knows (who handed the job out, how it
+ * ended, where the result goes), never from the text that came back.
  *
  * What comes back is text another bot wrote. It is stored and passed on raw;
  * the loop frames it as data, and it never reaches the approval service, so
@@ -256,16 +272,20 @@ export function createFleetService(deps: FleetServiceDeps): FleetService {
 
   // One write at a time, each of the whole state as it is when its turn comes.
   let writing: Promise<void> = Promise.resolve();
-  const save = (): Promise<void> => {
-    writing = writing.then(async () => {
+  /** Resolves with whether the state as it was at this call, or newer, is on disk. Never rejects. */
+  const save = (): Promise<boolean> => {
+    const written = writing.then(async () => {
       try {
         await mkdir(deps.dir, { recursive: true, mode: 0o700 });
         await writeFileAtomic(file, `${JSON.stringify({ version: FILE_VERSION, tasks, inbox }, null, 1)}\n`, 0o600);
+        return true;
       } catch (err) {
         deps.log('the list of background tasks could not be saved', err);
+        return false;
       }
     });
-    return writing;
+    writing = written.then(() => undefined);
+    return written;
   };
 
   const prune = (): void => {
@@ -301,24 +321,46 @@ export function createFleetService(deps: FleetServiceDeps): FleetService {
     return stillRunning ? session : '';
   };
 
+  /** True where a result that comes back starts a turn by itself: the owner's own conversations, while the switch is on. */
+  const carriesOn = (sessionId: string): boolean => {
+    try {
+      return sessionId !== '' && sessionKindOf(sessionId) === 'chat' && deps.carryOn?.() === true;
+    } catch {
+      // Settings that cannot be read start nothing.
+      return false;
+    }
+  };
+
+  /**
+   * Whether a bot may carry on by itself with this result. A bot must have handed the job out: what the owner
+   * started from the Team page or by naming a bot is the owner's to read. The job must have ended by itself,
+   * done or not: one the owner stopped, or the closing app did, starts nothing.
+   */
+  const mayCarryOn = (task: FleetTask, toSessionId: string): boolean =>
+    (task.fromBotId !== undefined || task.again === true) && (task.state === 'done' || task.state === 'failed') && carriesOn(toSessionId);
+
   /** Woken whenever a task ends, for callers waiting inside `waitForTask`. */
   const endWaiters = new Set<() => void>();
 
-  const putInInbox = (task: FleetTask, text: string, ok: boolean): void => {
+  const putInInbox = (task: FleetTask, text: string, ok: boolean): FleetInboxItem => {
     const from = deps.roster.get(task.toBotId);
-    inbox.push({
+    const to = addressOf(task);
+    const item: FleetInboxItem = {
       id: `in-${task.id}`,
       taskId: task.id,
       // A task the owner started from the team page has no conversation to go back to: its result waits for the owner only.
-      toSessionId: addressOf(task),
+      toSessionId: to,
       fromBotId: task.toBotId,
       fromBotName: from?.name ?? task.toBotId,
       title: task.title,
       text,
       ok,
       ...(task.needsOk === true ? { needsOk: true } : {}),
+      ...(mayCarryOn(task, to) ? { carryOn: 'due' as const } : {}),
       createdAt: iso(),
-    });
+    };
+    inbox.push(item);
+    return item;
   };
 
   // What was in flight when the app last closed did not finish, and says so. Nothing is started again by itself.
@@ -481,13 +523,21 @@ export function createFleetService(deps: FleetServiceDeps): FleetService {
     task.state = outcome.state;
     task.finishedAt = iso();
     task.summary = outcome.text;
-    putInInbox(task, outcome.text, outcome.ok);
+    const item = putInInbox(task, outcome.text, outcome.ok);
     live.delete(task.id);
     prune();
     audit({ botId: task.toBotId, action: 'task.end', status: outcome.state, resource: task.id });
     for (const wake of [...endWaiters]) wake();
     await save();
     changed();
+    // Only now: the result, and that it is due, are on disk, so a restart from here on finds both.
+    if (item.carryOn === 'due') {
+      try {
+        deps.onDue?.(item.toSessionId);
+      } catch (err) {
+        deps.log('a result could not be passed on to its conversation', err);
+      }
+    }
   };
 
   return {
@@ -504,6 +554,7 @@ export function createFleetService(deps: FleetServiceDeps): FleetService {
       let parent: AgentTurnRequest['parent'];
       let fromBotId: string | undefined;
       let back: FleetTask['origin'];
+      let again = false;
       if (origin !== undefined) {
         // A bot is asking. Whom it may hand work to is the owner's setting, read now and never taken from the request.
         const asker = deps.roster.get(origin.botId);
@@ -516,8 +567,15 @@ export function createFleetService(deps: FleetServiceDeps): FleetService {
         fromBotId = asker.id;
         back = { sessionId: origin.sessionId, botId: asker.id };
       } else if (request.originSessionId !== undefined) {
-        // The owner asked from a conversation; the result goes back to it.
-        back = { sessionId: request.originSessionId, botId: runs.find((run) => run.sessionId === request.originSessionId)?.botId ?? '' };
+        // The owner asked from a conversation; the result goes back to it. When it is a job a bot there had handed
+        // out and the owner now runs again (after answering what it asked, or with "Run again"), it stays that
+        // bot's job. Known by the app's own record of the first one: the page cannot claim it.
+        const first = tasks.find(
+          (task) =>
+            !LIVE.has(task.state) && (task.fromBotId !== undefined || task.again === true) && task.origin?.sessionId === request.originSessionId && task.toBotId === bot.id && task.title === request.title && task.prompt === request.prompt,
+        );
+        again = first !== undefined;
+        back = { sessionId: request.originSessionId, botId: first?.origin?.botId ?? runs.find((run) => run.sessionId === request.originSessionId)?.botId ?? '' };
       }
 
       // Limits are read now, so a change applies to the next task. Unreadable limits mean the defaults, never none.
@@ -564,6 +622,7 @@ export function createFleetService(deps: FleetServiceDeps): FleetService {
         // The prefix is what marks the conversation as a background task's in the list of conversations.
         sessionId: `${SESSION_PREFIX.background}${id}`,
         ...(back !== undefined ? { origin: back } : {}),
+        ...(again ? { again: true } : {}),
         delivered: false,
       };
       tasks.push(task);
@@ -599,6 +658,24 @@ export function createFleetService(deps: FleetServiceDeps): FleetService {
     },
 
     inbox: () => inbox.map((item) => ({ ...item })),
+
+    carriesOn,
+
+    markCarryOn(ids, as) {
+      const wanted = new Set(ids);
+      let moved = false;
+      for (const item of inbox) {
+        // One way only: a result whose turn was started is never due again, and one that is held stays held.
+        if (!wanted.has(item.id) || item.carryOn !== 'due') continue;
+        item.carryOn = as;
+        moved = true;
+      }
+      if (!moved) return Promise.resolve(false);
+      return save().then((saved) => {
+        changed();
+        return saved;
+      });
+    },
 
     dismissInbox(id) {
       const before = inbox.length;

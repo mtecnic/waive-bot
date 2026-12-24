@@ -14,6 +14,8 @@ export interface Draft {
   prompt: string;
   botId: string;
   heartbeat: boolean;
+  /** "Only reminds me": the text is shown when it is due, and no bot runs. */
+  remind?: boolean;
   when: WhenForm;
   /** For a task that mail starts: how many runs an hour at most. */
   maxRunsPerHour: number;

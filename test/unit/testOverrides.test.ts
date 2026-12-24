@@ -66,6 +66,7 @@ describe('readTestOverrides', () => {
     streamTimeouts: { firstOutputMs: 200, stallMs: 300, wallClockMs: 1000 },
     retryDelaysMs: [0, 5],
     schedulerTickMs: 50,
+    carryOn: { gatherMs: 50, startMs: 50 },
     ssrfTestHosts: { 'example.test': '127.0.0.1:18081' },
     forceRunner: 'restricted-process',
     disableSqlite: true,

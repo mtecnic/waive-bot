@@ -222,9 +222,10 @@ describe('settings versions 1 to 3', () => {
     const tools = defaultBot().tools;
     expect(tools).not.toContain('delegate');
     expect(tools).not.toContain('schedule_task');
-    // Written out: a tool added to the app later (mail, calendar, documents, a watcher) is never on by default.
+    // Written out: a tool added to the app later (mail, calendar, documents, a watcher) is never on by default, and an
+    // update switches nothing on for a bot that exists. A reminder does nothing but show the owner a sentence.
     expect([...tools].sort()).toEqual(
-      ['daily_note', 'delete_file', 'edit_file', 'list_files', 'manage_todos', 'memory_search', 'notes', 'read_file', 'remember', 'run_command', 'search_files', 'web_fetch', 'write_file'].sort(),
+      ['daily_note', 'delete_file', 'edit_file', 'list_files', 'manage_todos', 'memory_search', 'notes', 'read_file', 'remember', 'remind_me', 'run_command', 'search_files', 'web_fetch', 'write_file'].sort(),
     );
     for (const name of tools) expect(BUILTIN_TOOL_NAMES).toContain(name);
     for (const name of BUILTIN_TOOL_NAMES.filter((n) => /^(mail_|calendar_)|^(read_document|watch_page)$/.test(n))) expect(tools).not.toContain(name);

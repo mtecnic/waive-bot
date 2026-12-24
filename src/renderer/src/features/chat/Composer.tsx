@@ -44,6 +44,8 @@ interface ComposerProps {
   /** A message typed while a task runs; it is added to that task. Returns true when it was taken. */
   onSteer?(text: string): boolean;
   onStop(): void;
+  /** What is in the box changed under the owner's hands. */
+  onTyping?(): void;
 }
 
 export function Composer({
@@ -64,6 +66,7 @@ export function Composer({
   onSend,
   onSteer,
   onStop,
+  onTyping,
 }: ComposerProps) {
   const [text, setText] = useState('');
   const taken = useRef(0);
@@ -187,6 +190,7 @@ export function Composer({
         placeholder={blockedReason ?? (streaming && onSteer !== undefined ? STEER_COPY.placeholder : idlePlaceholder)}
         onChange={(e) => {
           setText(e.target.value);
+          onTyping?.();
         }}
         onKeyDown={onKeyDown}
         onCompositionStart={() => noteComposing(true)}

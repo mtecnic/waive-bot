@@ -231,6 +231,9 @@ test('every new channel refuses a malformed payload', async () => {
       'routines.remove': () => w.routines.remove(''),
       'routines.history': () => w.routines.history('r1', 0),
       'routines.runNow': () => w.routines.runNow(null),
+      'reminders.done': () => w.reminders.done(''),
+      'reminders.later': () => w.reminders.later('r1', 0),
+      'reminders.setToDiscord': () => w.reminders.setToDiscord('yes'),
       'runs.stop': () => w.runs.stop(''),
       'files.recentlyDeleted': () => w.files.recentlyDeleted('Bad Bot'),
       'files.restoreDeleted': () => w.files.restoreDeleted('assistant', ''),
@@ -313,16 +316,18 @@ test('every new channel refuses a malformed payload', async () => {
     return out;
   })()`)) as Record<string, string>;
   expect(Object.values(outcomes).filter((v) => v !== 'refused')).toEqual([]);
-  expect(Object.keys(outcomes)).toHaveLength(96);
+  expect(Object.keys(outcomes)).toHaveLength(99);
 
   // Connecting a mailbox with bad details is answered, not thrown: the form shows the sentence.
   const imap = (await page.evaluate(`window.waivebot.mail.connectImap({ label: '', address: 'nobody', imap: {}, password: '', features: {} })`)) as { ok: boolean; code?: string };
   expect(imap).toMatchObject({ ok: false, code: 'invalid' });
 
-  // The two that travel over the chat port are dropped by the agent host; the chat still works after them.
+  // Those that travel over the chat port are dropped by the agent host; the chat still works after them.
   await page.evaluate(`(() => {
     window.waivebot.chat.steer('no-such-turn', '');
     window.waivebot.chat.steer('', 'x');
+    window.waivebot.chat.typing('../escape');
+    window.waivebot.chat.typing({ sessionId: 'session', text: 'x' });
     window.waivebot.chat.setControls('../escape', { permissionMode: 'auto' });
     window.waivebot.chat.setControls('session', { permissionMode: 'everything' });
     // A group that is not an id, and a side chat of a conversation whose id could be a path.

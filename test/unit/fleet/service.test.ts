@@ -1,4 +1,5 @@
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -58,6 +59,10 @@ interface World {
   changes: { count: number };
   dir: string;
   verdict: { next: BudgetVerdict };
+  /** The owner's switch for carrying on by itself. */
+  carryOn: { on: boolean };
+  /** Conversations a result was said to be due for, in order, with what was on disk at that moment. */
+  due: { sessionId: string; onDisk: unknown }[];
 }
 
 async function world(options: { runTurn?: (request: AgentTurnRequest, signal: AbortSignal) => Promise<TurnResult>; limits?: Record<string, unknown>; dir?: string; meter?: Partial<BudgetMeter> } = {}): Promise<World> {
@@ -68,8 +73,15 @@ async function world(options: { runTurn?: (request: AgentTurnRequest, signal: Ab
   const changes = { count: 0 };
   const verdict: World['verdict'] = { next: { allowed: true } };
   const dir = options.dir ?? (await tempDir());
+  const carryOn = { on: true };
+  const due: World['due'] = [];
   const fleet = createFleetService({
     dir,
+    carryOn: () => carryOn.on,
+    onDue: (sessionId) => {
+      const file = JSON.parse(readFileSync(join(dir, 'tasks.json'), 'utf8')) as { inbox: { carryOn?: string }[] };
+      due.push({ sessionId, onDisk: file.inbox.map((item) => item.carryOn) });
+    },
     settings: () => settings,
     roster: createRoster(() => settings),
     runs,
@@ -92,7 +104,7 @@ async function world(options: { runTurn?: (request: AgentTurnRequest, signal: Ab
     now: () => NOW,
     log: () => undefined,
   });
-  return { fleet, settings, runs, turns, audits, changes, dir, verdict };
+  return { fleet, settings, runs, turns, audits, changes, dir, verdict, carryOn, due };
 }
 
 const settled = (w: World, id: string): Promise<void> => vi.waitFor(() => expect(['done', 'failed', 'stopped']).toContain(w.fleet.tasks().find((task) => task.id === id)?.state), WAIT);
@@ -381,6 +393,138 @@ describe('P-288 tasks and the inbox survive a restart', () => {
     await w.fleet.shutdown();
     expect(w.fleet.tasks()[0]).toMatchObject({ state: 'stopped', summary: STOPPED_BY_CLOSING });
     expect(await w.fleet.startTask(REQ)).toEqual({ ok: false, message: FLEET_REFUSALS.closing });
+  });
+});
+
+describe('which results a bot may carry on with by itself', () => {
+  /** A turn of the assistant's in this conversation, as the loop would have registered it, that hands the job out. */
+  const handOut = async (w: World, sessionId = 'chat-1', carryOn?: number) => {
+    const kind = sessionId.startsWith('routine-') ? 'scheduled' : sessionId.startsWith('sub-') ? 'subagent' : sessionId.startsWith('task-') ? 'background' : sessionId.startsWith('flow-') ? 'workflow' : 'chat';
+    const asking = w.runs.start({ kind, botId: 'assistant', botName: 'Assistant', sessionId, title: 'Hello', ...(carryOn !== undefined ? { carryOn } : {}) });
+    asking.setState('waiting-approval');
+    const started = await w.fleet.startTask(REQ, { sessionId, botId: 'assistant' });
+    if (!started.ok) throw new Error(started.message);
+    return { id: started.task.id, asking };
+  };
+
+  it('one that a bot handed out from a conversation of the owner’s, and only once it is on disk', async () => {
+    const w = await world();
+    const { id } = await handOut(w);
+    await settled(w, id);
+    await vi.waitFor(() => expect(w.due).toHaveLength(1), WAIT);
+    expect(w.due).toEqual([{ sessionId: 'chat-1', onDisk: ['due'] }]);
+    expect(w.fleet.inbox()[0]).toMatchObject({ carryOn: 'due', toSessionId: 'chat-1' });
+  });
+
+  it('also when the job did not work out, and never when the owner or the closing app stopped it', async () => {
+    const failed = await world({ runTurn: () => Promise.resolve(done('', { exit: 'budget_stop', outcome: 'paused' })) });
+    const first = await handOut(failed);
+    await settled(failed, first.id);
+    expect(failed.fleet.tasks()[0]?.state).toBe('failed');
+    expect(failed.fleet.inbox()[0]?.carryOn).toBe('due');
+
+    const untilStopped = (_request: AgentTurnRequest, signal: AbortSignal): Promise<TurnResult> =>
+      new Promise((resolve) => signal.addEventListener('abort', () => resolve(done('', { exit: 'cancelled_stream', outcome: 'stopped' }))));
+    const stopped = await world({ runTurn: untilStopped });
+    const second = await handOut(stopped);
+    await vi.waitFor(() => expect(stopped.turns).toHaveLength(1), WAIT);
+    stopped.fleet.stopTask(second.id);
+    await settled(stopped, second.id);
+    expect(stopped.fleet.inbox()[0]?.carryOn).toBeUndefined();
+
+    const closed = await world({ runTurn: untilStopped });
+    await handOut(closed);
+    await vi.waitFor(() => expect(closed.turns).toHaveLength(1), WAIT);
+    await closed.fleet.shutdown();
+    expect(closed.fleet.inbox()[0]?.carryOn).toBeUndefined();
+    expect([...stopped.due, ...closed.due]).toEqual([]);
+  });
+
+  it('never the owner’s own jobs: from the Team page, or by naming a bot in a chat', async () => {
+    const w = await world();
+    const page = await w.fleet.startTask(REQ);
+    const named = await w.fleet.startTask({ ...REQ, title: 'Named', originSessionId: 'chat-1' });
+    if (!page.ok || !named.ok) throw new Error('not started');
+    await settled(w, page.task.id);
+    await settled(w, named.task.id);
+    expect(w.fleet.inbox().map((item) => item.carryOn)).toEqual([undefined, undefined]);
+    expect(w.due).toEqual([]);
+  });
+
+  it.each(['group-1', 'routine-r1-1', 'sub-1', 'task-1', 'flow-1', 'discord-dm-1', 'telegram-1', 'slack-1'])('never in a conversation of another kind (%s)', async (sessionId) => {
+    const w = await world();
+    expect(w.fleet.carriesOn(sessionId)).toBe(false);
+    const { id } = await handOut(w, sessionId);
+    await settled(w, id);
+    expect(w.fleet.inbox()[0]?.carryOn).toBeUndefined();
+    expect(w.due).toEqual([]);
+  });
+
+  it('none while the switch is off, and it stays that way for them when it is switched on later', async () => {
+    const w = await world();
+    expect(w.fleet.carriesOn('chat-1')).toBe(true);
+    w.carryOn.on = false;
+    expect(w.fleet.carriesOn('chat-1')).toBe(false);
+    const { id } = await handOut(w);
+    await settled(w, id);
+    w.carryOn.on = true;
+    expect(w.fleet.inbox()[0]?.carryOn).toBeUndefined();
+    expect(await w.fleet.markCarryOn(w.fleet.inbox().map((item) => item.id), 'started')).toBe(false);
+  });
+
+  it('also one handed out in a turn the app had started, and what became of each result survives a restart', async () => {
+    const w = await world();
+    const { id } = await handOut(w, 'chat-1', 3);
+    await settled(w, id);
+    await w.fleet.shutdown();
+    const again = await world({ dir: w.dir });
+    expect(again.fleet.inbox()[0]?.carryOn).toBe('due');
+    expect(again.due).toEqual([]);
+  });
+
+  it('a result is marked once, one way, and the answer says whether that is on disk', async () => {
+    const w = await world();
+    const { id } = await handOut(w);
+    await settled(w, id);
+    const ids = w.fleet.inbox().map((item) => item.id);
+    expect(await w.fleet.markCarryOn(ids, 'started')).toBe(true);
+    expect(JSON.parse(await readFile(join(w.dir, 'tasks.json'), 'utf8'))).toMatchObject({ inbox: [{ carryOn: 'started' }] });
+    // Neither again nor back: a second turn for it cannot be started.
+    expect(await w.fleet.markCarryOn(ids, 'started')).toBe(false);
+    expect(await w.fleet.markCarryOn(ids, 'held')).toBe(false);
+    expect(w.fleet.inbox()[0]?.carryOn).toBe('started');
+    // It is still handed over with the owner's next message.
+    expect(w.fleet.drain({ sessionId: 'chat-1', runId: 'r', botId: 'assistant' })).toHaveLength(1);
+  });
+
+  it('says so when the mark could not be written', async () => {
+    const w = await world();
+    const { id } = await handOut(w);
+    await settled(w, id);
+    await vi.waitFor(() => expect(w.due).toHaveLength(1), WAIT);
+    // A file stands where the folder was: nothing can be written there any more.
+    await rm(w.dir, { recursive: true, force: true });
+    await writeFile(w.dir, '');
+    expect(await w.fleet.markCarryOn(w.fleet.inbox().map((item) => item.id), 'started')).toBe(false);
+  });
+
+  it('a job the owner runs again stays the bot’s job; one that only looks like it does not', async () => {
+    const w = await world();
+    const { id } = await handOut(w);
+    await settled(w, id);
+    // The same job from the same conversation: what "Run again" and a yes on the Approvals page ask for.
+    const again = await w.fleet.startTask({ ...REQ, originSessionId: 'chat-1' });
+    if (!again.ok) throw new Error('not started');
+    await settled(w, again.task.id);
+    expect(w.fleet.inbox().map((item) => item.carryOn)).toEqual(['due', 'due']);
+    expect(w.fleet.tasks()[1]).toMatchObject({ again: true, origin: { sessionId: 'chat-1', botId: 'assistant' } });
+    expect(w.fleet.tasks()[1]?.fromBotId).toBeUndefined();
+    for (const other of [{ originSessionId: 'chat-2' }, { originSessionId: 'chat-1', prompt: 'Something else entirely, please do it.' }, { originSessionId: 'chat-1', title: 'Another' }]) {
+      const started = await w.fleet.startTask({ ...REQ, ...other });
+      if (!started.ok) throw new Error('not started');
+      await settled(w, started.task.id);
+      expect(w.fleet.inbox().at(-1)?.carryOn).toBeUndefined();
+    }
   });
 });
 

@@ -66,6 +66,7 @@ import type { MemoryEntry, MemoryProposal, MemorySearchHit, MemoryWriteResult } 
 import type { DetectedRuntime, HealthProgress, HealthReport, ModelInfo, ScanProgress, SystemInfo } from './models';
 import type { OAuthFlowResult } from './oauth';
 import type { ContextFixOffer, ContextFixResult, IdentifyResult, SelfCheckRow } from './providersExtra';
+import type { DueReminder, RemindersToDiscord } from './reminders';
 import { Routine, RoutineEvent, RoutineRun } from './routines';
 import type { RunNowResult, SchedulerStatus } from './routines';
 import { RunSummary } from './runs';
@@ -160,6 +161,13 @@ export const IPC = {
    * is half-way through filling in.
    */
   routinesRunFinished: 'routines:runFinished',
+  remindersDue: 'reminders:due',
+  remindersDone: 'reminders:done',
+  remindersLater: 'reminders:later',
+  remindersToDiscord: 'reminders:toDiscord',
+  remindersSetToDiscord: 'reminders:setToDiscord',
+  /** main -> renderer: the reminders in the bar, whenever one came due or was dealt with. */
+  remindersChanged: 'reminders:changed',
   usageSummary: 'usage:summary',
   /** main -> renderer: MeterSnapshot while a run spends tokens. */
   usageMeter: 'usage:meter',
@@ -732,6 +740,8 @@ export const ChatClientMessage = z.discriminatedUnion('type', [
     permissionMode: ChatControlsPatch.shape.permissionMode,
     thinking: ChatControlsPatch.shape.thinking,
   }),
+  /** The owner is typing in this conversation: the app starts no turn of its own there meanwhile. Carries no text. */
+  z.object({ type: z.literal('chat.typing'), sessionId: SessionId }),
 ]);
 export type ChatClientMessage = z.infer<typeof ChatClientMessage>;
 
@@ -903,6 +913,19 @@ export interface WaivebotApi {
     status(): Promise<SchedulerStatus>;
     onChanged(cb: () => void): () => void;
     onRunFinished(cb: (event: RoutineRunFinished) => void): () => void;
+  };
+  /** Reminders that came due (shared/reminders.ts). Setting one up is a scheduled task like any other: `routines`. */
+  reminders: {
+    /** The ones the owner has not dealt with yet, oldest first. */
+    due(): Promise<DueReminder[]>;
+    done(id: string): Promise<void>;
+    /** The same words once more, in this many minutes. */
+    later(id: string, minutes: number): Promise<void>;
+    /** Whether they also go to the owner's direct messages on Discord. */
+    toDiscord(): Promise<RemindersToDiscord>;
+    /** Rejects with a plain sentence when it cannot be switched on. */
+    setToDiscord(on: boolean): Promise<RemindersToDiscord>;
+    onChanged(cb: (due: DueReminder[]) => void): () => void;
   };
   usage: {
     summary(): Promise<UsageSummary>;
@@ -1247,6 +1270,8 @@ export interface WaivebotApi {
     /** Adds guidance to a running turn. Ignored when the turn has ended. */
     steer(turnId: string, text: string): void;
     setControls(sessionId: string, controls: ChatControlsPatch): void;
+    /** The owner is typing in this conversation. Says only that, never what. */
+    typing(sessionId: string): void;
     onEvent(cb: (msg: ChatHostMessage) => void): () => void;
   };
 }
@@ -1292,6 +1317,17 @@ export const HostTestOverrides = z.object({
   /** Replaces the retry back-off schedule, one delay per attempt. */
   retryDelaysMs: z.array(z.number().int().min(0).max(60_000)).max(16).optional(),
   schedulerTickMs: z.number().int().min(10).max(600_000).optional(),
+  /** Shortens the waits before a bot carries on by itself with a background job that came back (fleet/carryOn.ts). */
+  carryOn: z
+    .object({
+      gatherMs: z.number().int().min(1).max(600_000).optional(),
+      gatherMaxMs: z.number().int().min(1).max(600_000).optional(),
+      startMs: z.number().int().min(1).max(600_000).optional(),
+      typingMs: z.number().int().min(1).max(600_000).optional(),
+      retryMs: z.number().int().min(1).max(600_000).optional(),
+    })
+    .strict()
+    .optional(),
   /**
    * Hostname -> "127.0.0.1:port". Lets the web-fetch path be exercised
    * against a local mock while every address check still runs. Targets must

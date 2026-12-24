@@ -51,6 +51,18 @@ export function stoppedByAppClosing(signal: AbortSignal): boolean {
   return signal.aborted && reason instanceof Error && reason.message === APP_CLOSING_REASON;
 }
 
+/**
+ * Why a turn the app had started by itself is stopped when the owner writes in that conversation. The owner's
+ * message goes first; the jobs that turn had handed out are not the owner's doing and go on.
+ */
+export const OWNER_WROTE_REASON = 'The owner wrote a message.';
+
+/** True when `signal` was aborted because the owner wrote a message while the app's own turn was running. */
+export function stoppedByOwnersMessage(signal: AbortSignal): boolean {
+  const reason: unknown = signal.reason;
+  return signal.aborted && reason instanceof Error && reason.message === OWNER_WROTE_REASON;
+}
+
 /** How many ended runs `recent` remembers. A ring: the oldest falls out, so a long day cannot grow it without end. */
 export const MAX_RECENT_RUNS = 50;
 
@@ -118,8 +130,21 @@ export function createRunRegistry(options: RunRegistryOptions): RunRegistry {
     (statusTimer as { unref?: () => void }).unref?.();
   };
 
-  /** A chat turn that is working (not waiting for the user) has the model's attention first. */
-  const chatBusy = (exceptTaskId?: string): boolean => [...live.values()].some((run) => run.kind === 'chat' && run.summary.state === 'running' && (exceptTaskId === undefined || run.taskId !== exceptTaskId));
+  /**
+   * Said at once, whatever was gathered. A turn the app starts by itself can be over within one interval, and
+   * the page, which did not ask for it, would never hear that there was something new to read.
+   */
+  const announce = (): void => {
+    if (statusTimer !== null) clearTimeout(statusTimer);
+    sendStatus();
+  };
+
+  /**
+   * A chat turn that is working (not waiting for the user) has the model's attention first. One the app started
+   * by itself has nobody waiting for it and goes behind, like other background work.
+   */
+  const chatBusy = (exceptTaskId?: string): boolean =>
+    [...live.values()].some((run) => run.kind === 'chat' && run.summary.carryOn === undefined && run.summary.state === 'running' && (exceptTaskId === undefined || run.taskId !== exceptTaskId));
   const wakeIdle = (): void => {
     for (const waiter of [...idleWaiters]) {
       if (!chatBusy(waiter.exceptTaskId)) waiter.wake();
@@ -160,6 +185,7 @@ export function createRunRegistry(options: RunRegistryOptions): RunRegistry {
         title: init.title.slice(0, 200),
       };
       if (init.parent !== undefined) summary.parentId = init.parent.runId;
+      if (init.carryOn !== undefined) summary.carryOn = init.carryOn;
 
       let finish: () => void = () => undefined;
       const done = new Promise<void>((resolve) => {
@@ -177,12 +203,18 @@ export function createRunRegistry(options: RunRegistryOptions): RunRegistry {
       const follow = (source: AbortSignal | undefined, reason: string): void => {
         if (source === undefined) return;
         // "The app is closing" is passed on as it is, so the run that ends because of it can say so.
-        const why = (): string => (stoppedByAppClosing(source) ? APP_CLOSING_REASON : reason);
-        if (source.aborted) {
+        const why = (): string => (stoppedByAppClosing(source) ? APP_CLOSING_REASON : stoppedByOwnersMessage(source) ? OWNER_WROTE_REASON : reason);
+        const stop = (): void => {
+          // The owner's message puts an end to the app's own turn and to the helpers working inside it, not to a
+          // background job that turn had handed out: that one has a life of its own and its result still comes.
+          if (init.kind === 'background' && stoppedByOwnersMessage(source)) return;
           abort(why());
+        };
+        if (source.aborted) {
+          stop();
           return;
         }
-        const onAbort = (): void => abort(why());
+        const onAbort = (): void => stop();
         source.addEventListener('abort', onAbort, { once: true });
         unlink.push(() => source.removeEventListener('abort', onAbort));
       };
@@ -230,7 +262,8 @@ export function createRunRegistry(options: RunRegistryOptions): RunRegistry {
       live.set(id, run);
       follow(init.signal, 'Stopped.');
       follow(init.parent === undefined ? undefined : live.get(init.parent.runId)?.signal, 'The task that started this was stopped.');
-      statusChanged();
+      if (init.carryOn === undefined) statusChanged();
+      else announce();
       return run;
     },
 

@@ -346,7 +346,7 @@ export function describeEntry(entry: Pick<AuditEntry, 'kind' | 'status' | 'tool'
       return describeFailedCall(entry.status, entry.detail) ?? `${kindSentence(entry.kind)} This time: ${lower(statusWords(entry.status))}.`;
     case 'fleet': {
       // A goal's lines say what happened in a sentence of their own; the rest of the team's lines are worded as before.
-      const goal = describeGoalRow(entry, bot);
+      const goal = describeGoalRow(entry, bot) ?? describeCarryOnRow(entry, bot);
       return goal ?? `${kindSentence(entry.kind)} This time: ${lower(statusWords(entry.status))}.`;
     }
     case 'gateway':
@@ -369,6 +369,35 @@ export function describeEntry(entry: Pick<AuditEntry, 'kind' | 'status' | 'tool'
       return `${kindSentence(entry.kind)} This time: ${lower(statusWords(entry.status))}.`;
     default:
       return `${kindLabel(entry.kind)}: ${lower(statusWords(entry.status))}.`;
+  }
+}
+
+/** Why the app started no turn by itself, by the word the host writes down (agent-host/fleet/carryOn.ts). */
+const NOT_CARRIED_ON_WORDS: Record<string, string> = {
+  row: 'it had done so several times in a row without a word from you',
+  hour: 'it had done so many times within the hour',
+  limit: 'a spending or usage limit was reached',
+  model: 'its model was not available',
+};
+
+/**
+ * One line of the record about a bot that carried on by itself when a background job came back, or null for a
+ * line that is not one. Built from the action, the status and one fixed word; never from what came back.
+ */
+export function describeCarryOnRow(entry: Pick<AuditEntry, 'status' | 'action' | 'detail'>, bot: string): string | null {
+  switch (entry.action) {
+    case 'carry-on.start':
+      return `${bot} carried on by itself in a conversation, because a background job had come back.`;
+    case 'carry-on.end':
+      return entry.status === 'done'
+        ? `${bot} finished what it carried on with by itself.`
+        : entry.status === 'stopped'
+          ? `${bot} was stopped while it carried on by itself.`
+          : `${bot} did not finish what it carried on with by itself.`;
+    case 'carry-on.wait':
+      return `${bot} did not carry on by itself, because ${NOT_CARRIED_ON_WORDS[entry.detail ?? ''] ?? 'it could not'}. The result waits for you in its conversation.`;
+    default:
+      return null;
   }
 }
 
@@ -526,11 +555,32 @@ const RESULT_REASONS: Readonly<Record<string, string>> = {
   'nothing-to-show': 'There was not a word in it.',
 };
 
+/** A reminder on the same way, and the owner's one switch for all of them. */
+function describeReminder(status: string, name: string | undefined, why: string | undefined): string {
+  const what = name !== undefined ? `The reminder \u201c${name}\u201d` : 'A reminder';
+  const reason = why !== undefined ? ` ${why}` : '';
+  switch (status) {
+    case 'result-sent':
+      return `${what} was sent to your Discord direct messages.`;
+    case 'result-not-sent':
+      return `${what} was not sent to your Discord.${reason} It was shown here in the app.`;
+    case 'result-maybe-sent':
+      return `${what} may not have arrived in your Discord direct messages. Discord did not say whether it got it, and it is not sent twice. It was shown here in the app.`;
+    case 'result-sending-on':
+      return 'You chose to have your reminders sent to your Discord direct messages.';
+    case 'result-sending-off':
+      return `Reminders are no longer sent to your Discord.${reason}`;
+    default:
+      return `${what}: ${lower(statusWords(status))}.`;
+  }
+}
+
 /** A task's result on its way to the owner's own direct messages. The row has a length, never the text. */
 function describeResult(entry: Pick<AuditEntry, 'status' | 'detail'>, taskName: string | undefined, bot: string): string {
   const detail = entry.detail ?? '';
   const of = taskName !== undefined ? `the task \u201c${taskName}\u201d` : `a scheduled task of ${bot}`;
-  const why = RESULT_REASONS[/^routine [^;]+; ([a-z-]+)/.exec(detail)?.[1] ?? ''];
+  const why = RESULT_REASONS[/^(?:(?:routine|reminder) [^;]+|reminders); ([a-z-]+)/.exec(detail)?.[1] ?? ''];
+  if (/^reminders?\b/.test(detail)) return describeReminder(entry.status, taskName, why);
   switch (entry.status) {
     case 'result-sent': {
       const size = /; (\d+) characters in (\d+) messages?/.exec(detail);
@@ -566,7 +616,7 @@ function describeResult(entry: Pick<AuditEntry, 'status' | 'detail'>, taskName: 
  */
 function describeSchedule(entry: Pick<AuditEntry, 'status' | 'action' | 'detail'>, bot: string, names: EntryNames): string {
   const detail = entry.detail ?? '';
-  const id = /^routine ([^:;\s]+)/.exec(detail)?.[1];
+  const id = /^(?:routine|reminder) ([^:;\s]+)/.exec(detail)?.[1];
   const taskName = id !== undefined ? names.routine?.(id) : undefined;
   if (entry.action === 'send-result') return describeResult(entry, taskName !== '' ? taskName : undefined, bot);
   const task = taskName !== undefined && taskName !== '' ? `The task \u201c${taskName}\u201d` : `A scheduled task of ${bot}`;

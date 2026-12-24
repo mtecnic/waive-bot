@@ -246,6 +246,7 @@ export const BRIDGE_MEMBERS: Record<string, string[]> = {
     'search',
     'write',
   ],
+  reminders: ['done', 'due', 'later', 'onChanged', 'setToDiscord', 'toDiscord'],
   routines: ['history', 'list', 'onChanged', 'onRunFinished', 'remove', 'runNow', 'save', 'status'],
   usage: ['onMeter', 'summary'],
   runs: ['list', 'onStatus', 'stop'],
@@ -302,7 +303,7 @@ export const BRIDGE_MEMBERS: Record<string, string[]> = {
   voice: ['onQuickEntry', 'speak', 'status', 'test', 'transcribe'],
   relay: ['cancelPairing', 'confirmPairing', 'onStatus', 'planLines', 'setLicence', 'startPairing', 'status', 'unpair'],
   signIn: ['cancel', 'signOut', 'start', 'status'],
-  chat: ['abort', 'onEvent', 'send', 'setControls', 'steer'],
+  chat: ['abort', 'onEvent', 'send', 'setControls', 'steer', 'typing'],
 };
 
 export interface WireMessage {

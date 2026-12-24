@@ -31,7 +31,7 @@ export interface ToolInfo {
 }
 
 /** A task never sets up work that runs later, and hands work on only through the goal's own tool. */
-const NEVER_FOR_TASKS: readonly string[] = ['schedule_task', 'delegate', 'hand_off', 'check_tasks'];
+const NEVER_FOR_TASKS: readonly string[] = ['schedule_task', 'remind_me', 'delegate', 'hand_off', 'check_tasks'];
 
 const MEMORY_TOOLS: readonly string[] = ['memory_search', 'remember', 'daily_note'];
 

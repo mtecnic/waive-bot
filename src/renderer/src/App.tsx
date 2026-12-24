@@ -23,6 +23,7 @@ import { SkillsView } from './features/skills/SkillsView';
 import { WebView } from './features/web/WebView';
 import { MailView } from './features/mail/MailView';
 import { MemoryView } from './features/memory/MemoryView';
+import { ReminderBar } from './features/reminders/ReminderBar';
 import { RoutinesView } from './features/routines/RoutinesView';
 import { SettingsPanel } from './features/settings/SettingsPanel';
 import { NavRail } from './shell/NavRail';
@@ -245,7 +246,8 @@ export function App() {
         </div>
         {settingsOpen && <SettingsPanel settings={settings} />}
       </div>
-      {/* Below every page, Settings included: a bot waiting for an answer is answered from wherever the owner is. */}
+      {/* Below every page, Settings included: a reminder is read, and a bot waiting for an answer is answered, from wherever the owner is. */}
+      <ReminderBar />
       <LearnedNoticeBar />
       <ApprovalBar />
     </div>
