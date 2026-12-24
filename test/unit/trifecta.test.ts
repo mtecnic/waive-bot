@@ -106,6 +106,13 @@ describe('SEC5: the first run is untouched', () => {
 describe('SEC5: what gives each leg', () => {
   const online: BotDefinition['network'] = { mode: 'allowlist', hosts: ['shop.example'] };
   const grant = (over: Record<string, unknown>) => ({ ...SHOP, grants: [{ botId: 'b', read: false, draft: false, organise: false, send: false, calendar: 'none', ...over }] });
+  /** A password mailbox with a calendar and an address book the owner chose. */
+  const withDav = (over: Record<string, unknown>, dav: Record<string, unknown> = {}) => ({
+    ...grant(over),
+    provider: 'imap',
+    features: { ...SHOP.features, calendar: true },
+    dav: { calendarUrl: 'https://dav.shop.example/', contactsUrl: 'https://dav.shop.example/', calendars: [{ href: 'https://dav.shop.example/a/', name: 'A' }], addressBooks: [{ href: 'https://dav.shop.example/b/', name: 'B' }], ...dav },
+  });
   const addOn = (over: Record<string, unknown> = {}) => ({
     id: 'crm',
     label: 'CRM',
@@ -131,7 +138,11 @@ describe('SEC5: what gives each leg', () => {
     { name: 'a read grant without a mail tool is nothing', bot: { tools: ['manage_todos'] }, rest: { mail: { mailboxes: [grant({ read: true })] } }, legs: [] },
     { name: 'mail read is strangers\' content and private data', bot: { tools: ['mail_search'] }, rest: { mail: { mailboxes: [grant({ read: true })] } }, legs: ['private-data', 'untrusted-content'] },
     { name: 'a switched-off mailbox gives nothing', bot: { tools: ['mail_search'] }, rest: { mail: { mailboxes: [{ ...grant({ read: true }), enabled: false }] } }, legs: [] },
-    { name: 'the calendar is private data', bot: { tools: ['calendar_events'] }, rest: { mail: { mailboxes: [grant({ calendar: 'read' })] } }, legs: ['private-data'] },
+    { name: 'the calendar is private data, and other people\'s words', bot: { tools: ['calendar_events'] }, rest: { mail: { mailboxes: [grant({ calendar: 'read' })] } }, legs: ['private-data', 'untrusted-content'] },
+    { name: 'so is that of a mailbox with a password', bot: { tools: ['calendar_events'] }, rest: { mail: { mailboxes: [withDav({ calendar: 'read' })] } }, legs: ['private-data', 'untrusted-content'] },
+    { name: 'a calendar that nobody chose is nothing', bot: { tools: ['calendar_events'] }, rest: { mail: { mailboxes: [withDav({ calendar: 'read' }, { calendars: [] })] } }, legs: [] },
+    { name: 'adding to a calendar shows nothing of what is in it', bot: { tools: ['calendar_create'] }, rest: { mail: { mailboxes: [grant({ calendar: 'write' })] } }, legs: ['private-data'] },
+    { name: 'looking somebody up in the contacts is private data, and other people\'s words', bot: { tools: ['contacts_search'] }, rest: { mail: { mailboxes: [withDav({ contacts: 'read' })] } }, legs: ['private-data', 'untrusted-content'] },
     { name: 'sending that asks every time is not an unseen way out', bot: { tools: ['mail_send'] }, rest: { mail: { mailboxes: [grant({ send: true })] } }, legs: [] },
     {
       name: 'a standing send rule is a way out',
@@ -266,7 +277,20 @@ describe('SEC5: what gives each leg', () => {
       name: 'invitations in the owner\'s name',
       bot: { tools: ['calendar_events', 'calendar_create'] },
       rest: { mail: { mailboxes: [grant({ calendar: 'write' })] } },
-      byLevel: { auto: ['private-data'], trusted: ['private-data'], full: ['outbound', 'private-data'] },
+      byLevel: { auto: ['private-data', 'untrusted-content'], trusted: ['private-data', 'untrusted-content'], full: ['outbound', 'private-data', 'untrusted-content'] },
+    },
+    {
+      // The owner picks it from a list, and it may be one that others see.
+      name: 'entries written to a calendar of a mailbox with a password',
+      bot: { tools: ['calendar_create'] },
+      rest: { mail: { mailboxes: [withDav({ calendar: 'write' })] } },
+      byLevel: { auto: ['private-data'], trusted: ['outbound', 'private-data'], full: ['outbound', 'private-data'] },
+    },
+    {
+      name: 'a calendar there that can only be looked at',
+      bot: { tools: ['calendar_create'] },
+      rest: { mail: { mailboxes: [withDav({ calendar: 'write' }, { calendars: [{ href: 'https://dav.shop.example/a/', name: 'A', readOnly: true }] })] } },
+      byLevel: { auto: ['private-data'], trusted: ['private-data'], full: ['private-data'] },
     },
   ];
 
@@ -284,6 +308,19 @@ describe('SEC5: what gives each leg', () => {
     for (const preset of ['ask', 'auto', 'trusted'] as const) expect(assessTrifecta(make(preset), 'b'), preset).toMatchObject({ risky: false, gated: false });
     expect(assessTrifecta(make('full'), 'b')).toMatchObject({ risky: true, gated: true });
     expect(trifectaGate(make('full'), 'b')).toEqual(ALL_ON);
+  });
+
+  it('a calendar entry alone can carry a stranger\'s words in and the owner\'s data out: held back from the level on that no longer asks', () => {
+    const make = (preset: BotDefinition['preset'], mailbox: unknown): Settings => withBots([bot({ id: 'b', name: 'B', tools: ['calendar_events', 'calendar_create'], preset })], { mail: { mailboxes: [mailbox] } });
+    const password = withDav({ calendar: 'write' });
+    const signedIn = grant({ calendar: 'write' });
+    for (const preset of ['ask', 'auto'] as const) expect(assessTrifecta(make(preset, password), 'b').gated, preset).toBe(false);
+    for (const preset of ['trusted', 'full'] as const) expect(assessTrifecta(make(preset, password), 'b').gated, preset).toBe(true);
+    // Nobody can be invited through the calendar of a password mailbox, and the page does not say so.
+    expect(assessTrifecta(make('full', password), 'b').legs.outbound).toEqual(['writes to the calendar of "Shop" without asking, and others may see that calendar']);
+    for (const preset of ['ask', 'auto', 'trusted'] as const) expect(assessTrifecta(make(preset, signedIn), 'b').gated, preset).toBe(false);
+    expect(assessTrifecta(make('full', signedIn), 'b').legs.outbound).toEqual(['invites people to calendar entries without asking']);
+    expect(assessTrifecta(make('full', signedIn), 'b').gated).toBe(true);
   });
 
   it('the owner\'s "I accept this risk" is not read by the rule: it changes nothing about who is held back', () => {
