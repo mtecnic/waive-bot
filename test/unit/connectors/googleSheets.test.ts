@@ -173,8 +173,17 @@ describe('Google Sheets: what is asked for and what it switches on', () => {
     expect(messagingWordsOnly(settings(unticked), 'assistant', null)).toBe(false);
     expect(messagingWordsOnly(settings(ticked), 'assistant', null)).toBe(true);
     expect(messagingWordsOnly(settings(ticked, { allowRiskyCombination: true }), 'assistant', null)).toBe(false);
-    // A bot that does not use the connection is not touched by it.
+    // A bot that does not use the connection is not touched by it, unless it may hand work to one that does or shares a group with it.
+    const withClerk = (clerk: Record<string, unknown>, more: Record<string, unknown> = {}): Settings => {
+      const all = settings(ticked, { allowRiskyCombination: true });
+      return Settings.parse({ ...all, ...more, bots: all.bots.map((bot) => (bot.id === 'clerk' ? { ...bot, ...clerk } : bot)) });
+    };
     expect(messagingWordsOnly(settings(ticked), 'clerk', null)).toBe(false);
+    expect(messagingWordsOnly(withClerk({}), 'clerk', null)).toBe(false);
+    for (const reaching of [withClerk({ tools: ['read_file', 'delegate'], delegateTo: ['assistant'] }), withClerk({}, { groups: [{ id: 'both', name: 'Both', members: ['clerk', 'assistant'], createdAt: '2026-01-01T00:00:00.000Z' }] })]) {
+      expect(messagingWordsOnly(reaching, 'clerk', null)).toBe(true);
+      expect(messagingWordsOnly(reaching, 'assistant', null)).toBe(true);
+    }
   });
 
   it('the page says beside the tick what it can lead to, when the app asks all the same, and what else it changes for the bots', async () => {
