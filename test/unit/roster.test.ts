@@ -80,6 +80,14 @@ describe('the session-state block (P-282)', () => {
 
     const off = sessionStateBlock(bot({ tools: ['read_file'], delegateTo: ['assistant'] }), { ...ctx, delegates });
     expect(off).toContain('- Handing work to other bots: OFF.');
+
+    // Either tool hands work over: a bot that can only do it in the background is not told that it cannot.
+    const background = sessionStateBlock(bot({ tools: ['hand_off'], delegateTo: ['assistant', 'mail'] }), { ...ctx, delegates });
+    expect(background).toContain('- Handing work to other bots: ON.');
+    expect(background).toContain('  - assistant ("Assistant"): General help');
+    expect(background).not.toContain('Handing work to other bots: OFF');
+    // Nobody to hand work to: that stays off whatever its tools are.
+    expect(sessionStateBlock(bot({ tools: ['hand_off'] }), ctx)).toContain('- Handing work to other bots: OFF.');
   });
 
   it('tells a helper and a routine that nobody can answer, and never lets a helper schedule', () => {

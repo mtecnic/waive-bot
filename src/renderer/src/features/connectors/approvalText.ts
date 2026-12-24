@@ -1,3 +1,4 @@
+import { homeActionWords } from '../../../../shared/homeAssistant';
 import type { ApprovalDescription } from '../approvals/describers';
 
 /**
@@ -59,7 +60,8 @@ export function describeConnectorCall(payload: unknown): ApprovalDescription | n
   if (!('body' in payload) || payload['body'] === undefined) lines.push({ label: 'Content sent', value: 'None' });
   const verb = METHOD_WORDS[method.toUpperCase()] ?? `Send a ${method} request to`;
   return {
-    title: `${verb} ${host !== '' ? host : 'a connected service'}`,
+    // Read from the address and the content below, never from a name the bot or the connection gave.
+    title: homeActionWords(url, payload['body']) ?? `${verb} ${host !== '' ? host : 'a connected service'}`,
     lines,
     ...('body' in payload && payload['body'] !== undefined ? { body: bodyText(payload['body']) } : {}),
   };

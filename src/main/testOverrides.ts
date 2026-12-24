@@ -147,6 +147,7 @@ const HostJson = HostTestOverrides.pick({
   streamTimeouts: true,
   retryDelaysMs: true,
   schedulerTickMs: true,
+  carryOn: true,
   ssrfTestHosts: true,
   forceRunner: true,
   disableSqlite: true,

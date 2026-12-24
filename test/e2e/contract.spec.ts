@@ -323,10 +323,12 @@ test('every new channel refuses a malformed payload', async () => {
   const imap = (await page.evaluate(`window.waivebot.mail.connectImap({ label: '', address: 'nobody', imap: {}, password: '', features: {} })`)) as { ok: boolean; code?: string };
   expect(imap).toMatchObject({ ok: false, code: 'invalid' });
 
-  // The two that travel over the chat port are dropped by the agent host; the chat still works after them.
+  // Those that travel over the chat port are dropped by the agent host; the chat still works after them.
   await page.evaluate(`(() => {
     window.waivebot.chat.steer('no-such-turn', '');
     window.waivebot.chat.steer('', 'x');
+    window.waivebot.chat.typing('../escape');
+    window.waivebot.chat.typing({ sessionId: 'session', text: 'x' });
     window.waivebot.chat.setControls('../escape', { permissionMode: 'auto' });
     window.waivebot.chat.setControls('session', { permissionMode: 'everything' });
     // A group that is not an id, and a side chat of a conversation whose id could be a path.

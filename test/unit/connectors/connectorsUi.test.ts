@@ -22,7 +22,6 @@ import {
   connectorIdFrom,
   hostEntryFrom,
   keepRaised,
-  looksPrivate,
   operationFromHand,
   removeConnector,
   saveConnector,
@@ -32,6 +31,7 @@ import {
   testFields,
   uniqueConnectorId,
 } from '../../../src/renderer/src/features/connectors/model';
+import { looksPrivate } from '../../../src/shared/homeAssistant';
 import { HttpApiConnector } from '../../../src/shared/connectors';
 import type { HttpOperation } from '../../../src/shared/connectors';
 import { connectorsForBot, operationAccess } from '../../../src/shared/connectorTools';
@@ -171,6 +171,9 @@ describe('X-06, C2: the allowed-addresses list and its warnings', () => {
   it('knows an address on the owner\'s own computer or network when it sees one', () => {
     for (const host of ['localhost', '127.0.0.1:8080', '10.0.0.5', '172.16.4.4', '172.31.0.1', '192.168.1.20:5000', '100.64.0.1', 'nas.local', 'erp.internal:8080', 'printer', 'router.lan']) expect(looksPrivate(host), host).toBe(true);
     for (const host of ['api.example.com', '8.8.8.8', '172.32.0.1', '192.169.1.1', 'example.com:8443']) expect(looksPrivate(host), host).toBe(false);
+    // An IPv6 address as it stands in a URL, and two places in a private range where a rented server keeps its secrets.
+    for (const host of ['[::1]:8123', '[fd12:3456::9]', '[fc00::1]:80']) expect(looksPrivate(host), host).toBe(true);
+    for (const host of ['[2606:4700::1]', '[fe80::1]:8123', '[fd00:ec2::254]', '[fd20:ce::254]:80', '100.100.100.200', '100.100.100.200:80']) expect(looksPrivate(host), host).toBe(false);
   });
 
   it('http to the internet is a problem; http on the owner\'s network needs a line on the list and then warns that sign-in details travel unencrypted', () => {

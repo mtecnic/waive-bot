@@ -211,25 +211,40 @@ const LOCAL_V4: readonly (readonly [readonly number[], number])[] = [
 ];
 
 /**
+ * Where a rented server is told its own secrets, for the clouds that put that service inside a private range and
+ * not among the link-local addresses: one address of Alibaba's, the range Amazon keeps for such services over
+ * IPv6 (fd00:ec2::254 among them), and Google's over IPv6. They are named one by one because nothing about the
+ * range they lie in tells them from a machine of the owner's.
+ */
+const METADATA_V4: readonly (readonly [readonly number[], number])[] = [[[100, 100, 100, 200], 32]];
+const METADATA_V6: readonly (readonly [readonly number[], number])[] = [
+  [[0xfd, 0x00, 0x0e, 0xc2], 32],
+  [[0xfd, 0x20, 0x00, 0xce, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x54], 128],
+];
+
+const localV4 = (bytes: readonly number[]): boolean => LOCAL_V4.some(([prefix, bits]) => inRange(bytes, prefix, bits)) && !METADATA_V4.some(([prefix, bits]) => inRange(bytes, prefix, bits));
+
+/**
  * True for loopback and private-network addresses: the only blocked
  * addresses an owner can open, and only for a connection of their own that
  * names the exact host and port (see `allowPrivate`). Link-local addresses
- * (where cloud metadata services live), multicast, reserved and unspecified
- * addresses are not in this set and stay closed whatever a list says.
+ * (where cloud metadata services live), the metadata services that sit in a
+ * private range, multicast, reserved and unspecified addresses are not in
+ * this set and stay closed whatever a list says.
  */
 export function isLocalNetworkAddress(ip: string): boolean {
   const parsed = parseIpLiteral(ip);
   if (parsed === null) return false;
-  if (parsed.family === 4) return LOCAL_V4.some(([prefix, bits]) => inRange(parsed.bytes, prefix, bits));
+  if (parsed.family === 4) return localV4(parsed.bytes);
   const bytes = parsed.bytes;
   if (bytes.length !== 16) return false;
   // ::1
   if (bytes.slice(0, 15).every((byte) => byte === 0) && bytes[15] === 1) return true;
   // IPv4-mapped: it is that IPv4 address.
   if (bytes.slice(0, 10).every((byte) => byte === 0) && bytes[10] === 0xff && bytes[11] === 0xff) {
-    return LOCAL_V4.some(([prefix, bits]) => inRange(bytes.slice(12), prefix, bits));
+    return localV4(bytes.slice(12));
   }
-  return inRange(bytes, [0xfc], 7); // unique-local
+  return inRange(bytes, [0xfc], 7) && !METADATA_V6.some(([prefix, bits]) => inRange(bytes, prefix, bits)); // unique-local
 }
 
 export type DestinationCheck =
@@ -304,6 +319,12 @@ export async function checkDestination(url: URL, options: CheckDestinationOption
     addresses = await options.lookup(hostname);
   } catch {
     return { ok: false, reason: 'no-address' };
+  }
+  // A machine on the owner's network that answers for its own name (homeassistant.local) also gives its link-local
+  // IPv6 address, which never leaves the cable it is on, and often a public one. The first is not used, nor the
+  // second over plain http, which is for the owner's network only; neither says anything about the others.
+  if (options.allowPrivate === true && addresses.some((entry) => isLocalNetworkAddress(entry.address))) {
+    addresses = addresses.filter((entry) => !/^fe[89ab][0-9a-f]:/i.test(entry.address) && (url.protocol === 'https:' || isBlockedAddress(entry.address)));
   }
   if (addresses.length === 0) return { ok: false, reason: 'no-address' };
   // Every address, not only the one that will be used: a name that also resolves to a private address is one

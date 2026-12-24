@@ -110,6 +110,18 @@ describe('which events are news', () => {
     expect(noticeOfAudit({ kind: 'fleet', action: 'task.end', status: 'failed' })).toEqual({ kind: 'tasks', source: 'background', outcome: 'failed' });
   });
 
+  it('a turn the app started by itself is announced like a background task, in the same fixed words, and one that made way for the owner is not', () => {
+    expect(noticeOfAudit({ kind: 'fleet', action: 'carry-on.end', status: 'done' })).toEqual({ kind: 'tasks', source: 'background', outcome: 'finished' });
+    expect(noticeOfAudit({ kind: 'fleet', action: 'carry-on.end', status: 'failed' })).toEqual({ kind: 'tasks', source: 'background', outcome: 'failed' });
+    for (const entry of [
+      { kind: 'fleet', action: 'carry-on.end', status: 'stopped' },
+      { kind: 'fleet', action: 'carry-on.start', status: 'started' },
+      { kind: 'fleet', action: 'carry-on.wait', status: 'waiting' },
+    ] as const) {
+      expect(noticeOfAudit(entry), JSON.stringify(entry)).toBeNull();
+    }
+  });
+
   it('the owner\'s own pause, a task the owner stopped, one step paused for a moment and everything else are not', () => {
     for (const entry of [
       { kind: 'budget', action: 'stop', status: 'paused-by-owner' },

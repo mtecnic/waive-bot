@@ -323,6 +323,18 @@ describe('a listed private host: the one way to a private address, for an owner\
     for (const ip of [PUBLIC, '8.8.8.8', '172.32.0.1', '2606:4700::1']) expect(isLocalNetworkAddress(ip), ip).toBe(false);
   });
 
+  it('a cloud\'s metadata service that sits in a private range is refused like the link-local one, whatever a list says', async () => {
+    const services = ['100.100.100.200', '::ffff:100.100.100.200', 'fd00:ec2::254', 'fd00:0ec2:0:0:0:0:0:254', 'fd00:ec2::23', 'fd20:ce::254'];
+    for (const ip of services) {
+      expect(isLocalNetworkAddress(ip), ip).toBe(false);
+      expect(isBlockedAddress(ip), ip).toBe(true);
+      const { lookup } = resolver({ 'nas.home.test': [ip], 'both.home.test': ['192.168.1.20', ip] });
+      for (const host of [ip.includes(':') ? `[${ip}]` : ip, 'nas.home.test', 'both.home.test']) expect(await listed(`http://${host}/`, lookup), `${host} ${ip}`).toEqual({ ok: false, reason: 'private-address' });
+    }
+    // Their neighbours are ordinary addresses of the owner's own.
+    for (const ip of ['100.100.100.201', 'fd00:ec3::254', 'fd20:ce::253']) expect(isLocalNetworkAddress(ip), ip).toBe(true);
+  });
+
   it('without the flag nothing changed: every private form is still refused', async () => {
     const { lookup } = resolver({ 'nas.home.test': ['192.168.1.20'] });
     for (const url of ['http://127.0.0.1:8080/', 'http://10.0.0.5/', 'http://[::1]/', 'http://nas.home.test/']) {

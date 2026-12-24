@@ -47,7 +47,7 @@ interface Note {
 const EMPTY_SECRET: SecretFields = { key: '', username: '', password: '' };
 const EMPTY_HAND: HandOperation = { method: 'GET', path: '/', description: '', parameters: [] };
 
-const WHERE_WORDS: Record<HandParameter['in'], string> = { path: 'In the address', query: 'After the "?"', header: 'As a header', body: 'In the content' };
+const WHERE_WORDS: Record<HandParameter['in'], string> = { path: 'In the address', query: 'After the "?"', header: 'As a header', body: 'In the content', answer: 'Not sent: picks from the answer' };
 
 function authOfType(type: ConnectorAuth['type'], current: ConnectorAuth): ConnectorAuth {
   if (type === current.type) return current;

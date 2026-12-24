@@ -142,12 +142,19 @@ const DOCUMENTED_HOSTS: ReadonlySet<string> = new Set([
  */
 const FORMAT_NAMES: Readonly<Record<string, string>> = { 'schemas.openxmlformats.org': 'src/agent-host/documents/xlsxWriter.ts' };
 
+/**
+ * A name on the owner's own network that is the same in every home: Home Assistant gives itself this one, and its
+ * documentation prints it. Shown as the example of what to type, in the one file that holds that form's words.
+ */
+const PRODUCT_NAMES: Readonly<Record<string, string>> = { 'homeassistant.local': 'src/shared/homeAssistant.ts' };
+
 function hostFindings(source: Source, allowed: ReadonlySet<string> = DOCUMENTED_HOSTS): Finding[] {
   const found: Finding[] = [];
   for (const match of source.text.matchAll(URL_HOST)) {
     const host = (match[1] ?? '').toLowerCase().replace(/\.+$/, '');
     // "https://." and "https://${...}" are words about addresses, not addresses.
     if (host === '' || !/[a-z0-9]/.test(host)) continue;
+    if (PRODUCT_NAMES[host] === source.path) continue;
     if (INTERNAL_SUFFIX.test(host)) {
       found.push({ path: source.path, line: lineOf(source.text, match.index), what: `internal-looking host name ${host}` });
       continue;

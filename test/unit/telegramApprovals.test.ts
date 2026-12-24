@@ -845,6 +845,16 @@ describe('the owner writes to the bot on Telegram, and the bot needs a yes', () 
     await replied(made, 'The request ended: expired.');
     await ended(message, 'The time to answer is up. Nothing was done.');
   });
+
+  it('a lock nobody answered in time is said to be too late, not to be no longer needed', async () => {
+    const made = await rig({ expiryMs: 400 });
+    const lock = { kind: 'connector-call', action: 'home-secure', ruleKey: 'connector:home:set_lock', summary: 'Home: UNLOCK lock.front_door', payload: { connectorId: 'home' }, alwaysAllowOffered: false } as const;
+    const { decision } = await ask(made, request(lock));
+    const message = await until(() => withButtons(made)[0], 'the message about the lock');
+    expect(labels(message)).toEqual(['Approve', 'Decline']);
+    expect((await decision).outcome).toBe('expired');
+    await ended(message, 'The time to answer is up. Nothing was done.');
+  });
 });
 
 describe('Discord and Telegram, both switched on', () => {

@@ -151,7 +151,7 @@ export function ConnectorsPage({ settings, saveSettings }: PageProps) {
     <section className="feature-view connectors-view" data-testid="connectors-view">
       <h2>Your data</h2>
       <p className="muted">
-        Connect the systems your business already uses, such as a shop, a booking tool or a database, so that the bots you choose can look things up in them. A bot can only change something there after you have seen exactly what it wants to send and said yes, every time, unless you set that bot to Full auto on the Bots page.
+        Connect the systems your business already uses, such as a shop, a booking tool or a database, so that the bots you choose can look things up in them. A bot can only change something there after you have seen exactly what it wants to send and said yes, every time, unless you set that bot to Full auto on the Bots page. A smart home has rules of its own, shown when you connect it: lights can run by themselves, a lock or a door always asks.
       </p>
 
       <div className="connectors-columns">

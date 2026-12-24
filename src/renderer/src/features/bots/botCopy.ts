@@ -108,11 +108,11 @@ export const PRESET_COPY: Record<PermissionPreset, { label: string; hint: string
   },
   trusted: {
     label: 'Trusted',
-    hint: 'Without asking, it does everything in "Auto inside its folder" and also reads and searches the web, opens pages in its browser, uses its add-on tools, hands work to the bots you ticked for it, sets up its own scheduled tasks and follows its own plans; it still asks before it sends a message, changes anything through a connection or a database, types into a web page, controls another app, starts a coding program or invites people to a calendar entry.',
+    hint: 'Without asking, it does everything in "Auto inside its folder" and also reads and searches the web, opens pages in its browser, uses its add-on tools, hands work to the bots you ticked for it, sets up its own scheduled tasks, follows its own plans, and works the lights, music, fans and robot vacuum of a smart home you connected; it still asks before it sends a message, changes anything else through a connection or a database, types into a web page, controls another app, starts a coding program or invites people to a calendar entry.',
   },
   full: {
     label: 'Full auto',
-    hint: 'Without asking, it does everything in "Trusted" and also changes things through the connections and databases you gave it write access to, fills in web pages, starts coding programs, works in your other apps and invites people to calendar entries; it still asks before it sends a mail or a message or runs Git outside the protective container, and before the few things that always ask, such as a delete that cannot be undone or a command with a warning sign.',
+    hint: 'Without asking, it does everything in "Trusted" and also changes things through the connections and databases you gave it write access to, fills in web pages, starts coding programs, works in your other apps and invites people to calendar entries; it still asks before it sends a mail or a message, works a lock, a door, the alarm, a plug or the heating of your home or runs Git outside the protective container, and before the few things that always ask, such as a delete that cannot be undone or a command with a warning sign.',
   },
 };
 
@@ -139,7 +139,7 @@ export const TRUST_CONFIRM_COPY: Record<ConfirmedLevel, { question(name: string)
   },
   full: {
     question: (name) =>
-      `Set ${name} to Full auto? It will also change things through its connections and databases, fill in web pages and start coding programs without asking you first. Only sending mail or messages, Git outside the protective container and the few things that can never be taken back still ask.`,
+      `Set ${name} to Full auto? It will also change things through its connections and databases, fill in web pages and start coding programs without asking you first. Only sending mail or messages, the locks, doors, alarm, plugs and heating of a smart home, Git outside the protective container and the few things that can never be taken back still ask.`,
     yes: 'Yes, use Full auto',
     no: 'No, leave it as it was',
   },

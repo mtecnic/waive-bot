@@ -331,6 +331,13 @@ describe('a request', () => {
     expect(telegramApprovalMessage(command('x'.repeat(5000))).answers).toEqual(['deny']);
   });
 
+  it('says how long a lock waits, and what a yes is for where the bot had carried on by itself', () => {
+    const lock = telegramText(telegramApprovalMessage(item({ kind: 'connector-call', action: 'home-secure', ruleKey: 'connector:home:set_lock', summary: 'Home: UNLOCK lock.front_door', payload: { connectorId: 'home' }, alwaysAllowOffered: false })).content);
+    expect(lock.text.split('\n')).toContain('This waits five minutes at most, and then nothing is done.');
+    const left = telegramText(telegramApprovalMessage({ ...item({ unattended: true, sessionId: 'chat-1' }), state: 'queued' }).content);
+    expect(left.text).toContain('the next time it tries: when you write to it in that conversation in waivebot, or when it carries on by itself again.');
+  });
+
   it('never holds the text of a mail, what would be written into a file, or the bot’s own reason, and says so', () => {
     for (const of of [mail(), item()]) {
       const { text } = request(of);

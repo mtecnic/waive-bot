@@ -21,6 +21,7 @@ Every line below is built. What kind of test stands behind it, and on which mach
 - Memory is plain Markdown files: a bot suggests what to remember, and you accept, reword or decline.
 - A Team page shows who is working, waiting or resting, with a side chat for each task.
 - A bot can hand a task to another bot, and two to six bots can share one group chat.
+- When such a task comes back while you are elsewhere, the bot carries on with what you asked for, at most five times until you write again and only on the model you were using; one switch in Settings turns this off.
 - A lead bot splits a goal into tasks, hands them to helpers or to copies of itself, and writes the final answer.
 - Conversations are kept and reopen after a restart.
 - Workflows run a list of steps with limits on turns, tokens, cost and time.
@@ -36,6 +37,7 @@ Every line below is built. What kind of test stands behind it, and on which mach
 - The answers are allow once, allow for this task, always allow and don't allow; a request shows only those that suit it.
 - Each bot has one of five levels that say how much it does without asking: Read only, Ask for everything, Auto inside its folder, Trusted and Full auto.
 - A level can also be chosen for one conversation, and Trusted and Full auto ask once whether you mean it.
+- What a bot does while nobody is there is never answered by an "Allow for this task" and never runs at a looser level chosen in the chat.
 - After three allows in a row for the same narrow kind of mail, the next request offers to stop asking for exactly that.
 - The same is offered for one kind of Git command in one folder on Windows, while you are at the app.
 - One "Don't allow" ends such a learned rule, a rule not used for 60 days ends by itself, and every rule is listed with "Take back".
@@ -60,6 +62,7 @@ Every line below is built. What kind of test stands behind it, and on which mach
 
 ### Your data
 
+- A smart home that runs on Home Assistant is connected with its address and a token: bots look up devices, sensors and what happened when, and may work lights, music, plugs, heating and scenes if you allow it. Locks, doors, garages, blinds, alarms and scripts ask every single time, at every level, wait five minutes at most for the answer, and only work from a chat with you, not from a goal, a workflow or a scheduled task.
 - Shopify is connected with the client ID and secret of a small app you make there: bots look up orders, products, stock and customers, and may ask to write an order's note, tag an order, set a price or adjust the stock if you allow it. Shopify gives the orders of the last 60 days.
 - WooCommerce and Stripe are connected with an address and a key: bots look up orders, stock, customers, payments and payouts, and in WooCommerce may ask to change an order's state, a stock figure or a price if you allow it.
 - Any other web service is connected from its OpenAPI description or a form, and can reach only the addresses listed for it.

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { buildShopDatabase } from '../fixtures/db/buildShop';
 import { INJECTION_NOTE } from '../fixtures/db/shopSql';
 import { INJECTED_NOTE, shopConnectorFor, startMockApi } from '../fixtures/mockApi';
+import { PRIVATE_AT_HOME, startMockHome } from '../fixtures/mockHome';
 import { PRIVATE_IN_ORDER, startMockShop } from '../fixtures/mockShop';
 import { startMockOAuth } from '../fixtures/mockOAuth';
 import { startMockSsh } from '../fixtures/mockSsh';
@@ -488,4 +489,68 @@ test('a ready-made Shopify connection: the client ID and secret are exchanged fo
     expect(told).not.toContain(value);
     expect(everyFile(dir).filter((file) => !/^vault\.json/.test(file.file) && file.text.includes(value)).map((file) => file.file)).toEqual([]);
   }
+});
+
+test('a smart home: an address and a token are all it takes, at Trusted a light goes on unasked, a plug asks until it is allowed for good, and a lock asks every time', async () => {
+  // Put together here, so that no file holds a string in the shape of a real token.
+  const token = ['eyJhbGciOiJIUzI1NiJ9', 'eyJpc3MiOiJlMmUifQ', 'made-up-e2e'].join('.');
+  const home = await startMockHome({ token });
+  onClose(() => home.close());
+  const unlock = { name: 'home__set_lock', args: { action: 'unlock', entity_id: 'lock.front_door' } };
+  const heater = (action: string) => ({ name: 'home__set_switch', args: { action, entity_id: 'switch.heater' } });
+  const { page, server, dir } = await launch({
+    settings: { bots: [{ id: 'assistant', name: 'Assistant', preset: 'trusted', trustConfirmed: ['trusted'], tools: ['read_file'] }] },
+    server: {
+      script: [
+        { toolCalls: [{ name: 'home__list_devices', args: {} }] },
+        { toolCalls: [{ name: 'home__set_light', args: { action: 'turn_on', entity_id: 'light.kitchen' } }] },
+        { toolCalls: [heater('turn_on')] },
+        { toolCalls: [heater('turn_off')] },
+        { toolCalls: [unlock] },
+        { text: 'The door stays locked.' },
+      ],
+    },
+  });
+  await waitForPicker(page, 'mock/mock-model');
+  await page.getByTestId('nav-connectors').click();
+  await page.getByTestId('connector-add').click();
+  await page.getByTestId('connector-add-home-assistant').click();
+  await page.getByTestId('preset-name').fill('Home');
+  await page.getByTestId('connector-bot-assistant').check();
+  await page.getByTestId('preset-changes').check();
+  await page.getByTestId('preset-secret').fill(token);
+  // Over the internet the token would travel in the open: turned away before anything is saved.
+  await page.getByTestId('preset-address').fill('http://home.example.com:8123');
+  await page.getByTestId('preset-save').click();
+  await expect(page.getByTestId('connector-note')).toContainText('where others can read it');
+  await page.getByTestId('preset-address').fill(`${home.origin}/lovelace/0`);
+  await page.getByTestId('preset-save').click();
+  await expect(page.getByTestId('connector-note')).toContainText('Saved, and it works');
+
+  await page.getByTestId('nav-chat').click();
+  await send(page, 'Light on in the kitchen, warm up the shed for a moment, and open the front door');
+  // The light went on by itself; the plug is the first question.
+  await expect(page.getByTestId('approvals-badge')).toHaveText('1');
+  expect(home.state('light.kitchen')).toBe('on');
+  expect(home.state('switch.heater')).toBe('off');
+  await openPlace(page, 'approvals');
+  const item = page.getByTestId('approval-item').first();
+  await expect(item).toContainText('Turn on switch.heater');
+  await item.getByTestId('approval-allow-always').click();
+  // Off again without a question, because it is the same plug. The lock asks, and offers nothing that would last.
+  await expect(item).toContainText('UNLOCK lock.front_door');
+  await expect(item.getByTestId('approval-allow-once')).toBeVisible();
+  await expect(item.getByTestId('approval-allow-always')).toHaveCount(0);
+  await expect(item.getByTestId('approval-allow-task')).toHaveCount(0);
+  await item.getByTestId('approval-deny').click();
+  await openPlace(page, 'chat');
+  await expect(assistantText(page, 0)).toContainText('The door stays locked.');
+  await turnOver(page);
+  expect(home.requests.filter((request) => request.method === 'POST').map((request) => request.path)).toEqual(['/api/services/light/turn_on', '/api/services/switch/turn_on', '/api/services/switch/turn_off']);
+  expect(home.state('lock.front_door')).toBe('locked');
+
+  const told = JSON.stringify(chatRequests(server).map((request) => request.body));
+  expect(told).toContain('Kitchen lamp');
+  for (const value of [String(PRIVATE_AT_HOME.latitude), PRIVATE_AT_HOME.cameraKey, PRIVATE_AT_HOME.pictureKey, token]) expect(told).not.toContain(value);
+  expect(everyFile(dir).filter((file) => !/^vault\.json/.test(file.file) && file.text.includes(token)).map((file) => file.file)).toEqual([]);
 });

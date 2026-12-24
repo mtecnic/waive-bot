@@ -57,7 +57,7 @@ export function PresetConnectorEditor({ preset, settings, saveSettings, saved, o
 
   const save = async (): Promise<void> => {
     // An address nobody touched stays as it is saved, also one the owner changed under "All settings".
-    const where = saved !== undefined && address === shopAddressShown(saved.baseUrl) ? { ok: true as const, baseUrl: saved.baseUrl } : shopAddress(preset, address);
+    const where = saved !== undefined && address === shopAddressShown(saved.baseUrl) ? { ok: true as const, baseUrl: saved.baseUrl, allowedHosts: undefined } : shopAddress(preset, address);
     if (!where.ok) return fail(where.message);
     if (name.trim() === '') return fail('Give the connection a name.');
     if (allowed.size === 0) return fail('Tick at least one bot that may use it.');
@@ -73,8 +73,8 @@ export function PresetConnectorEditor({ preset, settings, saveSettings, saved, o
     try {
       const connector: HttpApiConnector =
         saved !== undefined
-          ? { ...saved, name: name.trim(), baseUrl: where.baseUrl, operations: withChanges(preset, saved.operations, changes) }
-          : presetConnector(preset, { id: uniqueConnectorId(settings.connectors.map((entry) => entry.id), name), name: name.trim(), baseUrl: where.baseUrl, changes });
+          ? { ...saved, name: name.trim(), baseUrl: where.baseUrl, ...(where.allowedHosts !== undefined ? { allowedHosts: where.allowedHosts } : {}), operations: withChanges(preset, saved.operations, changes) }
+          : presetConnector(preset, { id: uniqueConnectorId(settings.connectors.map((entry) => entry.id), name), name: name.trim(), baseUrl: where.baseUrl, ...(where.allowedHosts !== undefined ? { allowedHosts: where.allowedHosts } : {}), changes });
       if (!(await saveSettings(saveConnector(settings, connector, [...allowed])))) return fail('The connection could not be saved. Please try again.');
       onSaved(connector.id);
       if (typedKey) {
@@ -125,15 +125,16 @@ export function PresetConnectorEditor({ preset, settings, saveSettings, saved, o
       <p className="muted">{preset.about}</p>
 
       <fieldset className="connector-group">
-        <legend>Your {preset.baseUrl === undefined ? 'shop' : 'account'}</legend>
+        <legend>Your {preset.baseUrl === undefined ? (preset.place ?? 'shop') : 'account'}</legend>
         <label className="connector-field">
           Name of this connection
           <input data-testid="preset-name" value={name} maxLength={80} autoComplete="off" onChange={(e) => setName(e.target.value)} />
         </label>
         {preset.baseUrl === undefined && (
           <label className="connector-field">
-            Address of the shop
+            {preset.addressLabel ?? 'Address of the shop'}
             <input data-testid="preset-address" className="mono" value={address} maxLength={2000} placeholder={preset.addressHint ?? 'https://shop.example.com'} autoComplete="off" spellCheck={false} onChange={(e) => setAddress(e.target.value)} />
+            {preset.addressNote !== undefined && <span className="muted">{preset.addressNote}</span>}
           </label>
         )}
       </fieldset>
@@ -154,7 +155,7 @@ export function PresetConnectorEditor({ preset, settings, saveSettings, saved, o
         <label className="connector-field">
           {preset.keyLabels.secret}
           <input type="password" data-testid="preset-secret" value={secret} maxLength={16_384} placeholder={stored} autoComplete="new-password" onChange={(e) => setSecret(e.target.value)} />
-          <span className="muted">Kept in the app&apos;s protected store, sent to {preset.baseUrl === undefined ? 'your shop' : preset.name} only, and never shown to a bot or on this page again.</span>
+          <span className="muted">Kept in the app&apos;s protected store, sent to {preset.baseUrl === undefined && preset.place === undefined ? 'your shop' : preset.name} only, and never shown to a bot or on this page again.</span>
         </label>
       </fieldset>
 
@@ -165,7 +166,7 @@ export function PresetConnectorEditor({ preset, settings, saveSettings, saved, o
           <label className="connector-check">
             <input type="checkbox" data-testid="preset-changes" checked={changes} onChange={(e) => setChanges(e.target.checked)} />
             <span>
-              They may also ask to change things
+              {preset.changesLabel ?? 'They may also ask to change things'}
               <span className="muted connector-check-note">{preset.changesNote}</span>
             </span>
           </label>

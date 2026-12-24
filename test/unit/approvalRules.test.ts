@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { payloadHash } from '../../src/main/approvals/hash';
-import { GATE_HELD_CLASSES, grantCovers, LEARNED_TRUST_REASONS, levelForMessaging, levelUnderGate, mustAlwaysAsk, PRESET_RULES, resolveRequest, resolveRule, ruleFor } from '../../src/main/approvals/rules';
+import { connectionOfRuleKey, GATE_HELD_CLASSES, grantCovers, LEARNED_TRUST_REASONS, levelForMessaging, levelUnderGate, mustAlwaysAsk, PRESET_RULES, resolveRequest, resolveRule, ruleFor } from '../../src/main/approvals/rules';
 import type { RuleOutcome } from '../../src/main/approvals/rules';
 import { ApprovalRequestInput } from '../../src/shared/approvals';
 import type { Grant, PermissionPreset } from '../../src/shared/approvals';
@@ -35,11 +35,11 @@ const resolve = (req: ApprovalRequestInput, grants: Grant[] = [], preset: Permis
 describe('preset rules (X-02: action classes, never risk tiers)', () => {
   // The whole table, written out: a change to any cell must be made here too.
   const TABLE: Record<PermissionPreset, Record<ActionClass, RuleOutcome>> = {
-    locked: { read: 'allow', list: 'allow', search: 'allow', write: 'deny', edit: 'deny', delete: 'deny', shell: 'deny', network: 'deny', 'outside-workspace': 'deny', memory: 'deny', delegate: 'deny', schedule: 'deny', plan: 'deny', send: 'deny', 'mail-draft': 'deny', 'mail-organise': 'deny', 'calendar-write': 'deny', 'connector-write': 'deny', 'db-write': 'deny', 'browser-navigate': 'deny', 'browser-act': 'deny', 'mcp-call': 'deny', 'mcp-read': 'allow', handoff: 'deny', 'engine-run': 'deny', 'desktop-read': 'deny', 'desktop-act': 'deny' },
-    ask: { read: 'allow', list: 'allow', search: 'allow', write: 'ask', edit: 'ask', delete: 'ask', shell: 'ask', network: 'ask', 'outside-workspace': 'deny', memory: 'allow', delegate: 'ask', schedule: 'ask', plan: 'ask', send: 'ask', 'mail-draft': 'allow', 'mail-organise': 'ask', 'calendar-write': 'ask', 'connector-write': 'ask', 'db-write': 'ask', 'browser-navigate': 'ask', 'browser-act': 'ask', 'mcp-call': 'ask', 'mcp-read': 'allow', handoff: 'ask', 'engine-run': 'ask', 'desktop-read': 'allow', 'desktop-act': 'ask' },
-    auto: { read: 'allow', list: 'allow', search: 'allow', write: 'allow', edit: 'allow', delete: 'allow', shell: 'allow', network: 'ask', 'outside-workspace': 'deny', memory: 'allow', delegate: 'ask', schedule: 'ask', plan: 'ask', send: 'ask', 'mail-draft': 'allow', 'mail-organise': 'allow', 'calendar-write': 'ask', 'connector-write': 'ask', 'db-write': 'ask', 'browser-navigate': 'ask', 'browser-act': 'ask', 'mcp-call': 'ask', 'mcp-read': 'allow', handoff: 'ask', 'engine-run': 'ask', 'desktop-read': 'allow', 'desktop-act': 'ask' },
-    trusted: { read: 'allow', list: 'allow', search: 'allow', write: 'allow', edit: 'allow', delete: 'allow', shell: 'allow', network: 'allow', 'outside-workspace': 'deny', memory: 'allow', delegate: 'allow', schedule: 'allow', plan: 'allow', send: 'ask', 'mail-draft': 'allow', 'mail-organise': 'allow', 'calendar-write': 'allow', 'connector-write': 'ask', 'db-write': 'ask', 'browser-navigate': 'allow', 'browser-act': 'ask', 'mcp-call': 'allow', 'mcp-read': 'allow', handoff: 'allow', 'engine-run': 'ask', 'desktop-read': 'allow', 'desktop-act': 'ask' },
-    full: { read: 'allow', list: 'allow', search: 'allow', write: 'allow', edit: 'allow', delete: 'allow', shell: 'allow', network: 'allow', 'outside-workspace': 'deny', memory: 'allow', delegate: 'allow', schedule: 'allow', plan: 'allow', send: 'ask', 'mail-draft': 'allow', 'mail-organise': 'allow', 'calendar-write': 'allow', 'connector-write': 'allow', 'db-write': 'allow', 'browser-navigate': 'allow', 'browser-act': 'allow', 'mcp-call': 'allow', 'mcp-read': 'allow', handoff: 'allow', 'engine-run': 'allow', 'desktop-read': 'allow', 'desktop-act': 'allow' },
+    locked: { read: 'allow', list: 'allow', search: 'allow', write: 'deny', edit: 'deny', delete: 'deny', shell: 'deny', network: 'deny', 'outside-workspace': 'deny', memory: 'deny', delegate: 'deny', schedule: 'deny', plan: 'deny', send: 'deny', 'mail-draft': 'deny', 'mail-organise': 'deny', 'calendar-write': 'deny', 'connector-write': 'deny', 'home-control': 'deny', 'home-switch': 'deny', 'home-secure': 'deny', 'db-write': 'deny', 'browser-navigate': 'deny', 'browser-act': 'deny', 'mcp-call': 'deny', 'mcp-read': 'allow', handoff: 'deny', 'engine-run': 'deny', 'desktop-read': 'deny', 'desktop-act': 'deny' },
+    ask: { read: 'allow', list: 'allow', search: 'allow', write: 'ask', edit: 'ask', delete: 'ask', shell: 'ask', network: 'ask', 'outside-workspace': 'deny', memory: 'allow', delegate: 'ask', schedule: 'ask', plan: 'ask', send: 'ask', 'mail-draft': 'allow', 'mail-organise': 'ask', 'calendar-write': 'ask', 'connector-write': 'ask', 'home-control': 'ask', 'home-switch': 'ask', 'home-secure': 'ask', 'db-write': 'ask', 'browser-navigate': 'ask', 'browser-act': 'ask', 'mcp-call': 'ask', 'mcp-read': 'allow', handoff: 'ask', 'engine-run': 'ask', 'desktop-read': 'allow', 'desktop-act': 'ask' },
+    auto: { read: 'allow', list: 'allow', search: 'allow', write: 'allow', edit: 'allow', delete: 'allow', shell: 'allow', network: 'ask', 'outside-workspace': 'deny', memory: 'allow', delegate: 'ask', schedule: 'ask', plan: 'ask', send: 'ask', 'mail-draft': 'allow', 'mail-organise': 'allow', 'calendar-write': 'ask', 'connector-write': 'ask', 'home-control': 'ask', 'home-switch': 'ask', 'home-secure': 'ask', 'db-write': 'ask', 'browser-navigate': 'ask', 'browser-act': 'ask', 'mcp-call': 'ask', 'mcp-read': 'allow', handoff: 'ask', 'engine-run': 'ask', 'desktop-read': 'allow', 'desktop-act': 'ask' },
+    trusted: { read: 'allow', list: 'allow', search: 'allow', write: 'allow', edit: 'allow', delete: 'allow', shell: 'allow', network: 'allow', 'outside-workspace': 'deny', memory: 'allow', delegate: 'allow', schedule: 'allow', plan: 'allow', send: 'ask', 'mail-draft': 'allow', 'mail-organise': 'allow', 'calendar-write': 'allow', 'connector-write': 'ask', 'home-control': 'allow', 'home-switch': 'ask', 'home-secure': 'ask', 'db-write': 'ask', 'browser-navigate': 'allow', 'browser-act': 'ask', 'mcp-call': 'allow', 'mcp-read': 'allow', handoff: 'allow', 'engine-run': 'ask', 'desktop-read': 'allow', 'desktop-act': 'ask' },
+    full: { read: 'allow', list: 'allow', search: 'allow', write: 'allow', edit: 'allow', delete: 'allow', shell: 'allow', network: 'allow', 'outside-workspace': 'deny', memory: 'allow', delegate: 'allow', schedule: 'allow', plan: 'allow', send: 'ask', 'mail-draft': 'allow', 'mail-organise': 'allow', 'calendar-write': 'allow', 'connector-write': 'allow', 'home-control': 'allow', 'home-switch': 'ask', 'home-secure': 'ask', 'db-write': 'allow', 'browser-navigate': 'allow', 'browser-act': 'allow', 'mcp-call': 'allow', 'mcp-read': 'allow', handoff: 'allow', 'engine-run': 'allow', 'desktop-read': 'allow', 'desktop-act': 'allow' },
   };
 
   it('has the five levels, strictest first', () => {
@@ -233,7 +233,7 @@ describe('the five levels: what each adds, and what still asks', () => {
   });
 
   it('while the rule on risky combinations holds a bot, the classes that reach outside are judged as at "auto"', () => {
-    expect([...GATE_HELD_CLASSES].sort()).toEqual(['browser-act', 'browser-navigate', 'calendar-write', 'connector-write', 'db-write', 'desktop-act', 'engine-run', 'mcp-call', 'mcp-read', 'network']);
+    expect([...GATE_HELD_CLASSES].sort()).toEqual(['browser-act', 'browser-navigate', 'calendar-write', 'connector-write', 'db-write', 'desktop-act', 'engine-run', 'home-control', 'mcp-call', 'mcp-read', 'network']);
     for (const action of ActionClass.options) {
       for (const level of PresetEnum.options) {
         const under = levelUnderGate(level, action);
@@ -255,7 +255,7 @@ describe('the five levels: what each adds, and what still asks', () => {
     expect(levelForMessaging('ask')).toBe('ask');
     expect(levelForMessaging('locked')).toBe('locked');
     // The table as it stood before the levels: what "auto" let through then.
-    const BEFORE: Record<ActionClass, RuleOutcome> = { read: 'allow', list: 'allow', search: 'allow', write: 'allow', edit: 'allow', delete: 'ask', shell: 'ask', network: 'ask', 'outside-workspace': 'deny', memory: 'allow', delegate: 'ask', schedule: 'ask', plan: 'ask', send: 'ask', 'mail-draft': 'allow', 'mail-organise': 'allow', 'calendar-write': 'ask', 'connector-write': 'ask', 'db-write': 'ask', 'browser-navigate': 'ask', 'browser-act': 'ask', 'mcp-call': 'ask', 'mcp-read': 'allow', handoff: 'ask', 'engine-run': 'ask', 'desktop-read': 'allow', 'desktop-act': 'ask' };
+    const BEFORE: Record<ActionClass, RuleOutcome> = { read: 'allow', list: 'allow', search: 'allow', write: 'allow', edit: 'allow', delete: 'ask', shell: 'ask', network: 'ask', 'outside-workspace': 'deny', memory: 'allow', delegate: 'ask', schedule: 'ask', plan: 'ask', send: 'ask', 'mail-draft': 'allow', 'mail-organise': 'allow', 'calendar-write': 'ask', 'connector-write': 'ask', 'home-control': 'ask', 'home-switch': 'ask', 'home-secure': 'ask', 'db-write': 'ask', 'browser-navigate': 'ask', 'browser-act': 'ask', 'mcp-call': 'ask', 'mcp-read': 'allow', handoff: 'ask', 'engine-run': 'ask', 'desktop-read': 'allow', 'desktop-act': 'ask' };
     for (const level of ['auto', 'trusted', 'full'] as const) for (const action of ActionClass.options) expect(ruleFor(level, action, true), `${level}/${action}`).toBe(BEFORE[action]);
     for (const level of ['locked', 'ask'] as const) for (const action of ActionClass.options) expect(ruleFor(level, action, true), `${level}/${action}`).toBe(PRESET_RULES[level][action]);
 
@@ -321,6 +321,23 @@ describe('mustAlwaysAsk (P-202)', () => {
 });
 
 describe('grants (P-229, P-234, X-38)', () => {
+  it('no permission of any kind answers for a lock, not even one for exactly this payload', () => {
+    for (const unattended of [false, true]) {
+      const lock = request({ kind: 'connector-call', action: 'home-secure', ruleKey: 'connector:home:set_lock', payload: { body: { entity_id: 'lock.front_door' } }, unattended });
+      const held = { ruleKey: lock.ruleKey, payloadHash: payloadHash(lock.payload) };
+      const grants = [grant({ ...held, scope: 'next-run', expiresAt: '2026-02-01T00:00:00.000Z' }), grant({ ...held, id: 'g2', scope: 'allow-for-task', taskId: 'task-1' }), grant({ id: 'g3', ruleKey: lock.ruleKey })];
+      for (const preset of ['ask', 'full'] as const) expect(resolve(lock, grants, preset)).toEqual({ outcome: 'ask', mustAsk: 'home-secure' });
+      // The same permission does answer for a plug.
+      const plug = request({ kind: 'connector-call', action: 'home-switch', ruleKey: 'connector:home:set_lock', payload: lock.payload, unattended });
+      expect(resolve(plug, grants)).toMatchObject({ outcome: 'allow', via: 'grant', grant: { scope: 'next-run' } });
+    }
+  });
+
+  it('a rule key names the connection it is for, whole, and no other key names one', () => {
+    expect(['connector:home:set_light', 'connector:home:set_switch:switch.heater', 'database:books', 'files:papers'].map(connectionOfRuleKey)).toEqual(['home', 'home', 'books', 'papers']);
+    expect(['connector:home', 'net:home', 'mcp:home/set_light', 'shell:connector:home:x', 'database:books:x'].map(connectionOfRuleKey)).toEqual([null, null, null, null, null]);
+  });
+
   it('grant A, attempt B: B still asks', () => {
     const always = grant({ ruleKey: 'tool:write_file' });
     expect(resolve(request(), [always])).toMatchObject({ outcome: 'allow', via: 'grant' });
@@ -365,6 +382,20 @@ describe('grants (P-229, P-234, X-38)', () => {
     expect(grantCovers(narrow, { ...compound, payload: { command: 'a && rm -rf c' } })).toBe(false);
     // Without the payload binding, a key such as "shell:compound" would be a blanket for the task.
     expect(grantCovers(grant({ scope: 'allow-for-task', taskId: 'task-1', ruleKey: 'shell:compound' }), compound)).toBe(false);
+  });
+
+  it('a task grant never answers a request made with nobody present, also not in its own task', () => {
+    const forTask = grant({ scope: 'allow-for-task', taskId: 'task-1' });
+    const exact = grant({ id: 'g2', scope: 'allow-for-task', taskId: 'task-1', payloadHash: payloadHash(request().payload) });
+    const later = request({ unattended: true });
+    for (const entry of [forTask, exact]) {
+      expect(grantCovers(entry, request({ alwaysAllowOffered: true }))).toBe(true);
+      expect(grantCovers(entry, later)).toBe(false);
+      expect(resolve(later, [entry])).toEqual({ outcome: 'ask', mustAsk: null });
+    }
+    // The other two are what the owner said about later: they hold.
+    expect(grantCovers(grant(), later)).toBe(true);
+    expect(grantCovers(grant({ scope: 'next-run', payloadHash: payloadHash(later.payload) }), later)).toBe(true);
   });
 
   it('ignores an expired grant', () => {

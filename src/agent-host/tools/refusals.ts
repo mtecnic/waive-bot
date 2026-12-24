@@ -134,6 +134,18 @@ export const REFUSALS = {
     alternative: 'Continue with what the settings do allow instead.',
     policy: 'list',
   },
+  homeNeedsOwner: {
+    text: 'Locks, doors, blinds, alarms and scripts of the home are only worked from an ordinary chat in the app or from the user\'s own direct messages, where they say yes at that moment. This conversation is neither, or nobody is there.',
+    permanent: true,
+    alternative: 'Say in your reply what you would have done instead, so that the user can do it or ask for it in a chat.',
+    policy: 'list',
+  },
+  connectionChanged: {
+    text: 'The connection this was for has been removed, or points to another address now, so the request was closed and nothing was sent.',
+    permanent: true,
+    alternative: 'Continue with what does not need it instead, and say in your reply what was not done.',
+    policy: 'list',
+  },
   noPolicy: {
     text: 'This run has no permission settings, so nothing that needs them can be done in it.',
     permanent: true,
@@ -261,6 +273,9 @@ export const REFUSALS = {
 } as const satisfies Record<string, Refusal>;
 
 export type RefusalKey = keyof typeof REFUSALS;
+
+/** What the page says under a call that `homeNeedsOwner` refused. */
+export const HOME_NEEDS_OWNER_SUMMARY = 'Not done: locks, doors and alarms need you to say yes in a chat, there and then';
 
 /** Said after every refusal that trying again cannot change. */
 export const PERMANENT_NOTE = 'This will not change if you try again.';

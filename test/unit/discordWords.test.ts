@@ -303,6 +303,9 @@ describe('where the request came from, and what is left out', () => {
     expect(text(left({}, mail({}, { unattended: true, sessionId: 'routine-inbox-1' })))).toContain('"Approve" sends it, as shown in waivebot.');
     expect(text(left({ kind: 'calendar-event', action: 'calendar-write', ruleKey: 'calendar:event', summary: 'Add an entry', payload: { title: 'x' } }))).toContain('"Approve" has it carried out, as shown in waivebot.');
     expect(text(left({ sessionId: 'task-abc' }))).toContain('The task has stopped. "Approve" starts it again and lets it do exactly this, once.');
+    // The owner's own conversation, where the bot had carried on by itself: it tries again when the owner writes there, or when another job comes back.
+    expect(text(left({ sessionId: 'chat-1' }))).toContain('"Approve" lets it do exactly this, once, the next time it tries: when you write to it in that conversation in waivebot, or when it carries on by itself again.');
+    expect(queuedApprovedWords({ kind: 'command', sessionId: 'chat-1', state: 'queued' })).toBe('Approved: it may do exactly this, once, the next time it tries. To let it go on now, write to it in that conversation in waivebot');
     // What cannot be shown whole is not approved from here either.
     expect(answers(left({}, command('x'.repeat(3000), { unattended: true, sessionId: 'routine-daily-1' })))).toEqual(DECLINE_ONLY);
     // The line a message ends with after an allow, by kind.
@@ -435,5 +438,15 @@ describe('what the app found in the repository of a Git command, in the message'
 
   it('a request without a finding says nothing about the repository', () => {
     expect(text(git(undefined))).not.toContain('Look before you allow this');
+  });
+});
+
+describe('a lock or a door of the home', () => {
+  it('says how short the request waits, and offers neither "always" nor "for this task"', () => {
+    const lock = item({ kind: 'connector-call', action: 'home-secure', ruleKey: 'connector:home:set_lock', summary: 'Home: UNLOCK lock.front_door', payload: { connectorId: 'home' }, alwaysAllowOffered: false });
+    expect(text(lock).split('\n')).toContain('This waits five minutes at most, and then nothing is done.');
+    expect(answers(lock)).not.toContain('always');
+    expect(answers(lock)).not.toContain('task');
+    expect(text(item({ kind: 'connector-call', action: 'home-switch', ruleKey: 'connector:home:set_switch:switch.heater', summary: 'Home: Turn off switch.heater', payload: { connectorId: 'home' } }))).not.toContain('five minutes');
   });
 });

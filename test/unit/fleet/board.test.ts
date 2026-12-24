@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { COPY, runKindLabel, runStepLabel, taskStateLabel } from '../../../src/renderer/src/features/fleet/copy';
+import { COPY, runKindLabel, runLabel, runStepLabel, taskStateLabel } from '../../../src/renderer/src/features/fleet/copy';
 import { againRequest, botCards, budgetLine, dayLimits, groupDraftError, inboxRows, MAX_GROUPS, newGroup, ownChat, splitCards, taskDraftError, taskRows, taskSessionId, waitingFor } from '../../../src/renderer/src/features/fleet/model';
 import { DEFAULT_LIMITS } from '../../../src/shared/budgets';
 import { GroupChat } from '../../../src/shared/fleet';
@@ -151,6 +151,17 @@ describe('S2 background tasks and results', () => {
       ['in-t1', 'Clerk finished: Sort the invoices', 'chat-1', 'task-t1'],
     ]);
     expect(taskSessionId('abc')).toBe('task-abc');
+  });
+
+  it('says of a result whether its bot is about to read it by itself, and says it truly for the switch as it is', () => {
+    expect(inboxRows([item({ carryOn: 'due' })])[0]?.soon).toBe(true);
+    for (const over of [{}, { carryOn: 'started' as const }, { carryOn: 'held' as const }]) expect(inboxRows([item(over)])[0]?.soon).toBe(false);
+    expect(COPY.inboxHint(true)).toContain('carries on by itself');
+    expect(COPY.inboxHint(false)).not.toContain('by itself');
+    expect(COPY.inboxHint(false)).toContain('with your next message there');
+    // A turn nobody asked for just now is not called a chat.
+    expect(runLabel({ kind: 'chat', carryOn: 2 })).toBe('Carrying on by itself in a conversation');
+    expect(runLabel({ kind: 'chat' })).toBe(runKindLabel('chat'));
   });
 
   it('wants a whole task before one is started from the page', () => {

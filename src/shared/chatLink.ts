@@ -111,6 +111,8 @@ export function createChatLink(options: ChatLinkOptions = {}): ChatLink {
     }
     // Guidance for a turn that has no live port has no turn to reach either.
     if (message.type === 'chat.steer') return;
+    // That somebody is typing is true now or not at all: it is never kept for later.
+    if (message.type === 'chat.typing') return;
     if (queued.length >= maxQueued) {
       const dropped = queued.shift();
       if (dropped?.type === 'chat.start') failTurn(dropped.turnId, HOST_UNAVAILABLE_MESSAGE);

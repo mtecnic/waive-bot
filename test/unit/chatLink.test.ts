@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createChatLink, HOST_LOST_MESSAGE, HOST_UNAVAILABLE_MESSAGE } from '../../src/shared/chatLink';
 import type { ChatPort } from '../../src/shared/chatLink';
-import type { ChatClientMessage, ChatHostMessage } from '../../src/shared/ipc';
+import { ChatClientMessage } from '../../src/shared/ipc';
+import type { ChatHostMessage } from '../../src/shared/ipc';
 
 class FakePort implements ChatPort {
   sent: unknown[] = [];
@@ -56,6 +57,19 @@ describe('createChatLink', () => {
     link.post(abort('t1'));
     expect(port.sent).toEqual([start('t1'), abort('t1')]);
     expect(events).toEqual([]);
+  });
+
+  it('says that somebody is typing only while the host is there: it is true now or not at all', () => {
+    const { link } = setup();
+    const typing: ChatClientMessage = { type: 'chat.typing', sessionId: 's1' };
+    link.post(typing);
+    const port = new FakePort();
+    link.attach(port);
+    expect(port.sent).toEqual([]);
+    link.post(typing);
+    expect(port.sent).toEqual([typing]);
+    // What is typed is not in it, and could not be put in.
+    expect(ChatClientMessage.parse({ ...typing, text: 'secret' })).toEqual(typing);
   });
 
   it('forwards well-formed host messages and ignores anything else', () => {

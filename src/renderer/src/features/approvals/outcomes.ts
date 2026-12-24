@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useStore } from 'zustand';
 import { createStore } from 'zustand/vanilla';
 import type { ApprovalAnsweredElsewhere, ApprovalChoice, ApprovalItem } from '../../../../shared/approvals';
+import { doneAtOnce, fromCarryingOn } from './describe';
 
 /**
  * What the owner answered in this window, by request, so the place a request
@@ -16,12 +17,15 @@ export const NOT_WAITING = 'That request was no longer waiting, so nothing was c
 export const NOT_SAVED = 'Your answer could not be saved. Nothing was allowed. Please try again.';
 
 /** The answer in a sentence, for the place the request was shown. */
-export function outcomeWords(item: Pick<ApprovalItem, 'state' | 'kind'>, choice: ApprovalChoice): string {
+export function outcomeWords(item: Pick<ApprovalItem, 'state' | 'kind'> & Partial<Pick<ApprovalItem, 'sessionId' | 'unattended'>>, choice: ApprovalChoice): string {
   const plan = item.kind === 'plan';
   if (item.state === 'queued') {
     if (choice.decision === 'deny') return 'You dismissed this. Nothing was done.';
     if (choice.learn !== undefined) return 'You allowed this for the next time it runs, and you will not be asked for this again. You can take that back on the Approvals page.';
     if (choice.scope === 'always-allow') return 'You allowed this from now on. Nothing was done this time.';
+    if (fromCarryingOn({ ...item, unattended: item.unattended === true })) {
+      return doneAtOnce(item) ? 'You allowed this. It is being done now.' : 'You allowed this, once, for the next time the bot tries. Nothing was done yet: to let it go on now, write to it in that conversation.';
+    }
     return plan ? 'You allowed this plan for the next time it runs.' : 'You allowed this for the next time it runs.';
   }
   if (choice.decision === 'deny') return plan ? 'You did not allow this plan.' : 'You did not allow this.';

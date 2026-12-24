@@ -821,6 +821,9 @@ const api: WaivebotApi = {
         ...(controls.thinking !== undefined ? { thinking: controls.thinking } : {}),
       });
     },
+    typing(sessionId) {
+      chat.post({ type: 'chat.typing', sessionId });
+    },
     onEvent: (cb) => chat.onEvent(cb),
   },
 };

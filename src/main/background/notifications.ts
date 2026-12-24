@@ -112,7 +112,8 @@ export function noticeOfAudit(entry: Pick<AuditEntry, 'kind' | 'action' | 'statu
   // A background task, or a goal a lead bot worked on (stage 7; both are on the Team page). A goal's own tasks are
   // not announced one by one: the goal's end says it. One that was stopped, cut short by the app closing or put on
   // hold by "Pause all bots" is the owner's own doing or is said in the window, and is not news of this kind.
-  if (entry.kind === 'fleet' && (entry.action === 'task.end' || entry.action === 'goal.end')) {
+  // A turn the app started by itself when such a task came back ends like one: nobody was there to see it.
+  if (entry.kind === 'fleet' && (entry.action === 'task.end' || entry.action === 'goal.end' || entry.action === 'carry-on.end')) {
     if (entry.status === 'done') return { kind: 'tasks', source: 'background', outcome: 'finished' };
     if (entry.status === 'failed') return { kind: 'tasks', source: 'background', outcome: 'failed' };
   }

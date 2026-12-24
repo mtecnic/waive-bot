@@ -61,7 +61,8 @@ export interface Rig {
   events: StreamEvent[];
   offerCtx(botId: string): OfferCtx;
   offeredNames(botId: string): string[];
-  execute(botId: string, name: string, args?: unknown): Promise<ExecutedCall>;
+  /** `from`: another conversation than an ordinary chat, or a run with nobody there. */
+  execute(botId: string, name: string, args?: unknown, from?: { sessionId?: string; unattended?: boolean }): Promise<ExecutedCall>;
 }
 
 export interface RigOptions {
@@ -159,7 +160,7 @@ export function createRig(options: RigOptions): Rig {
     events,
     offerCtx,
     offeredNames: (botId) => registry.offered(offerCtx(botId)).map((spec) => spec.name),
-    execute(botId, name, args = {}) {
+    execute(botId, name, args = {}, from = {}) {
       const bot = botOf(botId);
       const services = {
         approvals: {
@@ -197,6 +198,7 @@ export function createRig(options: RigOptions): Rig {
         turnState: memoryTurnStateHandle(),
         noteSecret: (value: string) => void noted.push(value),
         emit: (e: StreamEvent) => void events.push(e),
+        ...from,
       } as unknown as ToolRunContext;
       n += 1;
       return executor.execute({ id: `call-${n}`, name, args, argsText: JSON.stringify(args), index: 0 }, ctx);

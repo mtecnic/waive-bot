@@ -244,6 +244,16 @@ describe('P-301: the run badge', () => {
     expect(picked?.id).toBe('b');
   });
 
+  it('puts a turn the app started by itself behind the owner’s own chat, and says what it is', () => {
+    const own = run({ id: 'own', startedAt: '2026-01-01T11:00:00.000Z' });
+    const byItself = run({ id: 'carry', carryOn: 1, title: 'Carrying on with work that came back' });
+    expect(badgeRun([byItself, own])?.id).toBe('own');
+    expect(badgeRun([byItself])?.id).toBe('carry');
+    expect(badgeText(byItself, 0)).toBe('Assistant is carrying on by itself with work that came back');
+    expect(badgeText(byItself, 2)).toBe('Assistant is carrying on by itself with work that came back, and 2 more');
+    expect(badgeText({ ...byItself, state: 'stopping' }, 0)).toBe('Stopping in “Carrying on with work that came back”');
+  });
+
   it('says where it runs and how many more there are', () => {
     expect(badgeText(run({}), 0)).toBe('Running in “Tidy the notes”');
     expect(badgeText(run({ state: 'waiting-approval' }), 2)).toBe('Waiting for your OK in “Tidy the notes” and 2 more');

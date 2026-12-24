@@ -25,6 +25,7 @@ import { sessionPlatformOf } from '../transcriptStore';
 import { MEMORY_LIMITS } from '../../shared/memory';
 import type { WorkspaceMode } from '../../shared/review';
 import type { RunnerCapabilities, SandboxPolicy } from '../../shared/sandbox';
+import { levelInForce } from '../../shared/sandbox';
 import { canonicalJson } from '../../shared/canonical';
 import type { PlanStep, TodoItem } from '../../shared/tools';
 import type { CompletionPlan } from '../../providers/failover';
@@ -62,7 +63,7 @@ import type { LoopProfile } from '../profile';
 import { PAUSED_LIMIT, tightenLimits } from '../budgets/meter';
 import { progressed, progressSignature } from '../runs/ledger';
 import type { ProgressSignature } from '../runs/ledger';
-import { RunRefusedError, stoppedByAppClosing } from '../runs/runRegistry';
+import { RunRefusedError, stoppedByAppClosing, stoppedByOwnersMessage } from '../runs/runRegistry';
 import { interruptedWork, memoryTurnStateHandle } from '../runs/turnState';
 import { reshapedCount, useResultLimits } from '../tools/executor';
 import { dataNote, scrubSecrets } from '../tools/guardrails';
@@ -74,7 +75,7 @@ import type { CallGuardWithView, GuardVerdictWithAudit } from './callGuard';
 import { createEmptyReplyCounter, createRunawayPolicy, endsMidJson, selectRunnableCalls, startWallClock } from './cutoff';
 import type { EmptyReplyCounter, RunawayPolicy } from './cutoff';
 import { runInLanes } from './lanes';
-import { buildStepNote, CONTINUE_NOTE, cutoffNote, EMPTY_REPLY_NOTE, isNoticeRecord, NOTE_PREFIX, RUNAWAY_NOTE, SUMMARY_NOTE } from './notes';
+import { buildStepNote, CARRY_ON_NOTE, CONTINUE_NOTE, cutoffNote, EMPTY_REPLY_NOTE, isNoticeRecord, NOTE_PREFIX, RUNAWAY_NOTE, SUMMARY_NOTE } from './notes';
 import type { NoticeRecord } from './notes';
 import { endsWithQuestion, finalAnswer, isCodeFile, isDraft } from './nudges';
 import type { Nudger } from './nudges';
@@ -758,6 +759,16 @@ function trace(t: Pick<Turn, 'deps'>, what: string, tell: (traces: AgentLoopDeps
   }
 }
 
+/**
+ * Which model does a turn's mechanical calls: the one the owner set for quick jobs. A turn the app started by
+ * itself stays on its own model for these as well: it reads the whole conversation, and what the owner keeps on
+ * this computer must not go to another service while nobody is looking.
+ */
+function planForQuickJobs(t: Turn): CompletionPlan {
+  if ('carryOn' in t.req.input) return t.plan;
+  return t.deps.planFor({ role: 'fast', bot: t.bot }) ?? t.plan;
+}
+
 /** A mechanical call (a summary of the conversation): metered like any other, thinking off, nothing shown. */
 function mechanicalCall(t: Turn): (req: Pick<ChatRequest, 'messages' | 'maxOutputTokens'>, signal: AbortSignal) => AsyncIterable<StreamEvent> {
   return async function* (req, signal) {
@@ -767,7 +778,7 @@ function mechanicalCall(t: Turn): (req: Pick<ChatRequest, 'messages' | 'maxOutpu
       yield { type: 'finish', reason: 'error' };
       return;
     }
-    const plan = t.deps.planFor({ role: 'fast', bot: t.bot }) ?? t.plan;
+    const plan = planForQuickJobs(t);
     const started = t.deps.timers.now();
     const seen: Pick<Reply, 'usage' | 'servedBy' | 'finish' | 'text'> = { finish: 'error', text: '' };
     try {
@@ -810,9 +821,9 @@ async function compact(t: Turn, messages: StoredMessage[], measure: ContextMeasu
         ? undefined
         : t.deps.extras?.offerFacts?.({ bot: t.bot, sessionId: t.req.sessionId, runId: t.run.id, signal: t.signal, complete });
     // The summary is written by the fast-role model when one is set; its window sizes the pieces it is fed.
-    const fastPlan = t.deps.planFor({ role: 'fast', bot: t.bot });
+    const fastPlan = planForQuickJobs(t);
     let summariserWindow: number | undefined;
-    if (fastPlan !== undefined && fastPlan.candidates[0]?.ref !== t.plan.candidates[0]?.ref) {
+    if (fastPlan.candidates[0]?.ref !== t.plan.candidates[0]?.ref) {
       summariserWindow = await t.deps.context
         .budgetFor(fastPlan, { thinking: false }, t.signal)
         .then((budget) => budget.window, () => undefined);
@@ -1114,7 +1125,7 @@ function reconcileShown(t: Turn, reply: Reply, visible: string): void {
 async function step(t: Turn): Promise<Next> {
   // 1. Stop requested?
   if (t.signal.aborted) return { type: 'exit', exit: 'cancelled_pre_iteration', text: t.finalText };
-  if (t.req.runKind === 'scheduled') {
+  if (t.req.runKind === 'scheduled' || carryingOn(t.req)) {
     try {
       // A person waiting on a chat reply goes first.
       await t.deps.services.runs.yieldToChat(t.signal);
@@ -1220,36 +1231,38 @@ async function step(t: Turn): Promise<Next> {
  * is never a user message, so nothing downstream can take it for the owner's
  * words, and it never reaches the approval service, so no delivery can
  * approve anything however it is worded.
+ *
+ * `before` runs once, when there is something to add, ahead of the first
+ * record. Returns how many deliveries there were.
  */
-function drainTaskInbox(t: Turn): void {
+function drainTaskInbox(t: Turn, before?: () => void): number {
   const inbox = t.deps.extras?.taskInbox;
-  if (inbox === undefined) return;
+  if (inbox === undefined) return 0;
   let deliveries: TaskInboxDelivery[];
   try {
     deliveries = inbox.drain({ sessionId: t.req.sessionId, runId: t.run.id, botId: t.bot.id });
   } catch (err) {
     t.deps.log('the task inbox could not be read', err);
-    return;
+    return 0;
   }
-  if (!Array.isArray(deliveries)) return;
+  if (!Array.isArray(deliveries) || deliveries.length === 0) return 0;
+  before?.();
   // What a delivery puts in front of the model is somebody else's words: another bot's report, work another
   // bot handed over, or, for a side chat, a piece of the conversation it was opened from. From here on this
   // conversation has read such words (learned trust; `TurnState.takenIn`), whatever its own tools brought in.
-  if (deliveries.length > 0) {
+  try {
+    t.state.update((state) => {
+      state.takenIn = { other: true, mailFrom: state.takenIn?.mailFrom ?? [] };
+    });
+  } catch (err) {
+    // A record that could not be written is taken away: no record counts as "it has" (tools/executor.ts).
+    t.deps.log('a delivery could not be noted as read', err);
     try {
       t.state.update((state) => {
-        state.takenIn = { other: true, mailFrom: state.takenIn?.mailFrom ?? [] };
+        delete state.takenIn;
       });
-    } catch (err) {
-      // A record that could not be written is taken away: no record counts as "it has" (tools/executor.ts).
-      t.deps.log('a delivery could not be noted as read', err);
-      try {
-        t.state.update((state) => {
-          delete state.takenIn;
-        });
-      } catch {
-        /* nothing more to do: a state that cannot be read answers "it has" as well */
-      }
+    } catch {
+      /* nothing more to do: a state that cannot be read answers "it has" as well */
     }
   }
   for (const delivery of deliveries) {
@@ -1282,7 +1295,16 @@ function drainTaskInbox(t: Turn): void {
     append(t, record);
     t.send({ type: 'status', kind: 'notice', text: line });
   }
+  return deliveries.length;
 }
+
+/** True for a turn the app started by itself because a background job came back. */
+function carryingOn(req: AgentTurnRequest): boolean {
+  return 'carryOn' in req.input;
+}
+
+/** What a turn the app started by itself is called in the list of what is running. */
+const CARRY_ON_TITLE = 'Carrying on with work that came back';
 
 /** A name or title from elsewhere as one short line. */
 function oneLineName(text: string): string {
@@ -1620,9 +1642,8 @@ async function runTools(
   }
 
   if (ctx !== null && toRun.length > 0) {
-    // The user's switch for this chat applies from this step on.
-    const mode = t.state.get().controls.permissionMode;
-    if (t.policy !== null) ctx.policy = mode === undefined ? t.policy : { ...t.policy, preset: mode };
+    // The user's switch for this chat applies from this step on; with nobody present only a stricter one does.
+    if (t.policy !== null) ctx.policy = { ...t.policy, preset: levelInForce(t.policy.preset, t.state.get().controls.permissionMode, t.req.unattended === true) };
 
     const byId = new Map(toRun.map((call) => [call.id, call]));
     const settled = await runInLanes(
@@ -1897,7 +1918,7 @@ function planDecision(decision: ApprovalDecision): 'approved' | 'rejected' | 'qu
 }
 
 async function askForPlanApproval(t: Turn, steps: PlanStep[]): Promise<Next> {
-  const chatLevel = t.state.get().controls.permissionMode;
+  const level = levelInForce(t.bot.preset, t.state.get().controls.permissionMode, t.req.unattended === true);
   let decision: ApprovalDecision;
   try {
     decision = await t.deps.services.approvals.request(
@@ -1915,7 +1936,7 @@ async function askForPlanApproval(t: Turn, steps: PlanStep[]): Promise<Next> {
         unattended: t.req.unattended === true,
         alwaysAllowOffered: false,
         // The level chosen for this chat decides here as it does for every tool call.
-        ...(chatLevel !== undefined && chatLevel !== t.bot.preset ? { chatPreset: chatLevel } : {}),
+        ...(level !== t.bot.preset ? { chatPreset: level } : {}),
       },
       t.signal,
       // The run counts as waiting for the owner only once the main process says a person is being asked.
@@ -2001,7 +2022,9 @@ function roundBudget(t: Turn): number {
 
 function extraRounds(t: Turn): number {
   // Which entry a kind of run uses is the profile's own table (a gateway reply never continues by itself).
-  return extraRoundsFor(t.profile, t.req.runKind);
+  const rounds = extraRoundsFor(t.profile, t.req.runKind);
+  // A chat turn nobody is watching goes on no longer than a scheduled task would, nor than a chat turn may.
+  return carryingOn(t.req) ? Math.min(rounds, extraRoundsFor(t.profile, 'scheduled')) : rounds;
 }
 
 /**
@@ -2227,6 +2250,10 @@ export async function runAgentTurn(
     const limits = effectiveLimits(settings.limits, bot);
     const ownHistory = req.history !== undefined;
     const resume = 'resume' in req.input;
+    // The app started this turn: it goes on with the task the owner's last message began, on that task's budget.
+    const carryOn = 'carryOn' in req.input ? req.input.carryOn : undefined;
+    const sameTask = resume || carryOn !== undefined;
+    const untitled = carryOn !== undefined ? CARRY_ON_TITLE : resume ? 'Continuing a task' : 'Task';
 
     const state = ownHistory ? memoryTurnStateHandle() : await deps.turnState.handle(req.sessionId);
     const inputText = 'text' in req.input ? req.input.text : '';
@@ -2236,8 +2263,9 @@ export async function runAgentTurn(
         botId: bot.id,
         botName: bot.name,
         sessionId: req.sessionId,
-        title: inputText.trim().slice(0, 80) || (resume ? 'Continuing a task' : 'Task'),
-        ...(resume && state.get().taskId !== undefined ? { taskId: state.get().taskId } : {}),
+        title: inputText.trim().slice(0, 80) || untitled,
+        ...(sameTask && state.get().taskId !== undefined ? { taskId: state.get().taskId } : {}),
+        ...(carryOn !== undefined ? { carryOn } : {}),
         ...(req.parent !== undefined ? { parent: req.parent } : {}),
         signal,
       });
@@ -2353,7 +2381,7 @@ export async function runAgentTurn(
       if (policy !== null && askMode !== undefined) {
         const direct = policy;
         const answered = await orStopped<WorkspaceMode | null>(
-          () => askMode({ bot, sessionId: req.sessionId, taskId: live.taskId, runKind: req.runKind, policy: direct, title: inputText.trim().slice(0, 120) || (resume ? 'Continuing a task' : 'Task'), signal: live.signal }),
+          () => askMode({ bot, sessionId: req.sessionId, taskId: live.taskId, runKind: req.runKind, policy: direct, title: inputText.trim().slice(0, 120) || untitled, signal: live.signal }),
           live.signal,
           null,
         );
@@ -2423,14 +2451,15 @@ export async function runAgentTurn(
             () =>
               deps.extras?.promptExtras?.({
                 bot,
+                sessionId: req.sessionId,
                 runKind: req.runKind,
                 depth: live.depth,
                 policy,
                 plan,
                 ...(budget.window !== undefined ? { windowTokens: budget.window } : {}),
                 profile: profile.kind,
-                // As the main process reads it: a read-only bot stays read only, otherwise the chat's own level counts.
-                level: bot.preset === 'locked' ? 'locked' : (state.get().controls.permissionMode ?? policy?.preset ?? bot.preset),
+                // As the main process reads it, by the same function.
+                level: levelInForce(policy?.preset ?? bot.preset, state.get().controls.permissionMode, req.unattended === true),
                 ...(req.goal !== undefined ? { goalTools: specs.map((spec) => spec.name) } : {}),
               }) ?? Promise.resolve({}),
             live.signal,
@@ -2616,7 +2645,11 @@ export async function runAgentTurn(
     }
 
     // The prompt this turn really uses is the one kept. Said once when it had to be written anew.
-    if (!ownHistory && !prompt.reused) {
+    // Not in a turn the app started by itself: it is offered fewer tools because nobody is there, so its
+    // instructions may differ for this one turn. The conversation keeps the ones it has, nothing about the bot
+    // has changed, and the owner's next turn finds out for itself whether anything did.
+    const forThisTurnOnly = carryOn !== undefined && frozen !== undefined;
+    if (!ownHistory && !prompt.reused && !forThisTurnOnly) {
       const previous = frozen;
       state.update((s) => {
         s.frozenPrompt = { key: prompt.key, text: prompt.text.slice(0, 400_000), date: today };
@@ -2628,12 +2661,14 @@ export async function runAgentTurn(
           `The instruction file in this bot's workspace folder is too long for this model, so only the first part was given to it (about ${Math.round((cutInstructions.keptChars / Math.max(1, cutInstructions.totalChars)) * 100)} % of the file). Put the most important rules at the top, or pick a model that can read more.`,
         );
       }
-    } else if (!ownHistory && frozen?.date !== undefined && frozen.date !== today) {
+    } else if (!ownHistory && prompt.reused && frozen?.date !== undefined && frozen.date !== today) {
       // The instructions still carry the day they were written on. The date goes in the note of each request instead,
       // which is not part of what the server has already read.
       t.standingNotes.push(`${NOTE_PREFIX} Today's date is now ${today}.`);
     }
-    if (leftOut.length > 0 && !wordsOnly) {
+    if (forThisTurnOnly) {
+      // Which tools were left out for space is told, and remembered, at the owner's own turns.
+    } else if (leftOut.length > 0 && !wordsOnly) {
       const names = [...new Set(leftOut)];
       const before = state.get().leftOutTools ?? [];
       if (names.join('\n') !== before.join('\n')) {
@@ -2709,7 +2744,7 @@ export async function runAgentTurn(
       s.botId = bot.id;
       s.taskId = live.taskId;
       s.checkpoint = { turnId: req.turnId, runId: live.id, step: 0, round: 1, startedAt: nowIso };
-      if (resume) {
+      if (sameTask) {
         // A continued task keeps its list and plan: they are this turn's own work again.
         if (s.todo !== undefined) s.todo.turnId = req.turnId;
         if (s.plan !== undefined && s.plan.state === 'approved') s.plan.turnId = req.turnId;
@@ -2725,6 +2760,32 @@ export async function runAgentTurn(
               ...images.map((image) => ({ type: 'image' as const, mediaType: image.mediaType, data: image.data })),
             ];
       append(t, { ...base(t), kind: 'user', content });
+    } else if (carryOn !== undefined) {
+      // Said before anything the bot writes: that nobody asked for this turn, and why it is there. The results
+      // follow at once, each with its own line, so that they are on record together with the reason for the turn.
+      const say = (): void => {
+        const line = `A background job came back, so ${oneLineName(bot.name) || 'the bot'} carried on by itself.`;
+        const record: NoticeRecord = { ...base(t), kind: 'status', statusKind: 'notice', text: line, modelText: `${NOTE_PREFIX} ${CARRY_ON_NOTE}` };
+        append(t, record);
+        t.send({ type: 'status', kind: 'notice', text: line });
+      };
+      // The owner wrote, pressed Stop or put the result aside while the turn was being prepared: there is nothing
+      // to carry on with, or somebody who goes first. The conversation is left as it was, with no sign of a turn
+      // that never was, but for one thing: Stop holds for what comes back later, as it does for any turn.
+      if (live.signal.aborted || drainTaskInbox(t, say) === 0) {
+        const byOwner = live.signal.aborted && !stoppedByOwnersMessage(live.signal) && !stoppedByAppClosing(live.signal);
+        state.settle(promptRow, 'cancelled');
+        state.update((s) => {
+          delete s.checkpoint;
+          if (byOwner) s.last = { turnId: req.turnId, exit: 'cancelled_pre_iteration', outcome: 'stopped', at: deps.now().toISOString() };
+        });
+        await deps.turnState.flush().catch((err: unknown) => deps.log('turn state could not be saved', err));
+        send({ type: 'turn-end', exit: 'cancelled_pre_iteration', outcome: 'stopped', resumable: false });
+        send({ type: 'finish', reason: finishReasonOf('cancelled_pre_iteration') });
+        t.endedAs = 'stopped';
+        t.closed = true;
+        return { exit: 'cancelled_pre_iteration', outcome: 'stopped', finalText: '', totals: totalsOf(deps, live.taskId), filesWritten: [] };
+      }
     } else {
       t.oneShot.nudge = 'The user asked you to continue this task from where it stopped. Carry on with what is still open.';
     }
