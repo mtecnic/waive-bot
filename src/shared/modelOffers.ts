@@ -79,8 +79,8 @@ export function fitsMemory(row: Pick<ModelOffer, 'leastMemoryBytes'>, memoryByte
 }
 
 /**
- * What to offer on a computer with this much memory: only what fits, best first. "Best" is the largest download:
- * a larger model of the same day usually answers better, and more slowly. The page says the second half too.
+ * What to offer on a computer with this much memory: only what fits, largest download first. A larger model of the
+ * same day usually answers better, and more slowly. The page says both before the list and recommends none.
  */
 export function offersFor(memoryBytes: number): ModelOffer[] {
   return MODEL_OFFERS.filter((row) => fitsMemory(row, memoryBytes)).sort((a, b) => b.downloadBytes - a.downloadBytes);

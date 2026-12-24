@@ -167,10 +167,12 @@ function Offers({ memory, disabled, onPick }: { memory: number | null; disabled:
     <>
       <strong>{copy.title}</strong>
       <p>{copy.intro}</p>
+      {/* Before the list, and no row is painted as the one to take: the largest that fits is not the best choice everywhere. */}
+      <p>{copy.order}</p>
       <ul className="md-offers">
-        {rows.map((row, i) => (
+        {rows.map((row) => (
           <li key={row.id}>
-            <button type="button" className={i === 0 ? 'ob-choice primary' : 'ob-choice'} data-testid={`model-offer-${row.id}`} disabled={disabled} onClick={() => onPick(row)}>
+            <button type="button" className="ob-choice" data-testid={`model-offer-${row.id}`} disabled={disabled} onClick={() => onPick(row)}>
               <span className="ob-choice-label">
                 {copy.download(row.label)} <span className="md-fits">{copy.fits}</span>
               </span>
@@ -184,7 +186,6 @@ function Offers({ memory, disabled, onPick }: { memory: number | null; disabled:
           {copy.tooLarge(larger, memoryWords(memory))}
         </p>
       )}
-      <p className="muted">{copy.order}</p>
       <p className="muted" data-testid="model-download-untested">
         {copy.untested}
       </p>
