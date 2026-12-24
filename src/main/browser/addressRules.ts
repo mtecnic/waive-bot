@@ -39,7 +39,8 @@ export function hostKey(url: URL): string {
   return url.port === '' ? host : `${host}:${url.port}`;
 }
 
-function isLoopbackAddress(address: string): boolean {
+/** Whether an address is this computer's own, in any written form. */
+export function isLoopbackAddress(address: string): boolean {
   const parsed = parseIpLiteral(address);
   if (parsed === null) return false;
   if (parsed.family === 4) return parsed.bytes[0] === 127;
@@ -50,7 +51,7 @@ function isLoopbackAddress(address: string): boolean {
 }
 
 /** Names that mean "this computer" without any lookup. */
-function isLocalhostName(host: string): boolean {
+export function isLocalhostName(host: string): boolean {
   return host === 'localhost' || host.endsWith('.localhost');
 }
 

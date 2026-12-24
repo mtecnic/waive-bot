@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { lookup as dnsLookup } from 'node:dns/promises';
 import http from 'node:http';
 import https from 'node:https';
 import type { Readable } from 'node:stream';
@@ -6,14 +7,19 @@ import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import { BROKER_HANDLE_PREFIX } from '../../shared/broker';
 import type { BrokerErrorKind } from '../../shared/broker';
 import { ConnectorCredential } from '../../shared/connectors';
+import { looksPrivate } from '../../shared/homeAssistant';
 import type { BrokerFetchRequest, BrokerHead, HostTestOverrides, SecretResolveRequest } from '../../shared/ipc';
 import { IntegrationId } from '../../shared/ipc';
 import { MailboxCredential } from '../../shared/mail';
+import { providerLocation } from '../../shared/settings';
 import type { Settings } from '../../shared/settings';
-import { sameEndpoint } from '../../shared/url';
+import { isLoopbackHost, sameEndpoint } from '../../shared/url';
+import { isBlockedAddress, isLocalNetworkAddress, parseIpLiteral } from '../../agent-host/web/ssrf';
 import { controlPlaneBase } from '../../providers/adapters/bedrockConverse';
 import { awsRegionOf, parseAwsKeyPair, signAwsRequest } from '../../providers/aws/sigv4';
 import type { AuditLog } from '../audit/auditLog';
+import { bareHost, isLocalhostName, isLoopbackAddress } from '../browser/addressRules';
+import type { Lookup } from '../browser/addressRules';
 import { INTEGRATION_ORIGINS, serviceOrigin } from '../secretBinding';
 
 /**
@@ -43,6 +49,11 @@ export interface BrokerDestination {
   aws?: { region: string; service: string };
   /** Origins among `origins` that may only be read from (GET and HEAD): a listing host, where the same key could also change things. */
   readOnlyOrigins?: string[];
+  /**
+   * Set where plain http is only all right because the other end is this computer or a machine on the owner's own
+   * network: whatever a name turns out to mean at the moment of the request, the secret goes nowhere else.
+   */
+  ownNetwork?: boolean;
   /** A short name for the log and the audit line, e.g. "provider openai". Never the secret. */
   label: string;
 }
@@ -83,6 +94,8 @@ export interface CredentialBrokerDeps {
   enforce?: readonly BrokeredKind[] | 'all';
   /** Test seam: a certificate authority to trust besides the system's, for a mock https server. */
   testCa?: string;
+  /** Test seam: what a name resolves to. Default: the system's resolver, with every address in the order it gives. */
+  lookup?: Lookup;
 }
 
 export interface BrokerStats {
@@ -245,6 +258,7 @@ interface Handle {
   readOnly: ReadonlySet<string>;
   sign?: 'aws-sigv4';
   aws?: { region: string; service: string };
+  ownNetwork: boolean;
   label: string;
   expiresAt: number;
 }
@@ -368,6 +382,7 @@ class Refusal extends Error {
 const REFUSED_DESTINATION = 'That request was not sent: the sign-in details it carries are not for that address.';
 const NO_HANDLE = 'That request was not sent: it carries no sign-in details, and only requests that do are made this way.';
 const BAD_ADDRESS = 'That request was not sent: its address cannot be used.';
+const LEADS_ELSEWHERE = 'That request was not sent: it would travel without encryption, and its address now leads to a place these sign-in details may not go in the clear.';
 
 /** The short code of a network error (ECONNREFUSED, CERT_HAS_EXPIRED). Never the full message, which can quote the address. */
 function codeWord(err: unknown): string {
@@ -377,17 +392,42 @@ function codeWord(err: unknown): string {
 
 type LookupCallback = (err: Error | null, address: string | { address: string; family: number }[], family?: number) => void;
 
-/** A resolver that knows one answer, so the connection goes to the address that was checked and to no other. */
-function pinnedLookup(address: string) {
-  const family = address.includes(':') ? 6 : 4;
+/**
+ * A resolver that knows one answer, so the connection goes to an address that was checked and to no other. Where a
+ * name has several, all of them were checked, and Node tries them in turn: "localhost" is ::1 and 127.0.0.1, and a
+ * server often listens on one of the two only.
+ */
+function pinnedLookup(addresses: readonly string[]) {
+  const known = addresses.map((address) => ({ address, family: address.includes(':') ? 6 : 4 }));
   return (_hostname: string, options: unknown, callback?: LookupCallback): void => {
     const cb = typeof options === 'function' ? (options as LookupCallback) : callback;
-    if (cb === undefined) return;
+    const first = known[0];
+    if (cb === undefined || first === undefined) return;
     const all = typeof options === 'object' && options !== null && (options as { all?: unknown }).all === true;
-    if (all) cb(null, [{ address, family }]);
-    else cb(null, address, family);
+    if (all) cb(null, known);
+    else cb(null, first.address, first.family);
   };
 }
+
+/**
+ * Whether a request over plain http may go to one address, judged by why its address was allowed at all. A name for
+ * this computer means this computer. A connection, a model server on the owner's network and a name that can only be
+ * one on that network (nas.lan) mean that network. Anything else over plain http is an address the owner typed in
+ * full and may be anywhere, except where nothing of theirs can be: the places a cloud hands out its own secrets,
+ * and the other closed ranges.
+ */
+export function mayGoInTheClear(host: string, address: string, ownNetwork: boolean): boolean {
+  if (isLoopbackHost(host) || isLocalhostName(host)) return isLoopbackAddress(address);
+  // Typed by some for a server of theirs that listens everywhere: it reaches this computer and nothing beyond it.
+  if (host === '0.0.0.0') return !ownNetwork;
+  if (isLocalNetworkAddress(address)) return true;
+  return !ownNetwork && !looksPrivate(host.includes(':') ? `[${host}]` : host) && !isBlockedAddress(address);
+}
+
+/** A machine on the owner's network that answers for its own name also gives the address it has on its own cable. */
+const ON_ONE_CABLE = /^fe[89ab][0-9a-f]:/i;
+
+const noConnection = (code: string): string => `The connection failed${code === '' ? '' : ` (${code})`}.`;
 
 const IP_LITERAL = /^(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9A-Fa-f:.]{2,45})$/;
 
@@ -414,6 +454,7 @@ export function createCredentialBroker(deps: CredentialBrokerDeps): CredentialBr
       readOnly: new Set(compact((destination.readOnlyOrigins ?? []).map((origin) => originOf(origin)))),
       ...(destination.sign !== undefined ? { sign: destination.sign } : {}),
       ...(destination.aws !== undefined ? { aws: destination.aws } : {}),
+      ownNetwork: destination.ownNetwork === true,
       label: destination.label.slice(0, 120),
       expiresAt: deps.now().getTime() + HANDLE_TTL_MS,
     });
@@ -465,7 +506,10 @@ export function createCredentialBroker(deps: CredentialBrokerDeps): CredentialBr
         if (origin === null) return null;
         const stand = Object.entries(overrides.providerBaseUrls ?? {}).find(([from]) => sameEndpoint(from, provider.baseUrl))?.[1];
         const label = `provider ${provider.id}`;
-        if (provider.auth !== 'aws-sigv4') return { origins: compact([origin, originOf(stand)]), label };
+        // A server the settings keep as one on this computer or this network. Written as numbers it is what it says it
+        // is: there is no name that could mean something else tomorrow.
+        const ownNetwork = providerLocation(provider) !== 'online' && parseIpLiteral(bareHost(new URL(origin))) === null;
+        if (provider.auth !== 'aws-sigv4') return { origins: compact([origin, originOf(stand)]), ownNetwork, label };
         // The model list is on the control-plane host of the same region, signed the same way. That host can also
         // change the account's model settings, so the key is good there for reading only.
         const control = originOf(controlPlaneBase(provider.baseUrl));
@@ -489,7 +533,8 @@ export function createCredentialBroker(deps: CredentialBrokerDeps): CredentialBr
       const origin = originOf(connector.baseUrl);
       const parsed = ConnectorCredential.safeParse(safeJson(value));
       if (origin === null || !parsed.success) return null;
-      const destination: BrokerDestination = { origins: [origin], label: `connector ${connector.id}` };
+      // Over plain http a connection is for the owner's own network only, as the host's checks have it too.
+      const destination: BrokerDestination = { origins: [origin], ownNetwork: true, label: `connector ${connector.id}` };
       const credential = parsed.data;
       // Each secret field gets a handle of its own; what is not secret (a user name, an expiry time) stays as it is.
       const out: ConnectorCredential = {
@@ -527,6 +572,7 @@ export function createCredentialBroker(deps: CredentialBrokerDeps): CredentialBr
     headers: Record<string, string>;
     secrets: string[];
     labels: string[];
+    ownNetwork: boolean;
   }
 
   /** Checks every handle in the request and puts the secrets in. Throws a Refusal; sends nothing. */
@@ -653,31 +699,83 @@ export function createCredentialBroker(deps: CredentialBrokerDeps): CredentialBr
       );
       secrets.push(...formsOf(pair.secretAccessKey), ...(pair.sessionToken !== undefined ? formsOf(pair.sessionToken) : []), ...formsOf(entry.secret));
     }
-    return { url, headers, secrets: [...new Set(secrets)], labels };
+    return { url, headers, secrets: [...new Set(secrets)], labels, ownNetwork: [...used.values()].some((entry) => entry.ownNetwork) };
   };
 
-  const send = (request: BrokerFetchRequest, prepared: Prepared, sink: BrokerSink, signal: AbortSignal): Promise<void> =>
+  /**
+   * Where a request over plain http goes. The name is resolved here, once, every address it has is checked, and the
+   * connection is then made to those addresses and to nothing else: looked up a second time by the connection
+   * itself, a name could answer with another machine, and that one would be sent the secret in the clear. The
+   * address the host found is not taken for this: with no certificate to show, whatever the host named would do.
+   */
+  const resolveInTheClear = async (prepared: Prepared): Promise<string[]> => {
+    const host = bareHost(prepared.url);
+    const literal = parseIpLiteral(host) !== null;
+    let found = literal ? [host] : (await (deps.lookup ?? ((name) => dnsLookup(name, { all: true, verbatim: true })))(host)).map((entry) => entry.address);
+    // That one reaches nobody beyond the cable, and it says nothing about the others.
+    if (found.some((address) => isLocalNetworkAddress(address))) found = found.filter((address) => !ON_ONE_CABLE.test(address));
+    // Every address, not only the first: who controls the name decides which of them comes first next time.
+    const elsewhere = found.find((address) => !mayGoInTheClear(host, address, prepared.ownNetwork));
+    if (elsewhere !== undefined) throw new Refusal('refused-destination', LEADS_ELSEWHERE, `${prepared.labels.join(', ')}; without encryption, and the address leads to ${elsewhere}`);
+    if (found.length === 0) throw Object.assign(new Error('no address'), { code: 'ENOTFOUND' });
+    return found;
+  };
+
+  /** The connection's own end: a name, the port and, where they are known already, the only addresses it may use. */
+  interface Route {
+    hostname: string;
+    port: number;
+    pinned?: readonly string[];
+    /** What is left of the time the far side has to start answering. */
+    headTimeout: number;
+  }
+
+  /** Finds out where the request goes. Throws a Refusal where it may not go, and anything else where the name leads nowhere. */
+  const routeOf = async (request: BrokerFetchRequest, prepared: Prepared, signal: AbortSignal): Promise<Route> => {
+    const { url } = prepared;
+    const tls = url.protocol === 'https:';
+    const hostname = url.hostname.replace(/^\[|\]$/g, '');
+    const port = url.port !== '' ? Number.parseInt(url.port, 10) : tls ? 443 : 80;
+    const headTimeout = request.timeoutMs ?? DEFAULT_HEAD_TIMEOUT_MS;
+    // Test builds only: the same stand-in addresses the host's own checks use for a made-up public name.
+    const stand = deps.hostOverrides.ssrfTestHosts !== undefined && Object.hasOwn(deps.hostOverrides.ssrfTestHosts, hostname) ? deps.hostOverrides.ssrfTestHosts[hostname] : undefined;
+    const standMatch = stand === undefined ? null : /^127\.0\.0\.1:(\d{1,5})$/.exec(stand);
+    if (standMatch !== null) return { hostname, port: Number.parseInt(standMatch[1] ?? '', 10), pinned: ['127.0.0.1'], headTimeout };
+    if (tls) {
+      // Only for https: there the certificate still has to be the name's own, so an address
+      // the host made up reaches nobody who could read the secret.
+      const checked = request.pinnedAddress;
+      return { hostname, port, ...(checked !== undefined && IP_LITERAL.test(checked) ? { pinned: [checked] } : {}), headTimeout };
+    }
+
+    // Looking the name up counts towards the time the caller gave, and stops when the caller does.
+    const began = performance.now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    try {
+      const pinned = await Promise.race([
+        resolveInTheClear(prepared),
+        new Promise<never>((_resolve, reject) => {
+          const stopped = (): void => reject(new Refusal('aborted', 'The request was stopped.'));
+          if (signal.aborted) return stopped();
+          onAbort = stopped;
+          signal.addEventListener('abort', onAbort, { once: true });
+          timer = setTimeout(() => reject(new Refusal('timeout', 'The other side did not answer in time.')), headTimeout);
+        }),
+      ]);
+      return { hostname, port, pinned, headTimeout: Math.max(1, headTimeout - (performance.now() - began)) };
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      if (onAbort !== undefined) signal.removeEventListener('abort', onAbort);
+    }
+  };
+
+  const send = (request: BrokerFetchRequest, prepared: Prepared, route: Route, sink: BrokerSink, signal: AbortSignal): Promise<void> =>
     new Promise<void>((resolve) => {
       const { url, secrets } = prepared;
+      const { hostname, port, pinned, headTimeout } = route;
       const tls = url.protocol === 'https:';
-      const hostname = url.hostname.replace(/^\[|\]$/g, '');
-      let port = url.port !== '' ? Number.parseInt(url.port, 10) : tls ? 443 : 80;
-      let pinned: string | undefined;
-      // Test builds only: the same stand-in addresses the host's own checks use for a made-up public name.
-      const stand = deps.hostOverrides.ssrfTestHosts !== undefined && Object.hasOwn(deps.hostOverrides.ssrfTestHosts, hostname) ? deps.hostOverrides.ssrfTestHosts[hostname] : undefined;
-      const standMatch = stand === undefined ? null : /^127\.0\.0\.1:(\d{1,5})$/.exec(stand);
-      if (standMatch !== null) {
-        pinned = '127.0.0.1';
-        port = Number.parseInt(standMatch[1] ?? '', 10);
-      } else if (tls && request.pinnedAddress !== undefined && IP_LITERAL.test(request.pinnedAddress)) {
-        // Only for https: there the certificate still has to be the name's own, so an address
-        // the host made up reaches nobody who could read the secret. For plain http the name is
-        // resolved here and the host's choice of address is not taken.
-        pinned = request.pinnedAddress;
-      }
-
       const body = request.body;
-      const headTimeout = request.timeoutMs ?? DEFAULT_HEAD_TIMEOUT_MS;
       let settled = false;
       let headSent = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -718,7 +816,7 @@ export function createCredentialBroker(deps: CredentialBrokerDeps): CredentialBr
       // Listened to from the first moment: ending the request below raises an error of its own.
       outgoing.on('error', (err) => {
         const code = codeWord(err);
-        fail('network', `The connection failed${code === '' ? '' : ` (${code})`}.`);
+        fail('network', noConnection(code));
       });
       const onAbort = (): void => fail('aborted', 'The request was stopped.');
       if (signal.aborted) {
@@ -800,7 +898,22 @@ export function createCredentialBroker(deps: CredentialBrokerDeps): CredentialBr
         sink.head({ ok: false, error: 'unavailable', message: 'The request could not be made.' });
         return;
       }
-      await send(request, prepared, sink, signal);
+      let route: Route;
+      try {
+        route = await routeOf(request, prepared, signal);
+      } catch (err) {
+        if (err instanceof Refusal) {
+          if (err.about !== undefined) {
+            counters.refused += 1;
+            audit(prepared.url.origin, err.about);
+          }
+          sink.head({ ok: false, error: err.kind, message: err.message });
+          return;
+        }
+        sink.head({ ok: false, error: 'network', message: noConnection(codeWord(err)) });
+        return;
+      }
+      await send(request, prepared, route, sink, signal);
     },
     rawReleaseAllowed(request, settings) {
       const scope = rawScopeOf(request, settings);

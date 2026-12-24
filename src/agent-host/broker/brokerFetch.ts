@@ -19,7 +19,7 @@ import type { BrokerFetchInit, MainLink } from '../mainLink';
 
 /** Two extras a caller may pass beside the usual options. */
 export interface BrokerRequestInit extends RequestInit {
-  /** The address the caller's own checks resolved the name to. Main connects to exactly this one (https only). */
+  /** The address the caller's own checks resolved the name to. Main connects to exactly this one for https. For plain http it resolves the name and checks the answer itself, and leaves this aside. */
   pinnedAddress?: string;
   /** How long the far side has to start answering. */
   timeoutMs?: number;

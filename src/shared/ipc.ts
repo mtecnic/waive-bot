@@ -1472,7 +1472,10 @@ export const BrokerFetchRequest = z.object({
     .instanceof(Uint8Array)
     .refine((bytes) => bytes.byteLength <= BROKER_MAX_BODY_BYTES, 'The request body is too large.')
     .optional(),
-  /** The address the host's own checks resolved the name to; main connects to exactly this one and to no other. */
+  /**
+   * The address the host's own checks resolved the name to. Over https main connects to exactly this one and to no
+   * other; over plain http it resolves the name and checks every answer itself, and does not take this one.
+   */
   pinnedAddress: z.string().min(1).max(64).optional(),
   timeoutMs: z.number().int().min(100).max(3_600_000).optional(),
 });

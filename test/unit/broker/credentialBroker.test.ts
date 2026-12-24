@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { BROKER_SECRET_MARKER, createSecretScrubber, HANDLE_TTL_MS, MAX_HANDLES, rawReleasePolicy, rawScopeOf } from '../../../src/main/broker/credentialBroker';
+import { BROKER_SECRET_MARKER, createSecretScrubber, HANDLE_TTL_MS, MAX_HANDLES, mayGoInTheClear, rawReleasePolicy, rawScopeOf } from '../../../src/main/broker/credentialBroker';
 import { isBrokerHandle } from '../../../src/shared/broker';
 import { defaultBot } from '../../../src/shared/bots';
 import type { ConnectorCredential } from '../../../src/shared/connectors';
@@ -424,6 +424,126 @@ describe('https and the address that was checked (X-06)', () => {
     const answer = await ask(world.broker, { url: 'http://nowhere.invalid/x', headers: { authorization: `Bearer ${handle}` }, pinnedAddress: '127.0.0.1', timeoutMs: 3000 });
     expect(answer.head).toMatchObject({ ok: false });
     expect(up.seen.length + other.seen.length).toBe(before);
+  });
+});
+
+describe('plain http and where a name leads at that moment', () => {
+  const PUBLIC = '8.8.8.8';
+  const at = (address: string): { address: string } => ({ address });
+  /** A home at a name of its own, whose address the test decides each time it is asked for. */
+  function home(baseUrl: string, answers: string[][]) {
+    const asked: string[] = [];
+    const lookup = (name: string): Promise<{ address: string }[]> => {
+      asked.push(name);
+      return Promise.resolve((answers[asked.length - 1] ?? answers.at(-1) ?? []).map(at));
+    };
+    const world = makeBroker({ lookup });
+    const settings = Settings.parse({ connectors: [{ kind: 'http-api', id: 'home', name: 'Home', baseUrl, allowedHosts: [new URL(baseUrl).host], auth: { type: 'bearer' } }] });
+    const wrapped = JSON.parse(world.broker.wrap(resolve({ scope: 'connector', connectorId: 'home', botId: 'assistant' }), JSON.stringify({ bearer: SECRET }), settings) ?? 'null') as ConnectorCredential;
+    return { world, asked, get: (over: { timeoutMs?: number } = {}, signal?: AbortSignal) => ask(world.broker, { url: `${baseUrl}/states`, headers: { authorization: `Bearer ${wrapped.bearer ?? ''}` }, ...over }, signal) };
+  }
+
+  it('the name is looked up once, and the token goes to an address that was checked, under the name as it was typed', async () => {
+    const h = home(`http://homeassistant.local:${up.port}/api`, [['127.0.0.1'], [PUBLIC]]);
+    const before = up.seen.length;
+    expect((await h.get()).head).toMatchObject({ ok: true, status: 200 });
+    expect(h.asked).toEqual(['homeassistant.local']);
+    expect(up.seen.at(-1)?.headers).toMatchObject({ host: `homeassistant.local:${up.port}`, authorization: `Bearer ${SECRET}` });
+
+    // The same name a moment later leads to the internet: nothing is sent, and it is written down.
+    const refused = await h.get();
+    expect(refused.head).toEqual({ ok: false, error: 'refused-destination', message: expect.stringContaining('without encryption') as string });
+    expect(h.asked).toHaveLength(2);
+    expect(up.seen).toHaveLength(before + 1);
+    expect(h.world.audit).toEqual([{ kind: 'broker', action: 'fetch', status: 'refused', resource: `http://homeassistant.local:${up.port}`, detail: `refused destination; connector home; without encryption, and the address leads to ${PUBLIC}` }]);
+    expect(h.world.broker.stats()).toMatchObject({ requests: 2, refused: 1 });
+  });
+
+  it('one wrong address among several refuses them all, whichever comes first', async () => {
+    const before = up.seen.length;
+    for (const answer of [['127.0.0.1', PUBLIC], [PUBLIC, '127.0.0.1'], ['127.0.0.1', '169.254.169.254'], ['127.0.0.1', '100.100.100.200'], ['127.0.0.1', 'fd00:ec2::254'], ['fe80::1'], ['224.0.0.1']]) {
+      expect((await home(`http://homeassistant.local:${up.port}/api`, [answer]).get()).head, answer.join()).toMatchObject({ ok: false, error: 'refused-destination' });
+    }
+    expect(up.seen).toHaveLength(before);
+    // The address a machine has on its own cable says nothing about the others, and is not used.
+    expect((await home(`http://homeassistant.local:${up.port}/api`, [['fe80::1', '127.0.0.1']]).get()).head).toMatchObject({ ok: true });
+    // An address written as numbers is judged as it stands: a connection over plain http is for the owner's own network.
+    const literal = home(`http://${PUBLIC}/api`, []);
+    expect((await literal.get()).head).toMatchObject({ ok: false, error: 'refused-destination' });
+    expect(literal.asked).toEqual([]);
+  });
+
+  it('a name with several good addresses is tried at each: "localhost" where the server listens on one of the two', async () => {
+    // This server listens on 127.0.0.1 only, and ::1 comes first, as it does on Windows.
+    const h = home(`http://localhost:${up.port}/api`, [['::1', '127.0.0.1'], ['192.168.1.20']]);
+    expect((await h.get()).head).toMatchObject({ ok: true, status: 200 });
+    expect(up.seen.at(-1)?.headers.host).toBe(`localhost:${up.port}`);
+    // The name for this computer means this computer, not another one on the network.
+    expect((await h.get()).head).toMatchObject({ ok: false, error: 'refused-destination' });
+    // With the system's own resolver.
+    const world = makeBroker();
+    const handle = world.broker.mint(SECRET, { origins: [`http://localhost:${up.port}`], label: 'x' });
+    expect((await ask(world.broker, { url: `http://localhost:${up.port}/x`, headers: { authorization: `Bearer ${handle}` } })).head).toMatchObject({ ok: true, status: 200 });
+  });
+
+  it('looking the name up counts towards the time given and can be stopped, and a late answer sends nothing', async () => {
+    let answer: (found: { address: string }[]) => void = () => undefined;
+    const world = makeBroker({ lookup: () => new Promise((done) => (answer = done)) });
+    const handle = world.broker.mint(SECRET, { origins: [`http://nas.lan:${up.port}`], label: 'x' });
+    const before = up.seen.length;
+    const request = { url: `http://nas.lan:${up.port}/x`, headers: { authorization: `Bearer ${handle}` } };
+    expect((await ask(world.broker, { ...request, timeoutMs: 100 })).head).toMatchObject({ ok: false, error: 'timeout' });
+    answer([at('127.0.0.1')]);
+    const stop = new AbortController();
+    const waiting = ask(world.broker, request, stop.signal);
+    stop.abort();
+    expect((await waiting).head).toMatchObject({ ok: false, error: 'aborted' });
+    answer([at('127.0.0.1')]);
+    // Nor does a name nobody knows, and that is a failed connection and not a refusal.
+    const unknown = makeBroker({ lookup: () => Promise.reject(Object.assign(new Error('getaddrinfo ENOTFOUND nas.lan'), { code: 'ENOTFOUND' })) });
+    const second = unknown.broker.mint(SECRET, { origins: [`http://nas.lan:${up.port}`], label: 'x' });
+    expect((await ask(unknown.broker, { ...request, headers: { authorization: `Bearer ${second}` } })).head).toEqual({ ok: false, error: 'network', message: 'The connection failed (ENOTFOUND).' });
+    expect(unknown.audit).toEqual([]);
+    expect(up.seen).toHaveLength(before);
+  });
+
+  it('a model server the settings keep as one on the network stays there, and one typed as a public address does not have to', async () => {
+    const provider = { label: 'x', adapter: 'openai-chat', auth: 'bearer', local: false };
+    const settings = Settings.parse({
+      providers: [
+        { ...provider, id: 'near', baseUrl: `http://gpu.example.test:${up.port}/v1`, location: 'network' },
+        { ...provider, id: 'typed', baseUrl: `http://gpu.example.test:${up.port}/v1`, location: 'online' },
+      ],
+    });
+    const go = async (id: string, address: string) => {
+      const world = makeBroker({ lookup: () => Promise.resolve([at(address)]) });
+      const handle = world.broker.wrap(resolve({ key: id }), SECRET, settings) ?? '';
+      return (await ask(world.broker, { url: `http://gpu.example.test:${up.port}/v1/models`, headers: { authorization: `Bearer ${handle}` } })).head;
+    };
+    expect(await go('near', '127.0.0.1')).toMatchObject({ ok: true });
+    expect(await go('near', PUBLIC)).toMatchObject({ ok: false, error: 'refused-destination' });
+    expect(await go('typed', '127.0.0.1')).toMatchObject({ ok: true });
+    for (const address of ['169.254.169.254', '100.100.100.200', 'fd00:ec2::254']) expect(await go('typed', address), address).toMatchObject({ ok: false, error: 'refused-destination' });
+  });
+
+  it.each([
+    // [name, address, the owner's network only, may]
+    ['api.example.test', PUBLIC, false, true],
+    ['api.example.test', PUBLIC, true, false],
+    ['api.example.test', '192.168.1.20', false, true],
+    [PUBLIC, PUBLIC, false, true],
+    ['nas.lan', PUBLIC, false, false],
+    ['nas', PUBLIC, false, false],
+    ['nas.lan', '100.101.102.103', false, true],
+    ['fd12:3456::9', 'fd12:3456::9', true, true],
+    ['2606:4700::1', '2606:4700::1', false, true],
+    ['localhost', '::1', true, true],
+    ['app.localhost', '10.0.0.5', false, false],
+    ['0.0.0.0', '0.0.0.0', false, true],
+    ['0.0.0.0', '0.0.0.0', true, false],
+    ['nas.lan', '0.0.0.0', false, false],
+  ])('%s at %s (own network only: %s) may be sent to: %s', (host, address, ownNetwork, may) => {
+    expect(mayGoInTheClear(host, address, ownNetwork)).toBe(may);
   });
 });
 
