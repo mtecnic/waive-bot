@@ -215,8 +215,26 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
       writeFileSync(join(policy.workspaceRoot, 'seen.txt'), 'x');
       // Commands that live in modules (nearly all of them do), a file written by a name without a folder, and
       // the version, so the log shows that it really was 5.1.
-      const result = await runner51.run({ shell: 'powershell', command: "Write-Output ('edition=' + $PSVersionTable.PSVersion.Major); Get-ChildItem | ForEach-Object { $_.Name }; Set-Content -LiteralPath made51.txt -Value 'made by 5.1'; Get-Content -LiteralPath made51.txt | Select-Object -First 1", timeoutMs: 90_000 }, policy, never());
-      console.log(`[winContainerReal.test] Windows PowerShell inside the container, a first everyday command: ${String(result.durationMs)} ms, exit ${String(result.exitCode)}`);
+      // Between them, where its time goes: this step has taken from one second to sixteen on the same kind of
+      // runner, and the next command in the same container always about half a second.
+      const step = (name: string): string => `$wbSteps += ' ${name}=' + [string]$wbSw.ElapsedMilliseconds;`;
+      const command = [
+        '$wbSince = [int](([DateTime]::Now - [System.Diagnostics.Process]::GetCurrentProcess().StartTime).TotalMilliseconds) - $wbSw.ElapsedMilliseconds;',
+        "$wbSteps = ' modules=' + [string]$wbT0 + ' imports=' + [string]$wbT1 + ' folder=' + [string]$wbT2;",
+        step('began'),
+        "Write-Output ('edition=' + $PSVersionTable.PSVersion.Major);",
+        step('version'),
+        'Get-ChildItem | ForEach-Object { $_.Name };',
+        step('listed'),
+        "Set-Content -LiteralPath made51.txt -Value 'made by 5.1';",
+        step('written'),
+        'Get-Content -LiteralPath made51.txt | Select-Object -First 1;',
+        step('read'),
+        "[Console]::Out.WriteLine('wb-diag steps: before-the-prelude=' + [string]$wbSince + $wbSteps)",
+      ].join(' ');
+      const asked = Date.now();
+      const result = await runner51.run({ shell: 'powershell', command, timeoutMs: 90_000 }, policy, never());
+      console.log(`[winContainerReal.test] Windows PowerShell inside the container, a first everyday command: ${String(result.durationMs)} ms (${String(Date.now() - asked)} with what the app does around it), exit ${String(result.exitCode)}\n${containedDiagnosticLines(result.stdout).join('\n')}`);
       expect(result.exitCode, `${told(result)}\n${lines.join('\n')}`).toBe(0);
       // Commands that were loaded by name of file need no look through the module folders. The first real run
       // took 25 seconds here and then failed; the third took half a second for a command of this kind.

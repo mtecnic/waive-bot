@@ -2,26 +2,33 @@ import { readdir, readFile, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { z } from 'zod';
 import type { AuditInput } from '../../shared/audit';
-import { DISCORD_OWNER_NEEDS, discordOwner, discordOwnerProblem } from '../../shared/discordOwner';
-import type { DiscordOwner, DiscordOwnerProblem } from '../../shared/discordOwner';
 import { REMINDER_MAX_PER_HOUR, REMINDER_MAX_PER_HOUR_BOT, RESULT_KEEP_MS, RESULT_MAX_PER_HOUR, RESULT_MAX_PER_HOUR_OUTSIDE } from '../../shared/discordResults';
-import type { DiscordResultPost, DiscordResultPosted } from '../../shared/discordResults';
-import type { RemindersToDiscord } from '../../shared/reminders';
-import { isEventTrigger, Routine, RUN_SUMMARY_CHARS } from '../../shared/routines';
-import type { ResultPlace, RoutineRun } from '../../shared/routines';
+import type { DiscordResultPosted } from '../../shared/discordResults';
+import { OWNER_PLACES } from '../../shared/ownerPlaces';
+import type { OwnerPlace, OwnerProblem, PlaceOwner } from '../../shared/ownerPlaces';
+import type { RemindersToOwner } from '../../shared/reminders';
+import { isEventTrigger, ResultPlace, Routine, RUN_SUMMARY_CHARS } from '../../shared/routines';
+import type { RoutineRun } from '../../shared/routines';
 import type { SessionItem } from '../../shared/sessions';
 import type { Settings } from '../../shared/settings';
+import { DISCORD_STYLE } from '../approvals/discordWords';
+import type { DmStyle } from '../approvals/dmStyle';
 import { payloadHash } from '../approvals/hash';
+import { QuietTime } from '../approvals/quietTime';
 import type { AuditLog } from '../audit/auditLog';
 import { quarantineFile, writeFileAtomic } from '../settingsStore';
 import { reminderMessage, RESULT_WORDS, resultLine, resultMessages, wholeAnswer } from './words';
 import type { ResultLine } from './words';
 
 /**
- * Sending the result of a scheduled task to the owner's own direct messages on Discord.
+ * Sending the result of a scheduled task to the owner's own direct messages on one messaging service. There is one
+ * of these for Discord and one for Telegram, and each `DeliveryPlace` says what is different about it. They share
+ * nothing while they run: each has its own file with its own choices, queue, limits and counts, so one that is slow,
+ * refuses or cannot be reached keeps nothing from the other. Only a save and a list of the tasks are about both
+ * (`saveIn`, `listIn`; places.ts holds the two).
  *
  * Everything that decides is here, in the main process; the agent host only posts a finished text to an account
- * it is told (shared/discordResults.ts).
+ * it is told (shared/discordResults.ts, shared/telegramDm.ts).
  *
  * - *Which tasks.* The owner's choice (`Routine.alsoSendTo`) arrives with a save from the page and is kept in a
  *   file of this process's own, not with the task: the task lives in the agent host, where the bots are, and what
@@ -34,15 +41,16 @@ import type { ResultLine } from './words';
  *   owner changed the task, is not sent either: it worked from another text.
  * - *What.* What the bot itself answered, as the host marks it (`RoutineRun.answered`), or one fixed line. Never
  *   the app's own report of the steps that were made.
- * - *To whom.* The account marked "This is me", still on the approved list, through the bot on Discord the choice
- *   was made for (shared/discordOwner.ts, the same look as for approvals). Moving or removing the mark, or
- *   another Discord bot, ends every choice at once; it is never carried over to another account.
+ * - *To whom.* The account marked "This is me", still on the approved list, through the bot on that service the
+ *   choice was made for (shared/ownerPlaces.ts, the same look as for approvals). Moving or removing the mark, or
+ *   another bot there, ends every choice at once; it is never carried over to another account.
  * - *When.* While the connection is up and "Pause all bots" is off. All waiting is done here, where it can end:
- *   the host posts at once or says "not now", and before every message all of the above is looked at again. What
+ *   the host posts at once or says "not now", and before every message all of the above is looked at again. Where
+ *   the service named a time to wait, nothing is sent there before that is over (quietTime.ts). What
  *   cannot be sent stays on disk for a day at most, also while the bots are paused or the connection is down.
  * - *Once.* A run's id is written down before anything is posted, and so is "this message is being posted now".
  *   If the app ends, or the connection breaks, before it is known what became of that message, it is never sent
- *   again: a result can then be missing on Discord, and is in the app, but does not arrive twice.
+ *   again: a result can then be missing there, and is in the app, but does not arrive twice.
  * - *What the log says.* A message on its way when the owner takes the choice back is called off, and the log
  *   waits for what became of it: "sent", "not sent" and "may have been sent" are each said only when they are so.
  *   A line is written once the file here says the same, so the log never has an end that a restart takes back.
@@ -52,11 +60,25 @@ import type { ResultLine } from './words';
  * sentence in a chat and its words are the whole of it: at most 500 characters, marked as a bot's where a bot
  * wrote them, and to nobody but the owner. They go before the results that wait.
  *
- * Nothing here is ever shown to a model, and nothing written on Discord comes back here.
+ * Nothing here is ever shown to a model, and nothing written on a messaging service comes back here.
  */
 
+/** What is different from one service to the other. */
+export interface DeliveryPlace {
+  /** Who the owner is there, the place's name, and what a choice for it is called in a task. */
+  who: OwnerPlace;
+  /** How a message is written there. */
+  style: DmStyle;
+  /** What the activity log says when the service did not take a message. */
+  refused: Extract<Reason, `refused-by-${string}`>;
+  /** Said with every line of the activity log. Discord's lines are as they always were and say nothing. */
+  logged?: ResultPlace;
+}
+
+export const DISCORD_DELIVERY: DeliveryPlace = { who: OWNER_PLACES['discord-dm'], style: DISCORD_STYLE, refused: 'refused-by-discord' };
+
 export interface ResultDeliveryDeps {
-  /** <userData>/results/state.json: the owner's choices, what waits to be sent, and which runs were dealt with. */
+  /** The place's own file under <userData>/results (state.json is Discord's): the owner's choices, what waits to be sent, and which runs were dealt with. */
   file: string;
   settings(): Settings;
   audit: Pick<AuditLog, 'append'>;
@@ -64,10 +86,10 @@ export interface ResultDeliveryDeps {
   routines(): Promise<unknown>;
   /** One run's conversation, read only when the answer is longer than the run's row in the history holds. */
   session(id: string): Promise<{ items: readonly SessionItem[] } | null>;
-  /** Whether the bot is connected to Discord right now. */
+  /** Whether the bot is connected to the service right now. */
   online(): Promise<boolean>;
   /** Has the agent host post one message into the direct messages of one account. */
-  post(message: DiscordResultPost): Promise<DiscordResultPosted>;
+  post(message: { ownerUserId: string; content: string }): Promise<DiscordResultPosted>;
   /** The message being posted is not wanted any more. The host leaves it if it has not begun; `post` still says what became of it. */
   withdraw(): void;
   /** Secret values this process has handed out; any of them in a text is replaced before the text leaves. */
@@ -93,7 +115,7 @@ const MIN_WAKE_MS = 1000;
 const Choice = z.object({
   routineId: z.string(),
   botId: z.string(),
-  /** Per place: what it was chosen for (`DiscordOwner.key`). By name, so another place is another entry and not another file. */
+  /** What it was chosen for (`PlaceOwner.key`), under the place's name. */
   places: z.record(z.string().max(40), z.object({ key: z.string() })),
   /** The hash of the task as the owner saved it (`markOf`). */
   mark: z.string(),
@@ -108,7 +130,7 @@ const Waiting = z.object({
   kind: z.enum(['result', 'line', 'count', 'reminder']),
   routineId: z.string().optional(),
   botId: z.string().optional(),
-  /** Whom it is for (`DiscordOwner.key`). */
+  /** Whom it is for (`PlaceOwner.key`). */
   key: z.string(),
   /** When the run ended, epoch milliseconds. A day after this it is not sent any more. */
   at: z.number(),
@@ -129,7 +151,7 @@ type Waiting = z.infer<typeof Waiting>;
 const State = z.object({
   version: z.literal(1),
   choices: z.array(Choice),
-  /** The owner's choice to be sent every reminder, and whom it was made for (`DiscordOwner.key`). A file from before there were any has none. */
+  /** The owner's choice to be sent every reminder, and whom it was made for (`PlaceOwner.key`). A file from before there were any has none. */
   reminders: z.object({ key: z.string() }).nullable().default(null),
   waiting: z.array(Waiting),
   handled: z.array(z.string()),
@@ -140,10 +162,9 @@ const State = z.object({
 type State = z.infer<typeof State>;
 
 const EMPTY: State = { version: 1, choices: [], reminders: null, waiting: [], handled: [], sentAt: [], heldBack: null };
-const DM: ResultPlace = 'discord-dm';
 
 /** Why something was certainly not sent, as the activity log has it. Fixed words; the page says them in full (activity/describe.ts). */
-type Reason = DiscordOwnerProblem | 'owner-changed' | 'task-unknown' | 'task-changed' | 'earlier-run' | 'too-old' | 'held-back' | 'refused-by-discord' | 'switched-off' | 'not-saved' | 'nothing-to-show';
+type Reason = OwnerProblem | 'owner-changed' | 'task-unknown' | 'task-changed' | 'earlier-run' | 'too-old' | 'held-back' | 'refused-by-discord' | 'refused-by-telegram' | 'switched-off' | 'not-saved' | 'nothing-to-show';
 
 /** What the owner's choice is for: what the task does and says it is. Not when it is switched on, or its limits. */
 function markOf(routine: Routine): string {
@@ -184,13 +205,26 @@ export class ResultDelivery {
   private lines: AuditInput[] = [];
   /** The last write failed: the file is behind what is here. */
   private unwritten = false;
-  /** Goes up whenever the owner's mark, or the bot on Discord, becomes another one. */
+  /** Goes up whenever the owner's mark, or the bot there, becomes another one. */
   private ownerMoves = 0;
   private ownerSeen: string | null | undefined;
   /** The time a look again was asked for, so that not every pass asks for one of its own. */
   private wakeAt = Number.POSITIVE_INFINITY;
+  /** Set when the service asks for a wait. */
+  private readonly quiet = new QuietTime(() => this.now());
 
-  constructor(private readonly deps: ResultDeliveryDeps) {}
+  constructor(
+    private readonly deps: ResultDeliveryDeps,
+    readonly place: DeliveryPlace = DISCORD_DELIVERY,
+  ) {}
+
+  private owner(): PlaceOwner | null {
+    return this.place.who.owner(this.deps.settings().integrations);
+  }
+
+  private problem(settings: Settings = this.deps.settings()): OwnerProblem | null {
+    return this.place.who.problem(settings.integrations);
+  }
 
   /** Reads what an earlier run of the app left. Before anything else here is called. */
   async load(): Promise<void> {
@@ -243,65 +277,58 @@ export class ResultDelivery {
 
   // ---- the owner's choice -----------------------------------------------------
 
-  /**
-   * The list of tasks for the page, each with the owner's choice as it stands here. What the host says about the
-   * choice is left out, and a choice whose task is no longer the one the owner saved ends now.
-   */
+  /** The list of tasks for the page, as `listIn` makes it, with this place alone. */
   list(fromHost: () => Promise<unknown>): Promise<unknown> {
-    return this.inOrder(async () => {
-      const list = await fromHost();
-      const shown = Array.isArray(list) ? list.map((entry: unknown) => this.withChoice(entry)) : list;
-      if (this.lines.length > 0) await this.persist();
-      return shown;
-    });
+    return listIn([this], fromHost);
+  }
+
+  /** A save from the page, as `saveIn` does it, with this place alone. */
+  save(routine: Routine, toHost: (task: Routine) => Promise<unknown>): Promise<unknown> {
+    return saveIn([this], routine, toHost);
+  }
+
+  /** Not chosen for this task. Off before the task is saved: whatever happens next, nothing more of it leaves this computer. */
+  async switchOff(routineId: string): Promise<void> {
+    const before = this.choiceOf(routineId);
+    if (before !== undefined) this.end(before, 'switched-off');
+    // Also when an earlier try could not be written down: while the file still has the choice, a restart would bring it back.
+    if ((before !== undefined || this.unwritten) && !(await this.persist())) throw new Error(NOT_SAVED);
   }
 
   /**
-   * A save from the page. The task goes to the host without the choice, and the choice is kept here once the host
-   * has taken the task. Rejects when the choice cannot be made: then nothing is saved at all.
+   * Chosen for this task. Throws when that cannot be; otherwise what to do with the task the host has saved, which
+   * rejects when the choice cannot be kept for it.
    */
-  save(routine: Routine, toHost: (task: Routine) => Promise<unknown>): Promise<unknown> {
-    return this.inOrder(async () => {
-      const { alsoSendTo, ...task } = routine;
-      const wanted = alsoSendTo?.includes(DM) === true;
-      const before = this.choiceOf(routine.id);
-      const discord = this.deps.settings().integrations.discord;
-      const owner = discordOwner(discord);
-      if (!wanted) {
-        // Off before the task is saved: whatever happens next, nothing more of it leaves this computer. Also when an
-        // earlier try could not be written down: while the file still has the choice, a restart would bring it back.
-        if (before !== undefined) this.end(before, 'switched-off');
-        if ((before !== undefined || this.unwritten) && !(await this.persist())) throw new Error(NOT_SAVED);
-        return this.withChoice(await toHost(task));
-      }
-      const problem = discordOwnerProblem(discord);
-      // One made earlier for the same account stays while Discord is disconnected; a new one needs all of it.
-      const standing = before !== undefined && owner !== null && before.places[DM]?.key === owner.key;
-      if (owner === null || (problem !== null && !standing)) throw new Error(`The result cannot be sent to Discord yet. ${DISCORD_OWNER_NEEDS[problem ?? 'no-owner']}`);
-      const mark = markOf(task);
-      const moves = this.ownerMoves;
-      const saved = await toHost(task);
+  choose(routine: Routine): (saved: unknown) => Promise<void> {
+    const { id, name, needs } = this.place.who;
+    const before = this.choiceOf(routine.id);
+    const owner = this.owner();
+    const problem = this.problem();
+    // One made earlier for the same account stays while the service is disconnected; a new one needs all of it.
+    const standing = before !== undefined && owner !== null && before.places[id]?.key === owner.key;
+    if (owner === null || (problem !== null && !standing)) throw new Error(`The result cannot be sent to ${name} yet. ${needs[problem ?? 'no-owner']}`);
+    const mark = markOf(routine);
+    const moves = this.ownerMoves;
+    return async (saved) => {
       // The host was asked, and that takes time. The choice was made for the account that was marked then.
-      if (this.ownerMoves !== moves || discordOwner(this.deps.settings().integrations.discord)?.key !== owner.key) throw new Error(OWNER_MOVED);
+      if (this.ownerMoves !== moves || this.owner()?.key !== owner.key) throw new Error(ownerMoved(name));
       const parsed = Routine.safeParse(saved);
       if (!parsed.success || parsed.data.id !== routine.id || markOf(parsed.data) !== mark) {
         // Not the task the owner sent. What they chose was for the one on their form.
         if (before !== undefined) this.end(before, 'task-changed');
         await this.persist();
-        throw new Error(OTHER_TASK);
+        throw new Error(otherTask(name));
       }
-      const choice: Choice = { routineId: routine.id, botId: routine.botId, places: { [DM]: { key: owner.key } }, mark, since: standing && before.mark === mark ? before.since : this.now() };
+      const choice: Choice = { routineId: routine.id, botId: routine.botId, places: { [id]: { key: owner.key } }, mark, since: standing && before.mark === mark ? before.since : this.now() };
       this.state.choices = [...this.state.choices.filter((other) => other.routineId !== routine.id), choice];
       const line = standing ? undefined : this.record({ botId: routine.botId, status: 'result-sending-on', detail: `routine ${routine.id}` });
-      if (!(await this.persist())) {
-        // Taken back before any later write can hold it: a new one as if it had never been, an earlier one ends.
-        this.lines = this.lines.filter((other) => other !== line);
-        if (before !== undefined) this.end(choice, 'not-saved');
-        this.state.choices = this.state.choices.filter((other) => other !== choice);
-        throw new Error(NOT_SAVED);
-      }
-      return this.withChoice(saved);
-    });
+      if (await this.persist()) return;
+      // Taken back before any later write can hold it: a new one as if it had never been, an earlier one ends.
+      this.lines = this.lines.filter((other) => other !== line);
+      if (before !== undefined) this.end(choice, 'not-saved');
+      this.state.choices = this.state.choices.filter((other) => other !== choice);
+      throw new Error(NOT_SAVED);
+    };
   }
 
   /** The owner deleted the task: its choice goes with it, and so does what still waited to be sent. */
@@ -318,24 +345,23 @@ export class ResultDelivery {
   }
 
   /** Whether reminders are sent too, as the page shows it. */
-  remindersToDiscord(): RemindersToDiscord {
-    return { on: this.state.reminders !== null, problem: discordOwnerProblem(this.deps.settings().integrations.discord) };
+  reminders(): RemindersToOwner {
+    return { on: this.state.reminders !== null, problem: this.problem() };
   }
 
   /** The owner's switch for all reminders. Rejects, and changes nothing, when it cannot be done. */
-  setRemindersToDiscord(on: boolean): Promise<RemindersToDiscord> {
+  setReminders(on: boolean): Promise<RemindersToOwner> {
     return this.inOrder(async () => {
       const before = this.state.reminders;
       if (!on) {
         if (before !== null) this.endReminders('switched-off');
         if ((before !== null || this.unwritten) && !(await this.persist())) throw new Error(NOT_SAVED);
-        return this.remindersToDiscord();
+        return this.reminders();
       }
-      const discord = this.deps.settings().integrations.discord;
-      const owner = discordOwner(discord);
-      const problem = discordOwnerProblem(discord);
-      if (owner === null || problem !== null) throw new Error(`Reminders cannot be sent to Discord yet. ${DISCORD_OWNER_NEEDS[problem ?? 'no-owner']}`);
-      if (before?.key === owner.key) return this.remindersToDiscord();
+      const owner = this.owner();
+      const problem = this.problem();
+      if (owner === null || problem !== null) throw new Error(`Reminders cannot be sent to ${this.place.who.name} yet. ${this.place.who.needs[problem ?? 'no-owner']}`);
+      if (before?.key === owner.key) return this.reminders();
       const choice = { key: owner.key };
       this.state.reminders = choice;
       const line = this.record({ status: 'result-sending-on', detail: 'reminders' });
@@ -345,7 +371,7 @@ export class ResultDelivery {
         if (this.state.reminders === choice) this.state.reminders = null;
         throw new Error(NOT_SAVED);
       }
-      return this.remindersToDiscord();
+      return this.reminders();
     });
   }
 
@@ -356,21 +382,22 @@ export class ResultDelivery {
   }
 
   private choiceOf(routineId: string): Choice | undefined {
-    return this.state.choices.find((choice) => choice.routineId === routineId && choice.places[DM] !== undefined);
+    return this.state.choices.find((choice) => choice.routineId === routineId && choice.places[this.place.who.id] !== undefined);
   }
 
-  /** A task with the owner's choice as it stands. A choice for another text ends here; whoever calls writes that down. */
-  private withChoice(entry: unknown): unknown {
-    if (typeof entry !== 'object' || entry === null) return entry;
-    const { alsoSendTo: _notTheHosts, ...rest } = entry as Record<string, unknown>;
-    const choice = typeof rest['id'] === 'string' ? this.choiceOf(rest['id']) : undefined;
-    if (choice === undefined) return rest;
-    const task = Routine.safeParse(rest);
-    if (!task.success || markOf(task.data) !== choice.mark) {
-      this.end(choice, 'task-changed');
-      return rest;
-    }
-    return { ...rest, alsoSendTo: [DM] };
+  /** Whether the owner's choice stands for this task as the host has it now. A choice for another text ends here; whoever calls writes that down (`settle`). */
+  isChosen(task: Record<string, unknown>): boolean {
+    const choice = typeof task['id'] === 'string' ? this.choiceOf(task['id']) : undefined;
+    if (choice === undefined) return false;
+    const read = Routine.safeParse(task);
+    if (read.success && markOf(read.data) === choice.mark) return true;
+    this.end(choice, 'task-changed');
+    return false;
+  }
+
+  /** Writes down what `isChosen` ended, if it ended something. */
+  async settle(): Promise<void> {
+    if (this.lines.length > 0) await this.persist();
   }
 
   /** Ends a choice, and with it whatever of the task's still waits. */
@@ -380,18 +407,19 @@ export class ResultDelivery {
     for (const entry of this.state.waiting.filter((candidate) => candidate.routineId === choice.routineId)) this.giveUp(entry, why);
   }
 
-  /** Ends what was chosen for an account or a Discord bot that is no longer the owner's. True when something ended. */
+  /** Ends what was chosen for an account or a bot that is no longer the owner's. True when something ended. */
   private reconcile(): boolean {
-    let owner: DiscordOwner | null;
+    const here = this.place.who.id;
+    let owner: PlaceOwner | null;
     try {
-      owner = discordOwner(this.deps.settings().integrations.discord);
+      owner = this.owner();
     } catch {
       return false;
     }
     const key = owner?.key ?? null;
     if (this.ownerSeen !== undefined && this.ownerSeen !== key) this.ownerMoves += 1;
     this.ownerSeen = key;
-    const gone = this.state.choices.filter((choice) => choice.places[DM] !== undefined && choice.places[DM].key !== owner?.key);
+    const gone = this.state.choices.filter((choice) => choice.places[here] !== undefined && choice.places[here].key !== owner?.key);
     for (const choice of gone) this.end(choice, 'owner-changed');
     const reminders = this.state.reminders !== null && this.state.reminders.key !== owner?.key;
     if (reminders) this.endReminders('owner-changed');
@@ -408,7 +436,7 @@ export class ResultDelivery {
     void this.inOrder(async () => {
       const before = this.state.choices.length;
       const list = await this.deps.routines();
-      if (Array.isArray(list)) for (const entry of list as unknown[]) this.withChoice(entry);
+      if (Array.isArray(list)) for (const entry of list as unknown[]) if (typeof entry === 'object' && entry !== null) this.isChosen(entry as Record<string, unknown>);
       if (this.state.choices.length === before) return;
       await this.persist();
       this.deps.onChoicesChanged();
@@ -424,8 +452,8 @@ export class ResultDelivery {
     this.kick();
   }
 
-  /** The bot's connection to Discord is up (again): what waited for it is sent now. */
-  onDiscordOnline(): void {
+  /** The bot's connection to the service is up (again): what waited for it is sent now. */
+  onOnline(): void {
     this.kick();
   }
 
@@ -443,7 +471,7 @@ export class ResultDelivery {
     this.tidy();
     this.state.handled = [...this.state.handled, run.id].slice(-MAX_HANDLED);
     const settings = this.deps.settings();
-    const problem = discordOwnerProblem(settings.integrations.discord);
+    const problem = this.problem(settings);
     const due = Date.parse(run.scheduledFor);
     const written = reminderMessage({
       text: run.summary ?? '',
@@ -452,7 +480,7 @@ export class ResultDelivery {
       at: Number.isFinite(due) ? due : this.now(),
       late: run.lateByMs !== undefined,
       secrets: this.deps.secrets(),
-    });
+    }, this.place.style);
     if (problem !== null || written === null) this.notSent({ runId: run.id, routineId: run.routineId, why: problem ?? 'nothing-to-show', botId, reminder: true });
     else {
       const entry: Waiting = { id: run.id, kind: 'reminder', routineId: run.routineId, botId, key: choice.key, at: this.now(), messages: [written.message], sent: 0, posting: false, characters: written.characters, cut: false, outside: false, ...(by === 'bot' ? { byBot: true } : {}) };
@@ -512,9 +540,9 @@ export class ResultDelivery {
     // Begun before the owner chose this, or before they changed the task: what it did, it did with another text. One
     // that does not say when it began is taken for such a one; only a missed run never began at all.
     if (run.status !== 'missed' && !(Date.parse(run.startedAt ?? '') >= choice.since)) return refuse('earlier-run');
-    const problem = discordOwnerProblem(settings.integrations.discord);
+    const problem = this.problem(settings);
     if (problem !== null) return refuse(problem);
-    const key = choice.places[DM]?.key ?? '';
+    const key = choice.places[this.place.who.id]?.key ?? '';
 
     const named = { task: task.name, bot: settings.bots.find((bot) => bot.id === task.botId)?.name ?? 'a bot', secrets: this.deps.secrets() };
     const ended = Date.parse(run.finishedAt ?? '');
@@ -522,7 +550,7 @@ export class ResultDelivery {
     const entry: Waiting = { id: run.id, kind: 'line', routineId: task.id, botId: task.botId, key, at, messages: [], sent: 0, posting: false, characters: 0, cut: false, outside: isEventTrigger(task.trigger) };
     if (what === 'answer') {
       const { text, more } = await this.answerOf(run);
-      const { messages, characters, cut } = resultMessages({ ...named, at, text, finished: run.status === 'success', more });
+      const { messages, characters, cut } = resultMessages({ ...named, at, text, finished: run.status === 'success', more }, this.place.style);
       if (messages.length > 0) Object.assign(entry, { kind: 'result', messages, characters, cut });
       // Finished with nothing to say: nothing is sent, and the log says so when there was something in it all the same.
       // Stopped half way with nothing to say: that is worth a line.
@@ -530,7 +558,7 @@ export class ResultDelivery {
     }
     if (entry.messages.length === 0) {
       const due = Date.parse(run.scheduledFor);
-      const line = resultLine({ ...named, at: what === 'missed' && Number.isFinite(due) ? due : at, line: what === 'answer' ? 'failed' : what });
+      const line = resultLine({ ...named, at: what === 'missed' && Number.isFinite(due) ? due : at, line: what === 'answer' ? 'failed' : what }, this.place.style);
       Object.assign(entry, { messages: [line], characters: line.length });
     }
     // The mark may have moved while the answer was being read. Nothing else ends a choice before this run's turn is over.
@@ -602,6 +630,9 @@ export class ResultDelivery {
   private wakeForNext(): void {
     const due = this.state.waiting.map((entry) => entry.at + RESULT_KEEP_MS);
     if (this.state.heldBack !== null) due.push(this.state.heldBack.since + HOUR_MS);
+    const first = this.state.waiting[0];
+    const quiet = first === undefined ? 0 : this.quiet.left(first.key);
+    if (quiet > 0) due.push(this.now() + quiet);
     if (due.length > 0) this.wakeIn(Math.min(...due) - this.now());
   }
 
@@ -620,14 +651,15 @@ export class ResultDelivery {
       // Paused: everything stays where it is, a message half sent included, until the owner resumes (`onSettingsChanged`).
       if (this.paused() !== false) return;
       const entry = this.state.waiting[0];
-      if (entry === undefined) return;
+      // The service asked to be left alone, and that is not over yet, whoever called. `wakeForNext` comes back then.
+      if (entry === undefined || this.quiet.left(entry.key) > 0) return;
       let online = false;
       try {
         online = await this.deps.online();
       } catch {
         // The agent host is not there, so neither is the connection.
       }
-      // `onDiscordOnline` comes back here when it is up.
+      // `onOnline` comes back here when it is up.
       if (!online) return;
       // More than the hour has room for (after a long time offline, mostly): the oldest are the ones to miss.
       const tooMany = this.tooMany();
@@ -678,11 +710,13 @@ export class ResultDelivery {
         else if (ended !== undefined) this.giveUp(entry, ended);
       } else if (answer.why === 'unknown') this.maybeSent(entry);
       else if (ended !== undefined) this.giveUp(entry, ended);
-      else if (answer.why === 'refused') this.giveUp(entry, 'refused-by-discord');
+      else if (answer.why === 'refused') this.giveUp(entry, this.place.refused);
       await this.persist();
-      if (!answer.ok && answer.why === 'later' && ended === undefined) {
-        this.wakeIn(answer.waitMs ?? RETRY_MS);
-        return;
+      if (!answer.ok && answer.why === 'later') {
+        // For everything that waits here, and also when this one was taken back meanwhile.
+        if (answer.waitMs !== undefined) this.quiet.ask(entry.key, answer.waitMs);
+        else if (ended === undefined) this.wakeIn(RETRY_MS);
+        if (ended === undefined) return;
       }
     }
   }
@@ -697,12 +731,11 @@ export class ResultDelivery {
   }
 
   /** The account a waiting message may go to, from the settings as they are now; null when it may not go at all. */
-  private recipient(entry: Waiting): DiscordOwner | 'not-connected' | null {
-    const discord = this.deps.settings().integrations.discord;
-    const owner = discordOwner(discord);
+  private recipient(entry: Waiting): PlaceOwner | 'not-connected' | null {
+    const owner = this.owner();
     if (!this.state.waiting.includes(entry) || owner === null || owner.key !== entry.key) return null;
     if (entry.kind === 'reminder' ? this.state.reminders?.key !== entry.key : entry.kind !== 'count' && this.choiceOf(entry.routineId ?? '') === undefined) return null;
-    return discordOwnerProblem(discord) === null ? owner : 'not-connected';
+    return this.problem() === null ? owner : 'not-connected';
   }
 
   /** Results of which nothing has been posted yet, oldest first: the ones the hour's limit is for. */
@@ -809,12 +842,12 @@ export class ResultDelivery {
   }
 
   /**
-   * One line of the activity log: which task, when, how long. Never a word of the text, and not the task's name.
+   * One line of the activity log: which task, when, how long, and which place where that is not Discord. Never a word of the text, and not the task's name.
    * It is written by the next `persist`, once the file says the same.
    */
   private record(entry: Pick<AuditInput, 'botId' | 'status' | 'detail' | 'runId'>): AuditInput {
     const { runId, ...rest } = entry;
-    const line: AuditInput = { kind: 'schedule', action: 'send-result', ...rest, ...(runId !== undefined ? { runId: runId.slice(0, 96) } : {}) };
+    const line: AuditInput = { kind: 'schedule', action: 'send-result', ...(this.place.logged !== undefined ? { resource: this.place.logged } : {}), ...rest, ...(runId !== undefined ? { runId: runId.slice(0, 96) } : {}) };
     this.lines.push(line);
     return line;
   }
@@ -846,7 +879,8 @@ export class ResultDelivery {
     return written;
   }
 
-  private inOrder<T>(task: () => Promise<T>): Promise<T> {
+  /** One task after another. Whoever holds more than one place at a time takes them in the same order as everybody else (`exclusively`). */
+  inOrder<T>(task: () => Promise<T>): Promise<T> {
     const run = this.tasks.then(task, task);
     this.tasks = run.catch(() => undefined);
     return run;
@@ -863,8 +897,55 @@ export class ResultDelivery {
 }
 
 const NOT_SAVED = 'Where this result is sent could not be saved on this computer. Try again.';
-const OWNER_MOVED = 'The task is saved, but its result is not sent to Discord: the account marked as yours, or the bot there, changed at the same moment. Choose it again.';
-const OTHER_TASK = 'The result is not sent to Discord: the task that was saved is not the one on your form. Look at it and save it again.';
+const ownerMoved = (place: string): string => `The task is saved, but its result is not sent to ${place}: the account marked as yours, or the bot there, changed at the same moment. Choose it again.`;
+const otherTask = (place: string): string => `The result is not sent to ${place}: the task that was saved is not the one on your form. Look at it and save it again.`;
+
+/** Runs `task` while no run, save or list is dealt with at any of these places. */
+function exclusively<T>(places: readonly ResultDelivery[], task: () => Promise<T>): Promise<T> {
+  const [first, ...others] = places;
+  return first === undefined ? task() : first.inOrder(() => exclusively(others, task));
+}
+
+/** A task with the owner's choices as they stand at these places. What the host says about them is left out. */
+function withChoices(places: readonly ResultDelivery[], entry: unknown): unknown {
+  if (typeof entry !== 'object' || entry === null) return entry;
+  const { alsoSendTo: _notTheHosts, ...task } = entry as Record<string, unknown>;
+  const chosen = places.filter((delivery) => delivery.isChosen(task)).map((delivery) => delivery.place.who.id);
+  return chosen.length === 0 ? task : { ...task, alsoSendTo: ResultPlace.options.filter((place) => chosen.includes(place)) };
+}
+
+/**
+ * The list of tasks for the page, each with the owner's choices as they stand here. A choice whose task is no longer
+ * the one the owner saved ends now.
+ */
+export function listIn(places: readonly ResultDelivery[], fromHost: () => Promise<unknown>): Promise<unknown> {
+  return exclusively(places, async () => {
+    const list = await fromHost();
+    const shown = Array.isArray(list) ? list.map((entry: unknown) => withChoices(places, entry)) : list;
+    for (const delivery of places) await delivery.settle();
+    return shown;
+  });
+}
+
+/**
+ * A save from the page. The task goes to the host without the choices, and each place keeps its own once the host
+ * has taken the task. Rejects when one of them cannot be made: then nothing is saved at all, and what was chosen
+ * before stands. When a place cannot keep its choice after the task was saved, the other place still keeps its own,
+ * and the owner is told about the one that did not.
+ */
+export function saveIn(places: readonly ResultDelivery[], routine: Routine, toHost: (task: Routine) => Promise<unknown>): Promise<unknown> {
+  return exclusively(places, async () => {
+    const { alsoSendTo, ...task } = routine;
+    const wanted = places.filter((delivery) => alsoSendTo?.includes(delivery.place.who.id) === true);
+    const keep = wanted.map((delivery) => delivery.choose(task));
+    for (const delivery of places) if (!wanted.includes(delivery)) await delivery.switchOff(routine.id);
+    const saved = await toHost(task);
+    const faults = new Set<string>();
+    for (const step of keep) await step(saved).catch((err: unknown) => faults.add(err instanceof Error ? err.message : NOT_SAVED));
+    if (faults.size > 0) throw new Error([...faults].join(' '));
+    return withChoices(places, saved);
+  });
+}
 
 /** What a line of the activity log is about. */
 const about = (entry: Waiting): string => `${entry.kind === 'reminder' ? 'reminder' : 'routine'} ${entry.routineId ?? ''}`;

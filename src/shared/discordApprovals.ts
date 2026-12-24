@@ -50,8 +50,9 @@ export const DISCORD_CONTENT_MAX = 2000;
 /** Discord's limit for a button's `custom_id` (components/reference.mdx, Button). */
 export const DISCORD_CUSTOM_ID_MAX = 100;
 
-const LETTER: Record<DiscordApprovalAnswer, string> = { once: 'o', always: 'a', task: 't', deny: 'd' };
-const BY_LETTER: Record<string, DiscordApprovalAnswer> = { o: 'once', a: 'always', t: 'task', d: 'deny' };
+/** How a button says which answer it is. The same letters on Telegram (telegramDm.ts). */
+export const ANSWER_LETTERS: Record<DiscordApprovalAnswer, string> = { once: 'o', always: 'a', task: 't', deny: 'd' };
+export const ANSWER_BY_LETTER: Record<string, DiscordApprovalAnswer> = { o: 'once', a: 'always', t: 'task', d: 'deny' };
 /** `wba:<answer>:<request id>:<code>`. The request id is the inbox's own (`ap-` and a UUID); the code is base64url. */
 const CUSTOM_ID = /^wba:([oatd]):(ap-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):([A-Za-z0-9_-]{22,64})$/;
 
@@ -61,14 +62,14 @@ export function isDiscordApprovalCustomId(customId: string): boolean {
 }
 
 export function discordApprovalCustomId(answer: DiscordApprovalAnswer, approvalId: string, code: string): string {
-  return `${DISCORD_APPROVAL_PREFIX}:${LETTER[answer]}:${approvalId}:${code}`;
+  return `${DISCORD_APPROVAL_PREFIX}:${ANSWER_LETTERS[answer]}:${approvalId}:${code}`;
 }
 
 /** The three parts of a button's id, or null when it is not one this app could have made. */
 export function parseDiscordApprovalCustomId(customId: string): { answer: DiscordApprovalAnswer; approvalId: string; code: string } | null {
   if (customId.length > DISCORD_CUSTOM_ID_MAX) return null;
   const match = CUSTOM_ID.exec(customId);
-  const answer = match === null ? undefined : BY_LETTER[match[1] ?? ''];
+  const answer = match === null ? undefined : ANSWER_BY_LETTER[match[1] ?? ''];
   if (match === null || answer === undefined) return null;
   return { answer, approvalId: match[2] ?? '', code: match[3] ?? '' };
 }
@@ -99,8 +100,22 @@ export const DiscordApprovalEdit = z.object({
 });
 export type DiscordApprovalEdit = z.infer<typeof DiscordApprovalEdit>;
 
-/** What the host answers: where the message is, or that it was not posted. Main reads it through this, like everything the host says. */
-export const DiscordApprovalPosted = z.union([z.object({ ok: z.literal(true), channelId: Snowflake, messageId: Snowflake }), z.object({ ok: z.literal(false) })]);
+/**
+ * What the host answers when a message is not known to have been posted. The main process does something else in each case:
+ * 'later': nothing was posted, and it may work another time (the bot is not online, the service asked it to slow down
+ * for `waitMs`, or the settings the host has do not allow it at this moment);
+ * 'refused': nothing was posted, and trying again will not help;
+ * 'unknown': it may have been posted (the connection broke before the service answered).
+ *
+ * The host never waits by itself before it posts: while it did, the owner could pause the bots, move the mark or
+ * switch this off, and the message would still go. Whoever waits is the main process, which looks at everything again
+ * afterwards.
+ */
+export const NotPosted = z.object({ ok: z.literal(false), why: z.enum(['later', 'refused', 'unknown']), waitMs: z.number().int().min(0).optional() });
+export type NotPosted = z.infer<typeof NotPosted>;
+
+/** What the host answers: where the message is, or why it is not there. Main reads it through this, like everything the host says. */
+export const DiscordApprovalPosted = z.union([z.object({ ok: z.literal(true), channelId: Snowflake, messageId: Snowflake }), NotPosted]);
 export type DiscordApprovalPosted = z.infer<typeof DiscordApprovalPosted>;
 
 /**

@@ -56,6 +56,15 @@ describe('schedule_task: what it is', () => {
     expect(descriptor?.reason).toContain('only while the app is open');
   });
 
+  it('cannot make a task that wakes the computer: that is the owner’s tick on the form', async () => {
+    const { ctx, saved } = context();
+    const args = { ...parse({ name: 'Daily totals', prompt: PROMPT, cron: '0 9 * * *', timezone: 'UTC' }), wakeComputer: true };
+    await scheduleTool.run(args, ctx);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).not.toHaveProperty('wakeComputer');
+    expect(JSON.stringify(toToolParameters(scheduleTool.schema))).not.toMatch(/wake/i);
+  });
+
   it('is never offered to a helper, an unattended run, a scheduled run, a gateway chat, or when scheduling is off', () => {
     const available = scheduleTool.available;
     expect(available?.(offer())).toBe(true);

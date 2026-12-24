@@ -197,6 +197,12 @@ export const TelegramSettings = z.object({
   botId: BotId.optional(),
   /** The approved person the owner marked as themselves ("This is me"). Decides who may be told about the owner. */
   ownerUserId: GatewayPeerId.optional(),
+  /**
+   * "Send approval requests from all my bots to my Telegram": when any bot of the app needs the owner's OK, a short
+   * form of the request goes to the marked account's private chat with the bot, with buttons that answer it
+   * (shared/telegramDm.ts). Off unless the owner switches it on, and it says nothing about Discord's own switch.
+   */
+  approvalsInDm: z.boolean().default(false),
   behaviour: GatewayBehaviour.prefault({}),
 });
 export type TelegramSettings = z.infer<typeof TelegramSettings>;

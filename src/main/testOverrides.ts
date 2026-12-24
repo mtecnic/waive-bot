@@ -99,7 +99,7 @@ export type TestRelayOverrides = z.infer<typeof TestRelayOverrides>;
  * `packagedUi` gives the window the installed app's menu and locks its developer keys, so that can be checked
  * without building an installer. Either way the test also gets a way to quit the app for certain.
  */
-export const TestBackgroundOverrides = z.object({ tray: z.enum(['none', 'fake', 'real']), packagedUi: z.literal(true).optional() }).strict();
+export const TestBackgroundOverrides = z.object({ tray: z.enum(['none', 'fake', 'real']), packagedUi: z.literal(true).optional(), wake: z.literal('fake').optional() }).strict();
 export type TestBackgroundOverrides = z.infer<typeof TestBackgroundOverrides>;
 
 export interface TestOverrides {

@@ -75,7 +75,7 @@ Where a requirement spans phases, the phases are listed with the part each deliv
 | S8 | Implement Sign in with ChatGPT as a remotely disable-able provider plugin, subject to OpenAI's programme terms. | 0 (programme application), 3 (implementation) | Built against a mock sign-in service; off until the owner enters their own programme details; never run against OpenAI's programme, and not remotely disable-able yet (a local file switches it off) |
 | S9 | Drive external coding agents (Claude Code, Codex, Grok Build, Gemini CLI) as worker engines over ACP or headless mode. | 3 | Built against stand-in programs: Claude Code, Codex CLI and GitHub Copilot CLI as subprocesses, headless and (Copilot) ACP, each run approved; none of the real programs was run. Grok Build and Gemini CLI are not built |
 | S10 | Implement two-stage failover (rotate credentials within a provider, then advance along a fallback list) with cooldowns, and assign cheaper auxiliary models for titles, compaction and summaries. Semantics are in the design research's hosted provider layer. | 1b | Built (partial) |
-| S11 | Add voice dictation, read-aloud and a global quick-entry hotkey. | 3 | Built against a mock speech service and a fake microphone: push-to-talk into a draft, read-aloud, a quick-entry key; real speakers, a real microphone and the quick-entry window were not exercised |
+| S11 | Add voice dictation, read-aloud and a global quick-entry hotkey. | 3 | Built against a mock speech service and a fake microphone: push-to-talk into a draft, read-aloud, a quick-entry key; read-aloud also with the computer's own voices, which were found on the hosted Windows runner and did not speak there; real speakers, a real microphone and the quick-entry window were not exercised |
 | S12 | Offer execution backends per bot: sandboxed local by default, Docker or WSL2 when present, and SSH to a user-defined host. Workspace scope runs from a single folder up to user-approved additional folders; system-wide reach needs an explicit grant. | 2 | Interface only: a Docker backend with the hardening flags, tested against a stand-in program and never run against a real Docker; it can be chosen only by editing the settings file (no page has the two fields) and applies to all bots, not per bot; no WSL2 or SSH backend; additional folders are per bot (built, with D1), a system-wide grant is not built |
 | S13 | Trace every user task: one trace per task with child spans per worker, recording tokens (input, cached, output), cost and model per span, with OTLP export optional and off by default. | 2 | Built (partial): one trace per task with spans per run, model call and tool call in local files; sending is off by default and was tried against a stand-in collector only |
 
@@ -95,7 +95,7 @@ Notes:
 | D4 | **Release-blocking.** Assign credentials per bot, not per fleet, so one bot's logins are unusable by another. | 1b | Built |
 | D5 | Ship a "local profile" with a trimmed prompt and small tool list that runs in 16-32K of context, with tool-call repair, loop detection and sequential calls. The design research calls this a design bet, not a proven result. | 2 | Built (partial): design values, shown with a scripted model only |
 | D6 | Require review of diffs for new skills and curated-memory writes, with provenance and expiry on skills. | 1b (memory writes), 2 (skills) | Built (partial): memory writes and skills (provenance, pin, expiry, proposals); an expiry and a withdrawn state are shown, but no page sets an expiry or withdraws a skill |
-| D7 | Install as a tray agent or real Windows Service with wake timers and keep-awake handling for scheduled jobs. | 1b | Built (partial), against stand-ins (stage 4): the app stays in the notification area, can start with Windows, makes up missed times and can keep the computer awake while a task runs; no Windows Service, no wake timers; the icon, the notifications and the start-up entry have never been run on a Windows desktop |
+| D7 | Install as a tray agent or real Windows Service with wake timers and keep-awake handling for scheduled jobs. | 1b | Built (partial), against stand-ins (stage 4; waking the computer for a task: 2026-12-24, see the end of this file): the app stays in the notification area, can start with Windows, makes up missed times and can keep the computer awake while a task runs; no Windows Service; on Windows a sleeping computer can be woken for a task the owner ticked, never tried on one that slept; the icon, the notifications and the start-up entry have never been run on a Windows desktop |
 | D8 | Keep the default surface small: five-minute onboarding, six named and tested launch workflows that double as the release regression suite, no default skills beyond a core set, and curated signed releases. | 1c (four workflows), 3 (remaining two) | Built (partial): the four 1c workflows and, since phase 3, the two that need workflow mode, all against stand-ins and scripted turns; no real model was graded; "Check my code changes" cannot run its commands where commands are not contained (macOS, and Linux or Windows where the container is not in force), and not on Windows at all, because its steps run Git commands and a workflow may not run Git outside the container; it has unit tests only; the two phase 3 workflows have no eval task; signed releases are not built (M1); the five-minute onboarding was never timed |
 | D9 | Execute commands with native PowerShell semantics and work out of the box on AMD GPUs: the Vulkan build of the managed llama-server for Radeon, and Lemonade for Ryzen AI NPU machines. | 1b (PowerShell), 2 (AMD) | Built (partial): commands run in PowerShell in the tests on the hosted Windows CI runner, never on a Windows desktop; no model runner build (Vulkan or any other) is shipped or can be downloaded in this version, so the AMD backend chooser (table-tested only) only sets launch options for a runner the owner supplies; NPU path not built |
 | D10 | Provide a deterministic workflow mode: scripts that fan a batch out to many workers, verify results and report once, under an agent budget; specified under fleet design. | 3 | Built against a scripted model: flows as data with fan-out, checks, retries, budgets, stop and resume, a goal loop, two ready-made workflows |
@@ -456,7 +456,7 @@ Runs at the integration, before the review fixes, all on Linux on 2026-12-05: `n
 - **Claude Code, Codex CLI and GitHub Copilot CLI.** External engines ran only against the stand-in scripts in `test/fixtures/engines/`. The command lines, output shapes and ACP behaviour were written from public documentation. (Claude Code happens to be installed on the build computer; the tests never start it.)
 - **Any desktop.** Desktop control ran only against a scripted list of windows. No driver exists for Windows or any other system, so the tools are not offered on a real computer at all.
 - **The owner's own browser.** An interface; nothing attaches to a browser.
-- **A microphone, a speaker, a speech service.** Voice ran with Chromium's made-up sound source and a mock speech service. Whether sound comes out of a speaker was never checked. The quick-entry window was never opened; only its key registration was exercised.
+- **A microphone, a speaker, a speech service.** Voice ran with Chromium's made-up sound source and a mock speech service. Whether sound comes out of a speaker was never checked, for the computer's own voice either: on the hosted Windows runner the app finds the voices, and speaking ends with an error. The quick-entry window was never opened; only its key registration was exercised.
 - **A relay.** No relay service exists and the build has no address for one. Pairing, sealed messages and the plan limits ran against a mock on this computer, written by the same hands as the client. The cryptography was not reviewed by a cryptographer.
 - **Docker.** The Docker backend ran against a stand-in program and never against a Docker daemon.
 - **A real MCP server with sign-in, a real OAuth service for a connector, a real IMAP server with IDLE, Google's and Microsoft's calendars.** Mocks only, as in the earlier phases.
@@ -935,7 +935,7 @@ The owner answers a bot's requests in the app: in the chat, in the bar, or on th
 - **SEC4, SEC11.** The code is in no file, no log line and no audit row; every answer and one line per refused request are in the activity log.
 - **DC7 (built against a stand-in; unchanged).** A Discord turn is as it was. The approval messages are not part of any conversation a model is given.
 - **DC8.** The messages are sent only while the app is running and the bot is online.
-- **S4.** Telegram and Slack have no such buttons: Telegram's inline keyboards would need a second, separate path with its own checks, and it was left out.
+- **S4.** Telegram and Slack have no such buttons: Telegram's inline keyboards would need a second, separate path with its own checks, and it was left out. (Telegram has them since 2026-12-24: see "Telegram equal to Discord for the owner" below.)
 
 **Decisions where the request left room.**
 
@@ -1033,7 +1033,7 @@ A scheduled task's result stayed on the PC: in the app, and as a notification th
 
 **What was built.**
 
-- **The choice.** "Send me the result" on a task's form: "In the app only" or "In the app and in my Discord direct messages" (`Routine.alsoSendTo`, a list of places, so that Telegram can be added without changing what is stored). The form says beside it that the text goes through Discord and is kept there, and what is missing when it cannot be chosen: Discord not connected, or nobody marked "This is me". It does not depend on the switch for approval requests.
+- **The choice.** "Send me the result" on a task's form: "In the app only" or "In the app and in my Discord direct messages" (`Routine.alsoSendTo`, a list of places, so that Telegram can be added without changing what is stored; it was added the same day, see "Telegram equal to Discord for the owner" below). The form says beside it that the text goes through Discord and is kept there, and what is missing when it cannot be chosen: Discord not connected, or nobody marked "This is me". It does not depend on the switch for approval requests.
 - **Only the owner makes it.** The main process keeps the choice in a file of its own and never gives it to the agent host, which drops the field from any task. A bot's scheduling tool cannot set it.
 - **A task changed by anything but the owner's form loses it.** The main process compares the task with what the owner saved (bot, name, instructions, start, quiet or not) whenever a task changes and when a run ends. On a difference nothing is sent, the choice ends and the Activity page says why. Stopping was chosen over sending the changed task's result with a warning: the danger is a steered bot that rewrites a task whose output leaves the PC, and a warning would arrive together with the text.
 - **To whom.** The account marked as the owner's, still approved, through the one Discord connection of the app: the same code as for approval requests (`shared/discordOwner.ts`). Another account or another bot on Discord ends every choice.
@@ -1046,7 +1046,7 @@ A scheduled task's result stayed on the PC: in the app, and as a notification th
 
 **After a second look at those changes (the same day).** All of the above held. Fixed as well: a secret of 8 to 11 letters and digits was not found with a sign, a blank or a line break in it; one % sign that cannot be read kept the others in an address from being read; a very long address was shortened before secrets were looked for; an address in a link ran on when text followed its bracket; thousands of brackets behind an address held the app up for more than a second; a line that began with three backticks and went on was dropped without a word.
 
-**Left open, and risks that remain.** Never run against the real Discord; that it does not open a link when asked to draw no preview rests on its documentation. The text is kept by Discord. The bot's words may be false or steered, and a link in them is opened if the owner presses it. The agent host is believed about what the bot answered, what the task looks like, and that a message was posted. A waiting result lies in a plain file for at most a day (until the next start, if the app is closed for longer). Only secrets the app has saved or used since it was started are recognised, and not ones the bot encoded or spelled out. Telegram, Slack and mail are not built.
+**Left open, and risks that remain.** Never run against the real Discord; that it does not open a link when asked to draw no preview rests on its documentation. The text is kept by Discord. The bot's words may be false or steered, and a link in them is opened if the owner presses it. The agent host is believed about what the bot answered, what the task looks like, and that a message was posted. A waiting result lies in a plain file for at most a day (until the next start, if the app is closed for longer). Only secrets the app has saved or used since it was started are recognised, and not ones the bot encoded or spelled out. Slack and mail are not built. (Telegram was not either when this was written; see below.)
 
 **Tests.** Unit: `test/unit/results/delivery.test.ts` (81 tests: the delivery with the real scheduler, scheduling tool and Discord integration against the stand-in service), `test/unit/results/words.test.ts` (62 tests of the text alone), and additions to `agentHost.test.ts`, `hostSupervisor.test.ts`, `schedulerEngine.test.ts`, `discordRest.test.ts`, `discordMock.test.ts`, `routinesUi/form.test.ts` and `background/background.test.ts`. End to end: `resultsToYou.spec.ts`, two tests (the owner switches it on in the form and the result arrives, while a task a bot made with the same wish in its call sends nothing; a result that ended offline waits through a restart and is sent once). The stand-in (`test/fixtures/mockDiscord.ts`) gained the message flags and a record of the links it would have opened for a preview. No test from before this feature was changed in what it expects, skipped or removed. After the review two of the feature's own tests expect another row in the log: a message that may have arrived was recorded as not sent, and now has a status of its own.
 
@@ -1058,7 +1058,7 @@ A scheduled task's result stayed on the PC: in the app, and as a notification th
 
 - *Set* in a chat (tool `remind_me`: at a time, in so many minutes, or repeating) or on the Scheduled tasks page ("New reminder").
 - *Shown* in a bar with "Done" and "Remind me again", also after a restart; a notification says only that one is due.
-- *On Discord* by one switch for all reminders, off by default, in the owner's hands alone, under the same rules as results.
+- *On Discord* by one switch for all reminders, off by default, in the owner's hands alone, under the same rules as results. Telegram has the same switch of its own (see below).
 - *Whose words* is said wherever a bot wrote them.
 - *When the app was closed or paused* it comes afterwards, however long that was, marked as late, once.
 - *A bot cannot crowd out the owner:* where there is room for so many, in the bar, in the hour on Discord or in the queue, those a bot wrote go first.
@@ -1067,13 +1067,13 @@ A scheduled task's result stayed on the PC: in the app, and as a notification th
 
 **Requirement whose status changed:** none has a line for reminders; they serve the wish to use the app for daily living.
 
-**Left out.** A bot cannot list, change or cancel reminders. No reminder on a phone without Discord. No sound.
+**Left out.** A bot cannot list, change or cancel reminders. No reminder on a phone without Discord or Telegram. No sound.
 
 **Tests.** `test/unit/reminders.test.ts`, the part "reminders" of `test/unit/results/delivery.test.ts`, additions to `words.test.ts`, `background/*.test.ts`, `settings.test.ts` and `toolDescriptions.test.ts`, and `test/e2e/reminders.spec.ts` (three tests, against the stand-in for Discord). **Never tried against the real Discord, on Windows or with a real model.**
 
 ## Carrying on when a background job comes back (2026-12-24)
 
-**Requirements it serves:** S2 and M5 (bots hand work to each other), M6 and D7 (work that goes on while the owner is elsewhere), SEC8 (runs with nobody present). No status word in the tables changed; the note on M5 did. How it is built is in `ARCHITECTURE.md` section 17.
+**Requirements it serves:** S2 and M5 (bots hand work to each other), M6 and D7 (work that goes on while the owner is elsewhere), SEC8 (runs with nobody present). No status word in the tables changed; the note on M5 did. How it is built is in `ARCHITECTURE.md` section 19.
 
 - *What it does (built).* When a job that a bot handed out comes back, finished or not, and nobody is talking in that conversation, the bot gets a turn of its own there: it reads the result and goes on with what the owner had asked for. The conversation says so first, in the app's words, and names the job. Until now the result waited for the owner's next message.
 - *What starts it and what it is told* is the app's own record and one fixed text. The result is another bot's text and reaches the model as framed data, as before. It chooses neither the bot, the conversation, the moment nor the number of turns.
@@ -1115,7 +1115,7 @@ Not one of the numbered requirements. It uses the ready-made form of C8 for dail
 
 - *Reading.* All devices or those of a kind or with a word in the name, one device, and what a device did over a time.
 - *Working devices, only if the owner ticks it.* Lights, music, fans, a robot vacuum, plugs, thermostats, scenes, locks, blinds and garage doors, switching the alarm on, and scripts.
-- *How often it asks* depends on what can go wrong (three kinds of action, see "A smart home" in `SECURITY.md`). Locks, doors, garages, blinds, alarms and scripts ask every single time at every level, for five minutes at most, and only in an ordinary chat in the app or the owner's own direct messages on Discord; goals, background tasks, helpers, workflows, scheduled tasks and turns a bot starts by itself are refused.
+- *How often it asks* depends on what can go wrong (three kinds of action, see "A smart home" in `SECURITY.md`). Locks, doors, garages, blinds, alarms and scripts ask every single time at every level, for five minutes at most, and only in an ordinary chat in the app or the owner's own direct messages on Discord or Telegram; goals, background tasks, helpers, workflows, scheduled tasks and turns a bot starts by itself are refused.
 - *Left out.* Switching an alarm off, camera pictures, the street address a phone reports, several devices or a room in one action, changing Home Assistant's own settings or automations, and a task that starts when something happens at home.
 
 **Requirement whose status changed:** none.
@@ -1138,3 +1138,80 @@ Fills the open part of C4 and adds a fourth service to C8.
 **Tests.** `test/unit/broker/sheetsGuard.test.ts` (what the main process refuses), `test/unit/connectors/googleSheets.test.ts` (links, ranges, what a card shows, the risky combination), `googleSheetsSignIn.test.ts` (sign-in, renewal, looking up a link) and `googleSheetsTools.test.ts` (the tools through the real broker), "a Google spreadsheet" in `test/unit/approvalInbox.test.ts`, the token case in `test/unit/broker/invariant.test.ts`, and the Google Sheets test of `test/e2e/connectors.spec.ts`, against `test/fixtures/mockSheets.ts`, whose answers follow Google's own description of the interface (Sheets API v4, revision 20261216). **Never tried against the real Google.**
 
 **Existing tests changed for this.** `sheetsUi.test.ts`: the page of shared folders said that Google Sheets is not available; it now says where that connection is. `approvalRules.test.ts`: the tables of levels and the list of actions the rule on risky combinations holds have one action more (`sheet-write`). `testOverrides.test.ts`: one more address for tests that must be on this computer. `repoScan.test.ts`: two documented addresses more. `test/e2e/contract.spec.ts` (its list is in `helpers.ts`): the page may call three functions more, and each refuses a malformed call. No test was skipped or removed.
+
+## Spoken replies with the computer's own voice
+
+A reply can be read aloud without any service: the page asks the voices the system brings along (on Windows, those under Settings, Time & language, Speech).
+
+- **When.** With voice switched on, "Read aloud" is under each reply. A second switch, off by default, reads each reply by itself when it is finished in the conversation that is open: the answer, not what the bot said on the way to it. A conversation that is opened later is not read. Two replies that finish one after the other are read one after the other. Stop, a new message and the talk button all end it.
+- **What is read.** The same cleaned text as with a service (no code, marks or addresses), up to 20,000 characters.
+- **Which voice.** Only voices that say they work on this computer; the owner picks one and how fast it reads, and can listen to it first. When that voice is gone, the system's usual one is used.
+- **With a service.** An address entered for text to speech is used instead, as before.
+- *Left out.* Choosing the voice by the language of the reply, and reading aloud a message that arrives through Discord or Telegram.
+
+**Requirement whose status changed:** none (S11 keeps its status).
+
+**Tests.** "read aloud with the voice of the computer" in `test/unit/voice/page.test.ts` and `test/e2e/voice.spec.ts`: one run with scripted voices, and one that is run on Windows only. There the voices of the system have to be in the list, and Windows itself is asked first, without the app, whether it can speak on that machine: where it can, the app has to as well; where it cannot, the app has to say so. **On the hosted runner Windows could not, so no voice has spoken in the app yet.** A machine without voices (a bare Linux) shows no button and says why in Settings.
+
+## Learned trust: the name of a remote (2026-12-24)
+
+A gap in the check a learned Git rule for fetching goes through, found while reading it again and shown with real Git. Git looks an address on the command line up among the names of the repository's remotes before it takes it for an address. A bot can write its repository's settings, so it could name a remote after the address a rule was learned for and point that remote somewhere else: `git fetch <the learned address>` then went to the other place, and the check read the address off the command line. Now a remote's settings pass only where the remote has a plain name (letters, digits, dot, underscore and dash), which no address can be mistaken for; any other name makes every Git command in that repository ask, and the card says so. Nothing else changes, and no rule has to be learned again.
+
+**Tests.** `test/unit/learnedTrust/gitReal.test.ts` (real Git goes to the other place, and the check asks) and `gitConfig.test.ts` (names that pass and names that do not); both fail without the change.
+
+## Waking the computer for a scheduled task (2026-12-24)
+
+Serves D7 (wake timers) and M6. D7 stays "Built (partial)": there is still no Windows Service.
+
+- *What it does.* On Windows, a task or reminder with a time can be ticked "If this computer is asleep, wake it for this". The computer is woken a minute before, kept awake until the task has begun and while a bot works on it, and may then sleep again. It is off for every task until the owner ticks it, and a bot cannot.
+- *The power plan.* Windows lets timers wake a computer only where the power plan allows it. The form reads that and says so when it is in the way, plugged in or on battery. The app does not change the setting.
+- *Left out.* Starting a computer that is switched off, running before anyone signs in, macOS and Linux, and waking for work that is not a scheduled task.
+
+**Not proven.** No computer that was really asleep has been woken by it.
+
+**Tests.** `test/unit/background/waker.test.ts` (the rules with a clock of the test's own; the talk with the helper against a stand-in; on Windows the helper itself), additions to `schedulerEngine.test.ts` and `scheduleTool.test.ts`, and the last test of `test/e2e/background.spec.ts`. No existing test was changed.
+
+## Telegram equal to Discord for the owner (2026-12-24)
+
+Three things reached the owner's own direct messages on Discord: approval requests with buttons that answer, results of scheduled tasks, and reminders. An owner who uses Telegram had none of them. Now all three work in the owner's own private chat with their bot on Telegram too. Each is switched on by itself and is off by default. Somebody may use Discord, Telegram, both or neither. Tested against the project's stand-in for Telegram only. It serves M6, M9 and S4.
+
+**What was decided, and is built.**
+
+- *The same rules, once.* Who may answer, what a message shows, when only "Decline" is offered, the limits, "sent once", the pause, the secrets and the log are the same code for both. What differs is described for each place. How it is cut is in ARCHITECTURE.md section 21.
+- *Each place by itself.* Its own switch, choice, account and bot, queue, hour, "may have arrived", held-back line and log rows. One that is slow, offline or refuses never holds up the other.
+- *Requests go to every place that is switched on.* The first answer wins. The other message then says where it was answered and loses its buttons.
+- *The form of a task* has a box for Discord and one for Telegram in place of a choice between two, because both can be on.
+- *A press carries only the answer and the code,* because Telegram gives a button 64 bytes. The main process finds the request by the code.
+- *A press made while the app was closed* arrives up to a day later and answers nothing, by the rule Discord has after a restart: a code from before it is not known.
+- *No text can act as the owner.* Telegram's apps make `/words`, `@names` and their own addresses pressable in any text, and a pressed `/word` is sent as the owner's message. In what a bot or a person wrote these get a gap that can be seen. A bot's words stand in a quotation that is given by position, so no character can end it.
+- *Reminders:* the request a bot makes before it sets one says "If you send your reminders to Discord or Telegram, the words go there too."
+
+**Written rules this changes.** Wherever this document or SECURITY.md names the owner's own direct messages on Discord as the one place besides the app where a request can be answered, their own private chat with the bot on Telegram is now a second one, with a switch of its own. "Nobody on a platform can stand in for you" and "typed words answer nothing" hold as before.
+
+**What stays as it was.** Nothing on Discord changed: not its words, not its behaviour, not its files. `results/state.json` keeps its format and is read as it is; Telegram has `results/telegram.json` beside it. The settings version stays 8.
+
+**Left out.** Slack and mail. A "learned trust" answer on Telegram, as on Discord. A picture of a message: the stand-in draws nothing. The pictures in `docs/screenshots` were not taken again and show the pages without the new boxes.
+
+**Left open, and risks that remain.** Never run against the real Telegram. Read in its documentation and not seen: how a press is reported, that an empty set of buttons takes them off, what the apps make pressable and where they end an address, and that a character without width stops them. Whoever controls the owner's Telegram account can answer what is sent there. The agent host's word is taken for who pressed. Telegram keeps what the messages say.
+
+**Existing tests changed.** Renamed calls only: `test/unit/results/delivery.test.ts` (`remindersToDiscord` is `reminders`, `setRemindersToDiscord` is `setReminders`, `onDiscordOnline` is `onOnline`) and `test/unit/discordApprovals.test.ts` (`onDiscordOnline` is `onOnline`). Changed in what they expect, because the brief asked for it: the test of a place this version does not know used `telegram-dm` as its example and now uses another name; the two tests that list which files may reach these paths name Telegram's as well; the sentence in `reminders.test.ts` names both services; `placeholders2.test.ts`, which lists the settings of Telegram in full, gained `approvalsInDm: false`; the pinned list of what the page can reach gained `reminders.toTelegram` and `reminders.setToTelegram`, and the count of refused payloads in `contract.spec.ts` is 100. None was skipped or removed.
+
+**Tests.** Unit: `test/unit/telegramApprovals.test.ts` (47 tests: the real inbox, check, learned-trust store and Telegram adapter against the stand-in, also with Discord beside it), `test/unit/telegramWords.test.ts` (24 tests of the text alone), `test/unit/results/telegramDelivery.test.ts` (34 tests: results and reminders with the real scheduler and both adapters), and additions to `gateway/mockTelegram.test.ts`, `hostSupervisor.test.ts`, `settings.test.ts`, `gateway/pageModel.test.ts`, `routinesUi/form.test.ts` and `background/background.test.ts`. End to end: `telegramOwner.spec.ts`, three tests (a request answered on Telegram with Discord on as well; the owner's own turn, and a press made while the app was closed; results and reminders by the form).
+
+**Runs on 2026-12-24**, on the build machine (a Linux container, as root), without the database test servers: both type checks and `npx eslint src test` clean; `npm run build` clean; the unit suite in two halves, 386 files (385 passed, 1 skipped), 9,555 tests passed, 72 skipped, 2 marked to do; `npm run evals` 11 passed; end to end the specs `gateway`, `discordApprovals`, `resultsToYou`, `reminders`, `contract`, `routines` and `telegramOwner`, 40 passed. The rest of the end-to-end suite was not run. None of it ran on Windows, and none of it met the real Telegram.
+
+**After a security review (the same day).** Seven faults, all fixed, each with a test that fails without it. All but the first concern Discord as well, because it is the same code.
+
+- *A mark between the sign and the word* (`/` and U+0333 and `start`) got past the gap that is put into a bot's words for Telegram. Telegram's server is believed to take three such marks out before it looks for commands and addresses; that is an assumption, not in its documentation. The app now takes them out first, and a value that holds one can only be declined there.
+- *Characters that are drawn as nothing* but are no format characters (the signs that choose a form of a letter or an emoji, some fillers) did not count as hidden: a command with one looked like another command and could be approved. Now only "Decline" is offered. In words that are only read, the sign for a coloured emoji stays.
+- *A request was posted after a wait without a second look,* so it could reach a former owner, or arrive after the switch was turned off or the bots were paused. The host now never waits before it posts; the main process does, and looks at everything again.
+- *The wait a service asked for* was forgotten when anything happened, such as a stranger writing to the bot, and the next message was sent at once. It is now kept, for results and for requests.
+- *Why a request could not be posted* was not passed on. One that may have arrived now counts for the hour and is not sent again, one that was put off is sent when the time is over, and one that was refused is not tried again until the owner's settings for this change.
+- *The line that counts what waits* could stay with a former owner when the mark moved while it was being sent. It now gets its last words.
+- *A cut in the middle of an emoji* left half a character, for which a service refuses the whole message. No cut does that now, and both stand-ins refuse such a text.
+
+Left as it is and written down: a phone, a card and a bank account number, and the address of a TON wallet, which an app may make pressable. The app's own card has no warning about characters that cannot be seen. How it works now is in ARCHITECTURE.md sections 16.10 and 21.
+
+**Existing tests changed for this, because behaviour changed on purpose.** `telegramApprovals.test.ts`: the test of a 429 expected the host to wait; now the main process does, and the test moves the clock. `discordApprovals.test.ts`: the test that a message which could not be posted does not count for the hour used a fault of the service (500), which may have arrived and now counts; it uses a refusal (403). `agentHost.test.ts`: the answer of a bot that is not online now says why. `results/delivery.test.ts`: two tests of a pause during a wait move the test's clock along with the real one. No test was skipped or removed.
+
+**Runs after that, 2026-12-24,** on the same machine and in the same way: both type checks and `npx eslint src test` clean; `npm run build` clean; the unit suite in two halves, 391 files (390 passed, 1 skipped), 9,790 tests passed, 72 skipped, 2 marked to do; `npm run evals` 11 passed; end to end the same seven specs, 40 passed. The rest of the end-to-end suite was not run. None of it ran on Windows, and none of it met the real Telegram or the real Discord.

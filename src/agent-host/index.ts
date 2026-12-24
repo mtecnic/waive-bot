@@ -19,6 +19,7 @@ import type { SandboxPolicy } from '../shared/sandbox';
 import { MANAGED_PROVIDER_ID } from '../shared/runtime';
 import { discordModel, slackModel, telegramModel } from '../shared/settings';
 import type { ModelRef, ProviderConfig, Settings } from '../shared/settings';
+import { telegramOwner } from '../shared/telegramOwner';
 import { sameEndpoint } from '../shared/url';
 import { lookupModel, samplingFor } from '../providers/catalog';
 import { ProviderFailure } from '../providers/errors';
@@ -289,6 +290,8 @@ interface HostParts {
   attachments: AttachmentService;
   connectorDeps: ConnectorDeps;
   gateway: GatewayCore;
+  /** The Telegram adapter, for what the main process sends to the owner's own private chat (gateway/telegram/ownerDm.ts). */
+  telegram: ReturnType<typeof createTelegramAdapter>;
   /** Goals as a messaging platform reaches them, when the bot that answers there is the lead. */
   gatewayGoals: GatewayGoals;
   /** What a reply on a messaging platform may be told from this computer. */
@@ -1175,7 +1178,18 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       timers: REAL_TIMERS,
       log,
     });
-    for (const adapter of [createDiscordAdapter(), createTelegramAdapter(), createSlackAdapter()]) gateway.register(adapter);
+    // As for Discord: a pressed approval button goes straight to the main process, and a result or a request is posted
+    // only to the owner as the settings have them at that moment.
+    const mayPostResult = (ownerUserId: string): boolean => {
+      const { background, integrations } = getSettings();
+      return !background.paused && integrations.telegram.enabled && telegramOwner(integrations.telegram)?.userId === ownerUserId;
+    };
+    const telegram = createTelegramAdapter({
+      onApprovalPress: (press) => link.telegramApprovalPress(press),
+      mayPostResult,
+      maySendRequest: (ownerUserId) => mayPostResult(ownerUserId) && getSettings().integrations.telegram.approvalsInDm,
+    });
+    for (const adapter of [createDiscordAdapter(), telegram, createSlackAdapter()]) gateway.register(adapter);
 
     // ----- Phase 3 services. Each comes from its own factory; one that is still a placeholder is simply inert. -----
     const engines = createEngineService({
@@ -1673,7 +1687,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       schedulerStore?.close();
       memory.close();
     };
-    return { services, registry, turnStates, loop, runs, scheduler, outbox, attachments, connectorDeps, gateway, gatewayGoals, knowledge, group, runtime, folders, repairs, readiness, mcp, worktrees, flows, voice, canvas, presummary, desktop, carryOn, closeFiles };
+    return { services, registry, turnStates, loop, runs, scheduler, outbox, attachments, connectorDeps, gateway, telegram, gatewayGoals, knowledge, group, runtime, folders, repairs, readiness, mcp, worktrees, flows, voice, canvas, presummary, desktop, carryOn, closeFiles };
   }
 
   /**
@@ -2302,6 +2316,13 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       case 'discord.resultWithdraw':
         requireDiscord().withdrawResult();
         return null;
+      // The owner's private chat on Telegram. From the main process only, as above.
+      case 'telegram.approvalPost':
+        return requireParts().telegram.postApproval(request.message);
+      case 'telegram.approvalEdit':
+        return { ok: await requireParts().telegram.editApproval(request.edit) };
+      case 'telegram.resultPost':
+        return requireParts().telegram.postResult(request.message);
       case 'providers.selfCheck':
         return selfCheck();
       case 'providers.identify':

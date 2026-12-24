@@ -85,7 +85,7 @@ export interface ApprovalInboxDeps {
   /**
    * A request has just started waiting for a person: it is saved, recorded and listed, and its asker is told
    * the same. Not called for a request answered at once or queued for later. Whoever listens (the owner's
-   * direct messages on Discord, discordApprovals.ts) is only told; it can answer through `decide` and no other way.
+   * direct messages on Discord or Telegram, ownerApprovals.ts) is only told; it can answer through `decide` and no other way.
    */
   onWaiting?(item: ApprovalItem): void;
   /**
@@ -108,10 +108,11 @@ export interface ApprovalInboxDeps {
 
 /**
  * Where an answer was given. 'app': the app's own window, which is the only place that can count toward
- * learned trust or make a learned rule. 'discord': a button in the owner's own direct messages, checked by the
- * main process (discordApprovals.ts) before it comes here.
+ * learned trust or make a learned rule. 'discord' and 'telegram': a button in the owner's own direct messages
+ * there, checked by the main process (ownerApprovals.ts) before it comes here.
  */
-export type AnswerOrigin = 'app' | 'discord';
+export type AnswerOrigin = 'app' | 'discord' | 'telegram';
+const ANSWERED_FROM: Record<AnswerOrigin, string> = { app: '', discord: '; answered from Discord', telegram: '; answered from Telegram' };
 
 /** How a request ended. `origin` is there for an answer a person gave, and for a request their answer for the task covered. */
 export interface Settled {
@@ -159,7 +160,7 @@ function acceptsGateRisk(bot: BotDefinition, level: PermissionPreset): boolean {
 
 /** How long a request from an unattended run stays in the inbox, and how long the "next time" permission it becomes lasts. */
 export const QUEUED_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
-/** How long "allow next time" lasts when it was given from Discord for a request from a turn that answered people on a messaging platform. */
+/** How long "allow next time" lasts when it was given from Discord or Telegram for a request from a turn that answered people on a messaging platform. */
 export const MESSAGING_NEXT_RUN_LIFETIME_MS = 60 * 60 * 1000;
 /** A token is used at once by the action it was issued for; this only bounds a stuck caller. */
 export const TOKEN_LIFETIME_MS = 5 * 60 * 1000;
@@ -591,12 +592,12 @@ export class ApprovalInbox {
 
   /**
    * The user's answer. Called by the trusted IPC handler for an answer given in the app's own window, and by
-   * the main process's own check of a button pressed in the owner's direct messages on Discord
-   * (discordApprovals.ts), which says so with `origin`. Either way it names one request id; the payload is the
+   * the main process's own check of a button pressed in the owner's direct messages on Discord or Telegram
+   * (ownerApprovals.ts), which says so with `origin`. Either way it names one request id; the payload is the
    * one stored when the request was made, so neither can change what is being approved. False when the request
    * is no longer waiting.
    *
-   * An answer from Discord goes through every step an answer from the window does (the record first, the
+   * An answer from there goes through every step an answer from the window does (the record first, the
    * grant, the single-use token; for a request left for later the permission for its next run, and for a
    * message or an event the word to the host that it may now be carried out). Three things differ, all on the
    * strict side: for a request left for later it is "allow this, as shown" or "dismiss" and never "always";
@@ -613,7 +614,7 @@ export class ApprovalInbox {
         // A request left for later is allowed from there as exactly what was shown, never as a kind of thing from now on.
         if (item.state === 'queued' && choice.decision === 'allow') choice = { decision: 'allow', scope: 'allow-once' };
       }
-      const from = origin === 'discord' ? '; answered from Discord' : '';
+      const from = ANSWERED_FROM[origin];
       const now = this.deps.now();
       if (isPast(item.expiresAt, now.getTime())) {
         await this.close(id, 'expired', 'no-answer');
@@ -624,7 +625,7 @@ export class ApprovalInbox {
         const wasQueued = item.state === 'queued';
         await this.record(item, wasQueued ? 'dismissed' : 'denied-by-user', `approval ${item.id}${from}`);
         // One no is enough to unlearn: the count for this pattern starts again and a rule that covers it is gone.
-        // That holds for a no given on Discord too: unlearning is the safe direction.
+        // That holds for a no given on Discord or Telegram too: unlearning is the safe direction.
         await this.learnFrom(item, choice, now, origin);
         await this.settle(item, { outcome: 'denied', by: 'user', reasonCode: 'user-denied' }, origin);
         if (wasQueued && isDeferredKind(item.kind)) this.tellDeferred('denied', item);
@@ -655,16 +656,16 @@ export class ApprovalInbox {
           scope: 'next-run',
           payloadHash: item.payloadHash,
           createdAt: now.toISOString(),
-          // A request that a turn answering people on a messaging platform left behind, allowed from Discord:
+          // A request that a turn answering people on a messaging platform left behind, allowed from Discord or Telegram:
           // the permission is for the action, not for the person who asked, so whoever gets the bot to ask for
           // exactly this next uses it. It is kept for an hour, not for a week.
-          expiresAt: new Date(now.getTime() + (origin === 'discord' && isMessagingSession(item.sessionId) ? MESSAGING_NEXT_RUN_LIFETIME_MS : QUEUED_LIFETIME_MS)).toISOString(),
+          expiresAt: new Date(now.getTime() + (origin !== 'app' && isMessagingSession(item.sessionId) ? MESSAGING_NEXT_RUN_LIFETIME_MS : QUEUED_LIFETIME_MS)).toISOString(),
         };
         if (!(await this.recordStrict({ ...auditBase(item, item.payloadHash), kind: 'grant', status: 'allowed-next-run', detail: `approval ${item.id}; grant ${grant.id}${from}` }))) return false;
         this.addGrant(grant);
         await this.saveGrants();
         // The owner read the whole request and said yes to it: that counts for its pattern like any other yes
-        // (in the window; a yes from Discord is not counted, see `learnFrom`).
+        // (in the window; a yes from Discord or Telegram is not counted, see `learnFrom`).
         await this.learnFrom(item, choice, now, origin);
         await this.settle(item, null, origin);
         // Only now, with the permission saved: the host asks again for this exact payload and is let through once.
@@ -822,10 +823,10 @@ export class ApprovalInbox {
    *
    * This is the only way a count or a rule comes about, and only an answer given in the app's own window can
    * add to a count or make a rule. `decide` is reached from two places: that window, and the main process's
-   * check of a button pressed in the owner's direct messages on Discord. `origin` says which, and it is set by
-   * the caller in this process, never by anything a page, the agent host or a message sent. A yes from Discord
+   * check of a button pressed in the owner's direct messages on Discord or Telegram. `origin` says which, and it is set by
+   * the caller in this process, never by anything a page, the agent host or a message sent. A yes from there
    * is not counted and makes no rule, at any level: there the owner sees a short form of the request, not all
-   * of it, and the account that pressed is known only by the agent host's word. A no from Discord unlearns
+   * of it, and the account that pressed is known only by the agent host's word. A no from there unlearns
    * exactly where a no in the window does (below: not for a request from a turn on a messaging platform, and
    * not for one the rule on risky combinations holds), because that is the safe direction.
    *

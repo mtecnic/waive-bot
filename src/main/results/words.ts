@@ -1,38 +1,41 @@
-import { DISCORD_CONTENT_MAX } from '../../shared/discordApprovals';
 import { RESULT_MAX_MESSAGES, RESULT_MAX_PER_HOUR, RESULT_MAX_PER_HOUR_OUTSIDE } from '../../shared/discordResults';
+import { clip, wholeEnd, withoutHidden } from '../../shared/plainText';
 import { MAX_REMINDER_CHARS } from '../../shared/routines';
 import type { SessionItem } from '../../shared/sessions';
-import { withoutHidden } from '../../shared/plainText';
-import { inline, plainName } from '../approvals/discordWords';
+import { DISCORD_STYLE } from '../approvals/discordWords';
+import type { DmStyle } from '../approvals/dmStyle';
+import { inline } from '../approvals/requestWords';
 import { ADDRESS_END, ADDRESS_START, withoutMarkedSecrets, withoutSecrets } from './secrets';
 
 /**
- * A scheduled task's result as the owner reads it in a direct message on Discord. Written here, in the main
- * process; the agent host only carries the finished text.
+ * A scheduled task's result as the owner reads it in a direct message on Discord or Telegram. Written here, in the
+ * main process; the agent host only carries the finished text.
  *
  * The result is the bot's answer, and the bot may have read a web page or a mail that told it what to write. So
- * the text is treated as hostile and shown as plain words, with nothing in it that Discord would act on or draw
+ * the text is treated as hostile and shown as plain words, with nothing in it that the service would act on or draw
  * as something else:
  *
  * - every line of it stands in a quote, under lines of the app's own that say whose words follow. A new line in
  *   the text cannot leave the quote, so nothing in it can pass for the app speaking or for a request to answer;
- * - headings, bold and the like are taken off, and every character Discord reads as formatting or as a mention
- *   is escaped. Only the app's own first line is bold;
+ * - headings, bold and the like are taken off, and everything the service reads as formatting, as a mention or as a
+ *   command is broken up. Only the app's own first line is bold;
  * - `[words](address)` becomes the words and then the address, so what is pressed is what is read. An address is
- *   written the way the URL parser writes it (an international name as `xn--…`, no sign-in part in front) and
- *   between angle brackets, which asks Discord for no preview; the host asks the same for the whole message;
- * - an address of Discord's own is shown with a gap and cannot be pressed: Discord draws a card with a "Join"
- *   button for an invitation, and a result has no buttons;
- * - hidden characters and those that turn the reading direction round are taken out (discordWords.ts);
+ *   written the way the URL parser writes it (an international name as `xn--…`, no sign-in part in front); the host
+ *   asks for no preview;
+ * - an address of the service's own is shown with a gap and cannot be pressed: Discord draws a card with a "Join"
+ *   button for an invitation, Telegram opens one inside the app, and a result has nothing to join;
+ * - hidden characters and those that turn the reading direction round are taken out (shared/plainText.ts);
  * - a secret of the vault's is replaced by a mark, in the text and in the names (secrets.ts).
  *
  * The order matters, because taking something off joins what stood on both sides of it. First every line is made
  * plain, as the owner will read it (`plainLine`); only then are addresses and secrets looked for, over the whole
- * of it; and what Discord would act on is broken up last of all (`escaped`).
+ * of it; and what the service would act on is broken up last of all.
+ *
+ * What is special to one service is in its `DmStyle` (approvals/dmStyle.ts). Without one, a message is Discord's.
  */
 
 export const RESULT_WORDS = {
-  title: '**Result of a scheduled task**',
+  title: 'Result of a scheduled task',
   wrote: 'The bot wrote (its own words, not a message from waivebot):',
   readRest: 'Open waivebot to read the rest.',
   /** `outside`: some of them were from tasks that something from outside starts, which have a smaller share. */
@@ -44,16 +47,11 @@ export const RESULT_WORDS = {
 
 /** An address longer than this is not made pressable: a long one is mostly something other than an address. */
 const ADDRESS_MAX = 400;
-/** More text than this is not looked at: four messages hold less than 8,000 characters. */
-const TEXT_MAX = 12_000;
 
 const MASKED_LINK = /!?\[([^[\]\n]{0,300})\]\(\s*<?([^\s<>()]+(?:\([^\s()]*\)[^\s()<>]*)*)>?(?:\s+["'][^"'\n]{0,300}["'])?\s*\)/g;
 /** Stands behind the address of a masked link, so that what follows its bracket is not read as part of it. A private-use character, as in secrets.ts. */
 const TARGET_END = '\ue002';
 const ADDRESS = /https?:\/\/[^\s<>"'`\ue002]+/giu;
-const DISCORD_HOST = /(?:^|\.)discord(?:app)?\.[a-z]+\.?$/i;
-/** The start of an address of Discord's own, wherever it stands: an invitation inside another address is one too. */
-const DISCORD_ADDRESS = /(discord(?:app)?)\.(?=(?:gg|com|gifts?|new)(?![a-z0-9]))/giu;
 
 /**
  * The marks that `plainLine` takes off as formatting, and what stands for them while they are to be kept: inside
@@ -62,23 +60,6 @@ const DISCORD_ADDRESS = /(discord(?:app)?)\.(?=(?:gg|com|gifts?|new)(?![a-z0-9])
 const MARKS = '*_#';
 const setAside = (text: string): string => text.replace(/[*_#]/g, (mark) => String.fromCharCode(0xe010 + MARKS.indexOf(mark)));
 const putBack = (text: string): string => text.replace(/[\ue010-\ue012]/g, (mark) => MARKS[mark.charCodeAt(0) - 0xe010] as string);
-
-/**
- * Every character Discord gives a meaning, with a backslash before it, and a gap or a backslash in what it reads
- * as an address. For a whole stretch of a line between two addresses, never for a part of one: a word cut in two
- * would be put together again on the way.
- */
-function escaped(text: string): string {
-  return (
-    text
-      .replace(/[\\*_~`|>#[\]<@]/g, '\\$&')
-      // Other kinds of address (steam://, discord://) are not made pressable.
-      .replace(/:(?=\/\/)/g, '\\:')
-      .replace(DISCORD_ADDRESS, '$1 . ')
-      // A pile of accents on one letter would be drawn over the lines above and below it.
-      .replace(/(\p{M}{4})\p{M}+/gu, '$1')
-  );
-}
 
 /** An address the way it is reached, between `ADDRESS_START` and `ADDRESS_END`; the words as they stand when it is none. */
 function markedAddress(raw: string): string {
@@ -90,17 +71,17 @@ function markedAddress(raw: string): string {
   }
   url.username = '';
   url.password = '';
-  // The parser leaves a backslash after the "?" as it is; here it could be read as one that escapes the closing bracket.
+  // The parser leaves a backslash after the "?" as it is; on Discord it could be read as one that escapes the closing bracket.
   return `${ADDRESS_START}${url.href.replace(/\\/g, '%5C')}${ADDRESS_END}`;
 }
 
 const MARKED = new RegExp(`${ADDRESS_START}([^${ADDRESS_END}]*)${ADDRESS_END}`, 'gu');
 
 /** The line with every address that is not to be pressed turned into words like any others. The rest keep their marks. */
-const withoutUnpressable = (line: string): string =>
+const withoutUnpressable = (style: DmStyle, line: string): string =>
   line.replace(MARKED, (marked, href: string) => {
     const url = new URL(href);
-    if (DISCORD_HOST.test(url.hostname) || href.search(DISCORD_ADDRESS) !== -1) return `${url.host}${url.pathname}${url.search}`.slice(0, ADDRESS_MAX);
+    if (style.isOwnAddress(url)) return `${url.host}${url.pathname}${url.search}`.slice(0, ADDRESS_MAX);
     return href.length > ADDRESS_MAX ? `${`${url.host}${url.pathname}`.slice(0, 120)} … (a very long address, not shown whole)` : marked;
   });
 
@@ -148,11 +129,11 @@ function plainLine(raw: string): string {
 }
 
 /** A plain line as pieces that are safe to post and are not cut in two (words, spaces, addresses). */
-function piecesOf(line: string): string[] {
+function piecesOf(style: DmStyle, line: string): string[] {
   return line
     .trimEnd()
     .split(new RegExp(`(${ADDRESS_START}[^${ADDRESS_END}]*${ADDRESS_END})`, 'u'))
-    .flatMap((part) => (part.startsWith(ADDRESS_START) ? [`<${part.slice(ADDRESS_START.length, -ADDRESS_END.length)}>`] : escaped(part).split(/( +)/)))
+    .flatMap((part) => (part.startsWith(ADDRESS_START) ? [style.address(part.slice(ADDRESS_START.length, -ADDRESS_END.length))] : style.pieces(part)))
     .filter((piece) => piece !== '');
 }
 
@@ -160,7 +141,7 @@ function piecesOf(line: string): string[] {
 const FENCE = /^\s*(?:`{3,}|~{3,})\s*[\w+#.-]*\s*$/;
 
 /** The bot's text as lines of such pieces: no code fences, no rules across the page, at most one empty line in a row, and no secret. */
-function linesOf(text: string, secrets: readonly string[], cut: boolean, fences = false): string[][] {
+function linesOf(style: DmStyle, text: string, secrets: readonly string[], cut: boolean, fences = false): string[][] {
   const plain = withoutMarkedSecrets(text, secrets)
     .split('\n')
     .filter((raw) => fences || !FENCE.test(raw))
@@ -169,44 +150,45 @@ function linesOf(text: string, secrets: readonly string[], cut: boolean, fences 
   // Secrets are looked for in the whole of an address, before any of it is left out, and again when something was:
   // that can bring two halves together.
   const whole = withoutSecrets(plain, secrets, cut);
-  const shown = whole.split('\n').map(withoutUnpressable).join('\n');
+  const shown = whole
+    .split('\n')
+    .map((line) => withoutUnpressable(style, line))
+    .join('\n');
   const lines: string[][] = [];
   for (const line of (shown === whole ? whole : withoutSecrets(shown, secrets, cut)).split('\n')) {
-    const pieces = piecesOf(line);
+    const pieces = piecesOf(style, line);
     if (pieces.length === 0 && (lines.length === 0 || lines.at(-1)?.length === 0)) continue;
     lines.push(pieces);
   }
   while (lines.at(-1)?.length === 0) lines.pop();
   // One word behind an opening fence is the whole answer, and not the name of a language.
-  return lines.length === 0 && !fences && /[\p{L}\p{N}]/u.test(text) ? linesOf(text, secrets, cut, true) : lines;
+  return lines.length === 0 && !fences && /[\p{L}\p{N}]/u.test(text) ? linesOf(style, text, secrets, cut, true) : lines;
 }
 
-/** Where a piece longer than a whole message may be cut: never inside an emoji, never between a backslash and what it is for. */
-function cutAt(piece: string, room: number): number {
-  let end = Math.max(1, room);
-  const code = piece.charCodeAt(end - 1);
-  if (end > 1 && code >= 0xd800 && code <= 0xdbff) end -= 1;
-  const slashes = /\\*$/.exec(piece.slice(0, end))?.[0].length ?? 0;
-  return slashes % 2 === 1 && end > 1 ? end - 1 : end;
+/** Where a piece longer than a whole message may be cut: never inside an emoji, and never where the service says not to. */
+function cutAt(style: DmStyle, piece: string, room: number): number {
+  // The service may move the cut back, and that can be into an emoji again. Never nothing at all: the rest would never get shorter.
+  return wholeEnd(piece, style.cutAt(piece, wholeEnd(piece, Math.max(1, room)))) || 2;
 }
 
 /**
  * Lays the lines out as quotes of at most `room` characters, `max` of them. A paragraph, then a line, is moved
  * to the next message rather than broken when it fits there and this one is at least half full.
  */
-function layOut(lines: readonly string[][], room: number, max: number): { parts: string[]; cut: boolean } {
+function layOut(style: DmStyle, lines: readonly string[][], room: number, max: number): { parts: string[]; cut: boolean } {
   const parts: string[] = [];
   let open: string[] = [];
   let used = 0;
-  const cost = (length: number): number => length + 3;
+  const { quote } = style;
+  const cost = (length: number): number => length + quote.cost;
   const width = (line: readonly string[]): number => line.reduce((sum, piece) => sum + piece.length, 0);
   const add = (text: string): void => {
-    open.push(`> ${text}`);
+    open.push(`${quote.line}${text}`);
     used += cost(text.length);
   };
   const close = (): void => {
-    while (open.at(-1) === '> ') open.pop();
-    if (open.length > 0) parts.push(open.join('\n'));
+    while (open.at(-1) === quote.line) open.pop();
+    if (open.length > 0) parts.push(quote.whole(open.join('\n')));
     open = [];
     used = 0;
   };
@@ -237,7 +219,7 @@ function layOut(lines: readonly string[][], room: number, max: number): { parts:
       if (piece.trim() === '') continue;
       if (text.trim() === '' && used === 0) {
         // Longer than a message by itself.
-        const end = cutAt(piece, left);
+        const end = cutAt(style, piece, left);
         add(piece.slice(0, end));
         queue.unshift(piece.slice(end));
       } else {
@@ -269,26 +251,27 @@ export interface ResultWords {
   secrets?: readonly string[];
 }
 
-const taskName = (input: ResultWords): string => inline(withoutSecrets(input.task, input.secrets ?? []), 80).text;
-const botName = (input: ResultWords): string => plainName(withoutSecrets(input.bot, input.secrets ?? []));
+const taskName = (style: DmStyle, input: ResultWords): string => inline(style, withoutSecrets(input.task, input.secrets ?? []), 80).text;
+const botName = (style: DmStyle, input: ResultWords): string => style.botName(withoutSecrets(input.bot, input.secrets ?? []));
 
 /**
  * The messages for a run's own text, in order. Empty when there is nothing in the text to show. `finished` is
  * false for a run that stopped before it was done; `more` is true when the text given is already only a part.
  */
-export function resultMessages(input: ResultWords & { text: string; finished: boolean; more?: boolean }): { messages: string[]; characters: number; cut: boolean } {
+export function resultMessages(input: ResultWords & { text: string; finished: boolean; more?: boolean }, style: DmStyle = DISCORD_STYLE): { messages: string[]; characters: number; cut: boolean } {
   const clean = withoutHidden(input.text).trim();
-  const partial = input.more === true || clean.length > TEXT_MAX;
-  const lines = linesOf(clean.slice(0, TEXT_MAX), input.secrets ?? [], partial);
+  const partial = input.more === true || clean.length > style.maxWords;
+  const lines = linesOf(style, clip(clean, style.maxWords), input.secrets ?? [], partial);
   if (lines.length === 0) return { messages: [], characters: 0, cut: false };
-  const task = `Task: ${taskName(input)}`;
-  const about = `${task}\nBot: ${botName(input)}, ${whenWords(input.at)}${input.finished ? '' : '\nIt stopped before it was finished.'}`;
-  const first = `${RESULT_WORDS.title}\n${about}\n${RESULT_WORDS.wrote}\n`;
-  const next = (part: number, of: number): string => `${RESULT_WORDS.title}, part ${part} of ${of}\n${task}\n${RESULT_WORDS.wrote}\n`;
+  const title = style.bold(RESULT_WORDS.title);
+  const task = `Task: ${taskName(style, input)}`;
+  const about = `${task}\nBot: ${botName(style, input)}, ${whenWords(input.at)}${input.finished ? '' : '\nIt stopped before it was finished.'}`;
+  const first = `${title}\n${about}\n${RESULT_WORDS.wrote}\n`;
+  const next = (part: number, of: number): string => `${title}, part ${part} of ${of}\n${task}\n${RESULT_WORDS.wrote}\n`;
   const last = `\n${RESULT_WORDS.readRest}`;
   // The same room in each, so where a text is cut does not depend on how many messages it takes.
-  const room = DISCORD_CONTENT_MAX - Math.max(first.length, next(RESULT_MAX_MESSAGES, RESULT_MAX_MESSAGES).length) - last.length;
-  const { parts, cut: long } = layOut(lines, room, RESULT_MAX_MESSAGES);
+  const room = style.maxChars - Math.max(first.length, next(RESULT_MAX_MESSAGES, RESULT_MAX_MESSAGES).length) - last.length;
+  const { parts, cut: long } = layOut(style, lines, room, RESULT_MAX_MESSAGES);
   const cut = long || partial;
   const messages = parts.map((part, index) => `${index === 0 ? first : next(index + 1, parts.length)}${part}${cut && index === parts.length - 1 ? last : ''}`);
   return { messages, characters: clean.length, cut };
@@ -298,26 +281,26 @@ export function resultMessages(input: ResultWords & { text: string; finished: bo
  * The message for a reminder that came due. The time it was set for is always in it, so one that arrives late says
  * so by itself. Words a bot wrote are marked as the bot's, like a result's: they are not a message from waivebot.
  */
-export function reminderMessage(input: Omit<ResultWords, 'task'> & { text: string; by: 'owner' | 'bot'; late: boolean }): { message: string; characters: number } | null {
-  const clean = withoutHidden(input.text).trim().slice(0, MAX_REMINDER_CHARS);
-  const lines = linesOf(clean, input.secrets ?? [], false);
+export function reminderMessage(input: Omit<ResultWords, 'task'> & { text: string; by: 'owner' | 'bot'; late: boolean }, style: DmStyle = DISCORD_STYLE): { message: string; characters: number } | null {
+  const clean = clip(withoutHidden(input.text).trim(), MAX_REMINDER_CHARS);
+  const lines = linesOf(style, clean, input.secrets ?? [], false);
   if (lines.length === 0) return null;
   const head = [
-    `**Reminder** for ${whenWords(input.at)}`,
+    `${style.bold('Reminder')} for ${whenWords(input.at)}`,
     ...(input.late ? ['It comes late: waivebot was not running then, or your bots were paused.'] : []),
-    input.by === 'bot' ? `Set by your bot ${botName({ ...input, task: '' })}, in its own words:` : 'You wrote:',
+    input.by === 'bot' ? `Set by your bot ${botName(style, { ...input, task: '' })}, in its own words:` : 'You wrote:',
     '',
   ].join('\n');
   // Always all of it: `MAX_REMINDER_CHARS` characters fit into one message however many of them need marks or lines of their own.
-  const { parts } = layOut(lines, DISCORD_CONTENT_MAX - head.length, 1);
+  const { parts } = layOut(style, lines, style.maxChars - head.length, 1);
   return parts[0] === undefined ? null : { message: `${head}${parts[0]}`, characters: clean.length };
 }
 
 export type ResultLine = 'failed' | 'budget' | 'paused' | 'missed' | 'stopped';
 
 /** The one line for a run that has no result: fixed words of the app's, never anything the bot or a model server said. */
-export function resultLine(input: ResultWords & { line: ResultLine }): string {
-  const task = `The scheduled task ${taskName(input)} (bot: ${botName(input)})`;
+export function resultLine(input: ResultWords & { line: ResultLine }, style: DmStyle = DISCORD_STYLE): string {
+  const task = `The scheduled task ${taskName(style, input)} (bot: ${botName(style, input)})`;
   const when = whenWords(input.at);
   switch (input.line) {
     case 'missed':
