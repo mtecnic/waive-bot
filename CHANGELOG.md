@@ -21,6 +21,7 @@ Every line below is built. What kind of test stands behind it, and on which mach
 - Memory is plain Markdown files: a bot suggests what to remember, and you accept, reword or decline.
 - A Team page shows who is working, waiting or resting, with a side chat for each task.
 - A bot can hand a task to another bot, and two to six bots can share one group chat.
+- When such a task comes back while you are elsewhere, the bot carries on with what you asked for, a few times in a row at most; one switch in Settings turns this off.
 - A lead bot splits a goal into tasks, hands them to helpers or to copies of itself, and writes the final answer.
 - Conversations are kept and reopen after a restart.
 - Workflows run a list of steps with limits on turns, tokens, cost and time.
