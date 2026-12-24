@@ -19,7 +19,7 @@ import { resolveSandboxPolicy } from './policy/sandboxPolicy';
 import { SignInRouteId } from '../shared/signin';
 import { AgentHostSupervisor } from './agentHostSupervisor';
 import { DiscordApprovalPosted } from '../shared/discordApprovals';
-import { forgetWithConnections } from './approvals/connectionGrants';
+import { forgetWithCalendars, forgetWithConnections } from './approvals/connectionGrants';
 import { DiscordResultPosted } from '../shared/discordResults';
 import type { GatewayStatus } from '../shared/gateway';
 import { TelegramApprovalPosted } from '../shared/telegramDm';
@@ -325,6 +325,7 @@ async function main(): Promise<void> {
   });
   // A removed connection, or one that points somewhere else now, takes what was allowed for it with it.
   forgetWithConnections(store, approvals);
+  forgetWithCalendars(store, approvals);
   const botSecrets = new BotSecrets(vault, { audit });
   // A deleted bot's saved logins go with it.
   botSecrets.attach(store);

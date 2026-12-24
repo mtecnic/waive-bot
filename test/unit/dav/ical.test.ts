@@ -60,6 +60,8 @@ describe('the lines of a calendar file', () => {
     const text = 'a, b; c \\ d\nnext';
     expect(plainText(escapeText(text))).toBe(text);
     expect(escapeText('x\r\nBEGIN:VALARM\u0007')).toBe('x\\nBEGIN:VALARM ');
+    // What some programs take for the end of a line would begin a new one there.
+    expect(escapeText('x\u2028A:1\u2029B:2\u0085C:3\u009f')).toBe('x A:1 B:2 C:3 ');
     expect(splitText('a\\;b;c', ';')).toEqual(['a\\;b', 'c']);
   });
 

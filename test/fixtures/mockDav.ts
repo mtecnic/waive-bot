@@ -152,6 +152,8 @@ export async function startMockDav(options: Partial<MockDavHabits> & { tls?: { k
           return /^R(RULE|DATE|ECURRENCE-ID)/m.test(text) || range === null || (Number(day) >= Number(range[1]) - 1 && Number(day) <= Number(range[2]) + 1);
         };
         const items = [...own.items].filter(([, item]) => inRange(item.text));
+        // Asked only which entries there are, it does not send them.
+        if (!/calendar-data/.test(seen.body)) return send(207, multistatus(items.map(([name, item]) => response(`${path}${name}`, d('getetag', esc(item.etag)))).join('')));
         return send(207, multistatus(items.map(([name, item]) => response(`${path}${name}`, `<CAL:calendar-data>${esc(expand && habits.expand === 'yes' && item.expanded !== undefined ? item.expanded : item.text)}</CAL:calendar-data>`)).join('')));
       }
       const wanted = [...seen.body.matchAll(/text-match[^>]*>([^<]*)</g)].map((found) => (found[1] ?? '').toLowerCase());

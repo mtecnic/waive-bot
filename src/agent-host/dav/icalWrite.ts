@@ -1,4 +1,5 @@
 import type { CalendarEventInput, CalendarEventPatch } from '../../shared/calendar';
+import { withoutHidden } from '../../shared/plainText';
 import { eventTimes } from '../calendar/times';
 import { lineOf, linesOf, readCalendarObject, readEvent, timeOf } from './ical';
 import type { CalendarObject, Component } from './ical';
@@ -137,4 +138,4 @@ export function patchEntry(object: CalendarObject, patch: CalendarEventPatch, no
 
 /** Text compared by what can be read in it: how it was broken into lines and spaces does not matter. */
 // eslint-disable-next-line no-control-regex -- the characters escapeText leaves out
-const flat = (text: string): string => text.replace(/[\u0000-\u001f\u007f\s]+/g, ' ').trim();
+const flat = (text: string): string => withoutHidden(text.replace(/[\u0000-\u001f\u007f-\u009f\s]+/g, ' ')).trim();

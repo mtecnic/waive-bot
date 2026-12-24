@@ -1,3 +1,5 @@
+import { Work } from './work';
+
 /**
  * When a repeating entry takes place (RFC 5545, RRULE), for the forms people
  * really use: every so many days, weeks, months or years, on certain
@@ -27,19 +29,26 @@ export interface RepeatRule {
 const DAY = 86_400_000;
 const WEEKDAYS = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
 
-function numbers(value: string, low: number, high: number, zero = false): number[] | null {
-  const out: number[] = [];
+/** A rule longer than this is not one a calendar program writes. */
+const MAX_RULE_CHARS = 1000;
+/** Different entries in one list ("BYMONTHDAY=1,15"): as many as a month has days, counted from either end. */
+const MAX_LIST = 62;
+
+/** The numbers of a list, each once however often it is written: the days are the same, only the work is not. */
+function numbers(value: string, low: number, high: number): number[] | null {
+  const out = new Set<number>();
   for (const part of value.split(',')) {
     if (!/^[+-]?\d{1,3}$/.test(part)) return null;
     const n = Number(part);
-    if (n < low || n > high || (n === 0 && !zero)) return null;
-    out.push(n);
+    if (n < low || n > high || n === 0) return null;
+    out.add(n);
   }
-  return out;
+  return out.size > MAX_LIST ? null : [...out];
 }
 
 /** Reads a rule, or null for one with a part that is not worked out here (hours, weeks of the year, days of the year). */
 export function readRule(value: string): RepeatRule | null {
+  if (value.length > MAX_RULE_CHARS) return null;
   const parts = new Map<string, string>();
   for (const part of value.trim().toUpperCase().split(';')) {
     if (part === '') continue;
@@ -76,8 +85,10 @@ export function readRule(value: string): RepeatRule | null {
           const found = /^([+-]?\d{1,2})?(SU|MO|TU|WE|TH|FR|SA)$/.exec(part);
           const nth = found?.[1] === undefined ? 0 : Number(found[1]);
           if (found === null || (found[1] !== undefined && (nth === 0 || Math.abs(nth) > 53))) return null;
-          rule.byDay.push({ nth, day: WEEKDAYS.indexOf(found[2] ?? '') });
+          const day = WEEKDAYS.indexOf(found[2] ?? '');
+          if (!rule.byDay.some((entry) => entry.nth === nth && entry.day === day)) rule.byDay.push({ nth, day });
         }
+        if (rule.byDay.length > MAX_LIST) return null;
         break;
       case 'BYMONTHDAY':
       case 'BYMONTH':
@@ -103,7 +114,8 @@ const daysInMonth = (year: number, month: number): number => new Date(Date.UTC(y
 const weekdayOf = (day: number): number => new Date(day).getUTCDay();
 
 /** The days of one month (as midnights) a monthly rule, or a yearly one with months, falls on. */
-function daysOfMonth(rule: RepeatRule, year: number, month: number, startDay: number): number[] {
+function daysOfMonth(rule: RepeatRule, year: number, month: number, startDay: number, work: Work): number[] {
+  work.step(8 + rule.byMonthDay.length + (rule.byDay.length === 0 ? 0 : 31 * (4 + rule.byDay.length + rule.byMonthDay.length)));
   const size = daysInMonth(year, month);
   const at = (day: number): number => Date.UTC(year, month, day);
   const wanted = rule.byMonthDay.map((day) => (day > 0 ? day : size + 1 + day)).filter((day) => day >= 1 && day <= size);
@@ -123,14 +135,15 @@ function daysOfMonth(rule: RepeatRule, year: number, month: number, startDay: nu
 }
 
 /** The days of one year a yearly rule falls on. */
-function daysOfYear(rule: RepeatRule, year: number, start: Date): number[] {
+function daysOfYear(rule: RepeatRule, year: number, start: Date, work: Work): number[] {
   const startDay = start.getUTCDate();
-  if (rule.byMonth.length > 0) return rule.byMonth.flatMap((month) => daysOfMonth(rule, year, month - 1, startDay));
+  if (rule.byMonth.length > 0) return rule.byMonth.flatMap((month) => daysOfMonth(rule, year, month - 1, startDay, work));
   if (rule.byDay.length === 0) {
-    if (rule.byMonthDay.length > 0) return Array.from({ length: 12 }, (_unused, month) => daysOfMonth(rule, year, month, startDay)).flat();
-    return daysOfMonth(rule, year, start.getUTCMonth(), startDay);
+    if (rule.byMonthDay.length > 0) return Array.from({ length: 12 }, (_unused, month) => daysOfMonth(rule, year, month, startDay, work)).flat();
+    return daysOfMonth(rule, year, start.getUTCMonth(), startDay, work);
   }
   // Without months the number in front of a weekday counts through the whole year.
+  work.step(366 * (4 + rule.byDay.length + rule.byMonthDay.length));
   const first = Date.UTC(year, 0, 1);
   const size = Math.round((Date.UTC(year + 1, 0, 1) - first) / DAY);
   const out: number[] = [];
@@ -148,7 +161,8 @@ function daysOfYear(rule: RepeatRule, year: number, start: Date): number[] {
   return out;
 }
 
-function bySetPos(rule: RepeatRule, days: number[]): number[] {
+function bySetPos(rule: RepeatRule, days: number[], work: Work): number[] {
+  work.step(days.length * (2 + rule.bySetPos.length));
   const sorted = [...new Set(days)].sort((a, b) => a - b);
   if (rule.bySetPos.length === 0) return sorted;
   return sorted.filter((_day, i) => rule.bySetPos.includes(i + 1) || rule.bySetPos.includes(i - sorted.length));
@@ -169,11 +183,16 @@ export interface OccurrencesInput {
   withinUntil(wall: number): boolean;
   /** No more than so many are wanted, the earliest ones. */
   max?: number;
+  /** What may be spent on it. */
+  work?: Work;
 }
 
-/** The wall-clock beginnings of an entry's occurrences in a stretch of time, in order, or null when there is too much to work out. */
+/**
+ * The wall-clock beginnings of an entry's occurrences in a stretch of time, in order, or null when there are too many
+ * days, weeks, months or years to look at. Throws a TooMuchWorkError when it takes more than `work` allows.
+ */
 export function occurrences(input: OccurrencesInput): number[] | null {
-  const { rule, start, from, to } = input;
+  const { rule, start, from, to, work = new Work() } = input;
   const startDate = new Date(start);
   const startDay = Date.UTC(startDate.getUTCFullYear(), startDate.getUTCMonth(), startDate.getUTCDate());
   const timeOfDay = start - startDay;
@@ -182,6 +201,7 @@ export function occurrences(input: OccurrencesInput): number[] | null {
   const max = input.max ?? Number.POSITIVE_INFINITY;
   /** Takes one occurrence. False once nothing later can count any more. */
   const take = (wall: number): boolean => {
+    work.step();
     if (left <= 0 || wall > to || out.length >= max || !input.withinUntil(wall)) return false;
     left -= 1;
     if (wall >= from) out.push(wall);
@@ -212,10 +232,10 @@ export function occurrences(input: OccurrencesInput): number[] | null {
     if (rule.freq === 'MONTHLY') {
       const begins = Date.UTC(startDate.getUTCFullYear(), startDate.getUTCMonth() + step, 1);
       const date = new Date(begins);
-      return { begins, days: inMonths(begins) ? bySetPos(rule, daysOfMonth(rule, date.getUTCFullYear(), date.getUTCMonth(), startDate.getUTCDate())) : [] };
+      return { begins, days: inMonths(begins) ? bySetPos(rule, daysOfMonth(rule, date.getUTCFullYear(), date.getUTCMonth(), startDate.getUTCDate(), work), work) : [] };
     }
     const year = startDate.getUTCFullYear() + step;
-    return { begins: Date.UTC(year, 0, 1), days: bySetPos(rule, daysOfYear(rule, year, startDate)) };
+    return { begins: Date.UTC(year, 0, 1), days: bySetPos(rule, daysOfYear(rule, year, startDate, work), work) };
   };
 
   // An entry that has repeated for years is not counted through from its first day, unless its number of times is limited.
@@ -227,6 +247,7 @@ export function occurrences(input: OccurrencesInput): number[] | null {
   }
   for (let looked = 0; ; n += 1, looked += 1) {
     if (looked > MAX_PERIODS) return null;
+    work.step(8 + rule.byDay.length + rule.byMonthDay.length);
     const { begins, days } = period(n);
     if (!Number.isFinite(begins)) return null;
     if (begins > to) return out;

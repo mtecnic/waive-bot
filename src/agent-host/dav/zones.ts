@@ -35,6 +35,8 @@ const MAX_KNOWN = 500;
 
 /** A zone by the name the world's time zone table gives it ("Europe/Berlin"), or null. */
 export function ianaZone(name: string): Zone | null {
+  // Longer than any name there is, and nothing to remember.
+  if (name.length > 64) return null;
   const have = known.get(name);
   if (have !== undefined) return have;
   let zone: Zone | null = null;

@@ -1,5 +1,6 @@
 import type { DavCheckPart, DavCheckResult, DavFound } from '../../shared/dav';
 import { davUrl, MAX_DAV_COLLECTIONS } from '../../shared/dav';
+import { clip, withoutHidden } from '../../shared/plainText';
 import { MailConnectorError } from '../mail/types';
 import { CALDAV, CARDDAV, createDavClient, DAV, DavElsewhereError, hrefWithin, propOf } from './client';
 import type { DavClient, DavClientOptions, DavResource } from './client';
@@ -44,16 +45,17 @@ function isReadOnly(resource: DavResource): boolean {
   return names.length > 0 && !names.some((name) => name === 'all' || name === 'write' || name === 'write-content' || name === 'bind');
 }
 
+/** A name is one line of text, and nothing in it is unseen or turns the writing round: the owner chooses by it. */
 function plainName(text: string | undefined, href: string): string {
-  // eslint-disable-next-line no-control-regex -- a name is one line of text; anything else in it is not shown
-  const name = (text ?? '').replace(/[\u0000-\u001f\u007f\u200b-\u200f\u2028-\u202e\u2066-\u2069]+/g, ' ').replace(/\s+/g, ' ').trim();
-  if (name !== '') return name.slice(0, 200);
+  const line = (from: string): string => clip(withoutHidden(from.slice(0, 2000)).replace(/\s+/g, ' ').trim(), 200);
   const last = new URL(href).pathname.split('/').filter((part) => part !== '').at(-1) ?? '';
+  let named = last;
   try {
-    return decodeURIComponent(last).slice(0, 200) || 'Without a name';
+    named = decodeURIComponent(last);
   } catch {
-    return last.slice(0, 200) || 'Without a name';
+    // Shown as it stands in the address.
   }
+  return line(text ?? '') || line(named) || 'Without a name';
 }
 
 /** An address from an answer, made whole. Whether the app may go there is the client's to say. */

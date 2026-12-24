@@ -6,7 +6,11 @@ import { MailConnectorError } from '../mail/types';
 import type { MailConnectorErrorKind } from '../mail/types';
 
 export interface CalendarConnector {
-  list(query: CalendarQuery, signal: AbortSignal): Promise<CalendarEvent[]>;
+  /**
+   * The entries of a period. Where the app itself reads the calendar's files, one that is broken, or that takes more
+   * to work out than it should, is left out and the rest is given all the same; `leftOut` then hears how many.
+   */
+  list(query: CalendarQuery, signal: AbortSignal, leftOut?: (entries: number) => void): Promise<CalendarEvent[]>;
   /** Creates exactly the event given. Whether it may be created was settled before this is called. */
   create(input: CalendarEventInput, signal: AbortSignal): Promise<{ id: string }>;
   /**

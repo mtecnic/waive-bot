@@ -45,6 +45,10 @@ export function formatContact(contact: FoundContact): string {
   ].join(' | ')}`;
 }
 
+/** What is missing is said, so that nobody takes the rest for everything. */
+const leftOutText = (n: number): string =>
+  `${n === 1 ? 'One contact was' : `${String(n)} contacts were`} left out: ${n === 1 ? 'it is' : 'they are'} broken, or too big or too complicated for the app to read. Whoever is looked for may be among what was left out. Tell the user.`;
+
 /** Never in words that could be read as "there is no such person". */
 function searchFailure(err: unknown): ToolOutput {
   const what = 'The address book could not be searched';
@@ -90,13 +94,15 @@ export function createContactsTools(deps: ContactsServiceDeps): AnyToolSpec[] {
       // How many, never who or what was asked for: both are private.
       await note('read', `${String(contacts.length)} contacts`);
       const partly = found.partly ? '\nOne address book is too big to be looked through whole, so only its own search was used there. Try another spelling, or part of the name.' : '';
+      const left = found.leftOut === 0 ? '' : `\n${leftOutText(found.leftOut)}`;
       if (contacts.length === 0) {
-        return { ok: true, modelText: `The address book of ${mailbox.address} was searched and has nobody that fits.${partly}`, summary: 'Nobody in the address book fits', meta: { outside: 'none' } };
+        const said = left === '' ? `The address book of ${mailbox.address} was searched and has nobody that fits.` : `Nobody that fits was found in what could be read of the address book of ${mailbox.address}.`;
+        return { ok: true, modelText: `${said}${left}${partly}`, summary: left === '' ? 'Nobody in the address book fits' : 'Nobody found; some contacts could not be read', meta: { outside: 'none' } };
       }
       const more = found.more ? '\nThere are more that fit than are shown. Use more of the name to narrow it down.' : '';
       return {
         ok: true,
-        modelText: `${String(contacts.length)} ${contacts.length === 1 ? 'entry' : 'entries'} in the address book of ${mailbox.address}:\n${contacts.map(formatContact).join('\n')}${more}${partly}`,
+        modelText: `${String(contacts.length)} ${contacts.length === 1 ? 'entry' : 'entries'} in the address book of ${mailbox.address}:\n${contacts.map(formatContact).join('\n')}${more}${left}${partly}`,
         summary: `Found ${String(contacts.length)} ${contacts.length === 1 ? 'contact' : 'contacts'}`,
       };
     },

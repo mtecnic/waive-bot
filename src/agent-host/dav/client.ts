@@ -4,6 +4,7 @@ import { MailConnectorError } from '../mail/types';
 import { FetchFailedError, FetchRefusedError, safeFetch } from '../web/fetch';
 import type { SafeFetchOptions } from '../web/fetch';
 import { ssrfTestHosts } from '../web/ssrf';
+import { TooMuchWorkError } from './work';
 import { parseXml, XmlError } from './xml';
 import type { XmlElement } from './xml';
 
@@ -18,8 +19,9 @@ import type { XmlElement } from './xml';
  *   own network is reached only where the owner typed exactly that host and
  *   port, and every address a name leads to is checked first (web/ssrf.ts);
  * - this process holds a stand-in for the password (a broker handle). The
- *   main process puts the password in, and holds the same rule about where
- *   to (main/broker/credentialBroker.ts);
+ *   main process puts the password in, and holds a narrower rule about where
+ *   to: only into the calendars or address books the owner chose
+ *   (main/broker/credentialBroker.ts);
  * - a redirect is followed by hand, for reading only, within the same rule.
  *   A change is never sent anywhere but where it was meant to go;
  * - every answer is read up to a fixed size and in a fixed time;
@@ -60,12 +62,15 @@ export interface DavReply {
 export class DavElsewhereError extends MailConnectorError {
   readonly host: string;
 
-  constructor(host: string) {
-    super('protocol', 'The server pointed to another address. The password goes only to the address the owner entered, so nothing was sent there.');
+  constructor(host: string, message = 'The server pointed to another address. The password goes only to the address the owner entered, so nothing was sent there.') {
+    super('protocol', message);
     this.name = 'DavElsewhereError';
     this.host = host.slice(0, 253);
   }
 }
+
+/** The address is within the rule, and main still sent nothing: a calendar that was moved, or one the owner has taken out since. */
+const NOT_CHOSEN = 'This led to a place on the server that is not a calendar or address book the owner chose, so nothing was sent there. The owner has to press "Check" on the mailbox again.';
 
 /** The answer is bigger than what is read at once. */
 export class DavTooMuchError extends MailConnectorError {
@@ -186,7 +191,7 @@ export function createDavClient(options: DavClientOptions): DavClient {
     } catch (err) {
       if (err instanceof FetchRefusedError) {
         if (err.detail === 'private-address') throw new MailConnectorError('protocol', 'The server\u2019s name leads to an address the app does not connect to.');
-        throw new DavElsewhereError(url.host);
+        throw davMayGo(options.address, url) ? new DavElsewhereError(url.host, NOT_CHOSEN) : new DavElsewhereError(url.host);
       }
       if (err instanceof FetchFailedError) {
         if (err.reason === 'timeout') throw new MailConnectorError('timeout', 'The server did not answer in time.');
@@ -235,6 +240,7 @@ export function createDavClient(options: DavClientOptions): DavClient {
       try {
         root = parseXml(reply.body);
       } catch (err) {
+        if (err instanceof TooMuchWorkError) throw new DavTooMuchError();
         if (err instanceof XmlError) throw new MailConnectorError('protocol', 'The server\u2019s answer could not be read.');
         throw err;
       }
@@ -261,7 +267,7 @@ function resourcesOf(root: XmlElement): DavResource[] {
       const status = statusOf(propstat.children.find((entry) => entry.ns === DAV && entry.name === 'status'));
       // A property that was refused or is not there comes in a group of its own. One without a status is taken as given.
       if (status !== undefined && (status < 200 || status >= 300)) continue;
-      for (const prop of propstat.children) if (prop.ns === DAV && prop.name === 'prop') props.push(...prop.children);
+      for (const prop of propstat.children) if (prop.ns === DAV && prop.name === 'prop') for (const one of prop.children) props.push(one);
     }
     const status = statusOf(own('status')[0]);
     out.push({ href, ...(status !== undefined ? { status } : {}), props });

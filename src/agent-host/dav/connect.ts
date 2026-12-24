@@ -50,7 +50,7 @@ export function davCalendarOf(deps: DavConnectDeps, mailbox: MailboxConfig, botI
       now,
     });
   return {
-    list: async (query, signal) => (await made()).list(query, signal),
+    list: async (query, signal, leftOut) => (await made()).list(query, signal, leftOut),
     get: async (id, signal) => (await made()).get(id, signal),
     create: async (input, signal) => (await made()).create(input, signal),
     update: async (id, patch, opts, signal) => (await made()).update(id, patch, opts, signal),

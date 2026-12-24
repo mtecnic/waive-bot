@@ -1,21 +1,24 @@
 import { z } from 'zod';
 import type { ApprovalRequestInput } from '../../shared/approvals';
 import { CalendarChangeInput, CalendarEventInput } from '../../shared/calendar';
-import type { CalendarEvent, CalendarEventPatch, CalendarQuery } from '../../shared/calendar';
+import type { CalendarEvent, CalendarEventPatch, CalendarPlace, CalendarQuery } from '../../shared/calendar';
 import { davCalendars, hasCalendar } from '../../shared/dav';
+import type { DavCollection } from '../../shared/dav';
 import type { ApprovalResolved } from '../../shared/ipc';
 import { EmailAddress } from '../../shared/mail';
 import type { MailboxConfig, MailboxCredential, MailUse } from '../../shared/mail';
 import { grantFor, mailboxesFor } from '../../shared/mailAccess';
+import { clip as clipWhole, withoutHidden } from '../../shared/plainText';
 import type { Settings } from '../../shared/settings';
 import type { AnyToolSpec, ApprovalDescriptor, HostServices, Log, ScopedSecret, ToolOutput, ToolSpec } from '../contracts';
-import { calendarForNew, NO_CALENDAR_FOR_NEW_TEXT, PEOPLE_TEXT } from '../dav/caldav';
+import { calendarForNew, calendarOfEntry, NO_CALENDAR_FOR_NEW_TEXT, PEOPLE_TEXT } from '../dav/caldav';
 import { davCalendarOf } from '../dav/connect';
 import { MailConnectorError } from '../mail/types';
 import { PERMANENT_NOTE, REFUSAL_PREFIX, RETRY_NOTE, RefusedBeforeAsking } from '../tools/refusals';
 import { createGoogleCalendar, GOOGLE_CALENDAR_API_BASE } from './google';
 import { createMicrosoftCalendar } from './microsoft';
 import { apiBaseOf, createRestClient } from './restClient';
+import { calendarChangeRuleKey, calendarRuleKey } from './ruleKey';
 import { eventTimes } from './times';
 import { CalendarCannotError, CalendarChangedError } from './types';
 import type { CalendarConnector, CalendarService } from './types';
@@ -139,10 +142,14 @@ export function calendarFailure(err: unknown, doing: 'read' | 'add' | 'change' |
   }
 }
 
+/** What is missing is said, so that nobody takes the rest for everything. */
+export const leftOutText = (n: number): string =>
+  `${n === 1 ? 'One entry was' : `${n} entries were`} left out: ${n === 1 ? 'it is' : 'they are'} broken, or too big or too complicated for the app to work out, so there may be more in this period than is shown. Tell the user.`;
+
 /** One line per entry. Every word in it was written by somebody else and is framed as outside content by the executor. */
 export function formatEvents(events: readonly CalendarEvent[]): string {
   const clip = (text: string, max: number): string => {
-    const flat = text.replace(/\s+/g, ' ').trim();
+    const flat = withoutHidden(text).replace(/\s+/g, ' ').trim();
     return flat.length > max ? `${flat.slice(0, max)}… [cut]` : flat;
   };
   return events
@@ -164,14 +171,22 @@ export function formatEvents(events: readonly CalendarEvent[]): string {
     .join('\n');
 }
 
-/** The key a "yes" is remembered under. Made from the entry alone, so it is the same when the entry is asked about again. */
-export function calendarRuleKey(mailboxId: string): string {
-  return `calendar_create:${mailboxId}`;
+/** The calendar as the approval names it: its address, and its name without anything in it that cannot be seen. */
+const placeOf = (collection: DavCollection): CalendarPlace => ({ address: collection.href, name: clipWhole(withoutHidden(collection.name).replace(/\s+/g, ' ').trim(), 200) });
+
+/** Where new entries of this mailbox go now. Undefined for a signed-in mailbox, which has the one; null when the owner chose none. */
+function placeForNew(mailbox: MailboxConfig): CalendarPlace | null | undefined {
+  if (mailbox.provider !== 'imap') return undefined;
+  const chosen = calendarForNew(davCalendars(mailbox), mailbox.dav?.newEntriesIn);
+  return chosen === null ? null : placeOf(chosen);
 }
+
+/** "the calendar “Family” of owner@shop.example": with its name where a mailbox has several. */
+const calendarWords = (place: CalendarPlace | undefined, address: string): string => (place === undefined || place.name === '' ? `the calendar of ${address}` : `the calendar "${place.name.slice(0, 80)}" of ${address}`);
 
 export function calendarSummary(input: CalendarEventInput, address: string): string {
   const guests = input.attendees.length === 0 ? '' : ` and invite ${input.attendees.length === 1 ? '1 person' : `${input.attendees.length} people`}`;
-  return `Add "${input.title.replace(/\s+/g, ' ').slice(0, 120)}" to the calendar of ${address}${guests}`;
+  return `Add "${input.title.replace(/\s+/g, ' ').slice(0, 120)}" to ${calendarWords(input.calendar, address)}${guests}`;
 }
 
 /** A value as text with its keys in a fixed order, so two payloads can be compared whatever order they were written in. */
@@ -181,15 +196,12 @@ function canonical(value: unknown): string {
   );
 }
 
-export function calendarChangeRuleKey(op: CalendarChangeInput['op'], mailboxId: string): string {
-  return `calendar_${op}:${mailboxId}`;
-}
-
 /** The entry as the owner is shown it before a change: read from the calendar, never taken from a model. */
 export function snapshotOf(event: CalendarEvent & { etag?: string }): CalendarChangeInput['before'] {
   const attendees = [...new Set(event.attendees.map((address) => address.trim().toLowerCase().slice(0, 320)).filter((address) => address !== ''))].sort().slice(0, 200);
   return {
-    title: event.title.slice(0, 300),
+    // Without what cannot be seen: the title stands on the card in the middle of the app's own words.
+    title: clipWhole(withoutHidden(event.title), 300),
     start: event.start.slice(0, 64),
     end: event.end.slice(0, 64),
     attendees,
@@ -212,9 +224,10 @@ export function calendarChangeSummary(change: CalendarChangeInput, address: stri
   const title = (change.before.title.replace(/\s+/g, ' ').trim() || '(no title)').slice(0, 120);
   const told = peopleTold(change.before, change.patch, address).length;
   const tell = !change.notifyAttendees || told === 0 ? '' : ` and tell ${told === 1 ? '1 person' : `${told} people`}`;
-  if (change.op === 'cancel') return `Cancel "${title}" in the calendar of ${address}${tell}`;
+  const where = calendarWords(change.calendar, address);
+  if (change.op === 'cancel') return `Cancel "${title}" in ${where}${tell}`;
   const moved = change.patch?.start !== undefined ? ` (new start: ${change.patch.start.slice(0, 40)})` : '';
-  return `Change "${title}" in the calendar of ${address}${moved}${tell}`;
+  return `Change "${title}" in ${where}${moved}${tell}`;
 }
 
 /**
@@ -224,7 +237,10 @@ export function calendarChangeSummary(change: CalendarChangeInput, address: stri
  *
  * Through a password mailbox's calendar nobody can be invited, told or taken
  * off, so an entry with other people on it is refused before the owner is
- * asked anything.
+ * asked anything. Such a mailbox can have several calendars, so there the
+ * calendar is part of what the owner is asked and says yes to: when new
+ * entries go somewhere else by the time an approved one would be written,
+ * nothing is written and the owner has to be asked again.
  *
  * A change or a cancellation is described from the entry as the calendar
  * itself holds it (never from a model's account of it), that description is
@@ -289,18 +305,21 @@ export function createCalendarService(deps: CalendarServiceDeps): CalendarServic
       if (!attendees.includes(address.data)) attendees.push(address.data);
     }
     attendees.sort();
-    if (mailbox.provider === 'imap') {
-      if (attendees.length > 0) return refusal(PEOPLE_TEXT, 'Not done: nobody can be invited through this calendar', true);
-      if (calendarForNew(davCalendars(mailbox), mailbox.dav?.newEntriesIn) === null) return refusal(NO_CALENDAR_FOR_NEW_TEXT, 'Not done: no calendar was chosen for new entries', true);
-    }
+    if (mailbox.provider === 'imap' && attendees.length > 0) return refusal(PEOPLE_TEXT, 'Not done: nobody can be invited through this calendar', true);
+    const calendar = placeForNew(mailbox);
+    if (calendar === null) return refusal(NO_CALENDAR_FOR_NEW_TEXT, 'Not done: no calendar was chosen for new entries', true);
+    const location = withoutHidden(args.location ?? '');
+    const description = withoutHidden(args.description ?? '');
     const parsed = CalendarEventInput.safeParse({
       mailboxId: mailbox.id,
-      title: args.title.trim(),
+      ...(calendar !== undefined ? { calendar } : {}),
+      // What the owner cannot see on the card does not go into the calendar either.
+      title: withoutHidden(args.title).trim(),
       start: args.start.trim(),
       end: args.end.trim(),
       ...(args.timezone !== undefined && args.timezone.trim() !== '' ? { timezone: args.timezone.trim() } : {}),
-      ...(args.location !== undefined && args.location.trim() !== '' ? { location: args.location.trim() } : {}),
-      ...(args.description !== undefined && args.description.trim() !== '' ? { description: args.description } : {}),
+      ...(location.trim() !== '' ? { location: location.trim() } : {}),
+      ...(description.trim() !== '' ? { description } : {}),
       attendees,
       // Decided by code from the guest list, never by the model.
       sendsInvitations: attendees.length > 0,
@@ -332,6 +351,14 @@ export function createCalendarService(deps: CalendarServiceDeps): CalendarServic
     return made;
   };
 
+  /** Whether an approved entry would still go where the owner was told it goes. By the address: a name can be given to another calendar. */
+  const goesWhereApproved = (input: CalendarEventInput, mailbox: MailboxConfig): boolean => {
+    const now = placeForNew(mailbox);
+    return now !== null && now?.address === input.calendar?.address;
+  };
+
+  /** The entry each call was described as, so `run` adds exactly what `approval` described last. */
+  const describedNew = new WeakMap<object, CalendarEventInput>();
   /** What a change is described from, kept per call so `run` acts on exactly what `approval` described last. */
   const described = new WeakMap<object, { change: CalendarChangeInput; mailbox: MailboxConfig }>();
 
@@ -352,9 +379,11 @@ export function createCalendarService(deps: CalendarServiceDeps): CalendarServic
     if (op === 'update') {
       const wanted = args as UpdateArgs;
       patch = {};
-      if (wanted.title !== undefined && wanted.title.trim() !== '') patch.title = wanted.title.trim();
-      if (wanted.location !== undefined) patch.location = wanted.location.trim();
-      if (wanted.description !== undefined) patch.description = wanted.description;
+      // What the owner cannot see on the card does not go into the calendar either.
+      const title = withoutHidden(wanted.title ?? '').trim();
+      if (title !== '') patch.title = title;
+      if (wanted.location !== undefined) patch.location = withoutHidden(wanted.location).trim();
+      if (wanted.description !== undefined) patch.description = withoutHidden(wanted.description);
       if (wanted.start !== undefined || wanted.end !== undefined) {
         if (wanted.start === undefined || wanted.end === undefined) return refusal('A new time needs both `start` and `end`.', 'Not done: a new time needs a start and an end');
         patch.start = wanted.start.trim();
@@ -394,9 +423,11 @@ export function createCalendarService(deps: CalendarServiceDeps): CalendarServic
     const before = snapshotOf(current);
     // Before the owner is asked: they are not to say yes to something that then cannot be done properly.
     if (mailbox.provider === 'imap' && peopleTold(before, patch, mailbox.address).length > 0) return refusal(PEOPLE_TEXT, 'Not done: there are other people on the entry', true);
+    const place = mailbox.provider === 'imap' ? calendarOfEntry(davCalendars(mailbox), args.event_id) : null;
     const parsed = CalendarChangeInput.safeParse({
       op,
       mailboxId: mailbox.id,
+      ...(place !== null ? { calendar: placeOf(place) } : {}),
       eventId: args.event_id,
       before,
       ...(patch !== undefined ? { patch } : {}),
@@ -463,7 +494,7 @@ export function createCalendarService(deps: CalendarServiceDeps): CalendarServic
     return {
       kind: 'calendar-event',
       action: 'calendar-write',
-      ruleKey: calendarChangeRuleKey(change.op, mailbox.id),
+      ruleKey: calendarChangeRuleKey(change.op, mailbox.id, change.calendar),
       summary: calendarChangeSummary(change, mailbox.address),
       payload: change,
       reason:
@@ -574,8 +605,9 @@ export function createCalendarService(deps: CalendarServiceDeps): CalendarServic
         ...(args.text !== undefined && args.text.trim() !== '' ? { text: args.text.trim() } : {}),
       };
       let events: CalendarEvent[];
+      let leftOut = 0;
       try {
-        events = (await connectorFor(mailbox, ctx.botId, 'calendar-read').list(query, ctx.signal)).slice(0, MAX_EVENTS);
+        events = (await connectorFor(mailbox, ctx.botId, 'calendar-read').list(query, ctx.signal, (entries) => (leftOut = entries))).slice(0, MAX_EVENTS);
       } catch (err) {
         await deps.audit
           .append({ kind: 'calendar', botId: ctx.botId, runId: ctx.runId, tool: 'calendar_events', status: 'failed', resource: `mailbox ${mailbox.id}`, detail: err instanceof MailConnectorError ? err.kind : 'error' })
@@ -583,9 +615,13 @@ export function createCalendarService(deps: CalendarServiceDeps): CalendarServic
         return calendarFailure(err, 'read');
       }
       await deps.audit
-        .append({ kind: 'calendar', botId: ctx.botId, runId: ctx.runId, tool: 'calendar_events', status: 'read', resource: `mailbox ${mailbox.id}`, detail: `${events.length} entries` })
+        .append({ kind: 'calendar', botId: ctx.botId, runId: ctx.runId, tool: 'calendar_events', status: 'read', resource: `mailbox ${mailbox.id}`, detail: `${events.length} entries${leftOut > 0 ? `, ${leftOut} left out` : ''}` })
         .catch(() => undefined);
       const period = `${query.from.slice(0, 10)} to ${query.to.slice(0, 10)}`;
+      const left = leftOut === 0 ? '' : leftOutText(leftOut);
+      if (events.length === 0 && left !== '') {
+        return { ok: true, modelText: `Nothing can be shown from the calendar of ${mailbox.address} for ${period}, but that does not mean that it is empty. ${left}`, summary: 'Calendar entries that could not be read' };
+      }
       if (events.length === 0) {
         // Said outright, so it cannot be confused with a failure, and a failure cannot be confused with it.
         return { ok: true, modelText: `The calendar of ${mailbox.address} was read and has no entries from ${period}${query.text !== undefined ? ' that mention those words' : ''}.`, summary: 'No calendar entries in that period' };
@@ -593,8 +629,8 @@ export function createCalendarService(deps: CalendarServiceDeps): CalendarServic
       const more = events.length >= query.limit ? `\n(Only the first ${query.limit} are shown; ask for a shorter period to see the rest.)` : '';
       return {
         ok: true,
-        modelText: `${events.length} calendar ${events.length === 1 ? 'entry' : 'entries'} for ${mailbox.address}, ${period}:\n${formatEvents(events)}${more}`,
-        summary: `${events.length} calendar ${events.length === 1 ? 'entry' : 'entries'}`,
+        modelText: `${events.length} calendar ${events.length === 1 ? 'entry' : 'entries'} for ${mailbox.address}, ${period}:\n${formatEvents(events)}${more}${left === '' ? '' : `\n(${left})`}`,
+        summary: `${events.length} calendar ${events.length === 1 ? 'entry' : 'entries'}${leftOut > 0 ? `, ${leftOut} could not be read` : ''}`,
       };
     },
   };
@@ -617,10 +653,11 @@ export function createCalendarService(deps: CalendarServiceDeps): CalendarServic
       const entry = entryFor(args, ctx.botId);
       if ('ok' in entry) return Promise.reject(new RefusedBeforeAsking(entry));
       const { input, mailbox } = entry;
+      describedNew.set(args as object, input);
       return Promise.resolve({
         kind: 'calendar-event',
         action: 'calendar-write',
-        ruleKey: calendarRuleKey(mailbox.id),
+        ruleKey: calendarRuleKey(mailbox.id, input.calendar),
         summary: calendarSummary(input, mailbox.address),
         payload: input,
         reason: input.attendees.length > 0 ? 'The bot wants to add this to your calendar. The people listed would get an invitation in your name.' : 'The bot wants to add this to your calendar.',
@@ -630,9 +667,19 @@ export function createCalendarService(deps: CalendarServiceDeps): CalendarServic
       });
     },
     async run(args, ctx): Promise<ToolOutput> {
-      const entry = entryFor(args, ctx.botId);
-      if ('ok' in entry) return entry;
-      const { input, mailbox } = entry;
+      const input = describedNew.get(args as object);
+      describedNew.delete(args as object);
+      // Nothing was described for this call, so nothing was approved for it.
+      if (input === undefined) return refusal('The entry was not added: the owner was not asked about it.', 'Not done: nobody was asked');
+      // The grant may have been taken away while the question was open.
+      const mailbox = pick(ctx.botId, input.mailboxId, 'calendar-write');
+      if ('ok' in mailbox) return mailbox;
+      if (!goesWhereApproved(input, mailbox)) {
+        return refusal(
+          'The owner chose another calendar for new entries after they were asked, so the entry was NOT added: they said yes to the calendar it would have gone into then. Call this tool again and the owner is asked about the calendar as it is now.',
+          'Not done: new entries go into another calendar now',
+        );
+      }
       try {
         await create(input, mailbox, ctx.botId, ctx.signal);
       } catch (err) {
@@ -641,7 +688,7 @@ export function createCalendarService(deps: CalendarServiceDeps): CalendarServic
       const invited = input.attendees.length === 0 ? '' : ` Invitations were sent to ${input.attendees.join(', ')}.`;
       return {
         ok: true,
-        modelText: `Added "${input.title}" to the calendar of ${mailbox.address}, starting ${input.start}.${invited}`,
+        modelText: `Added "${input.title}" to ${calendarWords(input.calendar, mailbox.address)}, starting ${input.start}.${invited}`,
         summary: `Added "${input.title.slice(0, 80)}" to the calendar`,
         ui: { kind: 'calendar', title: input.title, start: input.start },
       };
@@ -737,8 +784,8 @@ export function createCalendarService(deps: CalendarServiceDeps): CalendarServic
     if (typeof event.payload === 'object' && event.payload !== null && 'op' in event.payload) return onResolvedChange(event);
     const parsed = CalendarEventInput.strict().safeParse(event.payload);
     if (!parsed.success) return deps.log('an allowed calendar entry was not in the expected form; nothing was added');
-    const input = parsed.data;
-    const mailbox = deps.settings().mail.mailboxes.find((entry) => entry.id === input.mailboxId);
+    let input = parsed.data;
+    const mailbox = deps.settings().mail.mailboxes.find((entry) => entry.id === parsed.data.mailboxId);
     const note = (status: string, detail: string): Promise<void> =>
       deps.audit.append({ kind: 'calendar', botId: event.botId, tool: 'calendar_create', action: 'calendar-write', status, resource: `mailbox ${input.mailboxId}`, detail, payloadHash: event.payloadHash }).catch(() => undefined);
     // The grant may have been taken away between the request and the yes.
@@ -754,6 +801,14 @@ export function createCalendarService(deps: CalendarServiceDeps): CalendarServic
     } catch {
       return note('not-created', 'times-not-usable');
     }
+    // New entries go into another calendar than the one the owner said yes to: their yes does not cover that one.
+    const fresh = goesWhereApproved(input, mailbox);
+    if (!fresh) {
+      const { calendar: _before, ...rest } = input;
+      const now = placeForNew(mailbox);
+      if (now === null) return note('not-created', 'no calendar is chosen for new entries');
+      input = { ...rest, ...(now !== undefined ? { calendar: now } : {}) };
+    }
     const id = `deferred-${event.approvalId}`.slice(0, 96);
     const request: ApprovalRequestInput = {
       runId: id,
@@ -761,10 +816,10 @@ export function createCalendarService(deps: CalendarServiceDeps): CalendarServic
       botId: event.botId,
       kind: 'calendar-event',
       action: 'calendar-write',
-      ruleKey: calendarRuleKey(input.mailboxId),
+      ruleKey: calendarRuleKey(input.mailboxId, input.calendar),
       summary: calendarSummary(input, mailbox.address),
       payload: input,
-      reason: '',
+      reason: fresh ? '' : 'New entries go into another calendar since you allowed the first request, so nothing was added and you are asked again.',
       // Nobody is waiting on this request: anything other than the saved yes for this exact entry leaves it undone.
       unattended: true,
       alwaysAllowOffered: false,
@@ -772,10 +827,13 @@ export function createCalendarService(deps: CalendarServiceDeps): CalendarServic
     };
     const controller = new AbortController();
     const decision = await approvals.request(request, controller.signal);
-    if (decision.outcome !== 'approved') return note('not-created', `approval ${decision.outcome}`);
+    if (decision.outcome !== 'approved') return note('not-created', `${fresh ? '' : 'calendar-changed; asked again; '}approval ${decision.outcome}`);
     if (!(await approvals.redeem(decision.token, input))) return note('not-created', 'approval-not-accepted');
+    // The choice may have changed once more while the question was on its way.
+    const at = deps.settings().mail.mailboxes.find((entry) => entry.id === input.mailboxId);
+    if (at === undefined || !goesWhereApproved(input, at)) return note('not-created', 'calendar-changed');
     try {
-      await create(input, mailbox, event.botId, AbortSignal.timeout(60_000));
+      await create(input, at, event.botId, AbortSignal.timeout(60_000));
     } catch (err) {
       deps.log('an allowed calendar entry could not be added', err);
       await note('failed', err instanceof MailConnectorError ? err.kind : 'error');

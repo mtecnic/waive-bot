@@ -1,3 +1,5 @@
+import { Work } from './work';
+
 /**
  * The XML of calendar and contacts servers, and nothing more of XML than
  * they use.
@@ -34,6 +36,10 @@ export class XmlError extends Error {
 export const MAX_XML_DEPTH = 32;
 export const MAX_XML_ELEMENTS = 200_000;
 const MAX_ATTRIBUTES = 32;
+/** Prefixes that stand for something inside one element, counted with those from around it. Servers use a handful. */
+export const MAX_XML_PREFIXES = 64;
+/** So long one document may take. It is read in one go, so everything else in the process waits for it. */
+const MAX_XML_MS = 4000;
 const MAX_NAME_CHARS = 200;
 
 const NAMED: Readonly<Record<string, string>> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
@@ -61,16 +67,34 @@ function decode(raw: string): string {
 
 const isSpace = (char: string | undefined): boolean => char === ' ' || char === '\n' || char === '\t' || char === '\r';
 
+/** Prefix to namespace, as declared on one element; what is not there is looked for in the element around it. */
+interface Scope {
+  own: Map<string, string>;
+  above: Scope | undefined;
+  /** How many there are, down to here. */
+  size: number;
+}
+
 interface Open {
   element: XmlElement;
   raw: string;
-  /** Prefix to namespace, as it stands inside this element. */
-  scope: ReadonlyMap<string, string>;
+  scope: Scope | undefined;
   text: string[];
 }
 
-/** Reads one document and returns its outermost element. Throws an XmlError for anything that is not one. */
-export function parseXml(bytes: Uint8Array): XmlElement {
+function namespaceOf(scope: Scope | undefined, prefix: string): string | undefined {
+  for (let at = scope; at !== undefined; at = at.above) {
+    const ns = at.own.get(prefix);
+    if (ns !== undefined) return ns;
+  }
+  return prefix === 'xml' ? 'xml' : undefined;
+}
+
+/**
+ * Reads one document and returns its outermost element. Throws an XmlError for anything that is not one, and a
+ * TooMuchWorkError when it takes more than `work` allows.
+ */
+export function parseXml(bytes: Uint8Array, work = new Work({ steps: Number.POSITIVE_INFINITY, until: performance.now() + MAX_XML_MS })): XmlElement {
   let source: string;
   try {
     source = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -100,6 +124,7 @@ export function parseXml(bytes: Uint8Array): XmlElement {
   };
 
   while (at < source.length) {
+    work.step(10);
     const next = source.indexOf('<', at);
     if (next === -1) {
       addText(decode(source.slice(at)));
@@ -145,8 +170,8 @@ export function parseXml(bytes: Uint8Array): XmlElement {
     const raw = source.slice(next + 1, i);
     if (!NAME.test(raw)) throw new XmlError('a name that is not one');
     const plain = new Map<string, string>();
-    const parent = stack.at(-1)?.scope;
-    let scope: ReadonlyMap<string, string> = parent ?? new Map([['xml', 'xml']]);
+    const around = stack.at(-1)?.scope;
+    let scope = around;
     let count = 0;
     let selfClosing = false;
     for (;;) {
@@ -168,11 +193,13 @@ export function parseXml(bytes: Uint8Array): XmlElement {
       const value = source.slice(quoteAt + 1, end);
       if (value.includes('<')) throw new XmlError('an attribute that is not one');
       count += 1;
+      work.step(5);
       if (count > MAX_ATTRIBUTES) throw new XmlError('more attributes than are read');
       if (name === 'xmlns' || name.startsWith('xmlns:')) {
-        const wider = new Map(scope);
-        wider.set(name === 'xmlns' ? '' : name.slice('xmlns:'.length), decode(value));
-        scope = wider;
+        if (scope === undefined || scope === around) scope = { own: new Map(), above: around, size: around?.size ?? 0 };
+        scope.own.set(name === 'xmlns' ? '' : name.slice('xmlns:'.length), decode(value));
+        scope.size += 1;
+        if (scope.size > MAX_XML_PREFIXES) throw new XmlError('more prefixes than are read');
       } else if (!name.includes(':')) {
         if (plain.has(name)) throw new XmlError('the same attribute twice');
         plain.set(name, decode(value));
@@ -182,7 +209,7 @@ export function parseXml(bytes: Uint8Array): XmlElement {
     }
     const colon = raw.indexOf(':');
     const prefix = colon === -1 ? '' : raw.slice(0, colon);
-    const ns = scope.get(prefix);
+    const ns = namespaceOf(scope, prefix);
     if (ns === undefined && prefix !== '') throw new XmlError('a prefix that stands for nothing');
     const element: XmlElement = { ns: ns ?? '', name: raw.slice(colon + 1), attributes: plain, children: [], text: '' };
     const above = stack.at(-1);

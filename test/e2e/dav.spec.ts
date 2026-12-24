@@ -109,6 +109,8 @@ test('the calendar and contacts of a password mailbox: checked, chosen, allowed 
   await openPlace(page, 'approvals');
   const item = page.getByTestId('approval-item').first();
   await expect(item).toContainText('Stocktaking');
+  // The question names the one calendar it is about; the mailbox has two.
+  await expect(item).toContainText('Family');
   await item.getByTestId('approval-allow-once').click();
   await openPlace(page, 'chat');
   await expect(assistantText(page, 2)).toContainText('Stocktaking is in your calendar.');

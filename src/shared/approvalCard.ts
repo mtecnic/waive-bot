@@ -165,6 +165,8 @@ export function grantWords(ruleKey: string): string {
   // Only given for a smart home: for a kind of action, or for one device or scene (homeRuleKey in ./homeAssistant).
   const [, connection, action, device] = /^connector:([^:]+):([^:]+)(?::([^:]+))?$/.exec(key) ?? [];
   if (connection !== undefined && action !== undefined) return `Do “${action.replace(/_/g, ' ')}” through the connection “${connection}”, ${device !== undefined ? `for “${device}” only` : 'for every device of that kind'}`;
+  const [, mailbox, place] = /^calendar_create:([^:]+)(?::([0-9a-f]{16}))?$/.exec(key) ?? [];
+  if (mailbox !== undefined) return `Add entries that invite nobody to ${place !== undefined ? `one calendar of the mailbox “${mailbox}”, the one the request named` : `the calendar of the mailbox “${mailbox}”`}`;
   return `Do “${key}”`;
 }
 

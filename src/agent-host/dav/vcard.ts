@@ -1,6 +1,8 @@
 import { EmailAddress } from '../../shared/mail';
+import { clip, withoutHidden } from '../../shared/plainText';
 import { plainText, readLines, splitText } from './lines';
 import type { TextLine } from './lines';
+import { Work } from './work';
 
 /**
  * Contacts as address books keep them (vCard 3 and 4, RFC 2426 and RFC
@@ -29,8 +31,11 @@ function kindOf(line: TextLine): string | undefined {
   return undefined;
 }
 
-// eslint-disable-next-line no-control-regex -- a name is one line of text, and nothing in it turns the writing around
-const oneLine = (text: string, max: number): string => text.replace(/[\u0000-\u001f\u007f\u200b\u200e\u200f\u2028-\u202e\u2066-\u2069]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+/** Of a line's value only so much is looked at. A name or a number is far shorter. */
+const MAX_VALUE_CHARS = 2000;
+
+/** A name is one line of text, and nothing in it is unseen or turns the writing round. */
+const oneLine = (text: string, max: number): string => clip(withoutHidden(text).replace(/\s+/g, ' ').trim(), max);
 
 function numberOf(value: string): string | null {
   // Version 4 writes a number as an address of its own: "tel:+49-30-1234;ext=12".
@@ -39,16 +44,20 @@ function numberOf(value: string): string | null {
   return /^(?=(?:.*\d){2})[+0-9][0-9 ()./*#-]{1,38}(?: ext\. \d{1,8})?$|^\([0-9][0-9 ()./*#-]{1,38}$/.test(text) ? text : null;
 }
 
-/** Every person or company in a file. Groups are left out: they are lists of others. */
-export function readContacts(text: string): Contact[] {
-  const lines = readLines(text);
+/**
+ * Every person or company in a file. Groups are left out: they are lists of others. Throws a TooMuchWorkError for a
+ * file that takes more than `work` allows.
+ */
+export function readContacts(text: string, work = new Work()): Contact[] {
+  const lines = readLines(text, work);
   if (lines === null) return [];
   const out: Contact[] = [];
   let card: TextLine[] | null = null;
   for (const line of lines) {
+    if (line.unreadable === true) continue;
     if (line.name === 'BEGIN' && line.value.trim().toUpperCase() === 'VCARD') card = [];
     else if (line.name === 'END' && line.value.trim().toUpperCase() === 'VCARD') {
-      const contact = card === null ? null : contactOf(card);
+      const contact = card === null ? null : contactOf(card, work);
       if (contact !== null) out.push(contact);
       card = null;
     } else card?.push(line);
@@ -56,7 +65,13 @@ export function readContacts(text: string): Contact[] {
   return out;
 }
 
-function contactOf(lines: readonly TextLine[]): Contact | null {
+/** Whether a file is a list of other contacts. Nobody is missing when nobody is found in one. */
+export const isGroup = (text: string): boolean => /^(?:[a-z0-9-]+\.)?(?:x-addressbookserver-)?kind[^:\r\n]{0,200}:\s*group\s*$/im.test(text);
+
+function contactOf(all: readonly TextLine[], work: Work): Contact | null {
+  // Each line is looked at a few times over, and what an address or a number is takes some more.
+  work.step(20 * all.length);
+  const lines = all.map((line) => (line.value.length > MAX_VALUE_CHARS ? { ...line, value: line.value.slice(0, MAX_VALUE_CHARS) } : line));
   if (lines.some((line) => (line.name === 'KIND' || line.name === 'X-ADDRESSBOOKSERVER-KIND') && line.value.trim().toLowerCase() === 'group')) return null;
   const first = (name: string): string | undefined => lines.find((line) => line.name === name && line.value.trim() !== '')?.value;
   const parts = splitText(first('N') ?? '', ';').map((part) => oneLine(splitText(part, ',').map(plainText).join(' '), 100));

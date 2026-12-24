@@ -3,8 +3,9 @@ import { MailConnectorError } from '../mail/types';
 import { forOwner } from './caldav';
 import { CARDDAV, DavElsewhereError, DavTooMuchError, propOf } from './client';
 import type { DavClient } from './client';
-import { digitsOf, matches, readContacts } from './vcard';
+import { digitsOf, isGroup, matches, readContacts } from './vcard';
 import type { Contact } from './vcard';
+import { Question, TooMuchWorkError } from './work';
 import { escapeXml } from './xml';
 
 /**
@@ -26,6 +27,8 @@ export interface ContactSearch {
   more: boolean;
   /** An address book was too big to be looked through; only the server's own search was used there. */
   partly: boolean;
+  /** So many files in the address books could not be read, or take more to work out than they should. The rest was searched. */
+  leftOut: number;
 }
 
 /** So many answers of a server are looked at for one question. */
@@ -43,26 +46,44 @@ const mentioning = (word: string): string =>
     `<a:filter test="anyof">${['FN', 'ORG', 'EMAIL', 'NICKNAME'].map((name) => `<a:prop-filter name="${name}"><a:text-match collation="i;unicode-casemap" match-type="contains">${escapeXml(word)}</a:text-match></a:prop-filter>`).join('')}</a:filter>`,
   );
 
-export async function searchContacts(client: DavClient, books: readonly DavCollection[], query: string, limit: number, signal: AbortSignal): Promise<ContactSearch> {
+export async function searchContacts(client: DavClient, books: readonly DavCollection[], query: string, limit: number, signal: AbortSignal, clock?: () => number): Promise<ContactSearch> {
   let partly = false;
   let cut = false;
+  let leftOut = 0;
+  const work = new Question(clock);
 
-  const ask = async (book: DavCollection, body: string): Promise<Contact[]> => {
+  const ask = async (book: DavCollection, body: string): Promise<{ fit: Contact[]; left: number }> => {
     const { resources } = await client.multistatus({ method: 'REPORT', url: book.href, depth: '1', body }, signal);
-    const out: Contact[] = [];
+    // Whatever the server took the question to mean, only what fits it is passed on.
+    const fit: Contact[] = [];
+    let looked = 0;
+    let left = 0;
     for (const resource of resources) {
       // A server that gives only a part says so with this status on the address book itself.
       if (resource.status === 507) cut = true;
       const text = propOf(resource, CARDDAV, 'address-data')?.text;
       if (text === undefined) continue;
-      if (out.length >= MAX_CARDS) {
+      if (looked >= MAX_CARDS) {
         cut = true;
         break;
       }
-      out.push(...readContacts(text));
+      await work.pause(signal, () => new MailConnectorError('unavailable', 'The request was stopped.'));
+      try {
+        const allowance = work.entry();
+        const contacts = readContacts(text, allowance);
+        if (contacts.length === 0 && !isGroup(text)) left += 1;
+        for (const contact of contacts) {
+          looked += 1;
+          // Comparing a contact with what is looked for takes the letters of both apart.
+          allowance.step(200);
+          if (matches(contact, query)) fit.push(contact);
+        }
+      } catch (err) {
+        if (!(err instanceof TooMuchWorkError)) throw err;
+        left += 1;
+      }
     }
-    // Whatever the server took the question to mean, only what fits it is passed on.
-    return out.filter((contact) => matches(contact, query));
+    return { fit, left };
   };
 
   const search = async (book: DavCollection): Promise<Contact[]> => {
@@ -72,8 +93,11 @@ export async function searchContacts(client: DavClient, books: readonly DavColle
     let searched = false;
     if (digitsOf(query) === null) {
       try {
-        const found = await ask(book, mentioning(word));
-        if (found.length > 0) return found;
+        const { fit, left } = await ask(book, mentioning(word));
+        if (fit.length > 0) {
+          leftOut += left;
+          return fit;
+        }
         searched = true;
       } catch (err) {
         const refused = err instanceof MailConnectorError && !(err instanceof DavElsewhereError) && (err.kind === 'protocol' || err.kind === 'auth' || err.kind === 'unavailable');
@@ -81,7 +105,9 @@ export async function searchContacts(client: DavClient, books: readonly DavColle
       }
     }
     try {
-      return await ask(book, ALL);
+      const { fit, left } = await ask(book, ALL);
+      leftOut += left;
+      return fit;
     } catch (err) {
       if (err instanceof DavTooMuchError) {
         if (!searched) throw new MailConnectorError('protocol', 'The address book is bigger than the app reads at once. Try a name or a longer part of one.');
@@ -99,5 +125,5 @@ export async function searchContacts(client: DavClient, books: readonly DavColle
     throw forOwner(err);
   }
   found.sort((a, b) => a.name.localeCompare(b.name));
-  return { contacts: found.slice(0, limit), more: cut || found.length > limit, partly };
+  return { contacts: found.slice(0, limit), more: cut || found.length > limit, partly, leftOut };
 }
