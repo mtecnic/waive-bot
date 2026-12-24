@@ -140,6 +140,8 @@ export interface TestOverrides {
   relay?: TestRelayOverrides;
   /** WAIVEBOT_TEST_BACKGROUND: a stand-in for the notification area, or none at all. */
   background?: TestBackgroundOverrides;
+  /** WAIVEBOT_TEST_RELEASES: a mock of the site this app's versions are published on. */
+  releasesOrigin?: string;
 }
 
 /** The part of the host overrides that arrives as one JSON document in WAIVEBOT_TEST_HOST. */
@@ -348,6 +350,12 @@ export function readTestOverrides(env: NodeJS.ProcessEnv, isPackaged: boolean): 
     const parsed = TestBackgroundOverrides.safeParse(parseJson(backgroundRaw));
     if (parsed.success) out.background = parsed.data;
     else console.warn('[test] ignored WAIVEBOT_TEST_BACKGROUND: not the expected JSON shape');
+  }
+
+  const releases = env.WAIVEBOT_TEST_RELEASES;
+  if (releases !== undefined && releases !== '') {
+    if (isLoopbackHttp(releases)) out.releasesOrigin = releases.replace(/\/+$/, '');
+    else console.warn('[test] ignored WAIVEBOT_TEST_RELEASES: only an http loopback address is accepted');
   }
 
   const documents = env.WAIVEBOT_TEST_DOCUMENTS;

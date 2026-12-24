@@ -79,6 +79,7 @@ import { ChatControlsPatch } from './sessions';
 import type { SessionSummary, SessionView } from './sessions';
 import { TelegramApprovalEdit, TelegramApprovalPost, TelegramApprovalPress, TelegramResultPost } from './telegramDm';
 import type { BackgroundPage, BackgroundStatus } from './background';
+import type { UpdateStatus } from './updates';
 import { LearnedCompat, ModelRef, Settings } from './settings';
 import type { BotFolderInfo } from './syncedFolders';
 
@@ -117,6 +118,11 @@ export const IPC = {
   backgroundPendingPage: 'background:pendingPage',
   /** main -> renderer: open this page (a click on the tray menu or on a notification). */
   backgroundNavigate: 'background:navigate',
+  /** Whether a newer version of the app has been published: what is known, a look right now, its page in the browser, and a change of any of it. */
+  updatesStatus: 'updates:status',
+  updatesLook: 'updates:look',
+  updatesOpen: 'updates:open',
+  updatesChanged: 'updates:changed',
   sessionsList: 'sessions:list',
   sessionsRead: 'sessions:read',
   sessionsRemove: 'sessions:remove',
@@ -905,6 +911,15 @@ export interface WaivebotApi {
     /** A page asked for by a click on the tray menu or a notification while this page was not listening yet. Null when none. */
     pendingPage(): Promise<BackgroundPage | null>;
     onNavigate(cb: (page: BackgroundPage) => void): () => void;
+  };
+  /** Being told about a newer version of the app. The switch is in the settings (`settings.updates`), and with it off nothing is asked. */
+  updates: {
+    status(): Promise<UpdateStatus>;
+    /** Asks now. With the switch off it only says what is known, which is nothing. */
+    look(): Promise<UpdateStatus>;
+    /** Opens the page of the newer version in the browser. Takes no address: the main process makes it. False when it did not open. */
+    open(): Promise<boolean>;
+    onChanged(cb: (status: UpdateStatus) => void): () => void;
   };
   sessions: {
     list(): Promise<SessionSummary[]>;

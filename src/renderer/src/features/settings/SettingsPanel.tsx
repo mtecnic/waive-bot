@@ -24,6 +24,7 @@ import { DiscordSettings } from './DiscordSettings';
 import { copy, problemText } from '../onboarding/copy';
 import { FallbackList, ModelRoles, SafetySettings, SelfCheck } from './AgentSettings';
 import { BackgroundSettings } from '../background/BackgroundSettings';
+import { UpdateSettings } from '../updates/UpdateSettings';
 import { takeSection } from './focus';
 import { ExtraKeyControl, LearnedNotes } from './ProviderExtras';
 import { draftFor, providerFromDraft } from './presets';
@@ -831,6 +832,7 @@ export function SettingsPanel({ settings }: { settings: Settings }) {
         <VoiceSettings settings={settings} />
         <InsightsPanel settings={settings} />
         <ImporterPanel />
+        <UpdateSettings settings={settings} />
         <EgressList settings={settings} />
         {!simple && <ChatSettings settings={settings} />}
       </div>

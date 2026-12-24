@@ -17,6 +17,7 @@ import { FlowDefinition } from './flows';
 import { RelaySettings } from './relay';
 import { MANAGED_PROVIDER_ID, ManagedRuntimeSettings } from './runtime';
 import { SignInRouteId, SignInSettings } from './signin';
+import { UpdateSettings } from './updates';
 import { VoiceSettings } from './voice';
 import { SearchSettings } from './search';
 import { TraceSettings } from './traces';
@@ -353,6 +354,8 @@ const SettingsObject = z
     delegation: DelegationSettings.optional(),
     /** Running without a window: the notification-area icon, notifications, starting with the computer. */
     background: BackgroundSettings.prefault({}),
+    /** Whether the app asks for a newer version of itself. Off until the owner switches it on. */
+    updates: UpdateSettings.prefault({}),
   })
   .refine((s) => new Set(s.bots.map((b) => b.id)).size === s.bots.length, {
     message: 'Two bots cannot share an id.',

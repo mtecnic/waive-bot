@@ -212,6 +212,7 @@ export const BRIDGE_MEMBERS: Record<string, string[]> = {
   settings: ['get', 'onChange', 'set'],
   vault: ['available', 'deleteSecret', 'hasSecret', 'onChanged', 'setSecret'],
   background: ['onNavigate', 'pendingPage', 'status'],
+  updates: ['look', 'onChanged', 'open', 'status'],
   providers: [
     'applyContextFix',
     'cancelHealthCheck',

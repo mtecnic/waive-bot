@@ -2950,3 +2950,17 @@ Unit: `modelOffers.test.ts` (the list, the arithmetic, the schemas), `ollamaPull
 - A computer that goes to sleep during a download is not kept awake. The download then fails or stands still, and the owner goes on with one press.
 - The free space is looked at once, before the start.
 - When the app is quit the download ends. It is not started again by itself, and the next start does not mention it.
+
+## 26. Telling the owner about a newer version (as built, 2026-12-24)
+
+| Part | File | What it does |
+|---|---|---|
+| Rules and types | `shared/updates.ts` | The one address, the settings (`updates.check`, false; `updates.notNow`), how versions are read and compared (three numbers, nothing else), and the address of a version's page, made from its numbers. |
+| The look | `main/updates/versionNotice.ts` | `GET https://github.com/mtecnic/waive-bot/releases/latest` with `redirect: 'manual'`. GitHub answers 302 and names the newest release in `location`, or the list of releases when there is none. `readLatest` takes exactly those two forms on that site; everything else is "no usable answer". The body is not read. Times: 30 seconds after the start, then when 24 hours have passed (1 hour after a failure), looked at every ten minutes because a timer stands still while a computer sleeps. Switching it off ends a request under way and forgets what was known. |
+| The bridge | `updates:status`, `updates:look`, `updates:open`, `updates:changed` | None takes anything from the page. With the switch off, `look` asks nobody. `open` opens the address made in main, so github.com did not have to join the list of sites a link in a chat may open. |
+| The window | `renderer/src/features/updates/` | The section "New versions" in Settings and the bar at the top. |
+| The list of places | `shared/egress.ts` | github.com, while the switch is on. |
+
+A stand-in for the site (`WAIVEBOT_TEST_RELEASES`, http on this computer only) is ignored in the installed app, as every test switch is.
+
+**Limits.** The app relies on the form of GitHub's answer. Should that change, or should the project move, Settings says that no usable answer came, and no bar appears. The app cannot tell that a version was withdrawn once it has seen it, until the next look.

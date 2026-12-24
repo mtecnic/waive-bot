@@ -1291,6 +1291,23 @@ After the review these changed as well. `trifecta.test.ts`: the calendar gives t
 
 **Runs after the review, 2026-12-24,** on one Linux machine: both type checks, `npx eslint src test` and `npm run build` clean; the unit suite in two halves, 402 files (401 passed, 1 skipped), 9,978 tests passed, 75 skipped, 2 marked to do; `npm run evals` 11 passed; end to end `dav`, `contract`, `calendar`, `mail`, `mailSafety`, `broker`, `safety`, `workflows`, `approvals` and `inlineApprovals`, 63 passed. The rest of the end-to-end suite was not run. For each point above the correction was taken out for a moment, and at least one test failed each time. None of it ran on Windows. After the two later changes to `main` were brought in: both type checks, lint and build clean, 9,996 unit tests passed (75 skipped, 2 marked to do), and the whole end-to-end suite, 292 passed.
 
+## Hearing about a newer version (2026-12-24)
+
+**Requirement it serves:** M1 (installer and update), in part. Its status does not change: nothing is signed, downloaded or installed by the app. How it is built is in `ARCHITECTURE.md` section 26.
+
+- *Off as the app comes (D11).* Nobody is asked before the owner switches it on, and "Where waivebot connects" lists github.com while it is on.
+- *What is asked.* Which release of this project is the newest, at one fixed address, about half a minute after the start and then once a day; an hour later when no usable answer came. The request names neither the running version nor anything about the owner.
+- *What is believed.* Three numbers out of the address the answer names, and only in exactly the expected form. No text from there reaches the window, and the page that is opened is made from those numbers.
+- *What the owner sees.* A bar with both version numbers, one button that opens the page in the browser, and "Not now", which holds until there is a later version still.
+
+**Left out.** Versions with a word behind the number (0.2.0-beta.1), the list of what is new, downloading, installing.
+
+**Not proven.** No version has been published, so the app has never seen a real one. The real address was asked by hand on 2026-12-24 and gave the answer the app reads as "none published yet".
+
+**Tests.** `test/unit/updates/` and `test/e2e/updates.spec.ts`, against a stand-in. **Existing tests changed:** `test/e2e/helpers.ts` lists the four new calls of the page, and `testOverrides.test.ts` knows the new test switch.
+
+**Runs on 2026-12-24,** on one Linux machine: both type checks, lint and `npm run build` clean; 10,012 unit tests passed, 75 skipped, 2 marked to do; `npm run evals` 11 passed; end to end `updates` and `contract`, 20 passed, and before the last correction `background` and `onboarding` too. The rest of the end-to-end suite was not run.
+
 ## Having Ollama download a model (2026-12-24)
 
 Somebody who had never used Ollama got as far as an empty model list: the guide opened Ollama's download page and said "add a model there". Now the app shows the models that fit the computer, and one press has Ollama download the chosen one. The guide then takes it, checks it and offers the larger window, as it does for a model it finds. Tested against the project's stand-in for Ollama only, never against a real Ollama. It serves O1, O4 and the part of S1 that is about getting a model.
