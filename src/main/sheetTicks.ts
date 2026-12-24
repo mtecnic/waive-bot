@@ -5,7 +5,7 @@ import { canonicalJson } from '../shared/canonical';
 import type { GoogleSheetsConnector } from '../shared/connectors';
 import { SheetRowsPayload } from '../shared/connectors';
 import { connectorToolName, SHEETS_TOOL_ADD_ROWS } from '../shared/connectorTools';
-import { sheetRuleKey } from '../shared/googleSheets';
+import { needsALook, sheetRuleKey } from '../shared/googleSheets';
 import type { Settings } from '../shared/settings';
 
 /**
@@ -20,8 +20,11 @@ import type { Settings } from '../shared/settings';
  *   one way past it is `SettingsStore.tickSheet`, which is called for the
  *   owner's click on the connection's page and for nothing else.
  * - `sheetTickFor` says whether a request is what was ticked: rows added,
- *   and nothing else, to that spreadsheet, by a bot that may use that tool.
- *   The inbox asks it (approvals/inbox.ts); no other place answers by it.
+ *   and nothing else, to that spreadsheet, by a bot that may use that tool,
+ *   with no value in them that the card would warn about. The inbox asks it
+ *   (approvals/inbox.ts), when the request comes in and again when the yes
+ *   is used; no other place answers by it. How many rows a day go through
+ *   this way is counted there as well (approvals/sheetRowCount.ts).
  *
  * Nothing in a request, a cell, a file or a message takes part: a request is
  * compared with the settings, and what does not fit them exactly asks.
@@ -30,6 +33,11 @@ import type { Settings } from '../shared/settings';
 export interface SheetTick {
   connectorId: string;
   spreadsheetId: string;
+}
+
+/** The tick that covers a request, and how many rows that request adds. */
+export interface TickedRows extends SheetTick {
+  rows: number;
 }
 
 const keyOf = (tick: SheetTick): string => `${tick.connectorId}:${tick.spreadsheetId}`;
@@ -90,12 +98,14 @@ function onSheets(settings: Settings, connectorId: string, change: (sheet: Googl
  * The tick that covers this request, or null: then it is judged like any
  * other change. `askers` are the bot that asks and, for work on a goal, every
  * bot above it: each of them has to have the tool, so that no bot lends
- * another what it was not given.
+ * another what it was not given. A row the card would warn about (what looks
+ * like a formula, characters nobody can see, a cell of blanks) is not covered:
+ * the owner is asked, and sees the warning.
  *
  * Whose request it is (a run of the owner's, or a turn that answers other
  * people) is not decided here: see the inbox.
  */
-export function sheetTickFor(request: Pick<ApprovalRequestInput, 'kind' | 'action' | 'ruleKey' | 'payload'>, settings: Settings, askers: readonly Pick<BotDefinition, 'tools' | 'chatOnly'>[]): SheetTick | null {
+export function sheetTickFor(request: Pick<ApprovalRequestInput, 'kind' | 'action' | 'ruleKey' | 'payload'>, settings: Settings, askers: readonly Pick<BotDefinition, 'tools' | 'chatOnly'>[]): TickedRows | null {
   if (request.kind !== 'connector-call' || request.action !== 'sheet-write') return null;
   const parsed = SheetRowsPayload.safeParse(request.payload);
   // Rows and not a word more: a payload that holds anything else (changed cells, say) is not what was ticked.
@@ -107,7 +117,8 @@ export function sheetTickFor(request: Pick<ApprovalRequestInput, 'kind' | 'actio
   if (tool !== addRows || request.ruleKey !== sheetRuleKey(connectorId, SHEETS_TOOL_ADD_ROWS, spreadsheet.id)) return null;
   const tick = sheetTicks(settings).find((entry) => entry.connectorId === connectorId && entry.spreadsheetId === spreadsheet.id);
   if (tick === undefined || askers.length === 0 || !askers.every((bot) => !bot.chatOnly && bot.tools.includes(addRows))) return null;
-  return tick;
+  if (rows.some((row) => row.some(needsALook))) return null;
+  return { ...tick, rows: rows.length };
 }
 
 /** The activity-log lines for ticks that were set or ended by a change of the settings. Ids only. */

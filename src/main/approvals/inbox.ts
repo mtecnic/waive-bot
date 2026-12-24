@@ -19,8 +19,9 @@ import type { TrifectaGate, TrifectaFacts } from '../../shared/trifecta';
 import type { AuditLog } from '../audit/auditLog';
 import { quarantineFile, readFileIfExists, writeFileAtomic } from '../settingsStore';
 import { sheetTickFor } from '../sheetTicks';
-import type { SheetTick } from '../sheetTicks';
+import type { TickedRows } from '../sheetTicks';
 import { payloadHash } from './hash';
+import { SheetRowCount } from './sheetRowCount';
 import type { LearnedNotice, LearnedRule, LearnProgress } from '../../shared/learnedTrust';
 import { patternKey } from './learnedGate';
 import type { Judged, LearnedGate, LearnPlace } from './learnedGate';
@@ -208,6 +209,8 @@ interface IssuedToken {
   used: boolean;
   /** What the token was issued for, so a redeemed send can be counted. */
   request: ApprovalRequestInput;
+  /** The owner's tick for a spreadsheet that gave this yes. It is looked at again when the token is used. */
+  tick?: TickedRows;
 }
 
 /**
@@ -235,7 +238,12 @@ export class ApprovalInbox {
   /** One line of work at a time: two decisions, or a decision and an expiry, never interleave. */
   private queue: Promise<unknown> = Promise.resolve();
 
-  constructor(private readonly deps: ApprovalInboxDeps) {}
+  /** Rows added by the owner's tick for a spreadsheet, per day. Made here, so that no inbox is without it. */
+  private readonly sheetRows: SheetRowCount;
+
+  constructor(private readonly deps: ApprovalInboxDeps) {
+    this.sheetRows = new SheetRowCount(deps.dir);
+  }
 
   /**
    * Reads what was waiting when the app last closed. A request that was
@@ -418,27 +426,22 @@ export class ApprovalInbox {
       // Rows for a spreadsheet the owner ticked for exactly that have one way past a person (main/sheetTicks.ts). It
       // is looked at after the level had its say, so a bot that may only read stays there. The rule on risky
       // combinations does not take it back: the owner said yes to this way out by itself, next to a warning, and
-      // the tick counts as a way out for everything else that rule holds. It is never an answer to other people:
-      // a turn on a messaging platform counts only where this process agreed that it is the owner's own direct
-      // messages, and a request that names no conversation at all is not taken for the owner's.
-      const theOwners = asked.sessionId !== undefined && (!messaging || (!asked.unattended && this.deps.ownerAtMessaging !== undefined));
-      if (request.action === 'sheet-write' && theOwners) {
-        let tick: SheetTick | null = null;
-        try {
-          tick = sheetTickFor(request, settings, [bot, ...holders]);
-        } catch (err) {
-          // A fault while judging is "not ticked": the owner is asked.
-          logFault(err);
-        }
-        if (tick !== null) {
-          const approvalId = newId();
+      // the tick counts as a way out for everything else that rule holds. Past the day's number of rows for that
+      // spreadsheet (sheetRowCount.ts) the owner is asked like anybody without a tick.
+      if (request.action === 'sheet-write') {
+        const tick = this.tickCovering(request);
+        const approvalId = newId();
+        if (tick !== null && this.sheetRows.reserve(approvalId, tick.spreadsheetId, tick.rows, now, now.getTime() + TOKEN_LIFETIME_MS)) {
           const recorded = await this.recordStrict({
             ...auditBase(request, hash),
             status: 'allowed-by-sheet-tick',
             detail: `ticked by the owner for spreadsheet ${tick.spreadsheetId}; approval ${approvalId}${request.unattended ? '; nobody was present' : ''}`,
           });
-          if (!recorded) return denied('audit-unavailable');
-          return { outcome: 'approved', token: this.issueToken(approvalId, hash, 'allow-once', request, now), via: 'rule' };
+          if (!recorded) {
+            this.sheetRows.release(approvalId);
+            return denied('audit-unavailable');
+          }
+          return { outcome: 'approved', token: this.issueToken(approvalId, hash, 'allow-once', request, now, tick), via: 'rule' };
         }
       }
 
@@ -802,6 +805,8 @@ export class ApprovalInbox {
    * True only for an unexpired token this inbox issued, presented with the
    * exact payload it was issued for, and only the first time: a token is
    * single-use. One changed byte in the payload is another hash and is refused.
+   * A yes that the owner's tick for a spreadsheet gave holds only while the tick
+   * still gives it: it is judged once more here, on the settings of this moment.
    */
   verify(token: ApprovalToken, payload: unknown): boolean {
     const parsed = ApprovalToken.safeParse(token);
@@ -822,6 +827,15 @@ export class ApprovalInbox {
     }
     if (hash !== issued.token.payloadHash) return false;
     issued.used = true;
+    if (issued.tick !== undefined) {
+      const tick = this.tickCovering(issued.request);
+      if (tick === null) {
+        this.sheetRows.release(issued.token.approvalId);
+        return false;
+      }
+      // Counted now, when the rows are about to be written; the count is what today's next request is judged on.
+      void this.sheetRows.note(issued.token.approvalId, tick.spreadsheetId, tick.rows, this.deps.now()).catch(logFault);
+    }
     // Every message that is about to leave is counted, whoever allowed it; the count is what tomorrow's rule is judged on.
     if (issued.request.kind === 'mail-send' && this.deps.sendRules !== undefined) {
       try {
@@ -831,6 +845,35 @@ export class ApprovalInbox {
       }
     }
     return true;
+  }
+
+  /**
+   * The owner's tick that covers this request as the settings are at this moment, or null. Everything that is
+   * needed for it is looked up here and nothing is handed in, because it is asked twice: when the request comes in,
+   * and when the yes it was given is about to be used. A tick that was taken away in between, a bot that lost the
+   * tool, was set to "Read only" or deleted, answering from Discord switched off: each ends that yes.
+   *
+   * It is never an answer to other people: a turn on a messaging platform counts only where this process agrees
+   * that it is the owner's own direct messages, and a request that names no conversation at all is not taken for
+   * the owner's. A fault while judging is "not ticked".
+   */
+  private tickCovering(request: ApprovalRequestInput): TickedRows | null {
+    try {
+      if (request.sessionId === undefined) return null;
+      const messaging = isMessagingSession(request.sessionId);
+      if (messaging && (request.unattended || this.deps.ownerAtMessaging?.(request) !== true)) return null;
+      const settings = this.deps.settings();
+      const askers = [...new Set([request.botId, ...(request.delegated?.chain ?? [])])].map((id) => findBot(settings, id));
+      if (!askers.every((bot) => bot !== undefined)) return null;
+      const [bot, ...holders] = askers;
+      if (bot === undefined) return null;
+      const level = holders.reduce((strictest, holder) => stricterPreset(strictest, holder.preset), levelInForce(bot.preset, request.chatPreset, request.unattended));
+      if (ruleFor(level, 'sheet-write', messaging) === 'deny') return null;
+      return sheetTickFor(request, settings, askers);
+    } catch (err) {
+      logFault(err);
+      return null;
+    }
   }
 
   /**
@@ -1010,7 +1053,7 @@ export class ApprovalInbox {
     return Math.max(1, ms);
   }
 
-  private issueToken(approvalId: string, hash: string, scope: ApprovalScope, request: ApprovalRequestInput, now: Date): ApprovalToken {
+  private issueToken(approvalId: string, hash: string, scope: ApprovalScope, request: ApprovalRequestInput, now: Date, tick?: TickedRows): ApprovalToken {
     const token: ApprovalToken = {
       approvalId,
       payloadHash: hash,
@@ -1022,7 +1065,7 @@ export class ApprovalInbox {
     };
     // Old tokens are dropped as new ones are issued, so the map stays small.
     for (const [id, issued] of this.tokens) if (isPast(issued.token.expiresAt, now.getTime())) this.tokens.delete(id);
-    this.tokens.set(approvalId, { token, used: false, request });
+    this.tokens.set(approvalId, { token, used: false, request, ...(tick !== undefined ? { tick } : {}) });
     return token;
   }
 
@@ -1138,6 +1181,7 @@ export class ApprovalInbox {
     for (;;) {
       const seen = this.queue;
       await seen;
+      await this.sheetRows.saved();
       if (seen === this.queue) return;
     }
   }

@@ -37,6 +37,7 @@
  * | mail/outbox.sqlite                           | host       | Drafts and what happened to them                              |
  * | watch/watch.json                             | host       | Pages being watched: address, last content hash, last look    |
  * | approvals/send-counts.json                   | main       | Messages sent per rule and per mailbox today (send caps)      |
+ * | approvals/sheet-row-counts.json              | main       | Rows added today per spreadsheet by the owner's tick          |
  * | runtime/{bin,models,logs}/                   | host       | The managed model runner, the models fetched for it and its   |
  * |                                              |            | own output. Deleted by "remove"                               |
  * | runtime/runtime.json                         | host       | What is installed for the runner (versions, file hashes)      |

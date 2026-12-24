@@ -191,6 +191,11 @@ export const SHEETS_MAX_CHANGED_CELLS = 50;
 export const SHEETS_MAX_ADDED_ROWS = 50;
 export const SHEETS_MAX_COLUMNS = 100;
 export const SHEETS_MAX_CELL_CHARS = 2000;
+/**
+ * How many rows a day go into one spreadsheet by the owner's tick "Bots may add rows here without asking"; after
+ * that the app asks. One row every ten minutes, day and night, is 144; a bot running in circles is past it at once.
+ */
+export const SHEETS_UNASKED_ROWS_A_DAY = 200;
 /** The rectangle around the changed cells. The cells between them are sent as "leave as it is". */
 export const SHEETS_MAX_CHANGE_AREA = 5000;
 /** How many ranges one reading request names. */
@@ -280,6 +285,15 @@ export function shownValue(value: SheetValue | null): string {
 /** A text that a spreadsheet would take for a formula if a person typed it. Sent as it is, it stays a text. */
 export function looksLikeFormula(value: SheetValue | null): boolean {
   return typeof value === 'string' && /^\s*[=+]/.test(value) && !/^\s*\+[\d.,()\s-]+$/.test(value);
+}
+
+/**
+ * Whether a card that adds this value has something to point out: what looks like a formula, characters nobody can
+ * see, or a text that shows nothing. The owner's tick for rows without asking does not cover such a value: a warning
+ * is of use only to somebody who reads it.
+ */
+export function needsALook(value: SheetValue | null): boolean {
+  return looksLikeFormula(value) || looksEmpty(value) || (typeof value === 'string' && holdsHidden(value));
 }
 
 /** Data as it was stored, with the same characters written as codes the way JSON writes them: nothing is lost and nothing can hide. */
