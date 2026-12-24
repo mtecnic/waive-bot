@@ -125,6 +125,10 @@ const DOCUMENTED_HOSTS: ReadonlySet<string> = new Set([
   'api.tavily.com',
   // The one ready-made shop connection with a fixed address; contacted only once the owner entered a key (src/shared/shopPresets.ts).
   'api.stripe.com',
+  // Google Sheets; contacted only once the owner made that connection and signed in (docs/ARCHITECTURE.md 20, src/shared/googleSheets.ts).
+  'sheets.googleapis.com',
+  // Not contacted: the beginning of the link the owner copies from their browser, checked and shown as an example (src/shared/googleSheets.ts).
+  'docs.google.com',
   // The project's own page, named in the user-agent Discord asks every bot to send. Nothing is fetched from it.
   'github.com',
   // Not a host of its own: the first label of "autoconfig.<the domain of the owner's own mail address>", where a

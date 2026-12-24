@@ -146,6 +146,12 @@ export const REFUSALS = {
     alternative: 'Continue with what does not need it instead, and say in your reply what was not done.',
     policy: 'list',
   },
+  connectionNarrowed: {
+    text: 'The user has taken this out of the connection while the request was waiting, so the request was closed and nothing was sent.',
+    permanent: true,
+    alternative: 'Continue with what the connection still offers instead, and say in your reply what was not done.',
+    policy: 'list',
+  },
   noPolicy: {
     text: 'This run has no permission settings, so nothing that needs them can be done in it.',
     permanent: true,

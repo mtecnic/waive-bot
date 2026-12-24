@@ -1,6 +1,6 @@
 import type { BotDefinition } from './bots';
 import { DEFAULT_BOT_ID } from './bots';
-import { connectorsForBot, connectorToolName, DB_TOOL_EXECUTE, FILES_TOOL_APPEND, filesAllowAppend, operationAccess } from './connectorTools';
+import { connectorsForBot, connectorToolName, DB_TOOL_EXECUTE, FILES_TOOL_APPEND, filesAllowAppend, operationAccess, SHEETS_CHANGE_TOOLS } from './connectorTools';
 import type { ConnectorConfig } from './connectors';
 import { homeActionClass, homeStaysInside } from './homeAssistant';
 import { mailAccessFor } from './mailAccess';
@@ -144,6 +144,7 @@ function serverIsNetworked(server: McpServerConfig, facts: TrifectaFacts): { net
  */
 function connectorWriteTools(connector: ConnectorConfig, tools: ReadonlySet<string>): string[] {
   if (connector.kind === 'database') return connector.allowWrites && tools.has(connectorToolName(connector.id, DB_TOOL_EXECUTE)) ? [DB_TOOL_EXECUTE] : [];
+  if (connector.kind === 'google-sheets') return connector.allowChanges ? SHEETS_CHANGE_TOOLS.filter((tool) => tools.has(connectorToolName(connector.id, tool))) : [];
   if (connector.kind === 'files') return filesAllowAppend(connector) && tools.has(connectorToolName(connector.id, FILES_TOOL_APPEND)) ? [FILES_TOOL_APPEND] : [];
   // A smart home in the owner's own network sends nothing to anybody, and what could do harm there asks at every
   // level (./homeAssistant). The mark alone does not say where the home is: at an address on the internet, the name
@@ -207,6 +208,11 @@ function ownSources(settings: Settings, bot: BotDefinition, facts: TrifectaFacts
   });
   const addOnServers = [...new Map(addOnTools.map(({ server }) => [server.id, server])).values()];
   for (const server of addOnServers) add('untrusted-content', `reads what the add-on "${server.label}" returns`);
+
+  // A form writes what anyone typed into it straight into a sheet, and a shared one is written by several people.
+  for (const connector of connectorsForBot(settings.connectors, bot.tools)) {
+    if (connector.kind === 'google-sheets') add('untrusted-content', `reads what others can write in "${connector.name}"`);
+  }
 
   const platforms = platformsWithTools(settings, bot.id);
   for (const platform of platforms) add('untrusted-content', `reads messages from people on ${platform}`);

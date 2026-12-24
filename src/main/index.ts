@@ -52,6 +52,7 @@ import { createQuickEntry, electronQuickEntrySeam } from './quickEntry';
 import { createRelayClient } from './relay/client';
 import { botsUseBrowser, startupBrowserCheck } from './startupChecks';
 import { ConnectorSecrets } from './connectorSecrets';
+import { createGoogleSheetsService } from './googleSheetsService';
 import { ImageService } from './images/imageService';
 import { MailboxSecrets } from './mailboxSecrets';
 import { createOAuthService } from './oauth/oauthService';
@@ -324,6 +325,15 @@ async function main(): Promise<void> {
   });
   const mailboxSecrets = new MailboxSecrets(vault, oauth, { audit });
   const connectorSecrets = new ConnectorSecrets(vault, { settings: () => store.get(), audit, oauth, tokens: { listedFetch: createGuardedFetch({ allowLoopback: false, ownNetwork: true }), guardedFetch: createGuardedFetch({ allowLoopback: false }) } });
+  const googleSheets = createGoogleSheetsService({
+    settings: () => store.get(),
+    secrets: connectorSecrets,
+    oauth,
+    vaultAvailable: () => vault.available(),
+    fetch: (input, init) => fetch(input, init),
+    ...(overrides.host.googleSheetsApiBase !== undefined ? { apiBase: overrides.host.googleSheetsApiBase } : {}),
+    audit,
+  });
   // A removed mailbox, connector or bot takes its saved sign-ins with it.
   mailboxSecrets.attach(store);
   connectorSecrets.attach(store);
@@ -348,7 +358,7 @@ async function main(): Promise<void> {
   // The broker sees the same replacement addresses as the host, so under test a handle's destination is the mock server.
   // `enforce` names the kinds the host asks for as handles (BROKERED in src/agent-host/index.ts plus bot logins):
   // for those a raw value is never released, whatever the host asks.
-  const broker = createCredentialBroker({ fetch: (input, init) => fetch(input, init), hostOverrides: overrides.host, enforce: BROKER_ENFORCED, audit, now, log });
+  const broker = createCredentialBroker({ fetch: (input, init) => fetch(input, init), hostOverrides: overrides.host, settings: () => store.get(), enforce: BROKER_ENFORCED, audit, now, log });
   // Test builds only: what main told the host and what the broker released, for a test that drives this process.
   const hostTap = overrides.hostTap === true ? createHostTap() : null;
   if (hostTap !== null) {
@@ -717,6 +727,7 @@ async function main(): Promise<void> {
     oauth,
     mailboxSecrets,
     connectorSecrets,
+    googleSheets,
     parser,
     images,
     browser,

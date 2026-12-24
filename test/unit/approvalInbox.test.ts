@@ -11,6 +11,7 @@ import { OWNER_DM_WAIT_MS } from '../../src/shared/discordApprovals';
 import type { ApprovalItem, ApprovalToken } from '../../src/shared/approvals';
 import type { AuditInput } from '../../src/shared/audit';
 import { defaultBot } from '../../src/shared/bots';
+import { sheetRuleKey } from '../../src/shared/googleSheets';
 import { HOME_SECURE_WAIT_MS } from '../../src/shared/homeAssistant';
 import { Settings } from '../../src/shared/settings';
 import { removeTempDirAsync } from '../fixtures/platform';
@@ -454,6 +455,84 @@ describe('ApprovalInbox', () => {
           await next.inbox.settled();
           expect(next.inbox.grants().map((grant) => grant.ruleKey)).toEqual(['connector:home-2:set_switch:switch.heater']);
         });
+      });
+    });
+
+    describe('a Google spreadsheet', () => {
+      const ORDERS = 'made-up-orders-sheet';
+      const STOCK = 'made-up-stock-sheet';
+      const write = (operation: 'add_rows' | 'change_cells', sheet = ORDERS, over: Partial<ApprovalRequestInput> = {}): ApprovalRequestInput =>
+        request({ kind: 'connector-call', action: 'sheet-write', ruleKey: sheetRuleKey('sheets', operation, sheet), summary: 'Change a spreadsheet', payload: { operation, sheet }, alwaysAllowOffered: true, ...over });
+      const connected = (over: Record<string, unknown> = {}, preset = 'ask', bot: Record<string, unknown> = {}): Settings =>
+        Settings.parse({ ...at(preset, bot), connectors: [{ kind: 'google-sheets', id: 'sheets', name: 'Sheets', allowChanges: true, spreadsheets: [{ id: ORDERS, name: 'Orders' }, { id: STOCK, name: 'Stock' }], ...over }] });
+
+      it('is asked about at every level but Full auto, and never changed at "Read only"', async () => {
+        const { inbox, state } = await rig(dir);
+        const seen: Record<string, boolean> = {};
+        for (const level of ['ask', 'auto', 'trusted', 'full']) {
+          state.settings = connected({}, level);
+          seen[level] = await runs(inbox, write('change_cells'));
+        }
+        expect(seen).toEqual({ ask: false, auto: false, trusted: false, full: true });
+        state.settings = connected({}, 'locked');
+        expect(await inbox.request(write('change_cells'), 'locked')).toMatchObject({ outcome: 'denied' });
+      });
+
+      it('"always" covers one kind of change in one spreadsheet, and nothing beside it', async () => {
+        const { inbox, state } = await rig(dir);
+        state.settings = connected();
+        await ask(inbox, write('add_rows'), { decision: 'allow', scope: 'always-allow' });
+        expect(await inbox.request(write('add_rows', ORDERS, { payload: { other: 'rows' } }), 'same')).toMatchObject({ outcome: 'approved', via: 'grant' });
+        expect(await runs(inbox, write('change_cells'))).toBe(false);
+        expect(await runs(inbox, write('add_rows', STOCK))).toBe(false);
+      });
+
+      it('that "always" is the owner\'s: it is not there for other people on a messaging platform', async () => {
+        let owner = false;
+        const { inbox, state } = await rig(dir, { ownerAtMessaging: () => owner });
+        state.settings = connected();
+        await ask(inbox, write('add_rows'), { decision: 'allow', scope: 'always-allow' });
+        const chat = { sessionId: 'discord-123', runId: 'run-chat' } as const;
+        expect(await inbox.request(write('add_rows', ORDERS, chat), 'stranger')).toMatchObject({ outcome: 'queued' });
+        owner = true;
+        expect(await inbox.request(write('add_rows', ORDERS, chat), 'owner')).toMatchObject({ outcome: 'approved', via: 'grant' });
+      });
+
+      it('while the rule on risky combinations holds the bot, every change asks, at Full auto too, and no "always" answers', async () => {
+        const { inbox, state } = await rig(dir);
+        state.settings = connected();
+        await ask(inbox, write('add_rows'), { decision: 'allow', scope: 'always-allow' });
+        // Reads what others write into the sheets, holds the owner's own data in them, and may use the network.
+        for (const preset of ['ask', 'auto', 'trusted', 'full']) {
+          state.settings = connected({}, preset, { network: { mode: 'unrestricted' }, tools: ['web_fetch', 'read_file', 'sheets__read', 'sheets__add_rows'] });
+          void inbox.request(write('add_rows'), preset);
+          expect((await waiting(inbox, 1))[0], preset).toMatchObject({ alwaysAllowOffered: false, facts: { safetyGate: true } });
+          inbox.cancel(preset);
+          await waiting(inbox, 0);
+        }
+      });
+
+      it.each([
+        ['one spreadsheet is taken off the list', { spreadsheets: [{ id: STOCK, name: 'Stock' }] }, [sheetRuleKey('sheets', 'add_rows', STOCK)], 'connection-narrowed'],
+        ['changes are switched off', { allowChanges: false }, [], 'connection-narrowed'],
+        ['the connection is replaced by one of another name', { id: 'sheets-2' }, [], 'connection-removed'],
+        ['a spreadsheet only gets another name', { spreadsheets: [{ id: ORDERS, name: 'Sales' }, { id: STOCK, name: 'Stock' }] }, [sheetRuleKey('sheets', 'add_rows', ORDERS), sheetRuleKey('sheets', 'add_rows', STOCK)], null],
+      ] as const)('when %s, exactly the permissions and requests for what is gone go too', async (_how, over, left, why) => {
+        const { inbox, state } = await rig(dir);
+        let current = connected();
+        const listeners = new Set<(settings: Settings) => void>();
+        forgetWithConnections({ get: () => current, onChange: (cb: (settings: Settings) => void) => (listeners.add(cb), () => void listeners.delete(cb)) }, inbox);
+        state.settings = current;
+        for (const sheet of [ORDERS, STOCK]) await ask(inbox, write('add_rows', sheet), { decision: 'allow', scope: 'always-allow' }, sheet);
+        const waits = inbox.request(write('change_cells'), 'waits');
+        await waiting(inbox, 1);
+        current = connected(over);
+        state.settings = current;
+        listeners.forEach((cb) => cb(current));
+        await inbox.settled();
+        expect(inbox.grants().map((grant) => grant.ruleKey).sort()).toEqual([...left].sort());
+        if (why === null) expect(inbox.list()).toHaveLength(1);
+        else expect(await waits).toEqual({ outcome: 'denied', by: 'policy', reasonCode: why });
       });
     });
 

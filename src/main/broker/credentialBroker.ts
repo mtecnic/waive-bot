@@ -20,7 +20,9 @@ import { awsRegionOf, parseAwsKeyPair, signAwsRequest } from '../../providers/aw
 import type { AuditLog } from '../audit/auditLog';
 import { bareHost, isLocalhostName, isLoopbackAddress } from '../browser/addressRules';
 import type { Lookup } from '../browser/addressRules';
+import { GOOGLE_SHEETS_ORIGIN } from '../../shared/googleSheets';
 import { INTEGRATION_ORIGINS, serviceOrigin } from '../secretBinding';
+import { sheetsRefusal } from './sheetsGuard';
 
 /**
  * The credential broker at the network boundary (D3, SEC4, C9; do-not-copy
@@ -54,6 +56,11 @@ export interface BrokerDestination {
    * network: whatever a name turns out to mean at the moment of the request, the secret goes nowhere else.
    */
   ownNetwork?: boolean;
+  /**
+   * Set where the right address is not enough: looks at the whole request, at the moment it is made, and says why it
+   * may not go out, or null. The reason goes to the activity log, so it is in fixed words.
+   */
+  refuse?(request: BrokerFetchRequest, handle: string): string | null;
   /** A short name for the log and the audit line, e.g. "provider openai". Never the secret. */
   label: string;
 }
@@ -81,6 +88,8 @@ export interface CredentialBrokerDeps {
    * Empty in a packaged build.
    */
   hostOverrides: HostTestOverrides;
+  /** The settings as they are now, for a credential whose use is judged request by request (Google Sheets). */
+  settings(): Settings;
   audit: Pick<AuditLog, 'append'>;
   now(): Date;
   log(message: string, err?: unknown): void;
@@ -180,6 +189,7 @@ export type RawScope =
   | 'connector-http'
   | 'connector-tunnelled'
   | 'connector-database'
+  | 'connector-sheets'
   | 'connector-unknown'
   | 'mailbox-password'
   | 'mailbox-oauth'
@@ -200,6 +210,7 @@ export function rawScopeOf(request: SecretResolveRequest, settings: Settings): R
       const connector = settings.connectors.find((entry) => entry.id === request.connectorId);
       if (connector === undefined || connector.kind === 'files') return 'connector-unknown';
       if (connector.kind === 'database') return 'connector-database';
+      if (connector.kind === 'google-sheets') return 'connector-sheets';
       return connector.tunnel !== undefined ? 'connector-tunnelled' : 'connector-http';
     }
     case 'mailbox': {
@@ -224,6 +235,7 @@ const KIND_OF_SCOPE: Readonly<Partial<Record<RawScope, BrokeredKind>>> = {
   provider: 'provider',
   bot: 'bot',
   'connector-http': 'connector',
+  'connector-sheets': 'connector',
   'integration-telegram': 'gateway',
   'integration-slack': 'gateway',
   'service-search': 'search',
@@ -259,6 +271,7 @@ interface Handle {
   sign?: 'aws-sigv4';
   aws?: { region: string; service: string };
   ownNetwork: boolean;
+  refuse?: BrokerDestination['refuse'];
   label: string;
   expiresAt: number;
 }
@@ -380,6 +393,7 @@ class Refusal extends Error {
 }
 
 const REFUSED_DESTINATION = 'That request was not sent: the sign-in details it carries are not for that address.';
+const REFUSED_REQUEST = 'That request was not sent: it is not one these sign-in details may be used for.';
 const NO_HANDLE = 'That request was not sent: it carries no sign-in details, and only requests that do are made this way.';
 const BAD_ADDRESS = 'That request was not sent: its address cannot be used.';
 const LEADS_ELSEWHERE = 'That request was not sent: it would travel without encryption, and its address now leads to a place these sign-in details may not go in the clear.';
@@ -458,6 +472,7 @@ export function createCredentialBroker(deps: CredentialBrokerDeps): CredentialBr
       ...(destination.sign !== undefined ? { sign: destination.sign } : {}),
       ...(destination.aws !== undefined ? { aws: destination.aws } : {}),
       ownNetwork: destination.ownNetwork === true,
+      ...(destination.refuse !== undefined ? { refuse: destination.refuse } : {}),
       label: destination.label.slice(0, 120),
       expiresAt: deps.now().getTime() + HANDLE_TTL_MS,
     });
@@ -531,6 +546,18 @@ export function createCredentialBroker(deps: CredentialBrokerDeps): CredentialBr
     if (value === '') return null;
     if (request.scope === 'connector') {
       const connector = settings.connectors.find((entry) => entry.id === request.connectorId);
+      if (connector?.kind === 'google-sheets') {
+        const token = ConnectorCredential.safeParse(safeJson(value));
+        if (!token.success || token.data.oauth === undefined) return null;
+        const who = { connectorId: connector.id, botId: request.botId, settings: deps.settings };
+        const destination: BrokerDestination = {
+          origins: compact([GOOGLE_SHEETS_ORIGIN, originOf(deps.hostOverrides.googleSheetsApiBase)]),
+          refuse: (asked, handle) => sheetsRefusal(asked, handle, who),
+          label: `connector ${connector.id} for ${request.botId}`,
+        };
+        const out: ConnectorCredential = { oauth: { accessToken: mint(token.data.oauth.accessToken, destination), expiresAt: token.data.oauth.expiresAt } };
+        return JSON.stringify(out);
+      }
       // A database speaks its own protocol and a tunnelled service is reached through SSH in the host: neither can go through here.
       if (connector === undefined || connector.kind !== 'http-api' || connector.tunnel !== undefined) return null;
       const origin = originOf(connector.baseUrl);
@@ -633,6 +660,10 @@ export function createCredentialBroker(deps: CredentialBrokerDeps): CredentialBr
       }
     }
     if (used.size === 0) throw new Refusal('no-handle', NO_HANDLE);
+    for (const [handle, entry] of used) {
+      const why = entry.refuse?.(request, handle) ?? null;
+      if (why !== null) throw new Refusal('refused-destination', REFUSED_REQUEST, `${entry.label}: ${why}`);
+    }
 
     const secrets: string[] = [];
     const labels = [...new Set([...used.values()].map((entry) => entry.label))];

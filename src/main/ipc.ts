@@ -108,6 +108,7 @@ import {
   ReviewDecideReq,
   ReviewIdReq,
   ReviewStatusReq,
+  SheetLookUpReq,
   SignInRouteReq,
   VoiceSpeakReq,
   VoiceTestReq,
@@ -123,7 +124,7 @@ import { TOKEN_REFUSED } from './oauth/clientCredentials';
 import type { McpAuth } from './oauth/mcpAuth';
 import type { SignInRoutes } from './oauth/signInRoutes';
 import type { RelayClient } from './relay/client';
-import type { ConnectorPickFilePurpose, ExportBotResult, IntegrationId, OkMessage, PickedFile, PickFolderPurpose, PrepareImageResult } from '../shared/ipc';
+import type { ConnectorPickFilePurpose, ExportBotResult, IntegrationId, OkMessage, PickedFile, PickFolderPurpose, PrepareImageResult, SheetLookUp } from '../shared/ipc';
 import { MailboxConfig } from '../shared/mail';
 import { domainOfAddress } from '../shared/mailPresets';
 import type { MailAutodetectResult } from '../shared/mailPresets';
@@ -144,6 +145,7 @@ import type { AuditLog } from './audit/auditLog';
 import type { BotSecrets } from './botSecrets';
 import type { BrowserService } from './browser/browserService';
 import type { ConnectorSecrets } from './connectorSecrets';
+import type { GoogleSheetsService } from './googleSheetsService';
 import type { Importer } from './importer/importer';
 import type { ImageService } from './images/imageService';
 import type { MailboxSecrets } from './mailboxSecrets';
@@ -184,6 +186,7 @@ export interface IpcDeps {
   oauth: OAuthService;
   mailboxSecrets: MailboxSecrets;
   connectorSecrets: ConnectorSecrets;
+  googleSheets: GoogleSheetsService;
   parser: ParserSupervisor;
   images: ImageService;
   browser: BrowserService;
@@ -749,7 +752,7 @@ export function registerIpc(deps: IpcDeps): () => void {
  * in through these channels goes to the vault (and, to be checked, to the
  * host for that one call); no channel returns one.
  */
-function registerDataIpc({ store, vault, supervisor, oauth, mailboxSecrets, connectorSecrets, parser, images, pickFileOverride, audit, mailAutodetect }: IpcDeps): void {
+function registerDataIpc({ store, vault, supervisor, oauth, mailboxSecrets, connectorSecrets, googleSheets, parser, images, pickFileOverride, audit, mailAutodetect }: IpcDeps): void {
   handle(IPC.providersContextFixOffer, (payload) =>
     supervisor.rpc({ method: 'providers.contextFixOffer', model: ContextFixReq.parse(payload).model }),
   );
@@ -971,6 +974,12 @@ function registerDataIpc({ store, vault, supervisor, oauth, mailboxSecrets, conn
       return { ok: false, message: 'The sign-in worked, but it could not be saved on this computer.' };
     }
     return { ok: true };
+  });
+  handle(IPC.connectorsSheetsSignIn, (payload): Promise<OkMessage> => googleSheets.signIn(ConnectorIdReq.parse(payload).connectorId));
+  handle(IPC.connectorsSheetsSignOut, (payload) => googleSheets.signOut(ConnectorIdReq.parse(payload).connectorId));
+  handle(IPC.connectorsSheetsLookUp, (payload): Promise<SheetLookUp> => {
+    const { connectorId, link } = SheetLookUpReq.parse(payload);
+    return googleSheets.lookUp(connectorId, link);
   });
   /**
    * The system's own file dialog, shown by the main process. For an API

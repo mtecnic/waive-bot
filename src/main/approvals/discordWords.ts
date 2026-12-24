@@ -1,6 +1,7 @@
 import { askedEveryTime, GRANT_ALWAYS_WORDS, grantWords, offersAlways, REPOSITORY_CONCERN_LEAD, repositoryConcernLabel, warningLabels } from '../../shared/approvalCard';
 import { isDeferredKind } from '../../shared/approvals';
 import type { ApprovalItem } from '../../shared/approvals';
+import { SheetRowsPayload } from '../../shared/connectors';
 import { DISCORD_CONTENT_MAX } from '../../shared/discordApprovals';
 import type { DiscordApprovalAnswer } from '../../shared/discordApprovals';
 import { HOME_SECURE_WAIT_WORDS } from '../../shared/homeAssistant';
@@ -161,6 +162,12 @@ interface Target {
    * any kind that is named by its summary.
    */
   full: boolean;
+}
+
+/** The owner's name of the spreadsheet a request is about, for the words on what "Always" would cover. Nothing for any other id than the request's own. */
+function sheetNameIn(payload: unknown, id: string): string | undefined {
+  const about = SheetRowsPayload.pick({ spreadsheet: true }).safeParse(payload);
+  return about.success && about.data.spreadsheet.id === id ? about.data.spreadsheet.name : undefined;
 }
 
 /** What the request is aimed at. Every branch reads the stored payload; none of them shows a body, a file's content or a result. */
@@ -437,7 +444,7 @@ export function discordApprovalMessage(item: ApprovalItem, options: { carrierNam
       // What "Always" would allow from now on, in the words the Approvals page lists a standing permission with.
       // The words hold the rule's own key (a tool, the first words of a command, a site): if that cannot be shown
       // exactly, the answer is not offered.
-      const covers = inline(grantWords(item.ruleKey), 300, true);
+      const covers = inline(grantWords(item.ruleKey, (_connection, id) => sheetNameIn(item.payload, id)), 300, true);
       if (covers.whole) {
         answers.push('always');
         lines.push(`"${DISCORD_BUTTON_LABELS.always}" gives ${plainName(item.botName)} this standing permission: ${covers.text}. ${GRANT_ALWAYS_WORDS}.`);

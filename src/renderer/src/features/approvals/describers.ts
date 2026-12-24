@@ -17,6 +17,8 @@ import { describeBrowser } from '../web/approvalText';
 export interface ApprovalDescription {
   title: string;
   lines: { label: string; value: string }[];
+  /** Rows as the table they will be. Every cell is shown apart from the others, so that none can seem to belong to the next. */
+  table?: { label: string; columns: string[]; rows: string[][] };
   body?: string;
 }
 

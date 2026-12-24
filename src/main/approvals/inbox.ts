@@ -22,6 +22,7 @@ import { payloadHash } from './hash';
 import type { LearnedNotice, LearnedRule, LearnProgress } from '../../shared/learnedTrust';
 import { patternKey } from './learnedGate';
 import type { Judged, LearnedGate, LearnPlace } from './learnedGate';
+import type { ConnectionGone } from './rules';
 import { connectionOfRuleKey, GATE_HELD_CLASSES, grantCovers, HOME_CLASSES, LEARNED_TRUST_REASONS, levelUnderGate, mustAlwaysAsk, resolveRequest, ruleFor, runsOutsideContainer } from './rules';
 
 /**
@@ -324,6 +325,8 @@ export class ApprovalInbox {
       // - a light, music, a plug, a scene or the heating of the owner's home asks every time: an "always" they gave
       //   does not answer and none is offered. The words of a stranger the bot has just read should not work the
       //   house on a yes that was given for something else;
+      // - rows and cells of a spreadsheet likewise: many sheets take in what strangers type into a form, and what a
+      //   bot writes there others may read;
       // - everything else "Trusted" and "Full auto" would run that reaches outside is judged by the row of "Auto
       //   inside its folder" (levelUnderGate).
       // Decided here by code, on settings. The rule applies when it holds back the asker or any bot above it.
@@ -333,11 +336,11 @@ export class ApprovalInbox {
       // What this level would run without asking, of the classes that reach outside.
       const widened = GATE_HELD_CLASSES.has(asked.action) && ruleFor(level, asked.action, messaging) === 'allow';
       // A lock or a door is not among these: it asks every time as it is, whatever the rule says about the bot.
-      const homeClass = asked.action === 'home-control' || asked.action === 'home-switch';
+      const oneByOne = asked.action === 'home-control' || asked.action === 'home-switch' || asked.action === 'sheet-write';
       let gateHolds = false;
       let strictlyHeld = false;
-      let homeHeld = false;
-      if (strictClass || widened || homeClass) {
+      let alwaysHeld = false;
+      if (strictClass || widened || oneByOne) {
         const facts = this.deps.trifectaFacts?.() ?? {};
         const gates = [readGate(settingsAtLevel(settings, bot, own), bot.id, facts), ...holders.map((holder) => readGate(settings, holder.id, facts))];
         const accepted = [bot, ...holders].every((entry) => acceptsGateRisk(entry, level));
@@ -345,8 +348,8 @@ export class ApprovalInbox {
           const mcpHeld = gates.some((entry) => entry.mcpReadAsks);
           const networkHeld = gates.some((entry) => entry.networkAsks);
           strictlyHeld = (asked.action === 'mcp-read' && mcpHeld) || (asked.action === 'network' && networkHeld);
-          homeHeld = homeClass && networkHeld;
-          gateHolds = strictlyHeld || homeHeld || (widened && (asked.action === 'mcp-call' || asked.action === 'mcp-read' ? mcpHeld : networkHeld));
+          alwaysHeld = oneByOne && networkHeld;
+          gateHolds = strictlyHeld || alwaysHeld || (widened && (asked.action === 'mcp-call' || asked.action === 'mcp-read' ? mcpHeld : networkHeld));
         }
       }
       const readRegated = strictlyHeld && asked.action === 'mcp-read';
@@ -357,7 +360,7 @@ export class ApprovalInbox {
         ...asked,
         ...(readRegated ? { action: 'mcp-call' as const } : {}),
         // What does not offer "always" is not answered by one given earlier either (`grantCovers`).
-        ...(strictlyHeld || homeHeld ? { alwaysAllowOffered: false } : {}),
+        ...(strictlyHeld || alwaysHeld ? { alwaysAllowOffered: false } : {}),
         ...(asked.facts !== undefined || gateHolds ? { facts: gateFacts } : {}),
       };
 
@@ -384,9 +387,9 @@ export class ApprovalInbox {
         ...(this.deps.commandsFullyContained !== undefined ? { commandsFullyContained: this.deps.commandsContained() && this.deps.commandsFullyContained() } : {}),
         messaging,
         // A strictly held request can be let through only by a yes to this exact payload.
-        // The same for the owner's home when other people on a messaging platform ask: "always" was said to the bot, not to them.
-        // (Where the rule on risky combinations holds a home, a yes for this very action in this task still counts.)
-        grants: strictlyHeld || (messaging && asked.unattended && HOME_CLASSES.has(asked.action)) ? this.grantList.filter((grant) => grant.scope === 'next-run') : holders.length > 0 ? this.grantList.filter(standing) : this.grantList,
+        // The same for the owner's home and their spreadsheets when other people on a messaging platform ask: "always" was said to the bot, not to them.
+        // (Where the rule on risky combinations holds one of these, a yes for this very action in this task still counts.)
+        grants: strictlyHeld || (messaging && asked.unattended && (HOME_CLASSES.has(asked.action) || asked.action === 'sheet-write')) ? this.grantList.filter((grant) => grant.scope === 'next-run') : holders.length > 0 ? this.grantList.filter(standing) : this.grantList,
         nowMs: now.getTime(),
       });
 
@@ -743,10 +746,12 @@ export class ApprovalInbox {
    * stood behind it then: an id is used again as soon as it is free, so without this an "always" given to the
    * old connection would answer for whatever is set up next under the same name. Every permission for it goes,
    * whatever its scope, and a request that still waits is closed: nothing runs, and its asker is told why.
+   * With `only`, just those whose key it says yes to: one spreadsheet of a connection that keeps the others.
    */
-  forgetConnection(connectionId: string, why: 'connection-removed' | 'connection-moved'): Promise<void> {
+  forgetConnection(connectionId: string, why: ConnectionGone, only: (ruleKey: string) => boolean = () => true): Promise<void> {
+    const concerns = (ruleKey: string): boolean => connectionOfRuleKey(ruleKey) === connectionId && only(ruleKey);
     return this.enqueue(async () => {
-      const gone = this.grantList.filter((grant) => connectionOfRuleKey(grant.ruleKey) === connectionId);
+      const gone = this.grantList.filter((grant) => concerns(grant.ruleKey));
       if (gone.length > 0) {
         this.grantList = this.grantList.filter((grant) => !gone.includes(grant));
         await this.saveGrants();
@@ -757,7 +762,7 @@ export class ApprovalInbox {
         }
       }
       for (const item of [...this.items.values()]) {
-        if (connectionOfRuleKey(item.ruleKey) !== connectionId) continue;
+        if (!concerns(item.ruleKey)) continue;
         await this.record(item, 'cancelled', `approval ${item.id}; ${why}`);
         await this.settle(item, denied(why));
       }

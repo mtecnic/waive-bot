@@ -126,6 +126,9 @@ export function mailboxBinding(mailbox: Pick<MailboxConfig, 'id' | 'provider' | 
 export function connectorBinding(connector: ConnectorConfig, botId: string): string | null {
   // Shared folders have no credential, so there is nowhere one could be released to.
   if (connector.kind === 'files') return null;
+  // One sign-in for the connection, not one per bot. Reading and changing are two different permissions at Google, so
+  // switching changes on or off asks for a new sign-in: a saved one is never widened, and never kept wider than needed.
+  if (connector.kind === 'google-sheets') return `connector|${connector.id}|google-sheets|${connector.allowChanges ? 'change' : 'read'}`;
   const tunnel =
     connector.tunnel === undefined
       ? 'direct'

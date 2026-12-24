@@ -63,6 +63,7 @@ const CANARY = {
   mailToken: 'ya29.canary-mail-token-3f6a',
   mailPassword: 'canary-imap-password-27',
   dbPassword: 'canary-db-password-64',
+  sheetsToken: 'ya29.canary-sheets-token-9d2e',
 };
 /** Every form a canary could be found in. The Amazon pair is looked for by its secret half. */
 const NEEDLES = [...Object.values(CANARY).filter((value) => value !== CANARY.aws), 'canaryAwsSecret', Buffer.from(`owner:${CANARY.connectorPassword}`).toString('base64')];
@@ -121,12 +122,13 @@ async function start(enforce: 'all' | undefined) {
       { kind: 'http-api', id: 'shop', name: 'Shop', baseUrl: `${up.origin}/api`, auth: { type: 'basic' } },
       { kind: 'http-api', id: 'keyed', name: 'Keyed', baseUrl: `${up.origin}/api`, auth: { type: 'api-key', in: 'query', name: 'api_key' } },
       { kind: 'database', id: 'books', name: 'Books', engine: 'postgresql', host: 'db.example.test', port: 5432, database: 'books', username: 'reader' },
+      { kind: 'google-sheets', id: 'sheets', name: 'Google Sheets', spreadsheets: [{ id: 'made-up-orders-sheet', name: 'Orders' }] },
     ],
     mail: { mailboxes: [{ id: 'office', label: 'Office', provider: 'gmail', address: 'office@example.com' }, { id: 'old', label: 'Old', provider: 'imap', address: 'old@example.com' }] },
     search: { providers: [{ id: 'brave', kind: 'brave', label: 'Brave' }] },
     mcp: { servers: [{ id: 'remote', label: 'Remote', transport: { kind: 'http', url: `${up.origin}/mcp`, auth: 'bearer' } }] },
   });
-  const world = makeBroker({ hostOverrides: overrides, ...(enforce !== undefined ? { enforce } : {}), ...(certificate !== null ? { testCa: readFileSync(certificate.caFile, 'utf8') } : {}) });
+  const world = makeBroker({ hostOverrides: overrides, settings: () => settings, ...(enforce !== undefined ? { enforce } : {}), ...(certificate !== null ? { testCa: readFileSync(certificate.caFile, 'utf8') } : {}) });
   const tapped: MainToHostMessage[] = [];
   const vault = {
     getSecret: (key: string) => Promise.resolve(key === 'openai' ? CANARY.provider : key === 'aws' ? CANARY.aws : null),
@@ -146,7 +148,7 @@ async function start(enforce: 'all' | undefined) {
     } as never,
     connectorSecrets: {
       resolve: (id: string) =>
-        Promise.resolve({ value: id === 'shop' ? { basic: { username: 'owner', password: CANARY.connectorPassword } } : id === 'keyed' ? { apiKey: CANARY.connectorKey } : { dbPassword: CANARY.dbPassword } }),
+        Promise.resolve({ value: id === 'shop' ? { basic: { username: 'owner', password: CANARY.connectorPassword } } : id === 'keyed' ? { apiKey: CANARY.connectorKey } : id === 'sheets' ? { oauth: { accessToken: CANARY.sheetsToken, expiresAt: '2026-06-01T10:00:00Z' } } : { dbPassword: CANARY.dbPassword } }),
     } as never,
     parser: {} as never,
     images: {} as never,
@@ -263,6 +265,18 @@ describe('nothing main posts to the agent host holds a secret (D3, X-04)', () =>
     expect(await w.secret({ scope: 'connector', connectorId: 'books', botId: 'assistant' })).toContain(CANARY.dbPassword);
     expect(w.world.broker.stats().rawReleases).toEqual({ 'integration-discord': 1, 'mailbox-password': 1, 'mailbox-oauth': 1, 'connector-database': 1 });
     w.stop();
+  });
+
+  it('the token for Google Sheets only ever leaves main as a handle, whether or not the other kinds are closed', async () => {
+    for (const enforce of ['all', undefined] as const) {
+      const w = await start(enforce);
+      expect(await w.secret({ scope: 'connector', connectorId: 'sheets', botId: 'assistant' })).toBeNull();
+      const given = (await w.secret({ scope: 'connector', connectorId: 'sheets', botId: 'assistant', via: 'broker' })) ?? '';
+      expect((JSON.parse(given) as { oauth: { accessToken: string } }).oauth.accessToken).toMatch(/^wbh_/);
+      expect(everything(w.tapped)).not.toContain(CANARY.sheetsToken);
+      expect(w.world.broker.stats().rawReleases).toEqual({});
+      w.stop();
+    }
   });
 
   it('a handle is worth nothing to the next host process', async () => {

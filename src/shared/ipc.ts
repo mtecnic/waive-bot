@@ -373,6 +373,9 @@ export const IPC = {
   mcpAuthStatus: 'mcp:authStatus',
   connectorsSetOAuthClientSecret: 'connectors:setOAuthClientSecret',
   connectorsHasOAuthClientSecret: 'connectors:hasOAuthClientSecret',
+  connectorsSheetsSignIn: 'connectors:sheetsSignIn',
+  connectorsSheetsSignOut: 'connectors:sheetsSignOut',
+  connectorsSheetsLookUp: 'connectors:sheetsLookUp',
   mailListFolders: 'mail:listFolders',
   filesReadText: 'files:readText',
   filesRevisions: 'files:revisions',
@@ -546,6 +549,9 @@ export const PreviewWorkspaceFileReq = z.object({ botId: BotId, path: z.string()
 export type PrepareImageResult = { ok: true; image: ChatImage } | { ok: false; message: string };
 
 export const ConnectorBotReq = z.object({ connectorId: ConnectorId, botId: BotId });
+export const SheetLookUpReq = z.object({ connectorId: ConnectorId, link: z.string().max(4096) });
+/** What a pasted link leads to. The title and the names of the tabs are somebody's text: shown, never trusted. */
+export type SheetLookUp = { ok: true; id: string; title: string; tabs: string[] } | { ok: false; message: string };
 export const ConnectorSetSecretReq = ConnectorBotReq.extend({ input: ConnectorSecretInput });
 export const ConnectorPickFilePurpose = z.enum(['openapi', 'sqlite', 'ssh-key']);
 export type ConnectorPickFilePurpose = z.infer<typeof ConnectorPickFilePurpose>;
@@ -1043,6 +1049,11 @@ export interface WaivebotApi {
     /** The client secret of the owner's own sign-in registration for a connector. Goes to the vault; empty removes it. */
     setOAuthClientSecret(connectorId: string, value: string): Promise<void>;
     hasOAuthClientSecret(connectorId: string): Promise<boolean>;
+    /** Google Sheets: signs in for the connection as it is saved, for reading only or for changes too. */
+    sheetsSignIn(connectorId: string): Promise<OkMessage>;
+    sheetsSignOut(connectorId: string): Promise<void>;
+    /** Which spreadsheet a pasted link belongs to. Nothing is saved: that is the owner's Save. */
+    sheetsLookUp(connectorId: string, link: string): Promise<SheetLookUp>;
   };
   /** The model runner the app starts and stops itself. */
   runtime: {
@@ -1363,6 +1374,8 @@ export const HostTestOverrides = z.object({
   telegramApiBase: z.string().url().optional(),
   /** Base URL of a mock Slack Web API server; it also permits the `ws://127.0.0.1` socket address that server hands out. */
   slackApiBase: z.string().url().optional(),
+  /** Base URL of a mock Google Sheets server. Http loopback only; main drops anything else. */
+  googleSheetsApiBase: z.string().url().optional(),
   /** Search provider kind -> the mock server that stands in for it. Http loopback only. */
   searchApiBases: z.partialRecord(z.enum(['searxng', 'brave', 'tavily']), z.string().url()).optional(),
   managedRuntime: z

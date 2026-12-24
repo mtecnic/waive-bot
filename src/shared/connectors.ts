@@ -190,7 +190,46 @@ export const FilesConnector = z.object({
 });
 export type FilesConnector = z.infer<typeof FilesConnector>;
 
-export const ConnectorConfig = z.discriminatedUnion('kind', [HttpApiConnector, DatabaseConnector, FilesConnector]);
+export const SHEETS_MAX_SPREADSHEETS = 20;
+
+/** The id in the address of a Google spreadsheet. No dot, slash or percent sign, so it is always exactly one part of a path. */
+export const SpreadsheetId = z.string().regex(/^[A-Za-z0-9_-]{10,128}$/);
+
+/**
+ * Spreadsheets in Google Sheets the owner shares with bots, one by one. The
+ * list is the whole reach of the connection: the main process refuses a
+ * request about any other spreadsheet (main/broker/sheetsGuard.ts). There is
+ * no address in here and no client id: the one is fixed, the other is the
+ * registration Gmail uses (`integrations.oauth.google`).
+ */
+export const GoogleSheetsConnector = z.object({
+  kind: z.literal('google-sheets'),
+  id: ConnectorId,
+  name: z.string().min(1).max(80),
+  enabled: z.boolean().default(true),
+  spreadsheets: z
+    .array(
+      z.object({
+        id: SpreadsheetId,
+        /** Its title when the owner added it, made unique in this list. What a bot calls it by. */
+        name: z.string().min(1).max(120),
+        /** The tabs it had when it was last looked up. For the owner's page only: a bot is always told the tabs there are now. */
+        tabs: z.array(z.string().max(200)).max(200).default([]),
+      }),
+    )
+    .max(SHEETS_MAX_SPREADSHEETS)
+    .refine((list) => new Set(list.map((entry) => entry.id)).size === list.length, 'A spreadsheet is in the list twice.')
+    .refine((list) => new Set(list.map((entry) => entry.name.toLowerCase())).size === list.length, 'Two spreadsheets in the list have the same name.')
+    .default([]),
+  /**
+   * Off: the sign-in asks for reading only, and no tool that changes anything exists. On: a sign-in of its own with
+   * the wider permission, and every change still asks first.
+   */
+  allowChanges: z.boolean().default(false),
+});
+export type GoogleSheetsConnector = z.infer<typeof GoogleSheetsConnector>;
+
+export const ConnectorConfig = z.discriminatedUnion('kind', [HttpApiConnector, DatabaseConnector, FilesConnector, GoogleSheetsConnector]);
 export type ConnectorConfig = z.infer<typeof ConnectorConfig>;
 
 const SecretText = z.string().min(1).max(16_384);
@@ -234,6 +273,41 @@ export interface FileAppendPayload {
   file: string;
   rows: string[][];
 }
+
+/** What a cell can be given: a text, a number or yes/no. Never a formula: values are sent as they are (RAW). */
+export const SheetValue = z.union([z.string(), z.number(), z.boolean()]);
+export type SheetValue = z.infer<typeof SheetValue>;
+
+const SheetPlace = z.object({
+  connectorId: ConnectorId,
+  tool: z.string().max(64),
+  /** The name is the owner's list's, the id is where the change really goes. */
+  spreadsheet: z.object({ name: z.string().max(120), id: SpreadsheetId }),
+  tab: z.string().max(500),
+});
+
+/** The approval payload of rows added to a tab: the rows shown are the rows written. `null` is a cell left empty. */
+export const SheetRowsPayload = SheetPlace.extend({ columns: z.array(z.string()), rows: z.array(z.array(SheetValue.nullable())) });
+export type SheetRowsPayload = z.infer<typeof SheetRowsPayload>;
+
+/**
+ * The approval payload of changed cells, each with what it holds now. `holds` is the content itself (a formula's own
+ * text), `shown` what the spreadsheet displays for it. Both are read again right before writing and must be the same.
+ */
+export const SheetCellsPayload = SheetPlace.extend({
+  cells: z.array(
+    z.object({
+      cell: z.string().max(20),
+      column: z.string(),
+      row: z.number().int(),
+      /** What the row begins with, so that a person sees which one it is, and a row that moved is noticed. */
+      rowBegins: z.string(),
+      before: z.object({ shown: z.string(), holds: SheetValue.nullable() }),
+      after: SheetValue,
+    }),
+  ),
+});
+export type SheetCellsPayload = z.infer<typeof SheetCellsPayload>;
 
 /** The approval payload of a statement that is not a read: the SQL shown is the SQL run. */
 export interface DbStatementPayload {

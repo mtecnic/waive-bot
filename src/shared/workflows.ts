@@ -1,5 +1,5 @@
 import type { BotDefinition } from './bots';
-import { connectorToolName, connectorToolNames, DB_TOOL_EXECUTE, FILES_TOOL_APPEND, operationAccess } from './connectorTools';
+import { connectorToolName, connectorToolNames, DB_TOOL_EXECUTE, FILES_TOOL_APPEND, operationAccess, SHEETS_READ_TOOLS } from './connectorTools';
 import type { ConnectorConfig } from './connectors';
 import { ID_PATTERN } from './ids';
 import type { MailboxConfig, MailGrant } from './mail';
@@ -323,6 +323,7 @@ export function connectorReadTools(connector: ConnectorConfig): string[] {
     const append = connectorToolName(connector.id, FILES_TOOL_APPEND);
     return connectorToolNames(connector).filter((name) => name !== append);
   }
+  if (connector.kind === 'google-sheets') return SHEETS_READ_TOOLS.map((tool) => connectorToolName(connector.id, tool));
   return connector.operations.filter((operation) => operationAccess(operation) === 'read').map((operation) => connectorToolName(connector.id, operation.name));
 }
 
