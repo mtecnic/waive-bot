@@ -15,5 +15,12 @@
     { "tool": "search_files", "status": "ok", "atLeast": 1 },
     { "tool": "delegate", "status": "ok", "count": 1 }
   ],
-  "requiresTools": ["delegate", "search_files", "write_file"]
+  "requiresTools": ["delegate", "search_files", "write_file"],
+  "real": {
+    "title": "Ask a helper bot and use its answer",
+    "requiresTools": ["delegate"],
+    "check": [
+      { "file": "answer.txt", "is": "Thursday" }
+    ]
+  }
 }

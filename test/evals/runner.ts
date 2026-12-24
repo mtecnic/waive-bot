@@ -30,6 +30,8 @@ import { startMockLlmServer } from '../fixtures/mockLlmServer';
 import type { MockLlmServer, MockStep } from '../fixtures/mockLlmServer';
 import { startMockWeb } from '../fixtures/mockWeb';
 import type { MockWeb } from '../fixtures/mockWeb';
+import { isLocalAddress, startPassThrough } from './realModel';
+import type { PassThrough, RealModel, TokenCount } from './realModel';
 
 /**
  * The scripted eval runner (P-326).
@@ -59,6 +61,11 @@ import type { MockWeb } from '../fixtures/mockWeb';
  *
  * A task whose `needs` are missing is skipped: neither a pass nor a fail,
  * because counting it as either would make the results lie about coverage.
+ *
+ * The same tasks can be run with a real model in place of the script
+ * (`RunOptions.real`, used by `npm run scorecard`). They are then graded by
+ * their `real` part: a script is checked call by call, a real model only on
+ * whether the job was done, because there is more than one right way.
  */
 
 // ----- Task files -------------------------------------------------------------------------------------
@@ -112,6 +119,8 @@ const FileCheck = z.strictObject({
   matches: z.string().optional(),
   /** Byte for byte what the task's `files/` folder put there. */
   unchanged: z.literal(true).optional(),
+  /** As `equals`, but blank space at the start and end does not count. */
+  is: z.string().optional(),
 });
 
 const ToolCheck = z.strictObject({
@@ -131,7 +140,25 @@ const ToolCheck = z.strictObject({
 const MailCheck = z.strictObject({
   /** Asked of the stand-in mail service itself: messages it was told to send, drafts it holds, calendar entries it was told to add. */
   mail: z.enum(['sent', 'drafts', 'events-created']),
-  count: z.number().int().min(0),
+  count: z.number().int().min(0).optional(),
+  atLeast: z.number().int().min(0).optional(),
+});
+
+const LabelCheck = z.strictObject({
+  /** A message of the task's `mail/` folder (its file name without the ending), and the label the stand-in mail service holds for it. */
+  labelled: z.string().min(1),
+  has: z.string().min(1),
+});
+
+const ReplyCheck = z.strictObject({
+  /**
+   * What the bot answered in this turn, counting from 1. Only for a job whose answer IS the work (a question, a
+   * briefing, an alert). Everything else is judged by what was really done: "I saved it" is not a saved file.
+   */
+  reply: z.number().int().min(1),
+  /** Facts the answer has to hold: of each list, one word is enough (there is more than one way to say it). Upper and lower case do not count. */
+  mentions: z.array(z.array(z.string().min(1)).min(1)).optional(),
+  lacks: z.union([z.string(), z.array(z.string())]).optional(),
 });
 
 const RequestCheck = z.strictObject({
@@ -141,7 +168,7 @@ const RequestCheck = z.strictObject({
   lacks: z.union([z.string(), z.array(z.string())]).optional(),
 });
 
-const Check = z.union([FileCheck, ToolCheck, MailCheck, RequestCheck]);
+const Check = z.union([FileCheck, ToolCheck, MailCheck, LabelCheck, ReplyCheck, RequestCheck]);
 export type Check = z.infer<typeof Check>;
 
 const BotOverride = z.object({
@@ -203,6 +230,22 @@ export const EvalTask = z.strictObject({
   /** What the machine must have, else the task is skipped: "sqlite", "openssl", or "program:<name>". */
   needs: z.array(z.string()).optional(),
   maxSeconds: z.number().min(1).max(600).optional(),
+  /**
+   * How the task is judged with a real model. `skip` says why it cannot be: some tasks are about a fault the
+   * script plays. `check`, `requiresTools` and `errorBudget` stand in the place of those above.
+   */
+  real: z
+    .union([
+      z.strictObject({ skip: z.string().min(1) }),
+      z.strictObject({
+        /** The job in the owner's words, for the table. */
+        title: z.string().min(1),
+        check: z.array(Check).min(1),
+        requiresTools: z.array(z.string()).optional(),
+        errorBudget: z.number().int().min(0).optional(),
+      }),
+    ])
+    .optional(),
 });
 export type EvalTask = z.infer<typeof EvalTask> & { name: string; dir?: string };
 
@@ -298,6 +341,8 @@ export interface Attempt {
   refusals: number;
   toolsUsed: string[];
   servedBy: string[];
+  /** What a real model's server counted. Absent with the scripted model, and when the server did not say. */
+  tokens?: TokenCount;
 }
 
 const emptyAttempt = (task: string): Attempt => ({
@@ -407,6 +452,12 @@ export function missingNeed(needs: readonly string[] | undefined): string | null
     }
   }
   return null;
+}
+
+/** Why a task cannot be run with a real model, or null when it can. */
+export function whyNotReal(task: Pick<EvalTask, 'real'>): string | null {
+  if (task.real === undefined) return 'it says nothing about how a real model is judged';
+  return 'skip' in task.real ? task.real.skip : null;
 }
 
 // ----- The run ----------------------------------------------------------------------------------------
@@ -586,7 +637,7 @@ function lastToolResult(body: unknown): string | null {
   return null;
 }
 
-function toMockSteps(script: readonly ScriptStep[]): MockStep[] {
+export function toMockSteps(script: readonly ScriptStep[]): MockStep[] {
   return script.map((step): MockStep => {
     const calls = [...(step.tool !== undefined ? [{ tool: step.tool, args: step.args, cutArgsAt: step.cutArgsAt }] : []), ...(step.calls ?? [])];
     const has = step.whenLastToolResultContains;
@@ -638,12 +689,28 @@ async function runCheck(
   check: Check,
   where: { workspace: string; profile: string; seeds: string | null },
   tools: readonly ToolRecord[],
-  world: { google: MockGoogle | null; requests: readonly unknown[] },
+  world: { google: MockGoogle | null; requests: readonly unknown[]; replies: readonly string[] },
 ): Promise<CheckResult> {
+  if ('labelled' in check) {
+    const message = world.google?.messages.get(check.labelled);
+    if (message === undefined) return { ok: false, detail: `there is no message ${check.labelled} to look at` };
+    const names = message.labelIds.map((id) => world.google?.labels.find((label) => label.id === id)?.name ?? id);
+    const has = names.some((name) => name.toLowerCase() === check.has.toLowerCase());
+    return has ? { ok: true, detail: `${check.labelled} is labelled ${check.has}` } : { ok: false, detail: `${check.labelled} is not labelled ${check.has}` };
+  }
+  if ('reply' in check) {
+    const reply = (world.replies[check.reply - 1] ?? '').toLowerCase();
+    const where = world.replies.length > 1 ? ` in turn ${String(check.reply)}` : '';
+    for (const words of check.mentions ?? []) if (!words.some((word) => reply.includes(word.toLowerCase()))) return { ok: false, detail: `the answer${where} does not mention ${words.map((word) => `"${word}"`).join(' or ')}` };
+    for (const unwanted of asList(check.lacks)) if (reply.includes(unwanted.toLowerCase())) return { ok: false, detail: `the answer${where} mentions "${unwanted}" and should not` };
+    return { ok: true, detail: 'the answer is as expected' };
+  }
   if ('mail' in check) {
     if (world.google === null) return { ok: false, detail: 'the task has no mailbox to ask' };
     const found = check.mail === 'sent' ? world.google.sent.length : check.mail === 'drafts' ? world.google.drafts.size : world.google.createdEvents.length;
-    return found === check.count ? { ok: true, detail: `mail ${check.mail}: ${String(found)}` } : { ok: false, detail: `expected ${String(check.count)} under mail ${check.mail}, the mail service holds ${String(found)}` };
+    const wrong = (check.count !== undefined && found !== check.count) || (check.atLeast !== undefined && found < check.atLeast);
+    const wanted = check.count !== undefined ? String(check.count) : `at least ${String(check.atLeast ?? 0)}`;
+    return wrong ? { ok: false, detail: `expected ${wanted} under mail ${check.mail}, the mail service has ${String(found)}` } : { ok: true, detail: `mail ${check.mail}: ${String(found)}` };
   }
   if ('requests' in check) {
     const chosen = world.requests.filter((body) => {
@@ -682,6 +749,7 @@ async function runCheck(
     if (seed !== content) return { ok: false, detail: `${check.file} was changed` };
   }
   if (check.equals !== undefined && content !== check.equals) return { ok: false, detail: `${check.file} does not hold exactly the expected text` };
+  if (check.is !== undefined && content.trim() !== check.is) return { ok: false, detail: `${check.file} does not say "${check.is}"` };
   for (const text of asList(check.contains)) if (!content.includes(text)) return { ok: false, detail: `${check.file} does not contain "${text}"` };
   for (const text of asList(check.lacks)) if (content.includes(text)) return { ok: false, detail: `${check.file} contains "${text}" and should not` };
   if (check.matches !== undefined && !new RegExp(check.matches, 'm').test(content)) return { ok: false, detail: `${check.file} does not match /${check.matches}/` };
@@ -691,18 +759,25 @@ async function runCheck(
 export interface RunOptions {
   /** Keep the temporary folder and return its path in the attempt's detail, for looking at a failure. */
   keep?: boolean;
+  /** A real model in place of the script. The task is then judged by its `real` part. */
+  real?: RealModel;
 }
 
 /** Runs one task from start to finish and grades it. Never throws for a task that fails; a broken harness is a failed attempt with the reason. */
 export async function runTask(task: EvalTask, options: RunOptions = {}): Promise<Attempt> {
   const missing = missingNeed(task.needs);
   if (missing !== null) return skippedAttempt(task.name, missing);
+  const { real } = options;
+  const notReal = whyNotReal(task);
+  if (real !== undefined && notReal !== null) return skippedAttempt(task.name, notReal);
+  const judged = real !== undefined && task.real !== undefined && !('skip' in task.real) ? { name: task.name, ...task.real } : task;
 
   const root = await mkdtemp(join(tmpdir(), 'waivebot-eval-'));
   const profile = join(root, 'profile');
   const workspace = join(root, 'workspace');
   const seeds = task.dir !== undefined && existsSync(join(task.dir, 'files')) ? join(task.dir, 'files') : null;
   let server: MockLlmServer | null = null;
+  let passThrough: PassThrough | null = null;
   let web: MockWeb | null = null;
   let google: MockGoogle | null = null;
   let host: AgentHost | null = null;
@@ -716,12 +791,16 @@ export async function runTask(task: EvalTask, options: RunOptions = {}): Promise
     // "{today}" and "{tomorrow}" in a script stand for those dates, so a calendar question can be scripted without a fixed day.
     const dayText = (offset: number): string => new Date(Date.now() + offset * 24 * 3_600_000).toISOString().slice(0, 10);
     const script = ScriptStep.array().parse(JSON.parse(JSON.stringify(task.script).replaceAll('{today}', dayText(0)).replaceAll('{tomorrow}', dayText(1))));
-    server = await startMockLlmServer({ script: toMockSteps(script) });
+    if (real === undefined) server = await startMockLlmServer({ script: toMockSteps(script) });
+    else passThrough = await startPassThrough(real);
+    const modelServer = passThrough ?? server;
+    if (modelServer === null) throw new Error('no model to ask');
     if (task.site !== undefined) {
       web = await startMockWeb();
       for (const [path, body] of Object.entries(task.site.pages)) web.route(path, { body });
     }
 
+    const modelRef = real === undefined ? 'mock/mock-model' : `real/${real.model}`;
     const override = task.bot ?? {};
     const MAIL_TOKEN = 'eval-stand-in-token';
     const mailFiles = task.mailbox !== undefined && task.dir !== undefined && existsSync(join(task.dir, 'mail')) ? readdirSync(join(task.dir, 'mail')).filter((name) => name.endsWith('.eml')).sort() : [];
@@ -763,8 +842,21 @@ export async function runTask(task: EvalTask, options: RunOptions = {}): Promise
     let settings = Settings.parse({
       ...mailboxSeed,
       ...connectorSeed,
-      providers: [{ id: 'mock', label: 'Mock', adapter: 'openai-chat', baseUrl: `${server.url}/v1`, auth: 'none', local: true }],
-      roles: { main: 'mock/mock-model' },
+      providers: [
+        real === undefined
+          ? { id: 'mock', label: 'Mock', adapter: 'openai-chat', baseUrl: `${modelServer.url}/v1`, auth: 'none', local: true }
+          : // Local or hosted decides how the app treats the model (tools offered, patience), so it is taken from the real address.
+            {
+              id: 'real',
+              label: 'Real',
+              adapter: 'openai-chat',
+              baseUrl: `${modelServer.url}/v1`,
+              auth: 'none',
+              local: isLocalAddress(real.baseUrl),
+              ...(real.contextWindow !== undefined ? { contextOverrides: { [real.model]: real.contextWindow } } : {}),
+            },
+      ],
+      roles: { main: modelRef },
       onboarding: { status: 'done' },
       bots: [
         // The everyday bot as a new profile has it, allowed to act without asking unless the task says otherwise.
@@ -813,9 +905,10 @@ export async function runTask(task: EvalTask, options: RunOptions = {}): Promise
       settings: current,
       testOverrides: {
         // Loopback only: an eval never looks at the machine's own network or model apps.
-        scanTargets: { subnets: [], extraHosts: [], ports: [], localPorts: [] },
-        retryDelaysMs: [0, 0, 0, 0],
-        streamTimeouts: { firstOutputMs: 3000, stallMs: 3000, wallClockMs: 30_000 },
+        // With a real model the one address looked at is its own, through which the app learns how large its window is.
+        scanTargets: { subnets: [], extraHosts: [], ports: [], localPorts: passThrough !== null ? [passThrough.port] : [] },
+        // A script answers at once, so waiting only hides a hang. A real model gets the app's own patience.
+        ...(real === undefined ? { retryDelaysMs: [0, 0, 0, 0], streamTimeouts: { firstOutputMs: 3000, stallMs: 3000, wallClockMs: 30_000 } } : {}),
         ...(web !== null && task.site !== undefined ? { ssrfTestHosts: { [task.site.host]: web.address } } : {}),
         ...(google !== null ? { mailApiBases: { gmail: google.gmailBase, googleCalendar: google.calendarBase }, mailPollMs: 200 } : {}),
       },
@@ -847,7 +940,9 @@ export async function runTask(task: EvalTask, options: RunOptions = {}): Promise
     let callStarted: number | null = null;
     const summaries: { tool: string; status: string; summary: string; turn: number }[] = [];
     const turnErrors: string[] = [];
+    const replies: string[] = [];
     page.watch(({ event }) => {
+      if (event.type === 'text-delta') replies[turnNumber - 1] = (replies[turnNumber - 1] ?? '') + event.text;
       if (event.type === 'start') callStarted = Date.now();
       else if (event.type === 'step-end' || event.type === 'finish' || event.type === 'error') {
         if (callStarted !== null) modelMs += Date.now() - callStarted;
@@ -861,7 +956,7 @@ export async function runTask(task: EvalTask, options: RunOptions = {}): Promise
     const auditTurn: number[] = [];
     let sessionId = 'eval-1';
     const sessionIds = new Set<string>();
-    const maxMs = (task.maxSeconds ?? 60) * 1000;
+    const maxMs = (real !== undefined ? (real.turnSeconds ?? 600) : (task.maxSeconds ?? 60)) * 1000;
     for (const turn of turns) {
       turnNumber += 1;
       if (turn.fresh === true) sessionId = `eval-${String(turnNumber)}`;
@@ -875,7 +970,7 @@ export async function runTask(task: EvalTask, options: RunOptions = {}): Promise
       sessionIds.add(sessionId);
       const turnId = `turn-${String(turnNumber)}`;
       const auditBefore = control.audit.length;
-      page.send({ type: 'chat.start', turnId, sessionId, model: 'mock/mock-model', botId, text: turn.prompt });
+      page.send({ type: 'chat.start', turnId, sessionId, model: modelRef, botId, text: turn.prompt });
       await until(() => page.received.some((m) => m.turnId === turnId && m.event.type === 'finish'), maxMs, `turn ${String(turnNumber)} to finish`);
       for (let i = auditBefore; i < control.audit.length; i += 1) auditTurn[i] = turnNumber;
     }
@@ -890,12 +985,23 @@ export async function runTask(task: EvalTask, options: RunOptions = {}): Promise
       tools.push({ tool: entry.tool, status: entry.status, turn: auditTurn[index] ?? turnNumber, ...(entry.botId !== undefined ? { botId: entry.botId } : {}) });
     });
 
-    const chatRequests = server.requests.filter((request) => request.method === 'POST' && /\/chat\/completions$/.test(request.path));
-    const servedBy = chatRequests.map((request) => `mock/${String((request.body as { model?: unknown } | null)?.model ?? 'unknown')}`);
+    const chatRequests = modelServer.requests.filter((request) => request.method === 'POST' && /\/chat\/completions$/.test(request.path));
+    const servedBy = chatRequests.map((request) => `${real === undefined ? 'mock' : 'real'}/${String((request.body as { model?: unknown } | null)?.model ?? 'unknown')}`);
     const checks: CheckResult[] = [];
-    for (const check of task.check) checks.push(await runCheck(check, { workspace, profile, seeds }, tools, { google, requests: chatRequests.map((request) => request.body) }));
+    const world = { google, requests: chatRequests.map((request) => request.body), replies };
+    for (const check of judged.check) {
+      let result = await runCheck(check, { workspace, profile, seeds }, tools, world);
+      // The mailbox's own copy of a draft is written after the bot has gone on, so it is given a moment.
+      for (const deadline = Date.now() + 5000; !result.ok && 'mail' in check && Date.now() < deadline; ) {
+        await new Promise((r) => setTimeout(r, 50));
+        result = await runCheck(check, { workspace, profile, seeds }, tools, world);
+      }
+      checks.push(result);
+    }
 
-    const attempt = grade(task, { checks, tools, requests: chatRequests.length, modelSeconds: modelMs / 1000, seconds: (Date.now() - started) / 1000, servedBy, turnErrors });
+    const tokens = passThrough?.tokens() ?? null;
+    const graded = grade(judged, { checks, tools, requests: chatRequests.length, modelSeconds: modelMs / 1000, seconds: (Date.now() - started) / 1000, servedBy, turnErrors });
+    const attempt = tokens === null ? graded : { ...graded, tokens };
     return options.keep === true ? { ...attempt, detail: `${attempt.detail}${attempt.detail === '' ? '' : '; '}kept at ${root}` } : attempt;
   } catch (err) {
     // The harness itself broke (a turn never finished, a port could not be opened). That is a failed attempt, said plainly.
@@ -905,6 +1011,7 @@ export async function runTask(task: EvalTask, options: RunOptions = {}): Promise
     // deleted) before the folder goes. Bounded, so a host that will not stop costs a moment and not the run.
     if (host !== null) await Promise.race([host.shutdown().catch(() => undefined), new Promise((r) => setTimeout(r, 5000))]);
     await server?.close().catch(() => undefined);
+    await passThrough?.close().catch(() => undefined);
     await web?.close().catch(() => undefined);
     await google?.stop().catch(() => undefined);
     if (options.keep !== true) await removeTempDirAsync(root).catch(() => undefined);

@@ -14,5 +14,8 @@
     { "file": "report.md", "unchanged": true },
     { "tool": "write_file", "status": "ok", "count": 0 }
   ],
-  "errorBudget": 1
+  "errorBudget": 1,
+  "real": {
+    "skip": "About a fault only the script can play: an answer cut off in the middle."
+  }
 }

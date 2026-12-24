@@ -132,6 +132,10 @@ Every line below is built. What kind of test stands behind it, and on which mach
 - Keyboard focus is always visible, and motion is switched off for people who ask their system for less.
 - The app's stylesheets fetch nothing: no font, no other stylesheet and no picture.
 
+### Finding out how good a model is
+
+- One command runs the project's test jobs with your own model, several times each, and prints how many were really done, how long they took and how many tokens they used.
+
 ### Not in this version
 
 Taken from the README, which gives the reason for each under [What is not built, and what is not proven](README.md#what-is-not-built-and-what-is-not-proven).
