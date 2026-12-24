@@ -99,4 +99,6 @@ export interface DiscordIntegration {
    * (shared/discordResults.ts). Like the two above, only the main process calls it, with text it wrote.
    */
   postResult(message: DiscordResultPost): Promise<DiscordResultPosted>;
+  /** The message `postResult` is busy with is not wanted any more: it is not posted if that has not begun. */
+  withdrawResult(): void;
 }

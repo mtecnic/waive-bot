@@ -30,9 +30,16 @@ export type DiscordResultPost = z.infer<typeof DiscordResultPost>;
 
 /**
  * What became of it. The main process never sends the same message twice, so it has to know more than "no":
- * 'later': nothing was posted, and it may work another time (the bot is not online);
+ * 'later': nothing was posted, and it may work another time (the bot is not online, Discord asked it to slow down
+ * for `waitMs`, or the message was not wanted any more when its turn came);
  * 'refused': nothing was posted, and trying again will not help;
  * 'unknown': it may have been posted (the connection broke before Discord answered).
+ *
+ * The host never waits by itself: while it did, the owner could pause the bots or take the choice back, and the
+ * message would still go. Whoever waits is the main process, which looks at everything again afterwards.
  */
-export const DiscordResultPosted = z.union([z.object({ ok: z.literal(true) }), z.object({ ok: z.literal(false), why: z.enum(['later', 'refused', 'unknown']) })]);
+export const DiscordResultPosted = z.union([
+  z.object({ ok: z.literal(true) }),
+  z.object({ ok: z.literal(false), why: z.enum(['later', 'refused', 'unknown']), waitMs: z.number().int().min(0).optional() }),
+]);
 export type DiscordResultPosted = z.infer<typeof DiscordResultPosted>;

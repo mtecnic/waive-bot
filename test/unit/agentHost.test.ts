@@ -440,6 +440,10 @@ describe('startAgentHost', () => {
     }
   });
 
+  it('takes the word that a result is not wanted any more, also when nothing is on its way', async () => {
+    expect(await rpc({ method: 'discord.resultWithdraw' })).toMatchObject({ ok: true, value: null });
+  });
+
   it('marks what a scheduled task\'s bot answered as its own words, and a report of the app\'s about a run without an answer not', async () => {
     const task = { id: 'brief', botId: 'assistant', name: 'Morning briefing', enabled: true, trigger: { kind: 'cron', expression: '0 9 1 1 *', timezone: 'UTC' }, prompt: 'Look at the orders of today and say what is new.', heartbeat: false };
     parent.deliver({

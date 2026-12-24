@@ -2153,6 +2153,9 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       // The same for a scheduled task's result: main decided whether and to whom and wrote the text.
       case 'discord.resultPost':
         return requireDiscord().postResult(request.message);
+      case 'discord.resultWithdraw':
+        requireDiscord().withdrawResult();
+        return null;
       case 'providers.selfCheck':
         return selfCheck();
       case 'providers.identify':

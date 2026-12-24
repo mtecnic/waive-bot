@@ -170,6 +170,32 @@ describe('DiscordRest', () => {
     expect(mock.messagesIn(CHANNEL)).toHaveLength(0);
   });
 
+  it('a scheduled task\'s result goes now or not at all: a limit is reported with how long it lasts, never slept through', async () => {
+    const rest = client();
+    const refusal = async (send: Promise<unknown>): Promise<Pick<DiscordRestError, 'kind' | 'retryAfterMs'>> => {
+      const err: unknown = await send.then(() => null, (e: unknown) => e);
+      expect(err).toBeInstanceOf(DiscordRestError);
+      return err as DiscordRestError;
+    };
+    mock.rateLimitNext('POST /channels', 0.35);
+    expect(await refusal(rest.createResultMessage(CHANNEL, 'Hi'))).toMatchObject({ kind: 'rate_limit', retryAfterMs: 350 });
+    // The limit that is already known is not tried again, and not waited for either.
+    now += 100;
+    expect(await refusal(rest.createResultMessage(CHANNEL, 'Hi'))).toMatchObject({ kind: 'rate_limit', retryAfterMs: 250 });
+    expect(mock.requests).toHaveLength(1);
+    expect(mock.messages).toEqual([]);
+    expect(sleeps).toEqual([]);
+    now += 250;
+    await rest.createResultMessage(CHANNEL, 'Hi');
+    expect(mock.messages).toHaveLength(1);
+    // The same for the conversation it goes to, where that is asked for on its behalf; otherwise that waits as before.
+    mock.rateLimitNext('POST /users/@me/channels', 2);
+    expect(await refusal(rest.createDm('600000000000000001', { wait: false }))).toMatchObject({ kind: 'rate_limit', retryAfterMs: 2000 });
+    expect(sleeps).toEqual([]);
+    await rest.createDm('600000000000000001');
+    expect(sleeps).toEqual([2000]);
+  });
+
   it('does not sleep through a very long rate limit', async () => {
     mock.rateLimitNext('POST /channels', 120);
     const err = await client()

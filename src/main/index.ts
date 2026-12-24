@@ -401,6 +401,7 @@ async function main(): Promise<void> {
       const posted = DiscordResultPosted.safeParse(await hostRpc({ method: 'discord.resultPost', message }));
       return posted.success ? posted.data : { ok: false, why: 'unknown' };
     },
+    withdraw: () => void hostRpc({ method: 'discord.resultWithdraw' }).catch(() => undefined),
     secrets: () => vault.releasedValues(),
     onChoicesChanged: () => tellWindow(IPC.routinesChanged, null),
   });

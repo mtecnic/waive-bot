@@ -516,11 +516,13 @@ const RESULT_REASONS: Readonly<Record<string, string>> = {
   'owner-changed': 'The Discord account marked as yours, or the bot there, has changed.',
   'task-unknown': 'The task could not be found any more.',
   'task-changed': 'The task was changed by something other than your own form.',
-  'too-old': 'It had waited for the connection for more than a day.',
+  'earlier-run': 'This run had begun before you chose this, or before you last changed the task.',
+  'too-old': 'It had waited for more than a day.',
   'held-back': 'There had been too many in one hour.',
   'refused-by-discord': 'Discord did not accept it.',
   'may-not-have-arrived': 'It is not known whether Discord got it, and it is not sent twice.',
   'switched-off': 'It was switched off.',
+  'not-saved': 'Your choice could not be saved on this computer.',
 };
 
 /** A task's result on its way to the owner's own direct messages. The row has a length, never the text. */
@@ -536,6 +538,17 @@ function describeResult(entry: Pick<AuditEntry, 'status' | 'detail'>, taskName: 
     case 'result-not-sent': {
       const part = /; (\d+) of (\d+) messages were sent$/.exec(detail);
       return `The result of ${of} was not sent to your Discord${part !== null ? ` in full: ${part[1]} of ${part[2]} messages were` : ''}.${why !== undefined ? ` ${why}` : ''} You can read it here in the app.`;
+    }
+    // Nobody knows, so the row says neither.
+    case 'result-maybe-sent': {
+      const part = /; (\d+) of (\d+) messages were sent$/.exec(detail);
+      return `The result of ${of} may not have arrived in your Discord direct messages${part !== null ? ` in full: ${part[1]} of ${part[2]} messages did` : ''}. Discord did not say whether it got ${part !== null ? 'the next one' : 'it'}, and it is not sent twice. You can read it here in the app.`;
+    }
+    case 'result-count-sent':
+    case 'result-count-maybe-sent': {
+      const count = Number(/^(\d+) held back$/.exec(detail)?.[1] ?? '0');
+      const what = count === 1 ? 'one result was held back' : count > 1 ? `${count} results were held back` : 'results were held back';
+      return entry.status === 'result-count-sent' ? `A line saying that ${what} was sent to your Discord direct messages.` : `A line saying that ${what} may not have arrived in your Discord direct messages. It is not sent twice.`;
     }
     case 'result-sending-on':
       return `You chose to have the result of ${of} sent to your Discord direct messages.`;

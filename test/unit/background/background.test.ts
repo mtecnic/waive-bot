@@ -369,6 +369,12 @@ describe('the Activity page', () => {
     expect(say('result-sending-off', 'routine daily; switched-off')).toBe('The result of the task “Morning check” is no longer sent to your Discord.');
     expect(say('result-sending-off', 'routine daily; task-changed')).toBe('The result of the task “Morning check” is no longer sent to your Discord. The task was changed by something other than your own form. To have it sent again, choose it again on the task’s form.');
     expect(say('result-not-sent', 'routine daily; may-not-have-arrived; 1 of 3 messages were sent')).toBe('The result of the task “Morning check” was not sent to your Discord in full: 1 of 3 messages were. It is not known whether Discord got it, and it is not sent twice. You can read it here in the app.');
+    // What may have arrived is not called "not sent", nor "sent".
+    expect(say('result-maybe-sent', 'routine daily; may-not-have-arrived')).toBe('The result of the task “Morning check” may not have arrived in your Discord direct messages. Discord did not say whether it got it, and it is not sent twice. You can read it here in the app.');
+    expect(say('result-maybe-sent', 'routine daily; may-not-have-arrived; 1 of 3 messages were sent')).toBe('The result of the task “Morning check” may not have arrived in your Discord direct messages in full: 1 of 3 messages did. Discord did not say whether it got the next one, and it is not sent twice. You can read it here in the app.');
+    expect(say('result-count-sent', '20 held back')).toBe('A line saying that 20 results were held back was sent to your Discord direct messages.');
+    expect(say('result-count-sent', '1 held back')).toBe('A line saying that one result was held back was sent to your Discord direct messages.');
+    expect(say('result-count-maybe-sent', '2 held back')).toBe('A line saying that 2 results were held back may not have arrived in your Discord direct messages. It is not sent twice.');
     // Every reason the main process can give has words of its own, read from its source so that a new one is not forgotten.
     const reasons = /^type Reason = (.*);$/m.exec(readFileSync(join(__dirname, '..', '..', '..', 'src', 'main', 'results', 'delivery.ts'), 'utf8'))?.[1] ?? '';
     const names_ = [...Object.keys(DISCORD_OWNER_NEEDS), ...[...reasons.matchAll(/'([a-z-]+)'/g)].map((found) => found[1] as string)];

@@ -1648,6 +1648,11 @@ export const HostRpcCall = z.discriminatedUnion('method', [
    * Main decided that it may go and wrote the text. Answered with `DiscordResultPosted`.
    */
   z.object({ method: z.literal('discord.resultPost'), message: DiscordResultPost }),
+  /**
+   * The owner has just taken back what the message on its way was sent for. The host does not post it if it has
+   * not begun to; what became of it is still the answer to `discord.resultPost`.
+   */
+  z.object({ method: z.literal('discord.resultWithdraw') }),
   z.object({ method: z.literal('providers.selfCheck') }),
   z.object({ method: z.literal('providers.identify'), input: IdentifyReq.shape.input }),
   z.object({ method: z.literal('sessions.list') }),

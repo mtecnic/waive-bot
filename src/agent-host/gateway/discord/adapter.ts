@@ -2,6 +2,7 @@ import { DISCORD_API_BASE } from '../../../shared/discord';
 import type { DiscordGuildSummary, DiscordTokenCheck } from '../../../shared/discord';
 import { DISCORD_APPROVAL_TEXT, isDiscordApprovalCustomId } from '../../../shared/discordApprovals';
 import type { DiscordApprovalEdit, DiscordApprovalPost, DiscordApprovalPosted, DiscordApprovalPress, DiscordApprovalVerdict } from '../../../shared/discordApprovals';
+import { RESULT_KEEP_MS } from '../../../shared/discordResults';
 import type { DiscordResultPost, DiscordResultPosted } from '../../../shared/discordResults';
 import type { GatewayTokenCheck } from '../../../shared/gateway';
 import type { GatewayAdapter, GatewayAdapterContext, GatewayInbound, GatewayTarget } from '../types';
@@ -146,6 +147,11 @@ export interface DiscordAdapterOptions {
    * means such a press is dropped: nothing in the agent host can answer a request.
    */
   onApprovalPress?: (press: DiscordApprovalPress) => Promise<DiscordApprovalVerdict>;
+  /**
+   * Whether a task's result may go to this account right now: the bots are not paused, and the account is still
+   * the owner's. Asked in the moment of posting. Absent means nothing of the kind is posted.
+   */
+  mayPostResult?: (ownerUserId: string) => boolean;
 }
 
 export interface DiscordAdapter extends GatewayAdapter {
@@ -167,6 +173,8 @@ export interface DiscordAdapter extends GatewayAdapter {
    * may have been: the main process must not send it a second time. Nothing of it is kept or logged here.
    */
   postResult(message: DiscordResultPost): Promise<DiscordResultPosted>;
+  /** The message `postResult` is busy with is not wanted any more: it is not posted if that has not begun. */
+  withdrawResult(): void;
 }
 
 export function createDiscordAdapter(options: DiscordAdapterOptions = {}): DiscordAdapter {
@@ -182,6 +190,8 @@ export function createDiscordAdapter(options: DiscordAdapterOptions = {}): Disco
   let guildRefresh: Promise<void> | null = null;
   let guildRefreshAgain = false;
   let startWaiter: (() => void) | null = null;
+  /** The result being posted; the main process hands over one at a time. */
+  let resultUnderWay: { withdrawn: boolean } | null = null;
 
   function restFor(token: string, ctx: Pick<GatewayAdapterContext, 'fetch' | 'apiBase' | 'log'> & Partial<Pick<GatewayAdapterContext, 'now' | 'timers'>>, signal?: AbortSignal): DiscordRest {
     const timers = ctx.timers;
@@ -554,30 +564,46 @@ export function createDiscordAdapter(options: DiscordAdapterOptions = {}): Disco
     async postResult(message): Promise<DiscordResultPosted> {
       const mine = run;
       if (mine === null || !mine.online) return { ok: false, why: 'later' };
-      const failed = (err: unknown): DiscordRestError['kind'] => {
+      const failed = (err: unknown): Pick<DiscordRestError, 'kind' | 'retryAfterMs'> => {
         // The error is one of the client's own fixed sentences; the message itself is never logged.
         if (run === mine) mine.ctx.log('discord could not send a result', err);
-        return err instanceof DiscordRestError ? err.kind : 'network';
+        return err instanceof DiscordRestError ? err : { kind: 'network', retryAfterMs: undefined };
       };
-      let channelId: string | null;
+      // Longer than a day is as good as never: by then the main process has let go of the message.
+      const later = (waitMs?: number): DiscordResultPosted => ({ ok: false, why: 'later', ...(waitMs !== undefined ? { waitMs: Math.min(waitMs, RESULT_KEEP_MS) } : {}) });
+      const underWay = { withdrawn: false };
+      resultUnderWay = underWay;
       try {
-        // Asked for by the account's id each time, and only a direct message (type 1) will do, as for an approval message.
-        const dm = await mine.rest.createDm(message.ownerUserId);
-        if (run !== mine) return { ok: false, why: 'later' };
-        channelId = dm.type === 1 ? snowflake(dm.id) : null;
-      } catch (err) {
-        // Nothing has been posted yet, whatever went wrong here.
-        return { ok: false, why: ['network', 'server', 'rate_limit'].includes(failed(err)) ? 'later' : 'refused' };
+        let channelId: string | null;
+        try {
+          // Asked for by the account's id each time, and only a direct message (type 1) will do, as for an approval message.
+          const dm = await mine.rest.createDm(message.ownerUserId, { wait: false });
+          channelId = dm.type === 1 ? snowflake(dm.id) : null;
+        } catch (err) {
+          // Nothing has been posted yet, whatever went wrong here.
+          const { kind, retryAfterMs } = failed(err);
+          return ['network', 'server', 'rate_limit'].includes(kind) ? later(retryAfterMs) : { ok: false, why: 'refused' };
+        }
+        // Discord may have taken its time. The main process looked before it handed this over; the owner may have
+        // paused the bots, moved the mark or switched the choice off since. Nothing waits between here and the post.
+        if (run !== mine || underWay.withdrawn || options.mayPostResult?.(message.ownerUserId) !== true) return later();
+        if (channelId === null) return { ok: false, why: 'refused' };
+        try {
+          await mine.rest.createResultMessage(channelId, message.content);
+          return { ok: true };
+        } catch (err) {
+          const { kind, retryAfterMs } = failed(err);
+          // Told to slow down: Discord did not take it. A broken connection or a fault on their side: it may have.
+          if (kind === 'rate_limit') return later(retryAfterMs);
+          return { ok: false, why: kind === 'network' || kind === 'server' ? 'unknown' : 'refused' };
+        }
+      } finally {
+        if (resultUnderWay === underWay) resultUnderWay = null;
       }
-      if (channelId === null) return { ok: false, why: 'refused' };
-      try {
-        await mine.rest.createResultMessage(channelId, message.content);
-        return { ok: true };
-      } catch (err) {
-        const kind = failed(err);
-        // Told to slow down: Discord did not take it. A broken connection or a fault on their side: it may have.
-        return { ok: false, why: kind === 'rate_limit' ? 'later' : kind === 'network' || kind === 'server' ? 'unknown' : 'refused' };
-      }
+    },
+
+    withdrawResult(): void {
+      if (resultUnderWay !== null) resultUnderWay.withdrawn = true;
     },
 
     async checkToken(tokens, ctx): Promise<GatewayTokenCheck> {

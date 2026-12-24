@@ -18,12 +18,15 @@ export type DiscordRestErrorKind =
 export class DiscordRestError extends Error {
   readonly kind: DiscordRestErrorKind;
   readonly status: number | undefined;
+  /** For 'rate_limit': how long Discord wants to be left alone, where that is known. */
+  readonly retryAfterMs: number | undefined;
 
-  constructor(kind: DiscordRestErrorKind, message: string, status?: number) {
+  constructor(kind: DiscordRestErrorKind, message: string, status?: number, retryAfterMs?: number) {
     super(message);
     this.name = 'DiscordRestError';
     this.kind = kind;
     this.status = status;
+    this.retryAfterMs = retryAfterMs;
   }
 }
 
@@ -104,6 +107,11 @@ interface RequestOptions {
   body?: unknown;
   /** False for interaction and webhook routes, which are authorised by the token in their path. */
   auth?: boolean;
+  /**
+   * False for a request that must not be sent later than it was asked for: a limit of Discord's is then reported
+   * at once ('rate_limit', with how long it lasts) instead of slept through.
+   */
+  wait?: boolean;
 }
 
 const SNOWFLAKE = /^\d{5,25}$/;
@@ -279,10 +287,14 @@ export class DiscordRest {
    * A scheduled task's result, whose words a model wrote. Mentions are switched off as for every message, and
    * so are link previews (flag 1 << 2, SUPPRESS_EMBEDS; resources/message.mdx, Create Message, allows it when a
    * message is made): Discord fetches a link to draw its preview, and an address can carry something in it.
+   *
+   * It goes now or not at all. Whether it may go was looked at a moment ago, and that look is worth nothing
+   * after a wait.
    */
   async createResultMessage(channelId: string, content: string): Promise<DiscordMessageRef> {
     return this.request<DiscordMessageRef>('POST', `/channels/${id(channelId)}/messages`, {
       body: { ...messageBody({ content }), flags: SUPPRESS_EMBEDS },
+      wait: false,
     });
   }
 
@@ -297,9 +309,10 @@ export class DiscordRest {
   }
 
   /** resources/user.mdx, "Create DM": returns the DM channel for that person. */
-  async createDm(userId: string): Promise<DiscordChannel> {
+  async createDm(userId: string, opts: Pick<RequestOptions, 'wait'> = {}): Promise<DiscordChannel> {
     return this.request<DiscordChannel>('POST', '/users/@me/channels', {
       body: { recipient_id: id(userId) },
+      ...opts,
     });
   }
 
@@ -420,17 +433,18 @@ export class DiscordRest {
     return this.buckets.get(this.bucketIds.get(key) ?? key);
   }
 
-  private async waitForRoom(key: string): Promise<void> {
+  private async waitForRoom(key: string, mayWait: boolean): Promise<void> {
     const now = this.now();
     let wait = Math.max(0, this.globalUntil - now);
     const bucket = this.bucketFor(key);
     if (bucket !== undefined && bucket.remaining <= 0) wait = Math.max(wait, bucket.resetAt - now);
     if (wait <= 0) return;
-    if (wait > MAX_RATE_LIMIT_WAIT_MS) {
+    if (wait > MAX_RATE_LIMIT_WAIT_MS || !mayWait) {
       throw new DiscordRestError(
         'rate_limit',
         'Discord asked the bot to slow down. Try again in a minute.',
         429,
+        Math.ceil(wait),
       );
     }
     await this.sleep(wait);
@@ -476,7 +490,7 @@ export class DiscordRest {
     let transientRetries = 0;
 
     for (;;) {
-      await this.waitForRoom(key);
+      await this.waitForRoom(key, opts.wait !== false);
       const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
       const signal = this.signal !== undefined ? AbortSignal.any([this.signal, timeout]) : timeout;
       let res: Response;
@@ -527,11 +541,12 @@ export class DiscordRest {
           this.globalUntil = until;
         else this.buckets.set(this.bucketIds.get(key) ?? key, { remaining: 0, resetAt: until });
         rateLimitRetries += 1;
-        if (rateLimitRetries > MAX_RATE_LIMIT_RETRIES || waitMs > MAX_RATE_LIMIT_WAIT_MS) {
+        if (rateLimitRetries > MAX_RATE_LIMIT_RETRIES || waitMs > MAX_RATE_LIMIT_WAIT_MS || opts.wait === false) {
           throw new DiscordRestError(
             'rate_limit',
             'Discord asked the bot to slow down. Try again in a minute.',
             429,
+            waitMs,
           );
         }
         // The wait itself happens in waitForRoom at the top of the loop.
