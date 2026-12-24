@@ -643,11 +643,11 @@ function describeSchedule(entry: Pick<AuditEntry, 'status' | 'action' | 'detail'
   return `A scheduled task of ${bot}: ${lower(statusWords(entry.status))}.`;
 }
 
-const CREDENTIAL_USES: Readonly<Record<string, string>> = { read: 'to read mail', organise: 'to tidy mail', send: 'to send a message', draft: 'to save a draft', calendar: 'for the calendar' };
+const CREDENTIAL_USES: Readonly<Record<string, string>> = { read: 'to read mail', organise: 'to tidy mail', send: 'to send a message', draft: 'to save a draft', calendar: 'for the calendar', contacts: 'for the contacts' };
 
 function describeCredential(entry: Pick<AuditEntry, 'status' | 'resource' | 'detail'>, botName: string | undefined, names: EntryNames): string {
   const where = mailboxName(entry.resource, names);
-  const use = CREDENTIAL_USES[/ for ([a-z-]+)$/.exec(entry.resource ?? '')?.[1]?.replace(/^calendar.*/, 'calendar') ?? ''];
+  const use = CREDENTIAL_USES[/ for ([a-z-]+)$/.exec(entry.resource ?? '')?.[1]?.replace(/^(calendar|contacts)-.*/, '$1') ?? ''];
   switch (entry.status) {
     case 'released':
       return `The saved sign-in of ${where} was used${use !== undefined ? ` ${use}` : ''}${botName !== undefined ? `, for ${botName}` : ''}.`;
@@ -666,7 +666,7 @@ function describeCredential(entry: Pick<AuditEntry, 'status' | 'resource' | 'det
   }
 }
 
-function describeMail(entry: Pick<AuditEntry, 'status' | 'action' | 'resource' | 'detail'>, botName: string | undefined, names: EntryNames): string {
+function describeMail(entry: Pick<AuditEntry, 'status' | 'action' | 'resource' | 'detail' | 'tool'>, botName: string | undefined, names: EntryNames): string {
   const who = botName ?? 'You';
   const where = mailboxName(entry.resource, names);
   switch (entry.status) {
@@ -689,6 +689,12 @@ function describeMail(entry: Pick<AuditEntry, 'status' | 'action' | 'resource' |
     case 'organised':
       return `${who} tidied mail in ${where}.`;
     default:
+      if (entry.action === 'dav-check') {
+        if (entry.status === 'worked') return `You checked the calendar and contacts of ${where}, and the sign-in worked.`;
+        if (entry.status === 'declined') return `You chose not to send the password of ${where} to another address. Nothing was sent.`;
+        return `You checked the calendar and contacts of ${where}, and it did not work.`;
+      }
+      if (entry.tool === 'contacts_search') return entry.status === 'read' ? `${who} looked somebody up in the contacts of ${where}.` : `${who} tried to look somebody up in the contacts of ${where}, and it did not work.`;
       if (entry.action === 'purge') return `The mail downloaded from ${where} was deleted from this computer.`;
       if (entry.action === 'read') return `${who} read a summary of a message in ${where}.`;
       if (entry.action === 'organise') return `${who} tidied a message in ${where}.`;

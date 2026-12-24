@@ -1,10 +1,12 @@
 import { app, powerMonitor, shell, utilityProcess } from 'electron';
 import type { BrowserWindow } from 'electron';
+import { readFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ApprovalAnsweredElsewhere, ApprovalItem } from '../shared/approvals';
 import { againRequest, FleetTaskRequest } from '../shared/fleet';
 import type { FleetBoard } from '../shared/fleet';
+import type { DavCheckResult } from '../shared/dav';
 import { isAllowedExternalUrl } from '../shared/externalLinks';
 import { IPC } from '../shared/ipc';
 import type { FireResult, Routine, SchedulerStatus } from '../shared/routines';
@@ -17,7 +19,7 @@ import { resolveSandboxPolicy } from './policy/sandboxPolicy';
 import { SignInRouteId } from '../shared/signin';
 import { AgentHostSupervisor } from './agentHostSupervisor';
 import { DiscordApprovalPosted } from '../shared/discordApprovals';
-import { forgetWithConnections } from './approvals/connectionGrants';
+import { forgetWithCalendars, forgetWithConnections } from './approvals/connectionGrants';
 import { DiscordResultPosted } from '../shared/discordResults';
 import type { GatewayStatus } from '../shared/gateway';
 import { TelegramApprovalPosted } from '../shared/telegramDm';
@@ -34,6 +36,7 @@ import { createCredentialBroker } from './broker/credentialBroker';
 import { createBackgroundService } from './background/service';
 import type { BackgroundService } from './background/service';
 import { createHostTap } from './hostTap';
+import { createDavSetup } from './mail/davSetup';
 import { BrowserService } from './browser/browserService';
 import { createImporter } from './importer/importer';
 import { createPluginStore } from './plugins/pluginStore';
@@ -323,6 +326,7 @@ async function main(): Promise<void> {
   });
   // A removed connection, or one that points somewhere else now, takes what was allowed for it with it.
   forgetWithConnections(store, approvals);
+  forgetWithCalendars(store, approvals);
   const botSecrets = new BotSecrets(vault, { audit });
   // A deleted bot's saved logins go with it.
   botSecrets.attach(store);
@@ -372,7 +376,9 @@ async function main(): Promise<void> {
   // The broker sees the same replacement addresses as the host, so under test a handle's destination is the mock server.
   // `enforce` names the kinds the host asks for as handles (BROKERED in src/agent-host/index.ts plus bot logins):
   // for those a raw value is never released, whatever the host asks.
-  const broker = createCredentialBroker({ fetch: (input, init) => fetch(input, init), hostOverrides: overrides.host, enforce: BROKER_ENFORCED, audit, now, log });
+  // Under test only (the overrides are empty in a packaged build): the made-up authority behind the stand-in servers.
+  const mailTestCa = overrides.host.mailTestCaFile !== undefined ? readFileSync(overrides.host.mailTestCaFile, 'utf8') : undefined;
+  const broker = createCredentialBroker({ fetch: (input, init) => fetch(input, init), hostOverrides: overrides.host, enforce: BROKER_ENFORCED, audit, now, log, ...(mailTestCa !== undefined ? { testCa: mailTestCa } : {}) });
   // Test builds only: what main told the host and what the broker released, for a test that drives this process.
   const hostTap = overrides.hostTap === true ? createHostTap() : null;
   if (hostTap !== null) {
@@ -765,6 +771,17 @@ async function main(): Promise<void> {
     botSecrets,
     oauth,
     mailboxSecrets,
+    davSetup: createDavSetup({
+      settings: () => store.get(),
+      updateSettings,
+      vaultAvailable: () => vault.available(),
+      secrets: mailboxSecrets,
+      mint: (secret, destination) => broker.mint(secret, destination),
+      revoke: (handle) => broker.revoke(handle),
+      check: (request) => host.rpc({ method: 'mail.checkDav', ...request }) as Promise<DavCheckResult>,
+      audit,
+      now,
+    }),
     connectorSecrets,
     parser,
     images,

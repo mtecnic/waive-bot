@@ -73,6 +73,7 @@ const DENIED_BECAUSE: ReadonlyMap<string, readonly [key: RefusalKey, summary: st
   ['home-secure-unattended', ['homeNeedsOwner', HOME_NEEDS_OWNER_SUMMARY]],
   ['connection-removed', ['connectionChanged', 'Not done: the connection was removed']],
   ['connection-moved', ['connectionChanged', 'Not done: the address of the connection was changed']],
+  ['calendar-removed', ['calendarRemoved', 'Not done: bots may no longer use that calendar']],
 ]);
 
 /**

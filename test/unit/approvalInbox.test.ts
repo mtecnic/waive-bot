@@ -2,10 +2,12 @@ import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { forgetWithConnections } from '../../src/main/approvals/connectionGrants';
+import { calendarChangeRuleKey, calendarRuleKey } from '../../src/agent-host/calendar/ruleKey';
+import { forgetWithCalendars, forgetWithConnections } from '../../src/main/approvals/connectionGrants';
 import { payloadHash } from '../../src/main/approvals/hash';
 import { ApprovalInbox, QUEUED_LIFETIME_MS, TOKEN_LIFETIME_MS } from '../../src/main/approvals/inbox';
 import type { ApprovalInboxDeps } from '../../src/main/approvals/inbox';
+import { grantWords } from '../../src/shared/approvalCard';
 import { ApprovalRequestInput } from '../../src/shared/approvals';
 import { OWNER_DM_WAIT_MS } from '../../src/shared/discordApprovals';
 import type { ApprovalItem, ApprovalToken } from '../../src/shared/approvals';
@@ -454,6 +456,63 @@ describe('ApprovalInbox', () => {
           await next.inbox.settled();
           expect(next.inbox.grants().map((grant) => grant.ruleKey)).toEqual(['connector:home-2:set_switch:switch.heater']);
         });
+      });
+    });
+
+    describe('a yes for one calendar of a password mailbox', () => {
+      const FAMILY = 'https://dav.shop.example/dav/family/';
+      const WORK = 'https://dav.shop.example/dav/work/';
+      const keyOf = (href: string): string => calendarRuleKey('post', { address: href, name: '' });
+      const chosen = (...hrefs: string[]): Settings =>
+        Settings.parse({
+          ...at('ask'),
+          mail: {
+            mailboxes: [
+              { id: 'post', label: 'Post', provider: 'imap', address: 'owner@shop.example', ...(hrefs.length > 0 ? { dav: { calendarUrl: 'https://dav.shop.example/', calendars: hrefs.map((href) => ({ href, name: 'x' })) } } : {}) },
+              { id: 'shop', label: 'Shop', provider: 'gmail', address: 'shop@shop.example' },
+            ],
+          },
+        });
+      const entry = (ruleKey: string, over: Partial<ApprovalRequestInput> = {}): ApprovalRequestInput => request({ kind: 'calendar-event', action: 'calendar-write', ruleKey, summary: 'Add an entry', payload: { title: 'Dentist' }, facts: { hasAttendees: false }, ...over });
+
+      it('answers for that calendar only, and goes for good when the owner takes the calendar away', async () => {
+        const { inbox, state, audit } = await rig(dir);
+        state.settings = chosen(FAMILY, WORK);
+        const listeners = new Set<(settings: Settings) => void>();
+        const save = (next: Settings): void => ((state.settings = next), listeners.forEach((cb) => cb(next)));
+        forgetWithCalendars({ get: () => state.settings, onChange: (cb) => (listeners.add(cb), () => void listeners.delete(cb)) }, inbox);
+        for (const key of [keyOf(FAMILY), calendarRuleKey('shop')]) await ask(inbox, entry(key), { decision: 'allow', scope: 'always-allow' }, key);
+        expect(await inbox.request(entry(keyOf(FAMILY)), 'a')).toMatchObject({ outcome: 'approved', via: 'grant' });
+        expect(await inbox.request(entry(keyOf(WORK), { unattended: true }), 'b')).toMatchObject({ outcome: 'queued' });
+        const change = calendarChangeRuleKey('update', 'post', { address: FAMILY, name: '' });
+        const waits = inbox.request(entry(change, { alwaysAllowOffered: false }), 'c');
+        await waiting(inbox, 2);
+
+        // Another choice that keeps it changes nothing.
+        save(chosen(WORK, FAMILY));
+        await inbox.settled();
+        expect([inbox.grants().length, inbox.list().length]).toEqual([2, 2]);
+
+        save(chosen(WORK));
+        expect(await waits).toEqual({ outcome: 'denied', by: 'policy', reasonCode: 'calendar-removed' });
+        await inbox.settled();
+        expect(inbox.grants().map((grant) => grant.ruleKey)).toEqual(['calendar_create:shop']);
+        expect(inbox.list().map((item) => item.ruleKey)).toEqual([keyOf(WORK)]);
+        expect(audit.filter((line) => line.status === 'revoked').map((line) => line.detail?.split('; ')[1])).toEqual(['calendar-removed']);
+        // Chosen once more, it starts with nothing allowed. Without any calendar, or without the mailbox, nothing waits either.
+        save(chosen(FAMILY, WORK));
+        expect(await inbox.request(entry(keyOf(FAMILY), { unattended: true }), 'd')).toMatchObject({ outcome: 'queued' });
+        save(chosen());
+        await inbox.settled();
+        expect(inbox.list()).toEqual([]);
+        save(Settings.parse(at('ask')));
+        await inbox.settled();
+        expect(inbox.grants()).toEqual([]);
+      });
+
+      it('is listed in words that say it is for one calendar', () => {
+        expect(grantWords(keyOf(FAMILY))).toBe('Add entries that invite nobody to one calendar of the mailbox \u201cpost\u201d, the one the request named');
+        expect(grantWords(calendarRuleKey('shop'))).toBe('Add entries that invite nobody to the calendar of the mailbox \u201cshop\u201d');
       });
     });
 

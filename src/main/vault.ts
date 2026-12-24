@@ -43,12 +43,13 @@ export function isBotSecretKey(key: string): boolean {
  * (`voice:stt`, `voice:tts`), the tokens of a model sign-in (`signin:<route>`), the tokens of an add-on
  * server the owner signed in to (`mcpoauth:<serverId>`), the relay's device key, pairing keys and licence
  * (`relay:<name>`) and the client secret of a connector's own sign-in registration
- * (`connectoroauth:<connectorId>`). Like the two above,
+ * (`connectoroauth:<connectorId>`), and what a password mailbox signs in to its calendar and contacts
+ * with (`maildav:<mailboxId>`). Like the two above,
  * each prefix ends in a colon that no id can contain, each entry is stored
  * with the destination it was saved for, and only the scoped-secret methods
  * below read or write them.
  */
-export const SCOPED_NAMESPACES = ['mailbox', 'connector', 'oauthclient', 'search', 'mcp', 'webhook', 'voice', 'signin', 'mcpoauth', 'relay', 'connectoroauth'] as const;
+export const SCOPED_NAMESPACES = ['mailbox', 'connector', 'oauthclient', 'search', 'mcp', 'webhook', 'voice', 'signin', 'mcpoauth', 'relay', 'connectoroauth', 'maildav'] as const;
 export type ScopedNamespace = (typeof SCOPED_NAMESPACES)[number];
 
 /**
@@ -75,6 +76,7 @@ const SCOPED_KEY_TAIL: Record<ScopedNamespace, RegExp> = {
   mcpoauth: ONE_ID,
   relay: ONE_ID,
   connectoroauth: ONE_ID,
+  maildav: ONE_ID,
 };
 
 export function scopedSecretKey(ns: ScopedNamespace, key: string): string {

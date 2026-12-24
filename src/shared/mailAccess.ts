@@ -1,4 +1,5 @@
-import type { ImapSettings, MailboxConfig, MailNeed, MailSettings, SendRule } from './mail';
+import { hasCalendar, hasContacts } from './dav';
+import type { ImapSettings, MailboxConfig, MailNeed, MailSettings, MailUse, SendRule } from './mail';
 
 /**
  * Pure readers of the mail settings: who may do what with which mailbox.
@@ -12,9 +13,10 @@ export interface MailAccess {
   organise: boolean;
   send: boolean;
   calendar: 'none' | 'read' | 'write';
+  contacts: 'none' | 'read';
 }
 
-export const NO_MAIL_ACCESS: MailAccess = { read: false, draft: false, organise: false, send: false, calendar: 'none' };
+export const NO_MAIL_ACCESS: MailAccess = { read: false, draft: false, organise: false, send: false, calendar: 'none', contacts: 'none' };
 
 type WithMail = { mail: MailSettings };
 
@@ -28,7 +30,9 @@ function effective(mailbox: MailboxConfig, botId: string): MailAccess {
     draft: grant.draft,
     organise: grant.organise && mailbox.features.organise,
     send: grant.send && mailbox.features.send,
-    calendar: mailbox.features.calendar ? grant.calendar : 'none',
+    // A password mailbox has a calendar and contacts only where the owner chose which ones.
+    calendar: mailbox.features.calendar && hasCalendar(mailbox) ? grant.calendar : 'none',
+    contacts: hasContacts(mailbox) ? grant.contacts : 'none',
   };
 }
 
@@ -47,6 +51,7 @@ export function mailAccessFor(settings: WithMail, botId: string): MailAccess {
     out.draft ||= access.draft;
     out.organise ||= access.organise;
     out.send ||= access.send;
+    if (access.contacts === 'read') out.contacts = 'read';
     if (access.calendar === 'write' || (access.calendar === 'read' && out.calendar === 'none')) out.calendar = access.calendar;
   }
   return out;
@@ -66,7 +71,18 @@ export function accessCovers(access: MailAccess, need: MailNeed): boolean {
       return access.calendar !== 'none';
     case 'calendar-write':
       return access.calendar === 'write';
+    case 'contacts-read':
+      return access.contacts === 'read';
   }
+}
+
+/**
+ * The uses that, on a password mailbox, go to its calendar and contacts
+ * addresses (./dav.ts) and never to its mail servers. Which password goes
+ * where is decided by this alone.
+ */
+export function isDavUse(use: MailUse): boolean {
+  return use === 'calendar-read' || use === 'calendar-write' || use === 'contacts-read';
 }
 
 /** The mailboxes this bot may use for `need`, in the owner's order. */

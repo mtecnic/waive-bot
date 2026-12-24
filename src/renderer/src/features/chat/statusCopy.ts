@@ -80,6 +80,7 @@ export const TOOL_WORDS: Record<string, ToolWords> = {
   check_tasks: { doing: 'Checking on handed-over work', done: 'Checked on handed-over work', failed: 'Could not check on the work', want: 'check on handed-over work' },
   calendar_update: { doing: 'Changing a calendar entry', done: 'Changed a calendar entry', failed: 'Could not change the calendar entry', want: 'change a calendar entry' },
   calendar_cancel: { doing: 'Cancelling a calendar entry', done: 'Cancelled a calendar entry', failed: 'Could not cancel the calendar entry', want: 'cancel a calendar entry' },
+  contacts_search: { doing: 'Looking in your contacts', done: 'Looked in your contacts', failed: 'Could not look in your contacts', want: 'look people up in your contacts' },
   run_engine: { doing: 'Working with one of your coding programs', done: 'Used one of your coding programs', failed: 'The coding program did not finish', want: 'use one of your coding programs' },
   desktop_look: { doing: 'Looking at an app on your screen', done: 'Looked at an app on your screen', failed: 'Could not look at the app', want: 'look at an app on your screen' },
   desktop_act: { doing: 'Doing something in an app on your screen', done: 'Did something in an app on your screen', failed: 'Could not do that in the app', want: 'click or type in an app on your screen' },

@@ -1154,6 +1154,12 @@ Serves D7 (wake timers) and M6. D7 stays "Built (partial)": there is still no Wi
 
 **Tests.** `test/unit/background/waker.test.ts` (the rules with a clock of the test's own; the talk with the helper against a stand-in; on Windows the helper itself), additions to `schedulerEngine.test.ts` and `scheduleTool.test.ts`, and the last test of `test/e2e/background.spec.ts`. No existing test was changed.
 
+## A mailbox connected again keeps its settings (2026-12-24)
+
+A mailbox with a password that was connected a second time, after a change of the password for example, forgot two settings of the owner: the folders ticked besides the inbox, and the switch that waits on the server for new mail. Mail in those folders was then no longer fetched, without a word about it. The code named each setting to keep, and these two had been added later. It now names what a new sign-in brings (the server, the name, what was allowed, that the mailbox is switched on) and keeps everything else, so a setting added later stays by itself (`reconnectedMailbox` in `src/shared/mail.ts`). Gmail and Microsoft 365 were not affected. Settings that were lost this way do not come back by themselves: tick the folders again.
+
+**Requirement whose status changed:** none. **Tests.** `test/unit/sharedMail.test.ts`, and in `test/e2e/mail.spec.ts` the folder test connects the mailbox a second time.
+
 ## Telegram equal to Discord for the owner (2026-12-24)
 
 Three things reached the owner's own direct messages on Discord: approval requests with buttons that answer, results of scheduled tasks, and reminders. An owner who uses Telegram had none of them. Now all three work in the owner's own private chat with their bot on Telegram too. Each is switched on by itself and is off by default. Somebody may use Discord, Telegram, both or neither. Tested against the project's stand-in for Telegram only. It serves M6, M9 and S4.
@@ -1219,6 +1225,39 @@ Two independent reviews, one of a later change and one of the first fixes below,
 
 **Existing tests changed,** because what they expect changed on purpose: `gitKind.test.ts`, `gitCheck.test.ts`, `inbox.test.ts` and `patterns.test.ts` (an ssh address names its user and keeps its ending, and one without a user is refused), `gitKind.test.ts` (the two tests of which branch is checked out are gone with the code; one of the address for a command that names no remote is there instead), `gitCheck.test.ts` (nothing at all is read after the settings), and `gitCheck.test.ts` ("reads the per-working-copy configuration as well" is now "settings for one working folder ask, whatever they hold").
 
+## Calendars and contacts beyond Google and Microsoft (2026-12-24)
+
+**Requirements it serves:** E19 (calendar), which spoke of the Google and Microsoft connections only, and E4 (permission per bot and mailbox). How it is built is in `ARCHITECTURE.md` section 23.
+
+- *What it does (built).* A mailbox connected with a password can have a calendar and an address book: iCloud and Fastmail with ready-made addresses, Nextcloud and other servers that speak CalDAV and CardDAV with an address the owner types. A check says what is there, and the owner chooses which calendars and address books may be used and where new entries go.
+- *Nothing changes by itself.* It is off for every mailbox until it is set up, and then for every bot until the owner allows it. No existing bot gets the new tool with an update. A bot that was ticked for the calendar while the mailbox had none (the ready-made briefing was, on any mailbox) is set back when a calendar is first saved.
+- *The calendar* has the same tools and the same questions as before. Repeats are worked out by the server or, for the usual forms, by the app.
+- *Contacts* can be looked up by name, organisation, email or phone, by a bot that has the permission for it. They are never changed.
+- *The password* goes to the address the owner entered and nowhere else, iCloud's own hosts excepted, and to a new address only after the owner agreed outside the page. In daily use it opens only the calendars and address books the owner chose, also where the server would open more with it.
+- *A yes is for one calendar.* The question names it, an "Always" holds for it alone, and an entry is not written into another one.
+
+**Corrected after a security review (2026-12-24),** before any of it was released:
+
+- One small entry could keep the app busy for many seconds, and with it every bot. The readers now count what they do. What is over a limit is left out and said.
+- A stand-in for the password reached the whole server, and was given without a bot being named. Both are closed, and headers that name another method are dropped.
+- The question did not say which calendar, and an entry could go into another one than at the time of the yes.
+- A bot ticked for the calendar earlier could use it as soon as one was connected.
+- An entry could hide that it is somebody else's, and characters nobody can see were shown and written.
+- A password of its own stayed valid after the user name of the mailbox changed.
+- **Risky combinations judge more strictly, for Google and Microsoft too:** calendar entries and contacts count as something strangers wrote. An existing bot at "Full auto" that reads and writes a calendar is held back until the owner ticks its page. Writing to a calendar of a password mailbox counts as a way out from "Trusted" on.
+
+**Left out.** Inviting people, answering invitations, changing or cancelling an entry that repeats or has other people on it, adding or changing contacts, lists of tasks, servers with a certificate the owner made or without `Basic` sign-in.
+
+**Not proven.** No real iCloud, Fastmail, Nextcloud or other server was ever contacted. The stand-in follows the standards and what servers are described as doing.
+
+**Tests.** `test/unit/dav/` and `test/e2e/dav.spec.ts`, against `test/fixtures/mockDav.ts`.
+
+**Existing tests changed, because behaviour changed on purpose.** The new permission `contacts: 'none'` is now part of a bot's access and stands in the expected values of `sharedMail.test.ts`, `placeholders1c.test.ts`, `oauth/mailboxesUi.test.ts` and `workflows/applyWorkflow.test.ts`; `mailTools/mailPage.test.ts` expects the new box and `placeholders3.test.ts` the new namespace of the vault; `placeholders.test.ts` counts one more built-in tool. "A password mailbox has no calendar" became "has a calendar only once one was chosen" in `oauth/mailboxesUi.test.ts`, and the mailbox with a calendar in `applyWorkflow.test.ts`, which is one with a password, now has one chosen. `repoScan.test.ts` knows the four ready-made addresses, `toolDescriptions.test.ts` and its snapshot the new tool, `broker/invariant.test.ts` the new secret, and `BRIDGE_MEMBERS` in `test/e2e/helpers.ts` the three new calls; `contract.spec.ts` sends each of them something malformed. No test was skipped or removed.
+
+After the review these changed as well. `trifecta.test.ts`: the calendar gives two parts of the rule instead of one, also in the row about invitations. `broker/invariant.test.ts`: the request for the calendar names a bot that may use it and sends the search the app sends, because neither a request without a bot nor any other body goes through now. `dav/setup.test.ts`: the owner allows the bots after the calendar is saved, because what they had before no longer counts. `dav/server.test.ts`: two tests that read from a second calendar have it among the chosen ones, and the check uses the function made for it. `dav/tools.test.ts`: the summary of a change names the calendar. `hostSupervisor.test.ts`: its stand-in for the broker has the new `revoke`. Nothing was loosened, skipped or removed.
+
+**Runs after the review, 2026-12-24,** on one Linux machine: both type checks, `npx eslint src test` and `npm run build` clean; the unit suite in two halves, 402 files (401 passed, 1 skipped), 9,978 tests passed, 75 skipped, 2 marked to do; `npm run evals` 11 passed; end to end `dav`, `contract`, `calendar`, `mail`, `mailSafety`, `broker`, `safety`, `workflows`, `approvals` and `inlineApprovals`, 63 passed. The rest of the end-to-end suite was not run. For each point above the correction was taken out for a moment, and at least one test failed each time. None of it ran on Windows. After the two later changes to `main` were brought in: both type checks, lint and build clean, 9,996 unit tests passed (75 skipped, 2 marked to do), and the whole end-to-end suite, 292 passed.
+
 ## Learned trust: two settings for Git, off by default (2026-12-24)
 
 The owner asked for true automation with Git and approved both as settings that are off until they switch them on. They lift, one each, the two limits the second review of learned trust had put in place ("A push is never learned" and "A learned Git rule answers only while the owner is at the app"); with both off, those two hold as written.
@@ -1232,4 +1271,4 @@ The owner asked for true automation with Git and approved both as settings that 
 
 **Existing tests changed, because behaviour changed on purpose.** `patterns.test.ts` and `settings.test.ts`: the default settings have two more fields, both false. `patterns.test.ts`: a push is a pattern now, with its branch. `gitKind.test.ts`: a push has a table of options and two labels; that it is "never" without the setting is tested as before. `gitCheck.test.ts` and `gitReal.test.ts`: the judgement of four commands carries one more field. `gitReal.test.ts` and `gitRoute.test.ts`: nineteen settings travel along and one more variable. `gitRoute.test.ts`: one sentence of the container's description and two on the approval card name the settings, and a bot whose answers are counted is told to send Git commands one by one instead of together. `flows/templates.test.ts`: the workflow "Check my code changes" says that on Windows it can do its job only with the second setting, where it said never.
 
-**Tests.** See ARCHITECTURE.md, 24.2. **Never tried on a Windows desktop, with a real model or against a real Git server.**
+**Tests.** See ARCHITECTURE.md, 25.2. **Never tried on a Windows desktop, with a real model or against a real Git server.**
