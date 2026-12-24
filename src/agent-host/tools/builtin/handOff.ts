@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { MIN_ROUTINE_PROMPT_CHARS } from '../../../shared/routines';
 import type { OfferCtx, ToolOutput, ToolSpec } from '../../contracts';
+import { resultsReach } from '../../fleet/note';
+import type { ResultsReach } from '../../fleet/note';
 import { FLEET_REFUSALS } from '../../fleet/service';
 import { statusLine } from '../guardrails';
 import { RefusedBeforeAsking, refusalText } from '../refusals';
@@ -49,6 +51,13 @@ function refused(key: RefusalKey, summary: string): ToolOutput {
   return { ok: false, status: 'policy_refused', modelText: refusalText(key), summary };
 }
 
+/** What happens when the result comes back after the bot has finished its turn: the short form of what its instructions say. */
+const AFTERWARDS: Record<ResultsReach, string> = {
+  'a-turn-by-itself': 'If you have finished by then, the app starts a turn for you here so that you can carry on.',
+  'the-next-message': 'If you have finished by then, it waits here until the owner writes again.',
+  'the-owner': 'If you have finished by then, it goes to the owner on the Team page and not to you.',
+};
+
 const NOT_LISTED = (): ToolOutput => refused('cannotDelegateTo', 'Not handed over: this bot may not use that bot');
 
 /**
@@ -68,7 +77,7 @@ const NOT_LISTED = (): ToolOutput => refused('cannotDelegateTo', 'Not handed ove
 export const handOffTool: ToolSpec<Args> = {
   name: 'hand_off',
   description:
-    'Hand one self-contained task to another bot to do in the background, and carry on without waiting. You get the id of the task at once; its result is delivered to this conversation later, when it is ready. Use it for work that can be described completely in the task text and that you do not need the answer to right now. The other bot does not see this conversation and cannot ask questions.',
+    'Hand one self-contained task to another bot to do in the background, and carry on without waiting. You get the id of the task at once; its result is delivered to this conversation later, when it is ready. Your instructions say what happens when that is after you have finished your turn. Use it for work that can be described completely in the task text and that you do not need the answer to right now. The other bot does not see this conversation and cannot ask questions.',
   shortDescription: 'Hand a task to another bot to do in the background; the result arrives later.',
   category: 'fleet-task',
   // It starts work that can change files, so it runs one at a time and never from a cut-off call.
@@ -107,7 +116,7 @@ export const handOffTool: ToolSpec<Args> = {
     }
     return {
       ok: true,
-      modelText: `${statusLine(true, `task ${started.task.id} was handed to ${target.id} and is running in the background`)}\nIts result will arrive in this conversation later, as a delivery from the app. Do not report it as done before then: carry on with the rest of the work. check_tasks shows how it is getting on, and with wait_seconds waits for it when you cannot go on without the result.`,
+      modelText: `${statusLine(true, `task ${started.task.id} was handed to ${target.id} and is running in the background`)}\nIts result will arrive in this conversation later, as a delivery from the app. Do not report it as done before then: carry on with the rest of the work. ${AFTERWARDS[resultsReach(ctx, ctx.services.fleet)]} check_tasks shows how it is getting on, and with wait_seconds waits for it when you cannot go on without the result.`,
       summary: `Handed "${args.title}" to ${target.name}`,
       ui: { kind: 'task', taskId: started.task.id, botId: target.id },
     };

@@ -678,6 +678,8 @@ export interface RunInit {
   parent?: { runId: string; depth: number; taskId: string };
   /** The run stops when this fires (the turn's own abort). */
   signal?: AbortSignal;
+  /** Set for a turn the app started by itself (RunSummary.carryOn). */
+  carryOn?: number;
 }
 
 export interface Run {
@@ -1102,6 +1104,17 @@ export interface FleetService {
   inbox(): FleetInboxItem[];
   dismissInbox(id: string): void;
   /**
+   * Whether a result that comes back to this conversation while nobody is talking there starts a turn by
+   * itself: the owner's switch, and only the owner's own conversations (fleet/carryOn.ts).
+   */
+  carriesOn(sessionId: string): boolean;
+  /**
+   * Notes on results that were `due` that their turn is being started, or that it is not and they wait for the
+   * owner. Resolves with whether that is on disk: a turn is started only after a yes, so that no result starts
+   * two, whatever happens to the app in between.
+   */
+  markCarryOn(ids: readonly string[], as: 'started' | 'held'): Promise<boolean>;
+  /**
    * Waits until fewer of this conversation's handed-over tasks are open than now, or until `ms` has passed,
    * or the signal fires. Resolves either way; never rejects. For check_tasks, so a bot can wait for a result
    * inside its own turn instead of asking again and again.
@@ -1212,7 +1225,12 @@ export interface AgentTurnRequest {
   /** Unset means the bot's model, then the main model. */
   model?: ModelRef;
   pinModel?: boolean;
-  input: { text: string; images?: { mediaType: ImageMediaType; data: string }[] } | { resume: true };
+  /**
+   * The new message, "continue", or, for a turn the app starts by itself because background jobs came back, the
+   * how-manieth such turn in a row it is. That turn has no words of anybody's as its input: what it is told to
+   * do is fixed (loop/notes.ts CARRY_ON_NOTE), and the results reach it the way every result does.
+   */
+  input: { text: string; images?: { mediaType: ImageMediaType; data: string }[] } | { resume: true } | { carryOn: number };
   /** No tool is offered (Discord). */
   chatOnly?: boolean;
   /** When given, the transcript is not read: the caller owns the history (Discord). */
@@ -1349,6 +1367,8 @@ export interface LoopExtras {
    */
   promptExtras?(input: {
     bot: BotDefinition;
+    /** The conversation the turn is in: whether a job that comes back later starts a turn there depends on it. */
+    sessionId: string;
     runKind: RunKind;
     depth: number;
     policy: SandboxPolicy | null;

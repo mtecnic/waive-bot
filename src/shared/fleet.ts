@@ -37,7 +37,21 @@ export interface FleetTask {
    * give it. The request waits on the Approvals page; the task has to be run again after it is answered.
    */
   needsOk?: boolean;
+  /**
+   * How many turns the app had started by itself, one after the other, when the bot handed this out: 0 (left
+   * out) when the owner's own message had it do so. See agent-host/fleet/carryOn.ts.
+   */
+  chain?: number;
+  /** The owner ran a job again that a bot had handed out: its result goes to that bot like the first one's. */
+  again?: boolean;
 }
+
+/**
+ * What the app does by itself with a result that came back. `due`: the bot that handed the job out gets a turn
+ * of its own for it soon. `started`: that turn has been started; it is never started twice. `held`: it is not
+ * started, and the result waits for the owner's next message. Absent: never anything but waiting.
+ */
+export type CarryOnMark = 'due' | 'started' | 'held';
 
 export interface FleetInboxItem {
   id: string;
@@ -50,6 +64,7 @@ export interface FleetInboxItem {
   ok: boolean;
   /** See `FleetTask.needsOk`. */
   needsOk?: boolean;
+  carryOn?: CarryOnMark;
   /** ISO 8601. */
   createdAt: string;
 }

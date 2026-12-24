@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { FleetService, OfferCtx, ToolRunContext } from '../../../src/agent-host/contracts';
-import { fleetPromptNote } from '../../../src/agent-host/fleet/note';
+import { fleetPromptNote, resultsReach } from '../../../src/agent-host/fleet/note';
+import type { ResultsReach } from '../../../src/agent-host/fleet/note';
 import { FLEET_REFUSALS } from '../../../src/agent-host/fleet/service';
 import { createRoster } from '../../../src/agent-host/roster/roster';
 import { coerceArgs } from '../../../src/agent-host/tools/argShape';
@@ -69,6 +70,19 @@ describe('hand_off (P-288)', () => {
     expect(calls).toEqual([{ req: { toBotId: 'clerk', title: 'Sort the invoices', prompt: TASK }, origin: { sessionId: 'chat-1', botId: 'assistant' } }]);
     // Nothing another bot wrote is in the answer: there is no result yet.
     expect(out.meta?.dataFramed).toBeUndefined();
+  });
+
+  it('says with the job what happens if the bot has finished by the time it is back', async () => {
+    const said = async (runKind: string, carriesOn: boolean): Promise<string> => {
+      const { ctx } = context(started);
+      const with_ = { ...ctx, runKind, services: { ...ctx.services, fleet: { ...ctx.services.fleet, carriesOn: () => carriesOn } } } as ToolRunContext;
+      return (await handOffTool.run(args({ to: 'clerk', title: 'Sort', task: TASK }), with_)).modelText;
+    };
+    expect(await said('chat', true)).toContain('the app starts a turn for you here so that you can carry on');
+    expect(await said('chat', false)).toContain('it waits here until the owner writes again');
+    expect(await said('scheduled', true)).toContain('it goes to the owner on the Team page and not to you');
+    // The description is the same for everybody, so it promises neither.
+    expect(handOffTool.description).toContain('Your instructions say what happens');
   });
 
   it('is a write of class handoff, asked about per receiving bot', async () => {
@@ -202,21 +216,36 @@ describe('what the prompt says about handing work over', () => {
   };
 
   it('is said only to a bot that has the tool and somebody to hand work to', () => {
-    const note = fleetPromptNote({ bot: bot('assistant'), roster });
+    const note = fleetPromptNote({ bot: bot('assistant'), roster, results: 'the-next-message' });
     expect(note).toContain('hand_off');
     // Bots that exist, by id; one that was removed is not named.
     expect(note).toContain('(clerk)');
     expect(note).not.toContain('gone');
     expect(note).toContain('cannot approve anything');
     expect(note).toContain('check_tasks');
-    expect(fleetPromptNote({ bot: bot('loner'), roster })).toBeUndefined();
-    expect(fleetPromptNote({ bot: bot('clerk'), roster })).toBeUndefined();
-    expect(fleetPromptNote({ bot: bot('selfish'), roster })).toBeUndefined();
-    expect(fleetPromptNote({ bot: { ...bot('assistant'), chatOnly: true }, roster })).toBeUndefined();
+    expect(fleetPromptNote({ bot: bot('loner'), roster, results: 'the-next-message' })).toBeUndefined();
+    expect(fleetPromptNote({ bot: bot('clerk'), roster, results: 'the-next-message' })).toBeUndefined();
+    expect(fleetPromptNote({ bot: bot('selfish'), roster, results: 'the-next-message' })).toBeUndefined();
+    expect(fleetPromptNote({ bot: { ...bot('assistant'), chatOnly: true }, roster, results: 'the-next-message' })).toBeUndefined();
+  });
+
+  it('says what becomes of a result that comes back after the turn, truly for each case', () => {
+    const say = (results: ResultsReach): string => fleetPromptNote({ bot: bot('assistant'), roster, results }) ?? '';
+    expect(say('a-turn-by-itself')).toContain('the app starts a turn for you here by itself');
+    expect(say('a-turn-by-itself')).toContain('Approvals page');
+    expect(say('the-next-message')).toContain('nothing happens here until the owner writes again');
+    expect(say('the-next-message')).toContain('Do not promise to carry on by yourself');
+    expect(say('the-owner')).toContain('goes to the owner on the Team page, not to you');
+    for (const other of ['the-next-message', 'the-owner'] as const) expect(say(other)).not.toContain('the app starts a turn');
+    // Which it is follows from the kind of run, the conversation and the owner's switch.
+    const fleet = { carriesOn: (sessionId: string) => sessionId === 'chat-1' };
+    expect(resultsReach({ runKind: 'chat', sessionId: 'chat-1' }, fleet)).toBe('a-turn-by-itself');
+    expect(resultsReach({ runKind: 'chat', sessionId: 'group-1' }, fleet)).toBe('the-next-message');
+    for (const runKind of ['scheduled', 'background', 'subagent', 'workflow'] as const) expect(resultsReach({ runKind, sessionId: 'chat-1' }, fleet)).toBe('the-owner');
   });
 
   it('follows the tools of the turn when they are given', () => {
-    expect(fleetPromptNote({ bot: bot('assistant'), roster, toolNames: ['read_file'] })).toBeUndefined();
-    expect(fleetPromptNote({ bot: bot('assistant'), roster, toolNames: ['hand_off'] })).not.toContain('check_tasks');
+    expect(fleetPromptNote({ bot: bot('assistant'), roster, results: 'the-next-message', toolNames: ['read_file'] })).toBeUndefined();
+    expect(fleetPromptNote({ bot: bot('assistant'), roster, results: 'the-next-message', toolNames: ['hand_off'] })).not.toContain('check_tasks');
   });
 });

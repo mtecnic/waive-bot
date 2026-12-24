@@ -74,7 +74,7 @@ import type { CallGuardWithView, GuardVerdictWithAudit } from './callGuard';
 import { createEmptyReplyCounter, createRunawayPolicy, endsMidJson, selectRunnableCalls, startWallClock } from './cutoff';
 import type { EmptyReplyCounter, RunawayPolicy } from './cutoff';
 import { runInLanes } from './lanes';
-import { buildStepNote, CONTINUE_NOTE, cutoffNote, EMPTY_REPLY_NOTE, isNoticeRecord, NOTE_PREFIX, RUNAWAY_NOTE, SUMMARY_NOTE } from './notes';
+import { buildStepNote, CARRY_ON_NOTE, CONTINUE_NOTE, cutoffNote, EMPTY_REPLY_NOTE, isNoticeRecord, NOTE_PREFIX, RUNAWAY_NOTE, SUMMARY_NOTE } from './notes';
 import type { NoticeRecord } from './notes';
 import { endsWithQuestion, finalAnswer, isCodeFile, isDraft } from './nudges';
 import type { Nudger } from './nudges';
@@ -1114,7 +1114,7 @@ function reconcileShown(t: Turn, reply: Reply, visible: string): void {
 async function step(t: Turn): Promise<Next> {
   // 1. Stop requested?
   if (t.signal.aborted) return { type: 'exit', exit: 'cancelled_pre_iteration', text: t.finalText };
-  if (t.req.runKind === 'scheduled') {
+  if (t.req.runKind === 'scheduled' || carryingOn(t.req)) {
     try {
       // A person waiting on a chat reply goes first.
       await t.deps.services.runs.yieldToChat(t.signal);
@@ -1220,36 +1220,38 @@ async function step(t: Turn): Promise<Next> {
  * is never a user message, so nothing downstream can take it for the owner's
  * words, and it never reaches the approval service, so no delivery can
  * approve anything however it is worded.
+ *
+ * `before` runs once, when there is something to add, ahead of the first
+ * record. Returns how many deliveries there were.
  */
-function drainTaskInbox(t: Turn): void {
+function drainTaskInbox(t: Turn, before?: () => void): number {
   const inbox = t.deps.extras?.taskInbox;
-  if (inbox === undefined) return;
+  if (inbox === undefined) return 0;
   let deliveries: TaskInboxDelivery[];
   try {
     deliveries = inbox.drain({ sessionId: t.req.sessionId, runId: t.run.id, botId: t.bot.id });
   } catch (err) {
     t.deps.log('the task inbox could not be read', err);
-    return;
+    return 0;
   }
-  if (!Array.isArray(deliveries)) return;
+  if (!Array.isArray(deliveries) || deliveries.length === 0) return 0;
+  before?.();
   // What a delivery puts in front of the model is somebody else's words: another bot's report, work another
   // bot handed over, or, for a side chat, a piece of the conversation it was opened from. From here on this
   // conversation has read such words (learned trust; `TurnState.takenIn`), whatever its own tools brought in.
-  if (deliveries.length > 0) {
+  try {
+    t.state.update((state) => {
+      state.takenIn = { other: true, mailFrom: state.takenIn?.mailFrom ?? [] };
+    });
+  } catch (err) {
+    // A record that could not be written is taken away: no record counts as "it has" (tools/executor.ts).
+    t.deps.log('a delivery could not be noted as read', err);
     try {
       t.state.update((state) => {
-        state.takenIn = { other: true, mailFrom: state.takenIn?.mailFrom ?? [] };
+        delete state.takenIn;
       });
-    } catch (err) {
-      // A record that could not be written is taken away: no record counts as "it has" (tools/executor.ts).
-      t.deps.log('a delivery could not be noted as read', err);
-      try {
-        t.state.update((state) => {
-          delete state.takenIn;
-        });
-      } catch {
-        /* nothing more to do: a state that cannot be read answers "it has" as well */
-      }
+    } catch {
+      /* nothing more to do: a state that cannot be read answers "it has" as well */
     }
   }
   for (const delivery of deliveries) {
@@ -1282,7 +1284,16 @@ function drainTaskInbox(t: Turn): void {
     append(t, record);
     t.send({ type: 'status', kind: 'notice', text: line });
   }
+  return deliveries.length;
 }
+
+/** True for a turn the app started by itself because a background job came back. */
+function carryingOn(req: AgentTurnRequest): boolean {
+  return 'carryOn' in req.input;
+}
+
+/** What a turn the app started by itself is called in the list of what is running. */
+const CARRY_ON_TITLE = 'Carrying on with work that came back';
 
 /** A name or title from elsewhere as one short line. */
 function oneLineName(text: string): string {
@@ -2001,7 +2012,9 @@ function roundBudget(t: Turn): number {
 
 function extraRounds(t: Turn): number {
   // Which entry a kind of run uses is the profile's own table (a gateway reply never continues by itself).
-  return extraRoundsFor(t.profile, t.req.runKind);
+  const rounds = extraRoundsFor(t.profile, t.req.runKind);
+  // A chat turn nobody is watching goes on no longer than a scheduled task would, nor than a chat turn may.
+  return carryingOn(t.req) ? Math.min(rounds, extraRoundsFor(t.profile, 'scheduled')) : rounds;
 }
 
 /**
@@ -2227,6 +2240,10 @@ export async function runAgentTurn(
     const limits = effectiveLimits(settings.limits, bot);
     const ownHistory = req.history !== undefined;
     const resume = 'resume' in req.input;
+    // The app started this turn: it goes on with the task the owner's last message began, on that task's budget.
+    const carryOn = 'carryOn' in req.input ? req.input.carryOn : undefined;
+    const sameTask = resume || carryOn !== undefined;
+    const untitled = carryOn !== undefined ? CARRY_ON_TITLE : resume ? 'Continuing a task' : 'Task';
 
     const state = ownHistory ? memoryTurnStateHandle() : await deps.turnState.handle(req.sessionId);
     const inputText = 'text' in req.input ? req.input.text : '';
@@ -2236,8 +2253,9 @@ export async function runAgentTurn(
         botId: bot.id,
         botName: bot.name,
         sessionId: req.sessionId,
-        title: inputText.trim().slice(0, 80) || (resume ? 'Continuing a task' : 'Task'),
-        ...(resume && state.get().taskId !== undefined ? { taskId: state.get().taskId } : {}),
+        title: inputText.trim().slice(0, 80) || untitled,
+        ...(sameTask && state.get().taskId !== undefined ? { taskId: state.get().taskId } : {}),
+        ...(carryOn !== undefined ? { carryOn } : {}),
         ...(req.parent !== undefined ? { parent: req.parent } : {}),
         signal,
       });
@@ -2353,7 +2371,7 @@ export async function runAgentTurn(
       if (policy !== null && askMode !== undefined) {
         const direct = policy;
         const answered = await orStopped<WorkspaceMode | null>(
-          () => askMode({ bot, sessionId: req.sessionId, taskId: live.taskId, runKind: req.runKind, policy: direct, title: inputText.trim().slice(0, 120) || (resume ? 'Continuing a task' : 'Task'), signal: live.signal }),
+          () => askMode({ bot, sessionId: req.sessionId, taskId: live.taskId, runKind: req.runKind, policy: direct, title: inputText.trim().slice(0, 120) || untitled, signal: live.signal }),
           live.signal,
           null,
         );
@@ -2423,6 +2441,7 @@ export async function runAgentTurn(
             () =>
               deps.extras?.promptExtras?.({
                 bot,
+                sessionId: req.sessionId,
                 runKind: req.runKind,
                 depth: live.depth,
                 policy,
@@ -2616,7 +2635,11 @@ export async function runAgentTurn(
     }
 
     // The prompt this turn really uses is the one kept. Said once when it had to be written anew.
-    if (!ownHistory && !prompt.reused) {
+    // Not in a turn the app started by itself: it is offered fewer tools because nobody is there, so its
+    // instructions may differ for this one turn. The conversation keeps the ones it has, nothing about the bot
+    // has changed, and the owner's next turn finds out for itself whether anything did.
+    const forThisTurnOnly = carryOn !== undefined && frozen !== undefined;
+    if (!ownHistory && !prompt.reused && !forThisTurnOnly) {
       const previous = frozen;
       state.update((s) => {
         s.frozenPrompt = { key: prompt.key, text: prompt.text.slice(0, 400_000), date: today };
@@ -2628,12 +2651,14 @@ export async function runAgentTurn(
           `The instruction file in this bot's workspace folder is too long for this model, so only the first part was given to it (about ${Math.round((cutInstructions.keptChars / Math.max(1, cutInstructions.totalChars)) * 100)} % of the file). Put the most important rules at the top, or pick a model that can read more.`,
         );
       }
-    } else if (!ownHistory && frozen?.date !== undefined && frozen.date !== today) {
+    } else if (!ownHistory && prompt.reused && frozen?.date !== undefined && frozen.date !== today) {
       // The instructions still carry the day they were written on. The date goes in the note of each request instead,
       // which is not part of what the server has already read.
       t.standingNotes.push(`${NOTE_PREFIX} Today's date is now ${today}.`);
     }
-    if (leftOut.length > 0 && !wordsOnly) {
+    if (forThisTurnOnly) {
+      // Which tools were left out for space is told, and remembered, at the owner's own turns.
+    } else if (leftOut.length > 0 && !wordsOnly) {
       const names = [...new Set(leftOut)];
       const before = state.get().leftOutTools ?? [];
       if (names.join('\n') !== before.join('\n')) {
@@ -2709,7 +2734,7 @@ export async function runAgentTurn(
       s.botId = bot.id;
       s.taskId = live.taskId;
       s.checkpoint = { turnId: req.turnId, runId: live.id, step: 0, round: 1, startedAt: nowIso };
-      if (resume) {
+      if (sameTask) {
         // A continued task keeps its list and plan: they are this turn's own work again.
         if (s.todo !== undefined) s.todo.turnId = req.turnId;
         if (s.plan !== undefined && s.plan.state === 'approved') s.plan.turnId = req.turnId;
@@ -2725,6 +2750,28 @@ export async function runAgentTurn(
               ...images.map((image) => ({ type: 'image' as const, mediaType: image.mediaType, data: image.data })),
             ];
       append(t, { ...base(t), kind: 'user', content });
+    } else if (carryOn !== undefined) {
+      // Said before anything the bot writes: that nobody asked for this turn, and why it is there. The results
+      // follow at once, each with its own line, so that they are on record together with the reason for the turn.
+      const say = (): void => {
+        const line = `A background job came back, so ${oneLineName(bot.name) || 'the bot'} carried on by itself.`;
+        const record: NoticeRecord = { ...base(t), kind: 'status', statusKind: 'notice', text: line, modelText: `${NOTE_PREFIX} ${CARRY_ON_NOTE}` };
+        append(t, record);
+        t.send({ type: 'status', kind: 'notice', text: line });
+      };
+      // The owner wrote, or put the result aside, while the turn was being prepared: there is nothing to carry on
+      // with, or somebody who goes first. The conversation is left as it was, with no sign of a turn that never was.
+      if (live.signal.aborted || drainTaskInbox(t, say) === 0) {
+        state.settle(promptRow, 'cancelled');
+        state.update((s) => {
+          delete s.checkpoint;
+        });
+        send({ type: 'turn-end', exit: 'cancelled_pre_iteration', outcome: 'stopped', resumable: false });
+        send({ type: 'finish', reason: finishReasonOf('cancelled_pre_iteration') });
+        t.endedAs = 'stopped';
+        t.closed = true;
+        return { exit: 'cancelled_pre_iteration', outcome: 'stopped', finalText: '', totals: totalsOf(deps, live.taskId), filesWritten: [] };
+      }
     } else {
       t.oneShot.nudge = 'The user asked you to continue this task from where it stopped. Carry on with what is still open.';
     }

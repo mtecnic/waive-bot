@@ -13,9 +13,9 @@ import { BACKGROUND_TEXTS, BackgroundSettings, keepRunningWanted } from '../../.
 import { Settings, SETTINGS_VERSION } from '../../../src/shared/settings';
 
 describe('the settings for running without a window', () => {
-  it('default to: stay on Windows, start with nothing, notify about everything, never keep the computer awake, not paused', () => {
+  it('default to: stay on Windows, start with nothing, notify about everything, never keep the computer awake, not paused, carry on by itself', () => {
     const background = BackgroundSettings.parse({});
-    expect(background).toEqual({ startWithSystem: false, preventSleep: false, paused: false, explainedTray: false, notifications: { approvals: true, tasks: true, safety: true } });
+    expect(background).toEqual({ startWithSystem: false, preventSleep: false, paused: false, carryOn: true, explainedTray: false, notifications: { approvals: true, tasks: true, safety: true } });
     expect(background.keepRunning).toBeUndefined();
     expect(keepRunningWanted(background, 'win32')).toBe(true);
     expect(keepRunningWanted(background, 'linux')).toBe(false);

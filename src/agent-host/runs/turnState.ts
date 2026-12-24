@@ -84,6 +84,23 @@ export const TurnState = z.object({
    * known counts as "it has": a conversation from before this was kept, or one whose state was lost.
    */
   takenIn: z.object({ other: z.boolean(), mailFrom: z.array(z.string().max(320)).max(200) }).optional(),
+  /**
+   * What decides whether the app may start a turn here by itself when a background job comes back
+   * (fleet/carryOn.ts). `ownerAt`, `model` and `pinModel` are from the owner's last message: such a turn runs on
+   * the model the owner was using here and never on another one. `starts` are the turns started this way in the
+   * last hour. `said` is set once the conversation has been told that no more are started.
+   */
+  carryOn: z
+    .object({
+      ownerAt: z.string().max(64),
+      model: z.string().max(400),
+      pinModel: z.boolean().optional(),
+      starts: z.array(z.string().max(64)).max(100).default([]),
+      said: z.boolean().optional(),
+    })
+    .optional()
+    // Something odd in here costs the conversation this one convenience, never the rest of its state.
+    .catch(undefined),
   /** Tools the bot may use that were not offered last turn because the list had to stay short; the owner is told when this changes. */
   leftOutTools: z.array(z.string().max(64)).max(200).optional(),
 });
