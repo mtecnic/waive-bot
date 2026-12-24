@@ -75,7 +75,8 @@ The Google Sheets connection has a sign-in of its own, made with the same regist
 | On | `spreadsheets` | See, edit, create, and delete all your Google Sheets spreadsheets |
 
 - **Google has no permission here for single spreadsheets.** Both cover every spreadsheet of the account. That only the ones in your list are used, and that nothing is ever deleted, is enforced by the app and not by Google (`SECURITY.md`, "Google Sheets"). If that is not enough for you, sign in with a Google account that can open only the spreadsheets meant for bots.
-- Ticking or unticking the box ends the use of the sign-in there is, reading included, until you have signed in again. A sign-in for reading is never widened, and one that may change things is not kept for reading only.
+- Ticking or unticking the box ends the use of the sign-in there is, reading included, until you have signed in again. A sign-in for reading is never widened, and one that may change things is not kept for reading only: it is deleted from this computer as soon as the box is saved, so ticking it again needs a new sign-in.
+- Because neither permission says whose account it is, the app cannot tell one Google account from another here. What you ticked under "Bots may add rows here without asking" therefore ends with every new sign-in, also to the same account. In Testing mode that is at least once a week.
 - Google Drive is never asked for. That is why a spreadsheet is added by its link and not picked from a list.
 - A sign-in that comes back without the permission, or without a lasting token, is not kept.
 - Add the permission you use on the consent screen (section 2, step 4). Which review Google asks for before an app with one of these permissions may be published was not looked up: read that at Google before you publish one.
@@ -104,7 +105,7 @@ Disconnecting a mailbox in the app deletes the saved sign-in from this computer,
 - **Google:** the app also calls Google's revoke address, which ends the sign-in at Google.
 - **Microsoft:** Microsoft offers an app no way to revoke its own sign-in, so the deletion is local only. To end it at Microsoft, remove the app at `https://account.microsoft.com` (Privacy, "Apps and services") for a personal account, or in "My Apps" / by an administrator for a work account.
 
-**Google Sheets.** "Sign out" and deleting the connection make the app forget the sign-in on this computer. The app does **not** ask Google to end it: the same registration may hold the sign-in of your mailbox, and whether ending one also ends the other could not be tried. To end it at Google, take the app's access back in your Google account. The other way round is possible too: disconnecting a Gmail mailbox calls Google's revoke address, and if Google then ends everything given to this registration, the Google Sheets connection asks for a new sign-in.
+**Google Sheets.** "Sign out", deleting the connection and switching changes on or off make the app forget the sign-in on this computer, and what a bot is using at that moment stops working at once. The app does **not** ask Google to end it: the same registration may hold the sign-in of your mailbox, and whether ending one also ends the other could not be tried. To end it at Google, take the app's access back in your Google account. The other way round is possible too: disconnecting a Gmail mailbox calls Google's revoke address, and if Google then ends everything given to this registration, the Google Sheets connection asks for a new sign-in.
 
 When a provider ends the sign-in itself (password change, access removed, Google's seven-day limit in Testing mode), the next refresh is answered `invalid_grant` and the mailbox shows "sign in again". A network fault during a refresh does not do that; it is tried again.
 
@@ -118,7 +119,7 @@ Tested, against stand-in servers on loopback only (`test/unit/oauth`, `test/unit
 - each Gmail and Graph mail operation the app uses, each calendar operation, and the mapping of 401, 403, 404/410, 429 and 5xx answers;
 - since stage 5, sending a large message in pieces (a Graph upload session per file, Gmail's resumable upload), with a piece that fails picked up again (`test/unit/mailRest/graphLarge.test.ts`, `gmailLarge.test.ts`).
 
-- Google Sheets (`test/unit/connectors/googleSheetsSignIn.test.ts`): which permission is asked for with changes off and on, a permission left unticked, a sign-in without a lasting token, no registration, a change of the connection while the browser is open, renewal, a sign-in Google has ended, signing out during a renewal.
+- Google Sheets (`test/unit/connectors/googleSheetsSignIn.test.ts`): which permission is asked for with changes off and on, a permission left unticked, a sign-in without a lasting token, no registration, a change of the connection while the browser is open, renewal, a sign-in Google has ended, signing out during a renewal, that the wider sign-in is gone when changes are switched off and on again, and that nothing given out under an ended sign-in works any more.
 
 These tests run on the build machine and on the hosted Linux and Windows CI runners; the other side is a stand-in in all three places.
 

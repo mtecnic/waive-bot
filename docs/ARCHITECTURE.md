@@ -2613,22 +2613,23 @@ A ready-made connection to spreadsheets the owner names one by one. It is not an
 
 | Part | File | What it does |
 |---|---|---|
-| The connection | `src/shared/connectors.ts` | `GoogleSheetsConnector`: `spreadsheets` (`id`, `name`, `tabs`; at most 20, no id and no name twice) and `allowChanges` (off). No address and no client id. The settings version is unchanged. |
-| Shared facts | `src/shared/googleSheets.ts` | Links (`parseSheetLink`), the one way to write a range (`rangeText`, `parseRange`), the four addresses, the limits, `sheetRuleKey`, and how a cell stands on a card (`shownInFull`, `shownValue`, `dataInFull`). |
-| The check | `src/main/broker/sheetsGuard.ts` | `sheetsRefusal(request, handle, who)`: null, or one of eight fixed reasons. Called by the broker for every request that carries this token (20.2). |
-| The sign-in | `src/main/googleSheetsService.ts`, `oauth/oauthService.ts` (`googleConfig`) | `signIn`, `signOut`, `lookUp`. The mail sign-in's flow with other scopes and no address to verify: nothing but the permission and a lasting token is needed. `lookUp` takes the id out of a pasted link and asks for title and tabs, from main, with redirects refused. |
-| The tokens | `src/main/connectorSecrets.ts` | One entry per connection (`storeSheetsSignIn`, `forgetSheetsSignIn`, `sheetsToken`), under a fixed name where other kinds have a bot's id. The binding holds `allowChanges`, so a sign-in for reading is not found by a connection that may change things, nor the reverse. A token is renewed only with the client id it was made with, and a renewal does not bring back a sign-in that was ended meanwhile. |
+| The connection | `src/shared/connectors.ts` | `GoogleSheetsConnector`: `spreadsheets` (`id`, `name`, `tabs`; at most 20, no id and no name twice; `addRowsUnasked`, 20.5) and `allowChanges` (off). No address and no client id. Also the two payloads of a request, `SheetRowsPayload` and `SheetCellsPayload`. The settings version is unchanged. |
+| Shared facts | `src/shared/googleSheets.ts` | Links (`parseSheetLink`), the one way to write a range (`rangeText`, `parseRange`), the four addresses, the limits, `sheetRuleKey`, how a cell stands on a card (`shownInFull`, `shownValue`, `dataInFull`, `looksEmpty`), and how a name stands in a sentence of the app (`nameInQuotes`). |
+| The check | `src/main/broker/sheetsGuard.ts` | `sheetsRefusal(request, handle, who)`: null, or one of nine fixed reasons. Called by the broker for every request that carries this token (20.2). |
+| The sign-in | `src/main/googleSheetsService.ts`, `oauth/oauthService.ts` (`googleConfig`) | `signIn`, `signOut`, `lookUp`, `letAddRows`. The mail sign-in's flow with other scopes and no address to verify: nothing but the permission and a lasting token is needed. `lookUp` takes the id out of a pasted link and asks for title and tabs, from main, with redirects refused. |
+| The tokens | `src/main/connectorSecrets.ts` | One entry per connection (`storeSheetsSignIn`, `forgetSheetsSignIn`, `sheetsToken`), under a fixed name where other kinds have a bot's id. The binding holds `allowChanges`, so a sign-in for reading is not found by a connection that may change things, nor the reverse. A token is renewed only with the client id it was made with, and a renewal does not bring back a sign-in that was ended meanwhile. `prune` runs with every saved change and deletes a sign-in whose binding is not the connection's any more, so the wider one does not wait in the vault for changes to be switched on again. `standing` holds the tokens handed out under the sign-in that is in force; `sheetsTokenStands` answers the broker from it. |
+| The tick | `src/main/sheetTicks.ts`, `settingsStore.ts` (`tickSheet`) | Who can set "Bots may add rows here without asking", what ends it, and whether a request is what was ticked (20.5). |
 | The tools | `src/agent-host/connectors/sheets/` | `<id>__list`, `__read`, `__find`, and only with changes on `__add_rows` and `__change_cells`. `client.ts` can speak through the broker only; without a handle nothing is sent. |
-| Approvals | `src/main/approvals/rules.ts`, `inbox.ts`, `connectionGrants.ts` | The action class `sheet-write` (20.4). |
+| Approvals | `src/main/approvals/rules.ts`, `inbox.ts`, `connectionGrants.ts`, `requestWords.ts` | The action class `sheet-write` (20.4), and its words on Discord and Telegram. |
 | The page | `features/connectors/GoogleSheetsEditor.tsx`, `approvalText.ts`, `features/approvals/ApprovalCard.tsx` | The form; the card's fields, its table of rows and its "Take note". |
 
 ### 20.2 What the token may be used for
 
-`wrap` in the broker always turns the token into a handle; `rawReleaseAllowed` refuses it as itself. The handle's destination is `https://sheets.googleapis.com`, and for the first time a destination has a second part, `refuse`: a function that sees the whole request at the moment it is made. It reads the settings again each time.
+`wrap` in the broker always turns the token into a handle; `rawReleaseAllowed` refuses it as itself. The handle's destination is `https://sheets.googleapis.com`, and for the first time a destination has a second part, `refuse`: a function that sees the whole request at the moment it is made. It reads the settings again each time, and asks whether the sign-in the token came from still stands: sign-out, a new sign-in and a switch of `allowChanges` end every handle at once and not after its ten minutes. A renewal in the background does not.
 
 | Request | Written as |
 |---|---|
-| Title and tabs | `GET /v4/spreadsheets/{id}?fields=<one fixed list>` |
+| Title and tabs | `GET /v4/spreadsheets/{id}?fields=<one fixed list>` (names, sizes, kinds and the numeric id of each tab; no contents) |
 | Values | `GET /v4/spreadsheets/{id}/values:batchGet?majorDimension=ROWS&valueRenderOption=FORMATTED_VALUE` (or `FORMULA`) `&ranges=…`, 1 to 50 ranges |
 | New values | `PUT /v4/spreadsheets/{id}/values/{range}?valueInputOption=RAW` |
 | Rows at the end | `POST /v4/spreadsheets/{id}/values/{range}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS` |
@@ -2642,32 +2643,48 @@ A ready-made connection to spreadsheets the owner names one by one. It is not an
 
 ### 20.3 One change
 
-1. `approval()` looks up the tab, reads row 1 and the rows of the cells, twice (as displayed, and as held: a formula or a plain number), and builds the payload: names, headings, for each cell `before.shown`, `before.holds` and `after`. What it built is remembered under the call's own arguments.
+1. `approval()` looks up the tab, reads row 1 and the whole rows of the cells, twice (as displayed, and as held: a formula or a plain number), and builds the payload: names, the tab's numeric id (`tabId`), headings, and for each cell `before.shown`, `before.holds`, `after`, the first five filled cells of its row (`rowShows`, for the person) and a SHA-256 over every cell of the row, displayed and held (`rowHash`, for the comparison). What it built is remembered under the call's own arguments. Two tabs with one number make the answer unusable.
 2. The executor asks. After the yes it calls `approval()` again, and another payload ends the call (as for every tool).
 3. `run()` builds the payload a third time, compares it with the one that was remembered, and only then sends **one** request for all cells. Cells between them are sent as `null`, which Google's description says is skipped.
 4. The answer's own count is compared with what was sent; a difference is told to the bot and the owner instead of "done". When the connection breaks after sending, the text says that it is not known whether it was written.
 
-Rows are added the same way, with the headings in the place of the old values. The app gives Google the block of headings that stands side by side in row 1 as the table to add to, and compares where the rows landed.
+Rows are added the same way, with the headings and the tab's number in the place of the old values. The app gives Google the block of headings that stands side by side in row 1 as the table to add to, and compares where the rows landed.
 
-A content over 2,000 characters stands on the card as its beginning, its length and a SHA-256 fingerprint, so that a change anywhere in it still counts.
+A content or a heading over 2,000 characters stands in the payload as its beginning, its length and a SHA-256 fingerprint, so that a change anywhere in it still counts.
+
+Both tools have `approvalReads` (`ToolSpec`): their call is counted for the rate limit before `approval()` and not again after the yes, because `approval()` itself asks Google. Every other tool is counted after the yes, as before.
+
+**Names stay out of the app's own lines for a model.** The executor puts a status line in front of a result, outside the data frame, and the same line goes into the report of a turn. For this connection it is `ToolOutput.modelSummary`, which holds no name; `summary`, with the names, is for the page. The type `SheetsOutput` makes `modelSummary` required, so a new outcome cannot forget it. A refusal that has to repeat a name to be of use (which tabs there are) is framed as data as a whole.
 
 ### 20.4 Approvals
 
-`sheet-write` is `deny` at Read only, `ask` at the next three levels and `allow` at Full auto, like other changes through a connection. It is in `GATE_HELD_CLASSES`, and like `home-switch` its "always" is neither offered nor counted while the rule on risky combinations holds the bot, nor counted for other people on a messaging platform. Its rule key is `connector:<id>:<operation>:<spreadsheet id>`; the card and the list of permissions show the name from the owner's list. `forgetWithConnections` takes back the permissions and closes the requests whose key is no longer possible: the spreadsheet left the list, or changes were switched off (`connection-narrowed`).
+`sheet-write` is `deny` at Read only, `ask` at the next three levels and `allow` at Full auto. Below Full auto it is one of the actions that always ask (`mustAlwaysAsk`), as `connector-write` is: no "always" and no "for this task" is offered, given or counted. It is in `GATE_HELD_CLASSES`, so the rule on risky combinations takes Full auto back to that. Its rule key is `connector:<id>:<operation>:<spreadsheet id>`; an "Allow next time" is matched by it and by the hash of the payload. `forgetWithConnections` takes back what is left of such permissions and closes the requests whose key is no longer possible: the spreadsheet left the list, or changes were switched off (`connection-narrowed`). A stored "always" of a development build answers nothing and is taken out of the file at the start (`not-given-any-more`).
 
-`src/shared/trifecta.ts` counts the connection as private data and as untrusted content, and at Full auto its change tools as a way out.
+On Discord and Telegram (`requestWords.ts`) the spreadsheet and the tab stand on lines of their own, taken from the payload and not from the request's one-line name, with the number of rows or cells. A name that cannot be shown exactly, or a payload that is not in the app's own form, leaves only "Decline".
 
-### 20.5 Protocol and storage additions
+`src/shared/trifecta.ts` counts the connection as private data and as untrusted content, at Full auto its change tools as a way out, and from "Ask for everything" up every ticked spreadsheet (20.5) for a bot that may add rows.
 
-- **Page to main:** `connectors.sheetsSignIn(id)`, `sheetsSignOut(id)`, `sheetsLookUp(id, link)`. The answers hold a yes or no, a sentence, or a title, tabs and the id; never a token.
+### 20.5 Rows without asking
+
+`spreadsheets[].addRowsUnasked` is the owner's tick for one spreadsheet. It is absent until it is set, so old settings and updates have none.
+
+- *Set by one call only.* `connectors.sheetsLetAddRows(id, spreadsheetId, on)` from the page → `letAddRows` → `SettingsStore.tickSheet`. Every other save (`set`, `update`, `merge`) goes through the private `store`, and there `keepSheetTicks` drops each tick that was not in force before. The import, add-on packages, workflows and the page's own save therefore cannot bring one, without any of them having to know of it. `letAddRows` wants a sign-in, changes on, the spreadsheet on the list, and no sign-in under way.
+- *Ended* by the same function when the connection, the spreadsheet or `allowChanges` is gone from what is saved; and by `withoutSheetTicks` at sign-out and at each completed sign-in, before the new tokens are kept. The app asks Google for no identity (no `openid`, no `email`), so it cannot see whether the account is the same.
+- *Judged* in the inbox, after the level and every permission and before a person is asked: `sheetTickFor(request, settings, askers)` wants the action `sheet-write`, a payload that is a `SheetRowsPayload` and nothing more (compared in canonical form), the rule key and the tool name that belong to its ids, the connection on, the tick, and the tool in the list of the asking bot and of every bot above it in a goal. Not for a session of a messaging platform, unless `ownerAtMessaging` said it is the owner's, and not for a request without a session.
+- *The rule on risky combinations* does not hold a ticked row back; the tick is one of the ways out it counts for everything else.
+- *Recorded* as `allowed-by-sheet-tick` for each use, and as `grant / sheet-rows-unasked` with `switched-on` or `ended` and why (`sheetTickChanges`, on every saved change). Ids only, no names.
+
+### 20.6 Protocol and storage additions
+
+- **Page to main:** `connectors.sheetsSignIn(id)`, `sheetsSignOut(id)`, `sheetsLookUp(id, link)`, `sheetsLetAddRows(id, spreadsheetId, on)`. The answers hold a yes or no, a sentence, or a title, tabs and the id; never a token.
 - **Main to host:** nothing new; the token travels as a handle in the credential's `oauth.accessToken`.
 - **Vault:** `connector` entries under the bot name `google-sheets`.
 - **Activity log:** `connector / sheets-sign-in`, `sheets-look-up`, and one line per tool call with counts and cell names, without contents.
 - **Tests only:** `googleSheetsApiBase` in `WAIVEBOT_TEST_HOST`, http on this computer only, ignored when packaged.
 
-### 20.6 Tests
+### 20.7 Tests
 
-`test/unit/broker/sheetsGuard.test.ts`, `test/unit/broker/invariant.test.ts`, `test/unit/connectors/googleSheets.test.ts`, `googleSheetsSignIn.test.ts`, `googleSheetsTools.test.ts`, "a Google spreadsheet" in `test/unit/approvalInbox.test.ts`, and the Google Sheets test in `test/e2e/connectors.spec.ts`. The stand-in is `test/fixtures/mockSheets.ts`.
+`test/unit/sheetTicks.test.ts` (the tick, with the real store and the real inbox), `test/unit/sheetRequestWords.test.ts` (Discord and Telegram), `test/unit/broker/sheetsGuard.test.ts`, `test/unit/broker/invariant.test.ts`, `test/unit/connectors/googleSheets.test.ts`, `googleSheetsSignIn.test.ts`, `googleSheetsTools.test.ts`, "a Google spreadsheet" in `test/unit/approvalInbox.test.ts`, and the Google Sheets test in `test/e2e/connectors.spec.ts`. The stand-in is `test/fixtures/mockSheets.ts`.
 
 ### 20.7 Limits and unverified points
 
