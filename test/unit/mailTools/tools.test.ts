@@ -111,6 +111,8 @@ describe('mail tools: offered only where granted (E6, P-325, E4)', () => {
       expect(typeof spec?.run, definition.name).toBe('function');
       expect(spec?.category, definition.name).toBe('mail');
       expect(spec?.contentKind, definition.name).toBe('external');
+      // The one that can save a file into the bot's folder says so, and waits its turn there.
+      expect(spec?.writesFiles === true, definition.name).toBe(definition.name === 'mail_attachment');
       // Anything that changes something has an approval rule; without one the executor refuses it.
       if (spec?.effect === 'write') expect(typeof spec.approval, definition.name).toBe('function');
       // And the handler answers a call rather than throwing "not implemented".

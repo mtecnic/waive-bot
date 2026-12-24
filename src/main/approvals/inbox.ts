@@ -22,7 +22,7 @@ import { sheetTickFor } from '../sheetTicks';
 import type { TickedRows } from '../sheetTicks';
 import { payloadHash } from './hash';
 import { SheetRowCount } from './sheetRowCount';
-import type { LearnedNotice, LearnedRule, LearnProgress } from '../../shared/learnedTrust';
+import type { LearnedAtom, LearnedNotice, LearnedRule, LearnProgress } from '../../shared/learnedTrust';
 import { patternKey } from './learnedGate';
 import type { Judged, LearnedGate, LearnPlace } from './learnedGate';
 import type { ConnectionGone } from './rules';
@@ -126,7 +126,7 @@ export interface Settled {
 }
 
 /** The request a stored item was made from: the item without what this process added to it. */
-function requestOf(item: ApprovalItem): ApprovalRequestInput {
+function requestOf(item: ApprovalRequestInput & Partial<ApprovalItem>): ApprovalRequestInput {
   const { learn: _shown, id: _id, botName: _name, payloadText: _text, payloadHash: _hash, createdAt: _at, expiresAt: _until, state: _state, repositoryConcern: _concern, ...asked } = item;
   return asked;
 }
@@ -211,6 +211,8 @@ interface IssuedToken {
   request: ApprovalRequestInput;
   /** The owner's tick for a spreadsheet that gave this yes. It is looked at again when the token is used. */
   tick?: TickedRows;
+  /** The Git pattern of the learned rule that gave this yes. The rule is asked once more when the token is used (`redeem`). */
+  git?: Extract<LearnedAtom, { type: 'git' }>;
 }
 
 /**
@@ -527,7 +529,11 @@ export class ApprovalInbox {
             });
             if (!recorded) return denied('audit-unavailable');
             this.deps.learned.store.noteUsed(rules);
-            return { outcome: 'approved', token: this.issueToken(approvalId, hash, 'allow-once', request, now), via: 'rule' };
+            const git = judged.atoms.find((atom) => atom.type === 'git');
+            const token = this.issueToken(approvalId, hash, 'allow-once', request, now);
+            const issued = this.tokens.get(approvalId);
+            if (git !== undefined && issued !== undefined) issued.git = git;
+            return { outcome: 'approved', token, via: 'rule', ...(git !== undefined ? { repository: git.repo } : {}) };
           }
           learn = this.deps.learned.progress(bot.id, judged, place);
         }
@@ -810,6 +816,32 @@ export class ApprovalInbox {
   }
 
   /**
+   * `verify`, for an action that is about to start. A learned rule's yes to a Git command was given on what the
+   * repository held at that moment, and a command can wait for its turn behind others. So everything the rule was
+   * asked is asked once more now: the repository as it is on disk, the bot's level, the rule on risky combinations,
+   * the window, and whether the rule is still there. The agent host hands the token in once the command has its folder to
+   * itself (tools/folderTurns.ts), so from this look on nothing of a bot's writes there until the command has ended.
+   * If the rule would not give the yes now, it is used up, and the bot can ask again.
+   */
+  async redeem(token: ApprovalToken, payload: unknown): Promise<boolean> {
+    const parsed = ApprovalToken.safeParse(token);
+    const issued = parsed.success ? this.tokens.get(parsed.data.approvalId) : undefined;
+    if (issued?.git === undefined || issued.used) return this.verify(token, payload);
+    const { git, request } = issued;
+    let holds = false;
+    try {
+      const found = await this.judgeItem(request, this.deps.now());
+      holds = found !== null && found.judged.held === null && patternKey(found.judged.atoms) === patternKey([git]) && this.deps.learned?.store.covering(request.botId, [git]) != null;
+    } catch (err) {
+      logFault(err);
+    }
+    if (holds) return this.use(token, payload);
+    issued.used = true;
+    await this.record(request, 'learned-rule-lapsed', `approval ${issued.token.approvalId}; the repository, the rule, the bot's settings or the window was no longer as it was when the command's turn came`);
+    return false;
+  }
+
+  /**
    * True only for an unexpired token this inbox issued, presented with the
    * exact payload it was issued for, and only the first time: a token is
    * single-use. One changed byte in the payload is another hash and is refused.
@@ -817,6 +849,12 @@ export class ApprovalInbox {
    * still gives it: it is judged once more here, on the settings of this moment.
    */
   verify(token: ApprovalToken, payload: unknown): boolean {
+    // A learned rule's yes to a Git command holds only on a new look, which `redeem` takes.
+    if (this.tokens.get(token?.approvalId)?.git !== undefined) return false;
+    return this.use(token, payload);
+  }
+
+  private use(token: ApprovalToken, payload: unknown): boolean {
     const parsed = ApprovalToken.safeParse(token);
     if (!parsed.success) return false;
     const issued = this.tokens.get(parsed.data.approvalId);
@@ -972,13 +1010,13 @@ export class ApprovalInbox {
   }
 
   /** Whether a request is one of the two kinds learned trust is about at all (the same check as when it came in). */
-  private learnable(item: ApprovalItem): boolean {
+  private learnable(item: ApprovalRequestInput): boolean {
     const reason = mustAlwaysAsk(item);
     return reason !== null && LEARNED_TRUST_REASONS.includes(reason) && item.facts?.safetyGate !== true;
   }
 
   /** The pattern of a stored request and where it stands, worked out from the request itself; null when it has none. */
-  private async judgeItem(item: ApprovalItem, now: Date, inspected?: Awaited<ReturnType<LearnedGate['inspectGit']>>): Promise<{ judged: Judged; place: LearnPlace } | null> {
+  private async judgeItem(item: ApprovalRequestInput, now: Date, inspected?: Awaited<ReturnType<LearnedGate['inspectGit']>>): Promise<{ judged: Judged; place: LearnPlace } | null> {
     const gate = this.deps.learned;
     if (gate === undefined) return null;
     const place = this.placeOfItem(item);
@@ -988,7 +1026,7 @@ export class ApprovalInbox {
   }
 
   /** Where a stored request stands now (its bot, the level in force, what the rule on risky combinations says); null when learned trust is not about it. */
-  private placeOfItem(item: ApprovalItem): LearnPlace | null {
+  private placeOfItem(item: ApprovalRequestInput): LearnPlace | null {
     // Only what must always be asked is learned.
     if (!this.learnable(item)) return null;
     const settings = this.deps.settings();

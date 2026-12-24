@@ -1,5 +1,5 @@
 import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { botWritableRoots, isGitPart } from '../../agent-host/tools/builtin/gitRoute';
 import { classifyCommand } from '../../agent-host/tools/builtin/shellClassifier';
 import type { CommandClassification, CommandPart } from '../../agent-host/tools/builtin/shellClassifier';
@@ -22,8 +22,11 @@ import type { SandboxPolicy } from '../../shared/sandbox';
  * is not known, and whatever cannot be established, is a reason to ask the owner; nothing here ever turns
  * "unknown" into "fine".
  *
- * This runs at the moment the main process decides, immediately before it would answer without asking. The
- * time between this look and the command starting is the time it takes to hand the answer to the agent host.
+ * This runs at the moment the main process decides, immediately before it would answer without asking, and once
+ * more when the command is about to start and has its folder to itself (`redeem`, inbox.ts; agent-host/tools/
+ * folderTurns.ts): no tool call of a bot's writes there from then on until the command has ended. What is found here
+ * is also held to when the command runs: the answer names the repository that was looked at, and Git is told to
+ * use that one (`gitHardeningConfigEnv`, sandbox/hostProgram.ts).
  */
 
 /** The file calls this needs. Swapped in tests. */
@@ -39,6 +42,8 @@ export interface GitCheckFs {
   entries(path: string): Promise<{ name: string; kind: 'dir' | 'file' | 'link' | 'other' }[]>;
 }
 
+/** A longer command line than this asks. */
+const MAX_COMMAND_CHARS = 8000;
 const MAX_FILE_BYTES = 1_000_000;
 /** An index larger than this is not read: the repository asks. */
 const MAX_INDEX_BYTES = 64 * 1024 * 1024;
@@ -122,8 +127,26 @@ function insideOf(parent: string, child: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
+/** Two spellings of one place. Windows tells no upper from lower case. */
+const samePath = (a: string, b: string): boolean => a === b || (sep === '\\' && a.toLowerCase() === b.toLowerCase());
+
 /** A folder on another computer or a device (`\\host\share`, `//host/share`, `\\.\`, `\\?\`): never opened from here. */
 const elsewhere = (path: string): boolean => /^[\\/]{2}/.test(path);
+
+/**
+ * What `.git/HEAD` holds in a repository Git has made: the branch that is checked out, or a commit. With anything
+ * else there Git does not take the folder for a repository at all: it says nothing and goes on to the folder above,
+ * so the command would run in another repository, under settings nobody has looked at. Only the form is checked, and
+ * it is narrower than what Git accepts. Which branch it names is never read from here.
+ */
+const HEAD_AS_GIT_WRITES_IT = /^(?:ref: refs\/heads\/[^\0-\x20\x7f~^:?*[\\]+|[0-9a-f]{40})\n?$/;
+
+/**
+ * What GnuPG keeps for itself in its folder: keys, what is known of them, sockets and locks. Anything else there is
+ * a settings file (`gpg.conf`, `common.conf`, `gpgsm.conf`, `gpg.conf-2.4`…), and a setting can name a program to
+ * start. Git starts GnuPG for a signed tag that is merged and for a signature somebody wants to see.
+ */
+const GNUPG_OWN_FILES = /^(?:(?:pubring|secring)\.(?:kbx|gpg)|trustdb\.gpg|tofu\.db|random_seed|private-keys-v1\.d|public-keys\.d|openpgp-revocs\.d|crls\.d|S\.[a-z.-]+|\.gpg-v21-migrated)(?:~|\.lock|\.tmp)?$|^\.#lk/i;
 
 /** The command of a request as the command tool describes it, or null when the payload is not one. */
 function commandOf(payload: unknown): { command: string; cwd: string; shell: 'sh' | 'powershell' } | null {
@@ -146,9 +169,56 @@ export interface GitCheckInput {
   classify?: typeof classifyCommand;
 }
 
+/** One word PowerShell hands to a program as it is written, or one text in one pair of quotes, also behind the `=` of a long option. */
+const PLAIN_PS_WORD = new RegExp(
+  [
+    // The curly quotes of a text program count as quotes, each for its kind. A `"` in a word does not arrive as one in the older PowerShell.
+    "(?:--[a-z][a-z-]*=(?:[a-z]+:)?)?'[^'\\u2018-\\u201b\"\\0\\r\\n]+'",
+    '(?:--[a-z][a-z-]*=(?:[a-z]+:)?)?"[^"\\u201c-\\u201e$`\\0\\r\\n]+"',
+    // A long option, `--`, or a word that does not begin with a sign. `@name` and `~` stand for something else.
+    '(?:--(?:[a-z][a-z0-9_.:=+/\\\\^~@%-]*)?|[a-z0-9_.:=+/\\\\^%][a-z0-9_.:=+/\\\\^~@%-]*)',
+    // A short option: to PowerShell its name ends at a dot or a colon, so it may hold neither.
+    '-[a-z0-9][a-z0-9_=+/\\\\^~@%-]*',
+  ].join('|'),
+  'iy',
+);
+
+/**
+ * The words of a PowerShell line that is one plain Git command and nothing else, or null. This is no reading of
+ * PowerShell: it knows one kind of line, whose meaning is beyond doubt, and refuses every other. No variable, bracket,
+ * comma, redirection, escape, comment or second statement; a `;` or a line end may stand at the very end.
+ */
+export function plainGitWords(line: string): string[] | null {
+  const text = line.replace(/^[ \t\r\n]+|[ \t\r\n;]+$/g, '');
+  const words: string[] = [];
+  let at = 0;
+  while (at < text.length) {
+    PLAIN_PS_WORD.lastIndex = at;
+    const found = PLAIN_PS_WORD.exec(text)?.[0];
+    if (found === undefined) return null;
+    at += found.length;
+    const quote = /['"]/.exec(found);
+    const word = quote === null ? found : found.slice(0, quote.index) + found.slice(quote.index + 1, -1);
+    // Programs of Cygwin's read more arguments from a file named that way. And a backslash at the end would take the
+    // quote with it that PowerShell puts around a word with blanks.
+    // `'--%'` does not arrive at all.
+    if ((quote !== null && quote.index === 0 && word.startsWith('@')) || word.endsWith('\\') || word === '--%') return null;
+    words.push(word);
+    if (at === text.length) break;
+    const blanks = /^[ \t]+/.exec(text.slice(at))?.[0].length ?? 0;
+    if (blanks === 0) return null;
+    at += blanks;
+  }
+  // The first word is the name of Git or a path to it. `return git status` has another one.
+  return /^([a-z0-9_.:/\\-]*[\\/])?git(\.exe)?$/i.test(words[0] ?? '') && /^[a-z/]/i.test(text) ? words : null;
+}
+
 /** The Git part of a command line that is one Git command and nothing else, with its words; or the reason there is none. */
 async function onlyGitPart(input: GitCheckInput, command: { command: string; cwd: string; shell: 'sh' | 'powershell' }, fs: GitCheckFs): Promise<{ part: CommandPart; args: string[]; verdict: Extract<GitVerdict, { learnable: true }> } | { why: string; git?: true }> {
   const { policy } = input;
+  // A long command line is not a Git command anybody types, and a very long one goes to the shell another way (on
+  // its standard input), where it is read by other rules than the ones the classifier follows.
+  if (command.command.length > MAX_COMMAND_CHARS) return { why: 'command-too-long', git: true };
   let classification: CommandClassification;
   try {
     classification = (input.classify ?? classifyCommand)(command.command, command.shell, {
@@ -174,6 +244,12 @@ async function onlyGitPart(input: GitCheckInput, command: { command: string; cwd
   }
   if (!git) return { why: 'not-git' };
   if (part.args === undefined) return { why: 'words-not-certain', git: true };
+  // The classifier reads every line there is, and says what it knows. For a rule more is asked: that the line is
+  // nothing but this one command, by a reading that knows no other lines, and that both see the same words.
+  if (command.shell === 'powershell') {
+    const words = plainGitWords(command.command);
+    if (words === null || JSON.stringify(words.slice(1)) !== JSON.stringify(part.args)) return { why: 'not-one-plain-command', git: true };
+  }
   const verdict = classifyGitArgs(part.args);
   if (!verdict.learnable) return { why: `git-${verdict.why}`, git: true };
   // The labels as the main process reads them now, and as the agent host read them when it asked: both must be
@@ -323,9 +399,10 @@ async function walkGitFolder(fs: GitCheckFs, gitDir: string): Promise<string | n
  *    (recorded in the index), and the whole working folder (another `.git`, attributes files, any link);
  * 5. last, immediately before the answer, what a rule most depends on: the private home folder commands are
  *    given (its Git settings files may say who a commit is by and nothing else; no attributes file; nothing
- *    under `.ssh`), what in `.git` points Git at another folder or another address or holds a half-done step
- *    (a `config.worktree` and anything in `remotes` or `branches` among it), and `config`, which may hold only
- *    settings on the list;
+ *    under `.ssh`; no settings for GnuPG; no saved sign-in), what in `.git` points Git at another folder or
+ *    another address or holds a half-done step (a `config.worktree` and anything in `remotes` or `branches`
+ *    among it), that `HEAD` has the form Git writes (with another one Git passes this repository over and uses
+ *    the next one above it), and `config`, which may hold only settings on the list;
  * 6. for a command that fetches: the one address it comes from, which must be https or ssh. Where the command
  *    names no remote, every remote it could go to must be that one address (`unnamedRemoteAddress`).
  */
@@ -412,12 +489,20 @@ async function inspectPlaceInner(
     start = await fs.realpath(cwd);
     if (!insideOf(root, start)) return no('outside-the-bots-folder');
     for (const dir of dirs) {
-      start = await fs.realpath(resolve(start, dir));
+      // Git on Windows goes by the words of a path: `-C d/link` is a folder in `d` for it, wherever the junction
+      // `link` leads, and it looks for the repository upwards from there, in `d`. Followed here, that would be
+      // another one than the one behind the link. So a step that is not where its words say asks.
+      const named = resolve(start, dir);
+      start = await fs.realpath(named);
       if (!insideOf(root, start)) return no('outside-the-bots-folder');
+      if (!samePath(start, named)) return no('folder-through-a-link');
     }
   } catch {
     return no('folder-not-found');
   }
+  // Windows drops a dot or a blank at the end of a name, for Git and not for this process: `shop.` can be a folder of
+  // its own here and `shop` for Git.
+  if (relative(root, start).split(/[\\/]/).some((name) => /[. ]$|:/.test(name))) return no('folder-name-windows-changes');
 
   // The repository: the nearest folder upwards that has a real `.git` folder, never above the bot's own folder.
   // A folder on the way that is itself laid out as a repository would be the one Git uses, with its own settings.
@@ -489,6 +574,16 @@ async function inspectPlaceInner(
     if ((await fs.kind(join(home, '.gitattributes'))) !== null) return repo('home-attributes');
     const ssh = await fs.kind(join(home, '.ssh'));
     if (ssh !== null && (ssh !== 'dir' || (await fs.entries(join(home, '.ssh'))).length > 0)) return repo('home-ssh-settings');
+    // GnuPG looks in the first folder, and one installed for Windows by itself in the second.
+    for (const path of [join(home, '.gnupg'), join(home, 'AppData', 'Roaming', 'gnupg')]) {
+      const kind = await fs.kind(path);
+      if (kind === null) continue;
+      if (kind !== 'dir' || (await fs.entries(path)).some((entry) => entry.kind === 'link' || !GNUPG_OWN_FILES.test(entry.name))) return repo('home-gnupg-settings');
+    }
+    // A name and password for a server, which Git or what it connects with would take from here.
+    for (const path of [join(home, '.netrc'), join(home, '_netrc'), join(home, '.git-credentials'), join(home, '.config', 'git', 'credentials')]) {
+      if ((await fs.kind(path)) !== null) return repo('home-sign-in');
+    }
   } catch {
     return repo('home-config-unreadable');
   }
@@ -501,8 +596,10 @@ async function inspectPlaceInner(
       if (EMPTY_SAYS_NOTHING.has(name) && kind === 'dir' && (await fs.entries(join(gitDir, name))).length === 0) continue;
       return repo(`state-${name.replace(/[^A-Za-z]+/g, '-').toLowerCase()}`);
     }
+    const head = await fs.read(join(gitDir, 'HEAD'));
+    if (head === null || !HEAD_AS_GIT_WRITES_IT.test(head)) return repo('head-not-as-git-writes-it');
   } catch {
-    return no('folder-not-found');
+    return repo('repository-unreadable');
   }
 
   // 4. The settings, last of all.

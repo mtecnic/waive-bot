@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
@@ -171,6 +171,8 @@ interface Fixture {
   policy: SandboxPolicy;
   inside: CommandRequest[];
   outside: CommandRequest[];
+  /** What came with each of them for a command a rule answered. */
+  byRule: ({ repository: string } | undefined)[];
   set(next: RunnerCapabilities): void;
 }
 
@@ -195,6 +197,7 @@ function fixture(name: string, capabilities: RunnerCapabilities, options: { unat
   let now = capabilities;
   const inside: CommandRequest[] = [];
   const outside: CommandRequest[] = [];
+  const byRule: Fixture['byRule'] = [];
   const runner: CommandRunner = {
     capabilities: () => Promise.resolve(now),
     run: (request) => {
@@ -204,8 +207,9 @@ function fixture(name: string, capabilities: RunnerCapabilities, options: { unat
     ...(options.noRoute === true
       ? {}
       : {
-          runOutside: (request) => {
+          runOutside: (request, _policy, _signal, _onOutput, rule) => {
             outside.push(request);
+            byRule.push(rule);
             return Promise.resolve(options.outsideResult ?? OK_RESULT);
           },
         }),
@@ -220,7 +224,7 @@ function fixture(name: string, capabilities: RunnerCapabilities, options: { unat
     relative: (abs) => relative(root, abs),
   };
   const ctx = { botId: 'assistant', unattended: options.unattended === true, signal: new AbortController().signal, policy, workspace, services: { runner } } as unknown as ToolRunContext;
-  return { ctx, policy, inside, outside, set: (next) => (now = next) };
+  return { ctx, policy, inside, outside, byRule, set: (next) => (now = next) };
 }
 
 const psTool = createRunCommandTool({ platform: 'win32', realpath: (path) => Promise.resolve(path) });
@@ -282,6 +286,29 @@ describe('run_command: a Git command where the Windows container may not open NU
     expect(outside).toEqual([{ shell: 'powershell', command: 'git init; git add -A; git commit -m "first"', cwd: policy.workspaceRoot, timeoutMs: 30_000 }]);
   });
 
+  it('a command that a rule answered is held to the repository the rule was asked about; without its name it does not run', async () => {
+    const { ctx, outside, byRule } = fixture('by-rule', WINDOWS_NUL_CLOSED);
+    const run = (allowed: ToolRunContext['allowed']): Promise<ToolOutput> => psTool.run(parse({ command: 'git status' }), { ...ctx, allowed });
+    expect(await run({ via: 'rule', repository: 'C:\\ws\\shop' })).toMatchObject({ ok: true });
+    // The owner's own yes for this one command needs none: they saw it, with what was found in the repository.
+    expect(await run({ via: 'user' })).toMatchObject({ ok: true });
+    expect(byRule).toEqual([{ repository: 'C:\\ws\\shop' }, undefined]);
+    expect(await run({ via: 'rule' })).toMatchObject({ ok: false, status: 'policy_refused', modelText: SHELL_REFUSALS.outsideChanged });
+    expect(outside).toHaveLength(2);
+    // By rule it may take four minutes at most, because other calls wait for it. One the owner allowed keeps its time.
+    const long = (allowed: ToolRunContext['allowed']): Promise<ToolOutput> => psTool.run(parse({ command: 'git fetch', timeout_seconds: 600 }), { ...ctx, allowed });
+    await long({ via: 'rule', repository: 'C:\\ws\\shop' });
+    await long({ via: 'user' });
+    expect(outside.slice(2).map((request) => request.timeoutMs)).toEqual([240_000, 600_000]);
+  });
+
+  it('says for which commands a rule could answer, so that nobody waits for the others', async () => {
+    const { ctx } = fixture('could', WINDOWS_NUL_CLOSED);
+    const facts = async (command: string): Promise<unknown> => (await psTool.approval?.(parse({ command }), ctx))?.facts;
+    for (const command of ['git status', 'git pull origin main', 'git commit -m "x"']) expect(await facts(command), command).toEqual({ outsideContainer: true });
+    for (const command of ['git push', 'git reset --hard', 'git status; git log', 'git add $x']) expect(await facts(command), command).toEqual({ outsideContainer: true, folderQuiet: false });
+  });
+
   it('M2: what a command printed outside the container is marked as content from outside, whatever the bot\'s network setting; inside it is not', async () => {
     // The bot's own network setting is "off" here (the fixture's policy). Outside the container that setting
     // holds nothing back: a fetch, a pull or a log of fetched commits prints what somebody else wrote.
@@ -301,7 +328,8 @@ describe('run_command: a Git command where the Windows container may not open NU
     const { ctx, inside, outside } = fixture('mixed', WINDOWS_NUL_CLOSED);
     const args = parse({ command: 'Get-ChildItem | Out-Null; git status' });
     const descriptor = await psTool.approval?.(args, ctx);
-    expect(descriptor?.facts).toEqual({ outsideContainer: true });
+    // No rule can answer such a line, so nothing waits for the folder either.
+    expect(descriptor?.facts).toEqual({ outsideContainer: true, folderQuiet: false });
     expect(descriptor?.reason).toMatch(/every part of the command line, not only for Git/);
     await psTool.run(args, ctx);
     expect(inside).toEqual([]);
@@ -712,6 +740,69 @@ describe('the settings that travel in the environment', { timeout: 90_000 }, () 
     // Git ends when a numbered value is missing, and Windows may drop a variable with an empty value: none of
     // the numbered ones is empty, and no other variable but the one above.
     expect(Object.entries(env).filter(([, value]) => value === '').map(([name]) => name)).toEqual(['GIT_PROXY_COMMAND']);
+
+    // For a command that a rule answered: the same, but it is told the repository, starts no program for signatures,
+    // has ssh read no settings file, and does not tidy up.
+    const none = `${dir}/none`;
+    const shop = ON_WINDOWS ? 'C:/Users/Test User/ws/shop' : '/home/test user/ws/shop';
+    const signatures = Object.fromEntries(['gpg.program', 'gpg.ssh.program', 'gpg.x509.program'].map((name) => [`GIT_CONFIG_VALUE_${settings.findIndex(([key]) => key === name)}`, none]));
+    expect(gitHardeningConfigEnv(dir, { repository: ON_WINDOWS ? 'C:\\Users\\Test User\\ws\\shop' : shop })).toEqual({
+      ...env,
+      ...signatures,
+      [`GIT_CONFIG_VALUE_${settings.findIndex(([key]) => key === 'core.sshCommand')}`]: 'ssh -F none',
+      GIT_CONFIG_COUNT: '20',
+      GIT_CONFIG_KEY_18: 'gc.auto',
+      GIT_CONFIG_VALUE_18: '0',
+      GIT_CONFIG_KEY_19: 'maintenance.auto',
+      GIT_CONFIG_VALUE_19: 'false',
+      GIT_DIR: `${shop}/.git`,
+      GIT_WORK_TREE: shop,
+    });
+  });
+
+  // On Windows this is the only place that shows how Git there takes the repository it is told, and a junction.
+  it.runIf(gitHere)('with real Git: a command that a rule answered works in the repository that was checked, or in none', { timeout: 180_000 }, async () => {
+    const policy = policyIn('ceiling');
+    const noHooks = join(base, 'ceiling', 'no-hooks');
+    mkdirSync(noHooks);
+    mkdirSync(join(policy.scratchDir, 'home'), { recursive: true });
+    // As in the test below: a hosted Windows runner's folders can belong to somebody else in Git's eyes. And Git for
+    // Windows is installed with line ends being changed, which it announces on the error output of an `add`.
+    if (ON_WINDOWS) writeFileSync(join(policy.scratchDir, 'home', '.gitconfig'), '[safe]\n\tdirectory = *\n[core]\n\tautocrlf = false\n');
+    const top = realpathSync.native(policy.workspaceRoot);
+    const inner = join(top, 'shop');
+    mkdirSync(join(inner, 'src'), { recursive: true });
+    const shell = ON_WINDOWS ? 'powershell' : 'sh';
+    const runner = restrictedProcessRunner(log, process.platform, gitHardeningConfigEnv(noHooks));
+    const run = (command: string, cwd: string, byRule: boolean): Promise<CommandResult> => runner.run({ shell, command, cwd, timeoutMs: 60_000 }, policy, signal(), undefined, byRule ? gitHardeningConfigEnv(noHooks, { repository: inner }) : undefined);
+    const slashed = (path: string): string => path.replaceAll('\\', '/');
+    for (const dir of [top, inner]) expect((await run('git init -q .', dir, false)).exitCode).toBe(0);
+    const where = 'git rev-parse --show-toplevel';
+    for (const cwd of [inner, join(inner, 'src')]) expect(slashed((await run(where, cwd, true)).stdout.trim())).toBe(slashed(inner));
+    // It is used as if Git had found it itself, also from a folder further down.
+    writeFileSync(join(inner, 'src', 'a.txt'), 'a\n');
+    expect((await run('git add a.txt', join(inner, 'src'), true)).stderr).toBe('');
+    expect((await run('git status --short', inner, true)).stdout.trim()).toBe('A  src/a.txt');
+
+    // A way to it through a link that lies in another repository. Git on Windows goes by the words of a path.
+    const beside = join(top, 'beside');
+    mkdirSync(beside);
+    expect((await run('git init -q .', beside, false)).exitCode).toBe(0);
+    symlinkSync(join(inner, 'src'), join(beside, 'link'), 'junction');
+    const through = 'git -C beside/link rev-parse --show-toplevel';
+    const found = slashed((await run(through, top, false)).stdout.trim());
+    console.log(`[gitRoute.test] through a link that lies in "beside" and leads to "shop/src", Git by itself works in ${found}`);
+    expect([slashed(beside), slashed(inner)]).toContain(found);
+    expect(slashed((await run(through, top, true)).stdout.trim())).toBe(slashed(inner));
+
+    writeFileSync(join(inner, '.git', 'HEAD'), 'x\n');
+    for (const cwd of [inner, join(inner, 'src')]) {
+      expect(slashed((await run(where, cwd, false)).stdout.trim()), 'without it Git goes on upwards').toBe(slashed(top));
+      const held = await run(where, cwd, true);
+      expect(held.exitCode, held.stdout).not.toBe(0);
+      expect(held.stdout.trim()).toBe('');
+      expect(held.stderr).toContain('not a git repository');
+    }
   });
 
   // Real Git through the plain runner with these settings, which is exactly what `runOutside` uses. It runs
