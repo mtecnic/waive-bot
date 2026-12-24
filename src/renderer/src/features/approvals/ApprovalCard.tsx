@@ -5,7 +5,7 @@ import type { RunnerCapabilities } from '../../../../shared/sandbox';
 import { useAppStore } from '../../state/appStore';
 import { watchRunnerStatus } from '../../state/runnerStatus';
 import { goalChainLine, goalLabelLine } from '../goals/goalsModel';
-import { actionFields, askedEveryTime, describeApproval, describeAsker, describeContainment, describeExpiry, fromBackgroundTask, learnWords, offersAlways, payloadFields, warningLabels } from './describe';
+import { actionFields, askedEveryTime, describeApproval, describeAsker, describeContainment, describeExpiry, doneAtOnce, fromBackgroundTask, fromCarryingOn, learnWords, offersAlways, payloadFields, warningLabels } from './describe';
 import type { DescribeContext } from './describers';
 import { KindIcon } from './KindIcon';
 import './approvals.css';
@@ -37,6 +37,7 @@ interface DetailsProps {
 export function ApprovalDetails({ item, titles, showSource, afterWhy }: DetailsProps) {
   const queued = item.state === 'queued';
   const background = queued && fromBackgroundTask(item);
+  const carryingOn = fromCarryingOn(item);
   const warnings = warningLabels(item);
   const mailboxes = useAppStore((state) => state.settings?.mail.mailboxes);
   const context = useMemo<DescribeContext>(() => ({ mailboxAddress: (id) => mailboxes?.find((mailbox) => mailbox.id === id)?.address }), [mailboxes]);
@@ -65,7 +66,15 @@ export function ApprovalDetails({ item, titles, showSource, afterWhy }: DetailsP
           {always ? ' If the bot might word it differently when it tries again, choose “Always allow” instead: a yes for exactly this would not cover a different version, and the bot would have to ask again.' : ''}
         </p>
       )}
-      {queued && !background && (
+      {carryingOn && (
+        <p className="approval-queued-note" data-testid="approval-queued-note">
+          The bot asked for this while it carried on by itself in a conversation, with nobody there. Nothing was done.{' '}
+          {doneAtOnce(item)
+            ? 'If you allow it, it is done now, exactly as shown here.'
+            : 'Nothing is done now either, whichever you choose. “Allow next time” lets it do exactly what is shown here, once: then write to the bot in that conversation, and it can go on.'}
+        </p>
+      )}
+      {queued && !background && !carryingOn && (
         <p className="approval-queued-note" data-testid="approval-queued-note">
           The bot asked for this while nobody was there. Nothing was done, and nothing is done now whichever you choose. “Allow next time” lets it do exactly what is shown here, once, the next time it runs.
           {always ? ' If it will be different each time, such as a new summary every day, choose “Always allow” instead: “Allow next time” would not cover it and the bot would have to ask again.' : ''}
@@ -149,7 +158,7 @@ export function ApprovalButtons({ item, busy, onDecide }: ButtonsProps) {
       {queued ? (
         <>
           <button type="button" className="primary" data-testid="approval-allow-once" disabled={busy} onClick={() => onDecide({ decision: 'allow', scope: 'allow-once' })}>
-            {background ? 'Allow, and run the task again' : 'Allow next time'}
+            {background ? 'Allow, and run the task again' : fromCarryingOn(item) && doneAtOnce(item) ? 'Allow this now' : 'Allow next time'}
           </button>
           {always && (
             <button type="button" data-testid="approval-allow-always" disabled={busy} onClick={() => onDecide({ decision: 'allow', scope: 'always-allow' })}>

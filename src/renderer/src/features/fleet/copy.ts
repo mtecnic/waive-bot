@@ -31,11 +31,15 @@ export const COPY = {
 
   inboxTitle: 'Results',
   inboxEmpty: 'No results are waiting.',
-  inboxHint: 'What bots finished in the background. A result that belongs to a conversation is handed to its bot with your next message there.',
+  inboxHint: (carryOn: boolean): string =>
+    carryOn
+      ? 'What bots finished in the background. When a bot handed the job out in a conversation with you, it reads the result there and carries on by itself. The rest waits here for you: a result that belongs to a conversation is handed to its bot with your next message there.'
+      : 'What bots finished in the background. A result that belongs to a conversation is handed to its bot with your next message there.',
   continueWith: 'Continue with this',
   dismiss: 'Dismiss',
   reported: (name: string): string => `What ${name} reported`,
   otherBotsWords: 'This is what the other bot wrote, not something waivebot checked.',
+  carriesOnSoon: 'The bot reads this in a moment and carries on by itself.',
   continueArmed: 'This result will be handed to the bot with your next message. Type what you want done with it.',
 
   tasksTitle: 'Background tasks',
@@ -89,6 +93,11 @@ const RUN_KIND: Record<RunSummary['kind'], string> = {
 /** What kind of work a running piece is, in the owner's words. */
 export function runKindLabel(kind: RunSummary['kind']): string {
   return RUN_KIND[kind];
+}
+
+/** The same for one running piece: a turn in a conversation that nobody asked for just now says so. */
+export function runLabel(run: Pick<RunSummary, 'kind' | 'carryOn'>): string {
+  return run.carryOn !== undefined ? 'Carrying on by itself in a conversation' : runKindLabel(run.kind);
 }
 
 /** Where a running piece of work stands: its step, or what it is waiting for. */

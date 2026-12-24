@@ -6,7 +6,7 @@ import type { FleetBoard, FleetBotCard, FleetInboxItem, FleetTask } from '../../
 import { MIN_ROUTINE_PROMPT_CHARS } from '../../../../shared/routines';
 import type { RunSummary } from '../../../../shared/runs';
 import type { SessionSummary } from '../../../../shared/sessions';
-import { COPY, runKindLabel, runStepLabel, taskStateLabel } from './copy';
+import { COPY, runLabel, runStepLabel, taskStateLabel } from './copy';
 
 /** The most groups the settings keep (see `Settings.groups`). */
 export const MAX_GROUPS = 32;
@@ -84,7 +84,7 @@ function runRow(run: RunSummary, board: Pick<FleetBoard, 'tasks'>, all: readonly
   return {
     id: run.id,
     title: (task?.title ?? run.title).trim() || 'Untitled',
-    kind: runKindLabel(run.kind),
+    kind: runLabel(run),
     step: runStepLabel(run),
     sessionId: run.sessionId,
     ...(task !== undefined ? { taskId: task.id } : {}),
@@ -192,6 +192,8 @@ export interface InboxRow {
   ok: boolean;
   /** The task stopped because something needed the owner's yes. */
   needsOk: boolean;
+  /** The bot it goes to reads it by itself in a moment. */
+  soon: boolean;
   /** The conversation the result belongs to; undefined for a task the owner started from this page. */
   toSessionId?: string;
   taskSessionId: string;
@@ -208,6 +210,7 @@ export function inboxRows(items: readonly FleetInboxItem[]): InboxRow[] {
       fromBotName: item.fromBotName,
       text: item.text,
       ok: item.ok,
+      soon: item.carryOn === 'due',
       ...(item.toSessionId !== '' ? { toSessionId: item.toSessionId } : {}),
       taskSessionId: taskSessionId(item.taskId),
     }));

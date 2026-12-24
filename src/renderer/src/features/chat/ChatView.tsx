@@ -31,9 +31,12 @@ import type { SessionSummary } from '../../../../shared/sessions';
 import { GroupHeader, InboxCards, SideChatHeader } from '../fleet/chatSlots';
 import { kindOfSessionId, READ_ONLY_KINDS } from './sessionKinds';
 import { loadSession, refreshOpenSession } from './sessionLoader';
-import { READ_ONLY_COPY, reviewWaitingText } from './statusCopy';
+import { CARRY_ON_COPY, READ_ONLY_COPY, reviewWaitingText } from './statusCopy';
 import { chatStore, useChatStore } from './store';
 import './chat.css';
+
+/** While the owner types, the host is told so at most this often. */
+const TYPING_EVERY_MS = 2000;
 
 /** The longest message the host accepts as an addition to a running task. */
 const MAX_STEER_CHARS = 20_000;
@@ -83,15 +86,26 @@ function readOnlyKind(kind: SessionSummary['kind']): keyof typeof READ_ONLY_COPY
   return kind === 'scheduled' || kind === 'subagent' || kind === 'gateway' || kind === 'background' ? kind : 'generic';
 }
 
-/** Results of background tasks waiting for one conversation, kept up to date as the host reports changes. */
+/**
+ * Results of background tasks waiting for one conversation, kept up to date as the host reports changes. When one
+ * of them turns out to be left for the owner while the conversation is on screen, the app may have written a line
+ * there that says why, so the stored conversation is read again.
+ */
 function useInbox(sessionId: string): FleetInboxItem[] {
   const [items, setItems] = useState<FleetInboxItem[]>([]);
   useEffect(() => {
     let cancelled = false;
+    let left: number | null = null;
     const load = (): void => {
       void window.waivebot.fleet.board().then(
         (board) => {
-          if (!cancelled) setItems(board.inbox.filter((item) => item.toSessionId === sessionId));
+          if (cancelled) return;
+          const mine = board.inbox.filter((item) => item.toSessionId === sessionId);
+          setItems(mine);
+          const now = mine.filter((item) => item.carryOn === 'held').length;
+          // A plan on screen is not in the stored conversation, and nothing is written beside one that waits.
+          if (left !== null && now > left && chatStore.getState().plan === undefined) void refreshOpenSession();
+          left = now;
         },
         () => undefined,
       );
@@ -159,6 +173,25 @@ export function ChatView({ settings }: { settings: Settings }) {
   if (sessionRun !== undefined && streaming) ownRuns.current.add(sessionRun.id);
   const elsewhere = sessionRun !== undefined && !streaming && !ownRuns.current.has(sessionRun.id) ? sessionRun : undefined;
   const elsewhereKey = elsewhere === undefined ? null : `${elsewhere.id}:${String(elsewhere.step)}:${elsewhere.state}`;
+  // A turn the app started by itself leaves the box open: the owner's message goes first, and the host stops that
+  // turn for it. What it had written by then is in the stored conversation, which is read again afterwards.
+  const carryingOn = elsewhere?.carryOn !== undefined;
+  const cutIn = useRef<string | null>(null);
+  if (streaming && sessionRun?.carryOn !== undefined) cutIn.current = sessionId;
+  useEffect(() => {
+    if (streaming || cutIn.current === null) return;
+    const here = cutIn.current === sessionId;
+    cutIn.current = null;
+    if (here) void refreshOpenSession();
+  }, [streaming, sessionId]);
+  const typedAt = useRef(0);
+  const typing = useCallback((): void => {
+    const now = Date.now();
+    if (now - typedAt.current < TYPING_EVERY_MS) return;
+    typedAt.current = now;
+    window.waivebot.chat.typing(chatStore.getState().sessionId);
+  }, []);
+
   const watched = useRef(false);
   useEffect(() => {
     if (elsewhereKey === null && !watched.current) return;
@@ -186,7 +219,7 @@ export function ChatView({ settings }: { settings: Settings }) {
 
   const blockedReason = readOnly
     ? READ_ONLY_COPY[readOnlyKind(kindOfSessionId(sessionId))]
-    : elsewhere !== undefined
+    : elsewhere !== undefined && !carryingOn
       ? 'A task is running in this conversation. You can stop it in the bar above.'
       : !hasProviders
         ? 'Connect a model to start chatting'
@@ -450,6 +483,7 @@ export function ChatView({ settings }: { settings: Settings }) {
         onDismiss={(id) => {
           void window.waivebot.fleet.dismissInbox(id);
         }}
+        onContinue={typing}
       />
       {readOnly && (
         <div className="banner" role="note" data-testid="session-read-only">
@@ -499,7 +533,7 @@ export function ChatView({ settings }: { settings: Settings }) {
           botChangeable={messages.length === 0 && sideOf === null}
           {...(group !== undefined ? { groupName: group.name } : {})}
           planFirst={planFirst}
-          disabled={elsewhere !== undefined}
+          disabled={elsewhere !== undefined && !carryingOn}
           onControls={changeControls}
           onLevelConfirmed={rememberLevelConfirmed}
           onBot={(id) => {
@@ -518,7 +552,12 @@ export function ChatView({ settings }: { settings: Settings }) {
       )}
       {/* Phase 3 slots: each shows nothing until its part is built and, for voice, until the owner switched it on. */}
       <CanvasPanel botId={botId} sessionId={sessionId} simple={settings.ui.simpleMode} />
-      <PushToTalk settings={settings} disabled={readOnly || elsewhere !== undefined} onText={insertText} />
+      {carryingOn && (
+        <div className="banner" role="note" data-testid="carry-on-note">
+          {CARRY_ON_COPY.running}
+        </div>
+      )}
+      <PushToTalk settings={settings} disabled={readOnly || (elsewhere !== undefined && !carryingOn)} onText={insertText} />
       <Composer
         insertion={insertion}
         sendKey={settings.ui.sendKey}
@@ -550,6 +589,7 @@ export function ChatView({ settings }: { settings: Settings }) {
         onSend={send}
         onSteer={steer}
         onStop={stop}
+        onTyping={typing}
       />
     </main>
   );

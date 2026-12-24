@@ -46,13 +46,14 @@ export function SideChatHeader({ title, botName }: { title: string | undefined; 
 
 /**
  * In a conversation: results of background tasks that came back to it and
- * have not been handed to its bot yet. Nothing here starts the bot: a result
+ * have not been handed to its bot yet. Nothing here starts the bot. A result
  * is handed over with the owner's next message, so "Continue with this"
- * only takes them to the message box and says so.
+ * only takes them to the message box and says so; one the bot is about to
+ * read by itself says that.
  *
  * The text is what another bot wrote. It is shown as a quote, as text only.
  */
-export function InboxCards({ sessionId, items, onOpenSession, onDismiss }: { sessionId: string; items: readonly FleetInboxItem[]; onOpenSession(sessionId: string): void; onDismiss(id: string): void }) {
+export function InboxCards({ sessionId, items, onOpenSession, onDismiss, onContinue }: { sessionId: string; items: readonly FleetInboxItem[]; onOpenSession(sessionId: string): void; onDismiss(id: string): void; onContinue(): void }) {
   const [armed, setArmed] = useState<string | null>(null);
   const [shown, setShown] = useState<string | null>(null);
   const rows = inboxRows(items.filter((item) => item.toSessionId === sessionId));
@@ -70,6 +71,11 @@ export function InboxCards({ sessionId, items, onOpenSession, onDismiss }: { ses
               <blockquote className="fleet-quote">{row.text}</blockquote>
             </>
           )}
+          {row.soon && armed !== row.id && (
+            <span className="muted" role="status" data-testid={`chat-inbox-soon-${row.id}`}>
+              {COPY.carriesOnSoon}
+            </span>
+          )}
           {armed === row.id && (
             <span className="muted" role="status">
               {COPY.continueArmed}
@@ -84,6 +90,7 @@ export function InboxCards({ sessionId, items, onOpenSession, onDismiss }: { ses
                 setArmed(row.id);
                 // The message box belongs to the chat; this only puts the cursor in it.
                 document.querySelector<HTMLTextAreaElement>('[data-testid="chat-input"]')?.focus();
+                onContinue();
               }}
             >
               {COPY.continueWith}

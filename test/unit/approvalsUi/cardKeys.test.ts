@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { KEYS_ARM_DELAY_MS, TYPING_QUIET_MS, cardKeyAction, mayTakeFocus } from '../../../src/renderer/src/features/approvals/cardKeys';
 import type { CardKey, CardKeyState, FocusSnapshot } from '../../../src/renderer/src/features/approvals/cardKeys';
+import { fromCarryingOn } from '../../../src/renderer/src/features/approvals/describe';
 import { elsewhereWords, outcomeWords } from '../../../src/renderer/src/features/approvals/outcomes';
 
 /**
@@ -106,6 +107,18 @@ describe('how an answer is said where the request was', () => {
     expect(outcomeWords(left, { decision: 'allow', scope: 'allow-once' })).toBe('You allowed this for the next time it runs.');
     expect(outcomeWords(left, { decision: 'allow', scope: 'always-allow' })).toContain('Nothing was done this time');
     expect(outcomeWords(left, { decision: 'deny' })).toContain('Nothing was done');
+  });
+
+  it('says what has to happen next for a request the bot left while it carried on by itself in a conversation', () => {
+    const left = { state: 'queued', kind: 'tool-call', unattended: true, sessionId: 'chat-1' } as const;
+    expect(fromCarryingOn(left)).toBe(true);
+    // Not a request somebody is being asked about right now, nor one from a scheduled run, a background task or a messaging platform.
+    expect(fromCarryingOn({ ...left, state: 'pending' })).toBe(false);
+    for (const sessionId of ['routine-1', 'task-1', 'discord-1', 'group-1', undefined]) expect(fromCarryingOn({ ...left, sessionId })).toBe(false);
+    expect(outcomeWords(left, { decision: 'allow', scope: 'allow-once' })).toBe('You allowed this. Nothing was done yet: write to the bot in that conversation, and it can go on.');
+    expect(outcomeWords(left, { decision: 'deny' })).toBe('You dismissed this. Nothing was done.');
+    // A message is sent by the app the moment it is allowed: nobody is told that nothing was done.
+    expect(outcomeWords({ ...left, kind: 'mail-send' }, { decision: 'allow', scope: 'allow-once' })).toBe('You allowed this. It is being done now.');
   });
 
   it('an answer given on Discord is said in the same words, with where it was given', () => {

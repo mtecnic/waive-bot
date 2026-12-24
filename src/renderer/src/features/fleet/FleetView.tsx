@@ -280,7 +280,7 @@ export function FleetView() {
 
       <div className="fleet-section" data-testid="fleet-inbox">
         <h3>{COPY.inboxTitle}</h3>
-        <p className="muted">{results.length === 0 ? COPY.inboxEmpty : COPY.inboxHint}</p>
+        <p className="muted">{results.length === 0 ? COPY.inboxEmpty : COPY.inboxHint(settings?.background.carryOn === true)}</p>
         <ul className="fleet-list">
           {results.map((row) => (
             <li key={row.id} className="fleet-row" data-testid={`fleet-inbox-item-${row.id}`}>

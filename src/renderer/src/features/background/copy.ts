@@ -3,6 +3,11 @@ import type { BackgroundStatus, NotificationKind } from '../../../../shared/back
 
 /** The words of the "When the window is closed" section, apart from the page so they can be read and tested on their own. */
 export const backgroundCopy = {
+  carryOnTitle: 'When a background job comes back',
+  carryOn: 'When a background job comes back, carry on without waiting for me',
+  carryOnOn:
+    'A bot that handed work to another bot reads the result and goes on with what you asked for, also while you are elsewhere. It uses tokens at that moment, within your limits. Anything that needs your yes waits on the Approvals page. After a few times in a row it stops and waits for you.',
+  carryOnOff: 'The result waits. The bot reads it when you write your next message in that conversation.',
   title: 'When the window is closed',
   keepRunning: 'Keep running when the window is closed',
   staysHint: 'Closing the window puts waivebot away in the notification area, where it goes on working: scheduled tasks run, mail is watched and bots answer on messaging. To quit, use the menu of its icon there.',

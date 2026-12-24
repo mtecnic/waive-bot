@@ -1,3 +1,4 @@
+import { isDeferredKind } from '../../../../shared/approvals';
 import type { ApprovalItem, Grant } from '../../../../shared/approvals';
 import { describeAtoms, describeProgress } from '../../../../shared/learnedTrust';
 import type { RunnerCapabilities } from '../../../../shared/sandbox';
@@ -339,4 +340,18 @@ export function describeContainment(capabilities: RunnerCapabilities | null): st
  */
 export function fromBackgroundTask(item: Pick<ApprovalItem, 'sessionId'>): boolean {
   return item.sessionId !== undefined && kindOfSessionId(item.sessionId) === 'background';
+}
+
+/** A message or a calendar entry that was left for later is sent, or made, by the app the moment it is allowed; no bot has to ask again. */
+export function doneAtOnce(item: Pick<ApprovalItem, 'kind' | 'state'>): boolean {
+  return item.state === 'queued' && isDeferredKind(item.kind);
+}
+
+/**
+ * A request put aside in a conversation of the owner's own: the bot had carried on there by itself when a
+ * background job came back. It has no "next time it runs" either; the owner's next message there is what
+ * makes it try again.
+ */
+export function fromCarryingOn(item: Pick<ApprovalItem, 'sessionId' | 'state' | 'unattended'>): boolean {
+  return item.state === 'queued' && item.unattended && item.sessionId !== undefined && kindOfSessionId(item.sessionId) === 'chat';
 }
