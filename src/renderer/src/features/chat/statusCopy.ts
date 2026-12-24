@@ -259,6 +259,11 @@ export function roundText(progress: { step: number; round: number } | undefined,
   return `${step} · carrying on by itself, go ${String(progress.round)} of ${String(of)}`;
 }
 
+/** While the bot carries on by itself in the open conversation: the box stays open, and what the owner sends goes first. */
+export const CARRY_ON_COPY = {
+  running: 'The bot is carrying on by itself with work that came back. You can write at any time: your message goes first.',
+} as const;
+
 export const STEER_COPY = {
   added: 'Added to the current task',
   waiting: 'Will be added to the current task at its next step',

@@ -679,6 +679,21 @@ describe('learned trust: levels, runs with nobody present, and work on a goal', 
     expect(await inbox.request(scheduled({ untrusted: { other: true, mailFrom: [] } }), 'r')).toMatchObject({ outcome: 'queued' });
   });
 
+  it('a chat turned up to Full auto makes no rule by itself out of what was left waiting with nobody present', async () => {
+    // The owner had confirmed the level for that chat; the bot itself is at "Trusted".
+    setLevel('trusted', { trustConfirmed: ['full'] });
+    for (let i = 0; i < 4; i += 1) {
+      clock += 24 * 60 * 60 * 1000;
+      expect(await inbox.request(send({ request: { unattended: true, chatPreset: 'full' } }), 'r')).toMatchObject({ outcome: 'queued' });
+      const item = inbox.list()[0] as ApprovalItem;
+      expect(item.learn).toMatchObject({ count: i });
+      expect(item.learn).not.toHaveProperty('automatic');
+      expect(await inbox.decide(item.id, ALLOW)).toBe(true);
+    }
+    expect(store.rules()).toEqual([]);
+    expect(notices).toEqual([]);
+  });
+
   it('the owner\'s answers to what a scheduled run left waiting count, and the waiting card offers the rule after the third', async () => {
     const scheduled = () => send({ request: { unattended: true, sessionId: 'routine-daily-1' } });
     for (let i = 0; i < 3; i += 1) {

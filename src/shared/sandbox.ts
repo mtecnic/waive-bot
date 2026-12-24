@@ -23,6 +23,19 @@ export function stricterLevel(a: PermissionPreset, b: PermissionPreset): Permiss
   return TRUST_ORDER[Math.min(trustRank(a), trustRank(b))] ?? 'locked';
 }
 
+/**
+ * The level a turn and its requests are held to: the one chosen for the conversation, else the bot's own. A
+ * read-only bot stays read only. With nobody present the stricter of the two holds: a looser level chosen in a
+ * conversation is for the time the owner sits there and sees what happens, not for a turn the app starts there
+ * later by itself. One function for the main process, which decides by it, and for the agent host, which tells
+ * the model.
+ */
+export function levelInForce(bot: PermissionPreset, chosen: PermissionPreset | undefined, unattended: boolean): PermissionPreset {
+  if (bot === 'locked') return 'locked';
+  if (chosen === undefined) return bot;
+  return unattended ? stricterLevel(bot, chosen) : chosen;
+}
+
 /** Whether `level` lets through at least what `floor` does. */
 export function levelAtLeast(level: PermissionPreset, floor: PermissionPreset): boolean {
   return trustRank(level) >= trustRank(floor);

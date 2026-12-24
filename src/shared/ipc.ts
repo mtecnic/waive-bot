@@ -740,6 +740,8 @@ export const ChatClientMessage = z.discriminatedUnion('type', [
     permissionMode: ChatControlsPatch.shape.permissionMode,
     thinking: ChatControlsPatch.shape.thinking,
   }),
+  /** The owner is typing in this conversation: the app starts no turn of its own there meanwhile. Carries no text. */
+  z.object({ type: z.literal('chat.typing'), sessionId: SessionId }),
 ]);
 export type ChatClientMessage = z.infer<typeof ChatClientMessage>;
 
@@ -1268,6 +1270,8 @@ export interface WaivebotApi {
     /** Adds guidance to a running turn. Ignored when the turn has ended. */
     steer(turnId: string, text: string): void;
     setControls(sessionId: string, controls: ChatControlsPatch): void;
+    /** The owner is typing in this conversation. Says only that, never what. */
+    typing(sessionId: string): void;
     onEvent(cb: (msg: ChatHostMessage) => void): () => void;
   };
 }
@@ -1313,6 +1317,17 @@ export const HostTestOverrides = z.object({
   /** Replaces the retry back-off schedule, one delay per attempt. */
   retryDelaysMs: z.array(z.number().int().min(0).max(60_000)).max(16).optional(),
   schedulerTickMs: z.number().int().min(10).max(600_000).optional(),
+  /** Shortens the waits before a bot carries on by itself with a background job that came back (fleet/carryOn.ts). */
+  carryOn: z
+    .object({
+      gatherMs: z.number().int().min(1).max(600_000).optional(),
+      gatherMaxMs: z.number().int().min(1).max(600_000).optional(),
+      startMs: z.number().int().min(1).max(600_000).optional(),
+      typingMs: z.number().int().min(1).max(600_000).optional(),
+      retryMs: z.number().int().min(1).max(600_000).optional(),
+    })
+    .strict()
+    .optional(),
   /**
    * Hostname -> "127.0.0.1:port". Lets the web-fetch path be exercised
    * against a local mock while every address check still runs. Targets must

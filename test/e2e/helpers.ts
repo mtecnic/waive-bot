@@ -303,7 +303,7 @@ export const BRIDGE_MEMBERS: Record<string, string[]> = {
   voice: ['onQuickEntry', 'speak', 'status', 'test', 'transcribe'],
   relay: ['cancelPairing', 'confirmPairing', 'onStatus', 'planLines', 'setLicence', 'startPairing', 'status', 'unpair'],
   signIn: ['cancel', 'signOut', 'start', 'status'],
-  chat: ['abort', 'onEvent', 'send', 'setControls', 'steer'],
+  chat: ['abort', 'onEvent', 'send', 'setControls', 'steer', 'typing'],
 };
 
 export interface WireMessage {

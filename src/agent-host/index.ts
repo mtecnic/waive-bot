@@ -21,6 +21,7 @@ import { discordModel, slackModel, telegramModel } from '../shared/settings';
 import type { ModelRef, ProviderConfig, Settings } from '../shared/settings';
 import { sameEndpoint } from '../shared/url';
 import { lookupModel, samplingFor } from '../providers/catalog';
+import { ProviderFailure } from '../providers/errors';
 import { createProviderHealth, streamCompletion } from '../providers/failover';
 import type { CompletionDeps } from '../providers/failover';
 import { getAdapter, findProvider } from '../providers/registry';
@@ -68,11 +69,14 @@ import { renderRequest } from './context/requestRenderer';
 import { createRetention } from './context/retention';
 import { createSpillStore } from './context/spillStore';
 import { buildSystemPrompt } from './context/systemPrompt';
-import type { AgentLoopDeps, AnyToolSpec, CommandRunner, HostServices, RunRegistry, SchedulerApi, TaskInboxDelivery, ToolRegistry, TranscriptSink, TurnStateStore } from './contracts';
+import type { AgentLoopDeps, AnyToolSpec, CommandRunner, HostServices, RunRegistry, SchedulerApi, StatusRecord, TaskInboxDelivery, ToolRegistry, TranscriptSink, TurnStateStore } from './contracts';
+import { createCarryOn, noteOwnerWrote } from './fleet/carryOn';
+import type { CarryOn } from './fleet/carryOn';
 import { createGroupChatRunner } from './fleet/group';
 import type { GroupChatRunner } from './fleet/group';
 import { mentionTasks } from './fleet/mentions';
-import { fleetPromptNote, sideChatNote, sideChatSeed, sideChatStatus, sideChatStatusKey } from './fleet/note';
+import { fleetPromptNote, resultsReach, sideChatNote, sideChatSeed, sideChatStatus, sideChatStatusKey } from './fleet/note';
+import type { ResultsReach } from './fleet/note';
 import { createFleetService } from './fleet/service';
 import { leadBotOf } from '../shared/goals';
 import { createGoalService } from './goals/service';
@@ -94,6 +98,7 @@ import { wantsLocalProfile } from './localProfile/select';
 import { runAgentTurn } from './loop/agentLoop';
 import { createCallGuard } from './loop/callGuard';
 import { createNudger } from './loop/nudges';
+import type { NoticeRecord } from './loop/notes';
 import { createReadTracker } from './loop/readTracker';
 import { createGmailConnector } from './mail/connectors/gmail';
 import { createGraphConnector } from './mail/connectors/graph';
@@ -288,6 +293,8 @@ interface HostParts {
   /** What a reply on a messaging platform may be told from this computer. */
   knowledge: GatewayKnowledgeProvider;
   group: GroupChatRunner;
+  /** Starts a turn by itself when a background job comes back to a conversation nobody is writing in. */
+  carryOn: CarryOn;
   runtime: ManagedRuntime;
   folders: FolderWatcher;
   repairs: RepairStore;
@@ -353,6 +360,21 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
   /** What each side chat was last told about its work, so it is told again only when that changed. In memory: after a restart it is told once more. */
   const sideTold = new Map<string, string>();
   const sessionTail = new Map<string, Promise<void>>();
+  /**
+   * Takes the conversation for something the app does there by itself. Whatever comes after, the owner's next
+   * message first of all, waits until it is done. Takes hold before it returns.
+   */
+  const holdSession = (sessionId: string, work: () => Promise<void>): Promise<void> => {
+    const settled: Promise<void> = (sessionTail.get(sessionId) ?? Promise.resolve())
+      .then(work)
+      .catch((err: unknown) => log('something the app did in a conversation by itself failed', err))
+      .finally(() => {
+        if (sessionTail.get(sessionId) === settled) sessionTail.delete(sessionId);
+        link.notify({ type: 'event', event: 'sessions.changed' });
+      });
+    sessionTail.set(sessionId, settled);
+    return settled;
+  };
   let parts: HostParts | null = null;
   /**
    * Who carries out what the owner allowed from the inbox while nobody was
@@ -559,6 +581,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         parts.readiness.start();
         parts.runtime.onSettingsChanged(settings);
         parts.desktop.refresh();
+        // Jobs that came back just before the app was closed: a bot carries on with them now, once.
+        parts.carryOn.appStarted();
       },
       onSettingsChanged(next) {
         const before = settings;
@@ -586,7 +610,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         }
         if (parts !== null) {
           const { mail, calendar, connectors } = parts.services;
-          const { gateway, mcp, folders, readiness, runtime } = parts;
+          const { gateway, mcp, folders, readiness, runtime, carryOn } = parts;
           const current = settings;
           // Each is told separately and a fault in one does not keep the news from the others.
           for (const tell of [
@@ -599,6 +623,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
             () => readiness.onSettingsChanged(current),
             () => runtime.onSettingsChanged(current),
             () => parts?.desktop.refresh(),
+            // "Resume all bots" was chosen, or the switch itself was changed: what came back meanwhile is looked at.
+            () => carryOn.settingsChanged(),
           ]) {
             try {
               tell();
@@ -976,6 +1002,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         link.notify({ type: 'event', event: 'fleet.changed' });
         link.notify({ type: 'event', event: 'sessions.changed' });
       },
+      carryOn: () => getSettings().background.carryOn,
+      onDue: (sessionId) => carryOn.arrived(sessionId),
       now,
       log,
     });
@@ -1490,7 +1518,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
           }
           return counter;
         },
-        async promptExtras({ bot, runKind, depth, policy, plan, windowTokens, goalTools, level }) {
+        async promptExtras({ bot, sessionId, runKind, depth, policy, plan, windowTokens, goalTools, level }) {
           toolsFound ??= detectTools(createHostProbe(process.platform)).then(
             (found) => Object.keys(found).sort(),
             () => [],
@@ -1514,7 +1542,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
             ...(policy !== null ? { network: policy.network } : {}),
             shell: process.platform === 'win32' ? 'powershell' : 'sh',
             toolsFound: await toolsFound,
-            ...(await skillPromptParts(bot, policy, windowTokens)),
+            ...(await skillPromptParts(bot, policy, windowTokens, resultsReach({ runKind, sessionId }, fleet))),
           };
         },
         offerFacts: ({ bot, sessionId, runId, signal, complete }) =>
@@ -1549,12 +1577,12 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
      * What skills, a trusted folder's own instructions, the team and add-on servers add to a prompt. Each part
      * is asked of its own module and left out when that module has nothing to say or cannot answer.
      */
-    const skillPromptParts = async (bot: Parameters<typeof skills.index>[0], policy: SandboxPolicy | null, windowTokens: number | undefined): Promise<Partial<Parameters<typeof buildSystemPrompt>[0]>> => {
+    const skillPromptParts = async (bot: Parameters<typeof skills.index>[0], policy: SandboxPolicy | null, windowTokens: number | undefined, results: ResultsReach): Promise<Partial<Parameters<typeof buildSystemPrompt>[0]>> => {
       const [skillsIndex, projectInstructions] = await Promise.all([
         bot.skills.length === 0 ? Promise.resolve('') : skills.index(bot, SKILL_INDEX_BUDGET_CHARS).catch(() => ''),
         policy === null ? Promise.resolve(null) : skills.projectInstructions(bot, policy.workspaceRoot, windowTokens).catch(() => null),
       ]);
-      const fleetNote = fleetPromptNote({ bot, roster });
+      const fleetNote = fleetPromptNote({ bot, roster, results });
       const mcpNote = mcpPromptNote({ bot, statuses: mcp.status() });
       return {
         ...(skillsIndex !== '' ? { skillsIndex } : {}),
@@ -1563,13 +1591,55 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         ...(mcpNote !== undefined ? { mcpNote } : {}),
       };
     };
+    const carryOn = createCarryOn({
+      switchedOn: () => getSettings().background.carryOn,
+      paused: () => getSettings().background.paused,
+      fleet,
+      busy: (sessionId) => sessionTail.has(sessionId),
+      open: async (sessionId) => ((await transcripts.read(sessionId)).length === 0 ? null : turnStates.handle(sessionId)),
+      hasBot: (botId) => roster.get(botId)?.chatOnly === false,
+      modelAnswers,
+      saved: () => turnStates.flush(),
+      meterReady: () => meter.ready(),
+      budget: ({ botId, taskId }) => meter.check({ runId: `carry-on-${botId}`, taskId: taskId ?? `carry-on-${botId}`, botId, depth: 0, activeWorkers: runs.activeWorkers() + 1 }),
+      takeTurn: async (signal) => {
+        const release = await runs.acquireBackgroundSlot(signal);
+        try {
+          await runs.yieldToChat(signal);
+        } catch (err) {
+          release();
+          throw err;
+        }
+        return release;
+      },
+      hold: holdSession,
+      runTurn: (request, signal) => runAgentTurn(loop, request, () => undefined, signal),
+      surfaceRules: async (sessionId) => {
+        const parent = (await requireStore().readMeta(sessionId)).parent;
+        return parent === undefined ? undefined : sideChatNote({ parentSessionId: parent.sessionId });
+      },
+      say: (sessionId, text, modelText) => {
+        const line: StatusRecord = { id: randomUUID(), turnId: 'carry-on', at: now().toISOString(), kind: 'status', statusKind: 'notice', text };
+        const record: StatusRecord | NoticeRecord = modelText === undefined ? line : { ...line, modelText };
+        return transcripts.append(sessionId, record);
+      },
+      audit: (entry) => note('fleet', entry),
+      onChanged: () => {
+        link.notify({ type: 'event', event: 'fleet.changed' });
+        link.notify({ type: 'event', event: 'sessions.changed' });
+      },
+      ...(testOverrides.carryOn !== undefined ? { waits: testOverrides.carryOn } : {}),
+      timers: REAL_TIMERS,
+      now,
+      log,
+    });
     deps.loop = loop;
     // An open database keeps its file (and its -wal and -shm files) from being moved or deleted on Windows.
     const closeFiles = (): void => {
       schedulerStore?.close();
       memory.close();
     };
-    return { services, registry, turnStates, loop, runs, scheduler, outbox, attachments, connectorDeps, gateway, gatewayGoals, knowledge, group, runtime, folders, repairs, readiness, mcp, worktrees, flows, voice, canvas, presummary, desktop, closeFiles };
+    return { services, registry, turnStates, loop, runs, scheduler, outbox, attachments, connectorDeps, gateway, gatewayGoals, knowledge, group, runtime, folders, repairs, readiness, mcp, worktrees, flows, voice, canvas, presummary, desktop, carryOn, closeFiles };
   }
 
   /**
@@ -1624,6 +1694,27 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
     } catch {
       // No detail from the error: a server may echo the key back in its refusal.
       return { reachable: false, detail: `${provider.label} did not answer.` };
+    }
+  }
+
+  /**
+   * Whether a turn nobody asked for can count on this very model: the service it runs on is still set up, with
+   * its key, and something answers at its address. It asks for the list of models and sends nothing of a
+   * conversation. Never rejects.
+   */
+  async function modelAnswers(ref: ModelRef): Promise<boolean> {
+    const resolved = resolveModel(getSettings(), ref);
+    if (resolved === undefined) return false;
+    const { provider } = resolved;
+    try {
+      const access = await providerAccess(provider);
+      if (provider.auth !== 'none' && (access.apiKey === null || access.apiKey === '')) return false;
+      await getAdapter(provider.adapter).listModels({ config: provider, ...access }, AbortSignal.timeout(READINESS_REACH_TIMEOUT_MS));
+      return true;
+    } catch (err) {
+      // A server that has no list, or does not show it to this key, has answered all the same.
+      const status = err instanceof ProviderFailure ? err.status : undefined;
+      return status !== undefined && status < 500;
     }
   }
 
@@ -1942,6 +2033,10 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
           .catch((err: unknown) => log('could not save chat controls', err));
         return;
       }
+      if (message.type === 'chat.typing') {
+        parts?.carryOn.typing(message.sessionId);
+        return;
+      }
 
       const { turnId, sessionId } = message;
       if (active.has(turnId)) {
@@ -1954,6 +2049,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       own.set(turnId, controller);
       const queue: string[] = [];
       steering.set(turnId, queue);
+      // The owner goes first: a turn the app had started here by itself stops, and this one follows it.
+      parts?.carryOn.ownerWrote(sessionId);
 
       let announced = false;
       const run = async (): Promise<void> => {
@@ -2014,6 +2111,10 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
           reject(turnId, { kind: 'bad_request', message: 'This conversation cannot be continued from here.' }, true);
           return;
         }
+        // From here a turn the app may start by itself later is measured, and on this model it would run.
+        (await requireParts().turnStates.handle(sessionId)).update((state) =>
+          noteOwnerWrote(state, { model: message.model }),
+        );
         // A side chat remembers what it is about from its first message on; a later message cannot move it.
         if (message.sideOf !== undefined) await requireStore().writeMetaOnce(sessionId, { parent: { sessionId: message.sideOf.sessionId, ...(message.sideOf.taskId !== undefined ? { taskId: message.sideOf.taskId } : {}) } });
         const parent = (await requireStore().readMeta(sessionId)).parent;
@@ -2079,6 +2180,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
           steering.delete(turnId);
           if (sessionTail.get(sessionId) === settled) sessionTail.delete(sessionId);
           link.notify({ type: 'event', event: 'sessions.changed' });
+          // What came back during the last step of this turn was not read by it.
+          parts?.carryOn.turnEnded(sessionId);
         });
       sessionTail.set(sessionId, settled);
     });
@@ -2184,6 +2287,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       case 'sessions.remove':
         // A summary prepared ahead for a conversation goes with the conversation.
         parts?.presummary.drop(request.id);
+        // A turn the app started there by itself has nobody left to work for, and must not write the file anew.
+        await parts?.carryOn.deleting(request.id);
         await requireStore().remove(request.id);
         link.notify({ type: 'event', event: 'sessions.changed' });
         return null;
@@ -2534,6 +2639,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
     shuttingDown ??= (async () => {
       const built = parts;
       if (built !== null) {
+        built.carryOn.stop();
         await built.scheduler.stop().catch((err: unknown) => log('scheduler did not stop cleanly', err));
         await built.services.mail.stop().catch((err: unknown) => log('mail did not stop cleanly', err));
         // A draft still being copied to its mailbox gets a moment; then the drafts file is closed so nothing is left half-written.

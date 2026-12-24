@@ -7,12 +7,13 @@ import type { RunSummary } from '../../../../shared/runs';
  */
 export function badgeRun(runs: readonly RunSummary[]): RunSummary | null {
   const top = runs.filter((run) => run.parentId === undefined);
-  const rank = (run: RunSummary): number => (run.kind === 'chat' ? 0 : 2) + (run.state === 'waiting-approval' ? 0 : 1);
+  const rank = (run: RunSummary): number => (run.kind === 'chat' && run.carryOn === undefined ? 0 : 2) + (run.state === 'waiting-approval' ? 0 : 1);
   const sorted = [...top].sort((a, b) => rank(a) - rank(b) || (a.startedAt < b.startedAt ? -1 : a.startedAt > b.startedAt ? 1 : 0));
   return sorted[0] ?? null;
 }
 
 export function badgeText(run: RunSummary, more: number): string {
+  if (run.carryOn !== undefined && run.state === 'running') return `${run.botName} is carrying on by itself with work that came back${more > 0 ? `, and ${String(more)} more` : ''}`;
   const what = run.title.trim() === '' ? run.botName : `“${run.title.trim()}”`;
   const state = run.state === 'waiting-approval' ? 'Waiting for your OK in' : run.state === 'stopping' ? 'Stopping in' : 'Running in';
   return `${state} ${what}${more > 0 ? ` and ${String(more)} more` : ''}`;

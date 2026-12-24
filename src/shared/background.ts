@@ -35,6 +35,13 @@ export const BackgroundSettings = z.object({
   preventSleep: z.boolean().default(false),
   /** "Pause all bots": no model is called and no scheduled task starts until the owner resumes. */
   paused: z.boolean().default(false),
+  /**
+   * When a background job a bot handed out comes back and nobody is talking to that bot, the bot gets a turn of
+   * its own to carry on (agent-host/fleet/carryOn.ts). On by default: it gives a bot no power it did not have,
+   * how often it may happen is bounded there, and every spending limit holds. Off, a result waits for the
+   * owner's next message.
+   */
+  carryOn: z.boolean().default(true),
   /** The explanation shown the first time the window is closed and the app stays has been shown. */
   explainedTray: z.boolean().default(false),
   notifications: NotificationSettings.prefault({}),

@@ -60,6 +60,7 @@ export const DISCORD_WORDS = {
   approvedChanged: 'Approved, but the draft has changed since: it is waiting again in waivebot',
   approvedNotSent: 'Approved, but it could not be sent: it is kept as a draft in waivebot',
   approvedNextRun: 'Approved: it may do exactly this, once, the next time it runs',
+  approvedWriteAgain: 'Approved: it may do exactly this, once, the next time it tries. To let it go on now, write to it in that conversation in waivebot',
   approvedWithinHour: 'Approved: it may do exactly this once, if it is asked for again within the hour',
   /** A request other people set in motion that cannot be approved from here. */
   readAndAnswer: 'Open waivebot to read all of it and answer there.',
@@ -330,6 +331,15 @@ function fromOthersApprovable(item: Pick<ApprovalItem, 'kind'>, target: Target):
 }
 
 /**
+ * Whether a request was left for later in a conversation of the owner's own, where the bot had carried on by
+ * itself because a background job came back. It tries again when the owner writes there, or when another job
+ * comes back; the yes is for whichever is first, once, and for exactly what the owner was shown.
+ */
+function inOwnersChat(item: Pick<ApprovalItem, 'sessionId' | 'state'>): boolean {
+  return item.state === 'queued' && item.sessionId !== undefined && sessionKindOfId(item.sessionId) === 'chat';
+}
+
+/**
  * For a request that was left for later: that nothing was done, and what "Approve" does for this kind. The same
  * as answering it on the Approvals page, said before the button is pressed.
  */
@@ -342,6 +352,7 @@ function queuedLine(item: Pick<ApprovalItem, 'kind' | 'sessionId' | 'state'>, ap
   if (item.kind === 'mail-send') return `${nothing} "Approve" sends it, as shown in waivebot.`;
   if (isDeferredKind(item.kind)) return `${nothing} "Approve" has it carried out, as shown in waivebot.`;
   if (item.sessionId !== undefined && sessionKindOfId(item.sessionId) === 'background') return `${nothing} The task has stopped. "Approve" starts it again and lets it do exactly this, once.`;
+  if (inOwnersChat(item)) return `${nothing} "Approve" lets it do exactly this, once, the next time it tries: when you write to it in that conversation in waivebot, or when it carries on by itself again.`;
   return `${nothing} "Approve" lets it do exactly this, once, the next time it runs.`;
 }
 
@@ -355,6 +366,7 @@ export function queuedApprovedWords(item: Pick<ApprovalItem, 'kind' | 'sessionId
   if (restarted === 'started') return DISCORD_WORDS.approvedTaskAgain;
   if (restarted === 'more-waiting') return DISCORD_WORDS.approvedTaskWaits;
   if (restarted === 'failed') return DISCORD_WORDS.approvedTaskManual;
+  if (inOwnersChat(item)) return DISCORD_WORDS.approvedWriteAgain;
   return fromOthers(item) ? DISCORD_WORDS.approvedWithinHour : DISCORD_WORDS.approvedNextRun;
 }
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { activityOf, createRunRegistry, MAX_RECENT_RUNS, RunRefusedError } from '../../src/agent-host/runs/runRegistry';
+import { activityOf, createRunRegistry, MAX_RECENT_RUNS, OWNER_WROTE_REASON, RunRefusedError, stoppedByOwnersMessage } from '../../src/agent-host/runs/runRegistry';
 import type { RunInit } from '../../src/agent-host/contracts';
 import { DEFAULT_LIMITS } from '../../src/shared/budgets';
 import type { BudgetLimits } from '../../src/shared/budgets';
@@ -220,6 +220,56 @@ describe('P-289 background slot and yielding to chat', () => {
     expect(again).toBe(false);
     chat.end();
     await vi.waitFor(() => expect(again).toBe(true), WAIT);
+  });
+
+  it('counts a turn the app started by itself as background work: nobody is waiting for it', async () => {
+    const { runs } = registry();
+    const byItself = runs.start(init({ carryOn: 2 }));
+    expect(runs.list().find((run) => run.id === byItself.id)?.carryOn).toBe(2);
+    await runs.yieldToChat(new AbortController().signal);
+    // It goes behind a person like any other background work.
+    const chat = runs.start(init({ sessionId: 's2' }));
+    let resumed = false;
+    void runs.yieldToChat(new AbortController().signal).then(() => (resumed = true));
+    await drained();
+    expect(resumed).toBe(false);
+    chat.end();
+    await vi.waitFor(() => expect(resumed).toBe(true), WAIT);
+  });
+
+  it('announces a turn the app started by itself even when it is over within one interval: the page would not know to read it', async () => {
+    vi.useFakeTimers();
+    const { runs, statuses } = registry();
+    const own = runs.start(init());
+    own.end();
+    runs.start(init({ carryOn: 1 })).end();
+    await later(1000);
+    expect(statuses.some((list) => list.some((run) => run.carryOn === 1))).toBe(true);
+    expect(statuses.at(-1)).toEqual([]);
+    // Every other quick run is gathered as before.
+    statuses.length = 0;
+    runs.start(init()).end();
+    runs.start(init({ kind: 'scheduled', sessionId: 'routine-1' })).end();
+    await later(1000);
+    expect(statuses.some((list) => list.some((run) => run.kind === 'scheduled'))).toBe(false);
+  });
+
+  it('a message of the owner’s ends the app’s own turn and its helpers, and not the jobs that turn had handed out; Stop ends them all', () => {
+    const { runs } = registry();
+    for (const [reason, handedOutStops] of [
+      [OWNER_WROTE_REASON, false],
+      ['Stopped by the user.', true],
+    ] as const) {
+      const turn = new AbortController();
+      const run = runs.start(init({ carryOn: 1, signal: turn.signal }));
+      const parent = { runId: run.id, depth: run.depth, taskId: run.taskId };
+      const helper = runs.start(init({ kind: 'subagent', sessionId: 'sub-1', parent }));
+      const handedOut = runs.start(init({ kind: 'background', sessionId: 'task-1', parent }));
+      turn.abort(new Error(reason));
+      expect([run.signal.aborted, helper.signal.aborted, handedOut.signal.aborted]).toEqual([true, true, handedOutStops]);
+      expect(stoppedByOwnersMessage(run.signal)).toBe(!handedOutStops);
+      for (const each of [handedOut, helper, run]) each.end();
+    }
   });
 
   it('does not make background runs wait for each other', async () => {
