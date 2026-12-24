@@ -12,11 +12,11 @@ export interface MockRuntime {
 
 type Routes = Record<string, unknown>;
 
-function listen(server: Server): Promise<number> {
+function listen(server: Server, wanted = 0): Promise<number> {
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     // Port 0: the OS picks a free port, so parallel test files cannot collide.
-    server.listen(0, '127.0.0.1', () => resolve((server.address() as AddressInfo).port));
+    server.listen(wanted, '127.0.0.1', () => resolve((server.address() as AddressInfo).port));
   });
 }
 
@@ -28,13 +28,13 @@ function closeServer(server: Server): Promise<void> {
   });
 }
 
-async function start(handler: (req: IncomingMessage, res: ServerResponse) => void): Promise<MockRuntime> {
+async function start(handler: (req: IncomingMessage, res: ServerResponse) => void, wanted = 0): Promise<MockRuntime> {
   const requests: string[] = [];
   const server = createServer((req, res) => {
     requests.push(req.url ?? '');
     handler(req, res);
   });
-  const port = await listen(server);
+  const port = await listen(server, wanted);
   return { port, rootUrl: `http://127.0.0.1:${String(port)}`, requests, close: () => closeServer(server) };
 }
 
@@ -55,6 +55,8 @@ function startJson(routes: Routes): Promise<MockRuntime> {
 }
 
 export interface MockOllamaOptions {
+  /** The port of a stand-in that was closed before, for one that is started while the app is open. Default: a free one. */
+  port?: number;
   /** Installed models (names as in /api/tags). */
   models?: string[];
   /** Models currently in memory; omit contextLength to emulate an older Ollama. */
@@ -70,6 +72,46 @@ export interface MockOllamaOptions {
    * window, as Ollama does once a model has answered.
    */
   chatUpstream?: string;
+  /**
+   * The window a model without a `num_ctx` of its own gets once it has answered a chat request (with
+   * `chatUpstream`): it is then listed as loaded with it. Ollama gives 4096 on most computers. Without it only
+   * `loaded` and the copies are listed.
+   */
+  defaultContext?: number;
+  /**
+   * What POST /api/pull does, called once per request; the test writes the answer through `call`. Without it a
+   * model of two parts is pulled at once.
+   */
+  onPull?: (call: MockPullCall) => void;
+}
+
+/** One POST /api/pull, answered by the test. */
+export interface MockPullCall {
+  /** The body as it came. */
+  body: Record<string, unknown>;
+  /** The model it names. */
+  model: string;
+  /** One line of the answer. */
+  line(entry: Record<string, unknown>): void;
+  /** Progress of one part, as Ollama words it. Part 1 is the first. */
+  part(part: number, completed: number, total: number): void;
+  /** Bytes as they are, for an answer that is not what the interface describes. */
+  raw(text: string): void;
+  /** The model is there now, and the last word. */
+  success(): void;
+  /** Ends the answer in good order. */
+  end(): void;
+  /** Cuts the connection in the middle. */
+  cut(): void;
+  /** Refuses with a status and a body instead of an answer of lines. */
+  refuse(status: number, body: unknown): void;
+  /** Settles when the connection is closed, by whichever side: closing it is how a download is stopped. */
+  closed: Promise<void>;
+}
+
+/** The digest of one part, as Ollama writes it. */
+export function mockDigest(part: number): string {
+  return `sha256:${part.toString(16).padStart(2, '0').repeat(32)}`;
 }
 
 export interface MockOllamaRuntime extends MockRuntime {
@@ -110,14 +152,26 @@ export async function startMockOllama(opts: MockOllamaOptions = {}): Promise<Moc
   const models = new Map<string, Record<string, unknown>>((opts.models ?? ['qwen3:14b']).map((name) => [name, {}]));
   const posts: MockOllamaRuntime['posts'] = [];
   const names = (): string[] => [...models.keys()];
+  /** Models without a window of their own that have answered: in memory with the default one. */
+  const answered = new Set<string>();
+  const pull = opts.onPull ?? ((call: MockPullCall): void => {
+    call.line({ status: 'pulling manifest' });
+    call.part(1, 900, 900);
+    call.part(2, 100, 100);
+    call.line({ status: 'verifying sha256 digest' });
+    call.line({ status: 'writing manifest' });
+    call.success();
+  });
   const runtime = await start((req, res) => {
     const path = (req.url ?? '').split('?')[0] ?? '';
     if (req.method === 'GET') {
       if (path === '/api/tags') return sendJson(res, 200, { models: names().map((name) => ({ name, model: name, size: 1, digest: 'x', details: { format: 'gguf' } })) });
       if (path === '/api/ps') {
         const copies = opts.chatUpstream === undefined ? [] : [...models.entries()].flatMap(([name, parameters]) => (typeof parameters['num_ctx'] === 'number' ? [{ name, contextLength: parameters['num_ctx'] }] : []));
+        const { defaultContext } = opts;
+        const plain = defaultContext === undefined ? [] : [...answered].map((name) => ({ name, contextLength: defaultContext }));
         return sendJson(res, 200, {
-          models: [...(opts.loaded ?? []), ...copies].map((m) => ({
+          models: [...(opts.loaded ?? []), ...plain, ...copies].map((m) => ({
             name: m.name,
             model: m.name,
             size: 1,
@@ -153,7 +207,36 @@ export async function startMockOllama(opts: MockOllamaOptions = {}): Promise<Moc
         models.set(name, opts.create === 'ignore-parameters' ? {} : { ...models.get(from), ...parameters });
         return sendJson(res, 200, { status: 'success' });
       }
+      if (req.method === 'POST' && path === '/api/pull') {
+        const write = (text: string): void => {
+          if (!res.headersSent) res.writeHead(200, { 'content-type': 'application/x-ndjson' });
+          res.write(text);
+        };
+        const line = (entry: Record<string, unknown>): void => write(`${JSON.stringify(entry)}\n`);
+        pull({
+          body: fields,
+          model: name,
+          line,
+          part: (part, completed, total) => {
+            const digest = mockDigest(part);
+            // Ollama leaves out a figure that is zero.
+            line({ status: `pulling ${digest.slice(7, 19)}`, digest, total, ...(completed > 0 ? { completed } : {}) });
+          },
+          raw: write,
+          success: () => {
+            models.set(name, {});
+            line({ status: 'success' });
+            res.end();
+          },
+          end: () => res.end(),
+          cut: () => res.destroy(),
+          refuse: (status, answer) => sendJson(res, status, answer),
+          closed: new Promise((resolve) => res.once('close', () => resolve())),
+        });
+        return;
+      }
       if (req.method === 'POST' && path === '/v1/chat/completions' && opts.chatUpstream !== undefined) {
+        if (typeof models.get(name)?.['num_ctx'] !== 'number') answered.add(name);
         // Passed on as it came, and the answer streamed back as it comes.
         void fetch(`${opts.chatUpstream}/v1/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(
           async (upstream) => {
@@ -170,7 +253,7 @@ export async function startMockOllama(opts: MockOllamaOptions = {}): Promise<Moc
       }
       return sendJson(res, 404, { error: 'not found' });
     });
-  });
+  }, opts.port);
   return { ...runtime, posts, installed: names };
 }
 

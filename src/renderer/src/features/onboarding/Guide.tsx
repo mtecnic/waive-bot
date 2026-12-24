@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { HealthProgress, HealthReport } from '../../../../shared/models';
-import { PRESETS, findPreset, providerFromDetected, providerFromPreset, sameEndpoint, uniqueProviderId } from '../../../../shared/presets';
+import { PRESETS, findPreset, providerFromPreset, runtimeLabel, sameEndpoint, uniqueProviderId } from '../../../../shared/presets';
 import type { ImportSource } from '../../../../shared/importer';
 import { ImporterCard } from '../importer/ImporterCard';
 import type { ProviderPreset } from '../../../../shared/presets';
@@ -17,11 +17,13 @@ import { errorText } from '../chat/errorMessages';
 import { DiscordSetup } from '../discord/DiscordSetup';
 import { GoalSteps } from './GoalSteps';
 import { copy, offersNetworkModel } from './copy';
-import { STEP_HEALTH, STEP_MODEL, resume, shortList, transition } from './guideMachine';
+import { STEP_HEALTH, STEP_MODEL, resume, shortList, transition, withCandidate } from './guideMachine';
 import type { Candidate, GuideContext, GuideEffect, GuideEvent, GuideState, HelperGoal, KeyFailure } from './guideMachine';
 import { CUSTOM_SERVER_COPY, customServerDraft, customServerProblem, EMPTY_CUSTOM_SERVER } from './customServer';
 import type { CustomServerInput } from './customServer';
 import { HealthPanel } from './HealthPanel';
+import { ModelDownload } from '../modelDownload/ModelDownload';
+import { findOffer } from '../../../../shared/modelOffers';
 
 export interface GuideProps {
   settings: Settings;
@@ -364,7 +366,18 @@ function StepView(props: {
   onDiscordStep: (step: string) => void;
 }) {
   const { state, dispatch, simple, discordStep } = props;
-  const getModel = (
+  // One that was started in Settings, or before a second look, is shown here too: this is where it leads.
+  const downloading = useAppStore((s) => s.modelDownload.state === 'running');
+  /** Ollama is here without a model: the app can have it download one. */
+  const canDownload = downloading || ('ollamaHere' in state && state.ollamaHere === true);
+  const downloadHere = canDownload ? (
+    <>
+      <ModelDownload place="guide" />
+      <p className="muted">{copy.orElse}</p>
+    </>
+  ) : null;
+  // The way to get Ollama, for a PC that has none.
+  const getModel = canDownload ? null : (
     <Choice
       id="get-model"
       label={copy.getModelCard}
@@ -490,12 +503,15 @@ function StepView(props: {
     case 'nothing-found':
       return (
         <GuideMessage>
-          <p data-testid="guide-nothing-found">{copy.nothingFound}</p>
-          {state.emptyRuntimes.map((name) => (
-            <p key={name} className="banner banner-warn">
-              {copy.emptyRuntime(name)}
-            </p>
-          ))}
+          <p data-testid="guide-nothing-found">{downloading ? copy.whenDownloaded : canDownload ? copy.emptyOllama : copy.nothingFound}</p>
+          {state.emptyRuntimes
+            .filter((name) => !(state.ollamaHere === true && name === runtimeLabel('ollama')))
+            .map((name) => (
+              <p key={name} className="banner banner-warn">
+                {copy.emptyRuntime(name)}
+              </p>
+            ))}
+          {downloadHere}
           <div className="ob-choices">
             {state.current !== undefined && (
               <Choice
@@ -509,7 +525,7 @@ function StepView(props: {
             )}
             <Choice
               id="scan-network"
-              primary={state.current === undefined}
+              primary={state.current === undefined && downloadHere === null}
               label={copy.scanCard}
               hint={`${copy.scanCardHint} ${copy.scanPromise}`}
               onPick={() => {
@@ -563,10 +579,12 @@ function StepView(props: {
       return (
         <GuideMessage>
           <p data-testid="guide-scan-none">{state.failed ? copy.scanFailed : copy.scanNone}</p>
+          {canDownload && <p>{downloading ? copy.whenDownloaded : copy.emptyOllama}</p>}
+          {downloadHere}
           <div className="ob-choices">
             <Choice
               id="online"
-              primary
+              primary={downloadHere === null}
               label={copy.onlineCard}
               hint={copy.onlineCardHint}
               onPick={() => {
@@ -909,6 +927,13 @@ function StepView(props: {
  * nothing the guide says is sent to a model or stored with the conversation:
  * its messages exist only in this component.
  */
+/** Where the column has to stand for a step to show from its first line, or its end when the step is shorter than the window. */
+function stepTop(el: HTMLElement, start: HTMLElement | null): number {
+  const bottom = el.scrollHeight - el.clientHeight;
+  const top = start === null ? bottom : start.offsetTop - el.offsetTop - STEP_TOP_GAP_PX;
+  return Math.max(0, Math.min(bottom, top));
+}
+
 export function Guide({ settings, onStarter, children }: GuideProps) {
   // Computed once: after that the machine, not the saved settings, says where the guide is.
   const [initial] = useState(() => resume(settings.onboarding, contextOf(settings)));
@@ -936,7 +961,7 @@ export function Guide({ settings, onStarter, children }: GuideProps) {
     switch (effect.type) {
       case 'detect':
         // The app already probes this PC when it opens; the watcher below picks up that answer.
-        if (app.detect.status !== 'loading') void app.runDetect();
+        if (effect.again === true || app.detect.status !== 'loading') void app.runDetect();
         return;
 
       case 'scan': {
@@ -951,41 +976,15 @@ export function Guide({ settings, onStarter, children }: GuideProps) {
         const model = await queued(async (): Promise<ModelRef | null> => {
           const current = useAppStore.getState().settings;
           if (current === null) return null;
-          let providers = current.providers;
-          let providerId = candidate.providerId;
-          try {
-            if (providerId === undefined && candidate.runtime !== undefined) {
-              const rt = candidate.runtime;
-              const existing = providers.find((p) => sameEndpoint(p.baseUrl, rt.openaiBaseUrl));
-              if (existing !== undefined) {
-                providerId = existing.id;
-              } else {
-                const added = providerFromDetected(
-                  rt,
-                  providers.map((p) => p.id),
-                  { plain: current.ui.simpleMode, existingLabels: providers.map((p) => p.label) },
-                );
-                providers = [...providers, added];
-                providerId = added.id;
-              }
-            }
-          } catch {
-            return null;
-          }
-          if (providerId === undefined) return null;
-          const id = providerId;
-          // A provider that was switched off would leave the chosen model unusable.
-          providers = providers.map((p) => (p.id === id && !p.enabled ? { ...p, enabled: true } : p));
-          const ref = `${id}/${candidate.modelId}`;
+          const chosen = withCandidate(current, candidate);
+          if (chosen === null) return null;
           // A different model has not been checked yet, whatever the last one scored.
           const completed = current.onboarding.completed.filter((s) => s !== STEP_HEALTH && s !== STEP_MODEL);
           const ok = await useAppStore.getState().saveSettings({
-            ...current,
-            providers,
-            roles: { ...current.roles, main: ref },
+            ...chosen.settings,
             onboarding: { ...current.onboarding, status: 'in-progress', completed: [...completed, STEP_MODEL] },
           });
-          return ok ? ref : null;
+          return ok ? chosen.model : null;
         });
         send(model === null ? { type: 'model-failed' } : { type: 'model-ready', model });
         return;
@@ -1248,6 +1247,18 @@ export function Guide({ settings, onStarter, children }: GuideProps) {
     else if (detect.status === 'error') dispatch({ type: 'detect-failed' });
   }, [state.step, detect, dispatch]);
 
+  // A model the owner had Ollama download has arrived. While the guide still waits for one, it takes it from here
+  // as if the look had found it; anywhere else the line below the page says that it is there.
+  const download = useAppStore((s) => s.modelDownload);
+  const downloadSeen = useAppStore((s) => s.modelDownloadSeen);
+  useEffect(() => {
+    if (state.step !== 'nothing-found' && state.step !== 'scan-none') return;
+    if (download.state !== 'done' || download.run === downloadSeen) return;
+    const tag = findOffer(download.offerId)?.tag;
+    useAppStore.getState().dismissModelDownload();
+    if (tag !== undefined) dispatch({ type: 'model-downloaded', tag });
+  }, [state.step, download, downloadSeen, dispatch]);
+
   // The goals wait for the first reply, however the first message was sent:
   // a tap on "Say hello" and a typed message move the guide on alike.
   const sent = useChatStore((s) => s.messages.reduce((n, m) => (m.role === 'user' ? n + 1 : n), 0));
@@ -1298,20 +1309,23 @@ export function Guide({ settings, onStarter, children }: GuideProps) {
   // unless the user has scrolled up to read.
   const scroller = useRef<HTMLDivElement>(null);
   const stuck = useRef(true);
-  useLayoutEffect(() => {
-    const el = scroller.current;
-    if (el !== null && stuck.current && settings.ui.autoScroll) el.scrollTop = el.scrollHeight;
-  });
   const stepStart = useRef<HTMLDivElement>(null);
+  // The list of models to download comes a moment after its step, once the PC's memory is known, and is taller
+  // than the window: its step then stays at its first line, where following the bottom would hide the list.
+  const fromStart = 'ollamaHere' in state && state.ollamaHere === true;
+  const follow = useCallback((): void => {
+    const el = scroller.current;
+    if (el === null || !stuck.current || !settings.ui.autoScroll) return;
+    el.scrollTop = fromStart ? stepTop(el, stepStart.current) : el.scrollHeight;
+  }, [fromStart, settings.ui.autoScroll]);
+  useLayoutEffect(follow);
   useLayoutEffect(() => {
     // A new step is brought into view from its first line: one taller than
     // the window must not open at its bottom, with the instructions cut off.
     const el = scroller.current;
-    const start = stepStart.current;
     if (el === null) return;
     const bottom = el.scrollHeight - el.clientHeight;
-    const top = start === null ? bottom : start.offsetTop - el.offsetTop - STEP_TOP_GAP_PX;
-    el.scrollTop = Math.max(0, Math.min(bottom, top));
+    el.scrollTop = stepTop(el, stepStart.current);
     // Following the bottom is only right when the whole step fits.
     stuck.current = bottom - el.scrollTop <= STICK_THRESHOLD_PX;
   }, [state.step, discordStep]);
@@ -1321,14 +1335,12 @@ export function Guide({ settings, onStarter, children }: GuideProps) {
   useEffect(() => {
     const el = scroller.current;
     if (el === null) return;
-    const observer = new MutationObserver(() => {
-      if (stuck.current && settings.ui.autoScroll) el.scrollTop = el.scrollHeight;
-    });
+    const observer = new MutationObserver(follow);
     observer.observe(el, { childList: true, subtree: true });
     return () => {
       observer.disconnect();
     };
-  }, [settings.ui.autoScroll]);
+  }, [follow]);
 
   return (
     <div className="guide ob-guide" data-testid="guide" data-guide-step={state.step}>

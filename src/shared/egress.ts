@@ -7,7 +7,7 @@ import { RUNTIME_DOWNLOAD_HOSTS } from './runtime';
 import { searchOrigin } from './search';
 import type { Settings } from './settings';
 import { RELEASES_ORIGIN } from './updates';
-import { isLoopbackHost } from './url';
+import { isLoopbackHost, isLoopbackUrl } from './url';
 
 /**
  * Every place the app may connect to with these settings, and why. Shown
@@ -190,8 +190,16 @@ export function botsWithOpenNetwork(settings: Settings): string[] {
 export const SCAN_NOTE =
   'When you choose to look for model servers on your network, the app asks the addresses of your own local network (never the internet) whether a model server answers there. Servers found that way are asked again each time the app starts, until you forget them in Settings.';
 
+/**
+ * A model the owner has Ollama download comes to Ollama, not to the app: the app speaks only to Ollama on this
+ * computer. Said while such an Ollama is connected, because Settings offers the download then.
+ */
+export const OLLAMA_LIBRARY_NOTE =
+  'When you ask for a model to be downloaded, Ollama on this computer fetches it from its own library on the internet. That is a connection of Ollama, not of waivebot: waivebot only tells Ollama which model, and only when you press the button. Ollama may also look for updates by itself.';
+
 export function egressNotes(settings: Settings): string[] {
   const notes: string[] = [SCAN_NOTE];
+  if (settings.providers.some((p) => p.enabled && p.preset === 'ollama' && isLoopbackUrl(p.baseUrl))) notes.push(OLLAMA_LIBRARY_NOTE);
   const programs = settings.mcp.servers.filter((server) => server.enabled && server.transport.kind !== 'http').map((server) => `"${server.label}"`);
   if (programs.length > 0) {
     notes.push(

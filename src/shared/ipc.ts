@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { ApprovalChoice, type ApprovalDecision, ApprovalKind, ApprovalRequestInput, ApprovalToken } from './approvals';
 import type { ApprovalAnsweredElsewhere, ApprovalItem, Grant } from './approvals';
 import type { LearnedNotice, LearnedRule } from './learnedTrust';
+import { ModelDownloadStatus, StartModelDownloadReq } from './modelOffers';
+import type { StartModelDownloadResult } from './modelOffers';
 import { ParserJob, Sha256Hex } from './attachments';
 import type { ExtractionResult, ParserReply, PreviewResult } from './attachments';
 import { AuditInput, type AuditListReq } from './audit';
@@ -208,6 +210,11 @@ export const IPC = {
   chatHostDown: 'chat:hostDown',
   providersContextFixOffer: 'providers:contextFixOffer',
   providersApplyContextFix: 'providers:applyContextFix',
+  providersModelDownload: 'providers:modelDownload',
+  providersStartModelDownload: 'providers:startModelDownload',
+  providersCancelModelDownload: 'providers:cancelModelDownload',
+  /** main -> renderer: ModelDownloadStatus while Ollama downloads a model the owner asked for, and when that ends. */
+  providersModelDownloadChanged: 'providers:modelDownloadChanged',
   mailStatus: 'mail:status',
   /** main -> renderer: MailboxStatus[] whenever a mailbox's state changes. */
   mailStatusChanged: 'mail:statusChanged',
@@ -871,6 +878,16 @@ export interface WaivebotApi {
     contextFixOffer(model: ModelRef): Promise<ContextFixOffer | null>;
     /** Carries the fix out. Only started by the user. Never rejects for a server problem. */
     applyContextFix(model: ModelRef): Promise<ContextFixResult>;
+    /** The model download that is running, or how the last one of this run of the app ended. */
+    modelDownload(): Promise<ModelDownloadStatus>;
+    /**
+     * Asks the Ollama on this computer to download one model of the app's own list (shared/modelOffers.ts). Only
+     * started by the owner's click. The answer says whether it began; the rest arrives through onModelDownload.
+     */
+    startModelDownload(req: StartModelDownloadReq): Promise<StartModelDownloadResult>;
+    /** Stops it. What was fetched so far stays with Ollama. */
+    cancelModelDownload(): Promise<void>;
+    onModelDownload(cb: (status: ModelDownloadStatus) => void): () => void;
   };
   app: {
     /** Opens an allowlisted https page in the system browser. False when the URL was refused. */
@@ -1418,6 +1435,15 @@ export const HostTestOverrides = z.object({
   healthColdLoadMs: z.number().int().min(100).max(600_000).optional(),
   /** After how long without a first word a model check says "the model may be loading", instead of eight seconds. */
   healthLoadingHintMs: z.number().int().min(10).max(60_000).optional(),
+  /**
+   * For the model download: what the computer's memory and the free space where Ollama keeps its models are taken
+   * to be, so a test does not depend on the machine it runs on, and a shorter wait before a download that stands
+   * still is given up.
+   */
+  modelDownload: z
+    .object({ memoryBytes: z.number().int().min(0).optional(), freeBytes: z.number().int().min(0).optional(), stallMs: z.number().int().min(50).max(3_600_000).optional() })
+    .strict()
+    .optional(),
   subagentTimeoutMs: z.number().int().min(1).max(3_600_000).optional(),
   /** Base URLs of mock Gmail, Microsoft Graph and Google Calendar servers. Http loopback only; main drops anything else. */
   mailApiBases: z
@@ -1814,6 +1840,9 @@ export const HostRpcCall = z.discriminatedUnion('method', [
   z.object({ method: z.literal('exec.status') }),
   z.object({ method: z.literal('providers.contextFixOffer'), model: ModelRef }),
   z.object({ method: z.literal('providers.applyContextFix'), model: ModelRef }),
+  z.object({ method: z.literal('providers.modelDownload') }),
+  z.object({ method: z.literal('providers.startModelDownload'), req: StartModelDownloadReq }),
+  z.object({ method: z.literal('providers.cancelModelDownload') }),
   z.object({ method: z.literal('mail.status') }),
   /**
    * Checks an account that is not saved yet. The password travels in this one
@@ -1947,6 +1976,7 @@ export const HostEvent = z.discriminatedUnion('event', [
     model: ModelRef,
     progress: z.object({ phase: z.enum(['waiting', 'loading', 'answering', 'tools']), maxWaitMs: z.number().int().min(0).max(3_600_000) }).strict(),
   }),
+  z.object({ type: z.literal('event'), event: z.literal('providers.modelDownload'), status: ModelDownloadStatus }),
   z.object({ type: z.literal('event'), event: z.literal('discord.status'), status: z.record(z.string(), z.unknown()) }),
   z.object({ type: z.literal('event'), event: z.literal('runs.status'), runs: z.array(RunSummary).max(500) }),
   z.object({ type: z.literal('event'), event: z.literal('routines.changed') }),
@@ -1992,6 +2022,7 @@ export const HostEvent = z.discriminatedUnion('event', [
 export type HostEvent =
   | { type: 'event'; event: 'providers.scanProgress'; progress: ScanProgress }
   | { type: 'event'; event: 'providers.healthProgress'; model: ModelRef; progress: HealthProgress }
+  | { type: 'event'; event: 'providers.modelDownload'; status: ModelDownloadStatus }
   | { type: 'event'; event: 'discord.status'; status: DiscordStatus }
   | { type: 'event'; event: 'runs.status'; runs: RunSummary[] }
   | { type: 'event'; event: 'routines.changed' }
@@ -2058,9 +2089,10 @@ export type MainToHostMessage =
   /**
    * `windowsHelperPath`: where the command container's helper program is on Windows (main knows the install
    * layout; the host checks the file). `appVersion`: this app's version, which a remembered check of that
-   * container is tied to.
+   * container is tied to. `ollamaModelsDir`: the folder Ollama was told to keep its models in (its own variable
+   * OLLAMA_MODELS, as it is written there), which main reads because the host does not look at the environment.
    */
-  | { type: 'init'; userDataDir: string; settings: Settings; testOverrides?: HostTestOverrides; windowsHelperPath?: string; appVersion?: string }
+  | { type: 'init'; userDataDir: string; settings: Settings; testOverrides?: HostTestOverrides; windowsHelperPath?: string; appVersion?: string; ollamaModelsDir?: string }
   | { type: 'settings.changed'; settings: Settings }
   /** A renderer's MessagePort arrives in event.ports[0]. */
   | { type: 'client.port' }

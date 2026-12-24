@@ -85,6 +85,17 @@ describe('the shape of a failed request', () => {
   });
 });
 
+describe('a model the owner had Ollama download, on the Activity page', () => {
+  it('is one sentence for each thing that can happen, with the name from the app’s own list', () => {
+    const row = (status: string, resource = 'qwen3.5:9b'): string => describeEntry({ kind: 'model', action: 'model-download', status, resource, detail: 'stalled' }, undefined);
+    expect(row('started')).toBe('You asked Ollama to download Qwen 3.5 (9B).');
+    expect(row('done')).toBe('Ollama finished downloading Qwen 3.5 (9B).');
+    expect(row('cancelled')).toBe('The download of Qwen 3.5 (9B) was stopped.');
+    expect(row('failed')).toBe('The download of Qwen 3.5 (9B) did not finish.');
+    expect(row('failed', 'something:else')).toBe('The download of a model did not finish.');
+  });
+});
+
 describe('a turn that ends because the model call failed', () => {
   function failing(error: ProviderError, tools = false): { h: ReturnType<typeof createLoopHarness>; rows: AuditInput[]; lines: string[] } {
     const h = createLoopHarness({ script: [{ error }], ...(tools ? { tools: [fakeTool('read_file', 'read')] } : {}) });

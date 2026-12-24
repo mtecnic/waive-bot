@@ -1,5 +1,6 @@
 import type { AuditEntry, AuditKind, AuditVerifyResult } from '../../../../shared/audit';
 import { describeFailedCall } from '../../../../shared/modelErrors';
+import { MODEL_OFFERS } from '../../../../shared/modelOffers';
 import { TOOL_WORDS, UNKNOWN_TOOL_WORDS } from '../chat/statusCopy';
 
 const KIND_LABELS: Record<AuditKind, string> = {
@@ -350,7 +351,7 @@ export function describeEntry(entry: Pick<AuditEntry, 'kind' | 'status' | 'tool'
       return describeBrowserRow(entry, bot);
     case 'model':
       // What went wrong and the shape of the request, from the counts the host wrote down. Never any of its text.
-      return describeFailedCall(entry.status, entry.detail) ?? `${kindSentence(entry.kind)} This time: ${lower(statusWords(entry.status))}.`;
+      return describeModelDownload(entry) ?? describeFailedCall(entry.status, entry.detail) ?? `${kindSentence(entry.kind)} This time: ${lower(statusWords(entry.status))}.`;
     case 'fleet': {
       // A goal's lines say what happened in a sentence of their own; the rest of the team's lines are worded as before.
       const goal = describeGoalRow(entry, bot) ?? describeCarryOnRow(entry, bot);
@@ -376,6 +377,22 @@ export function describeEntry(entry: Pick<AuditEntry, 'kind' | 'status' | 'tool'
       return `${kindSentence(entry.kind)} This time: ${lower(statusWords(entry.status))}.`;
     default:
       return `${kindLabel(entry.kind)}: ${lower(statusWords(entry.status))}.`;
+  }
+}
+
+/** One line of the record about a model the owner had Ollama download, or null for a line that is not one. The name comes from the app's own list. */
+function describeModelDownload(entry: Pick<AuditEntry, 'action' | 'status' | 'resource'>): string | null {
+  if (entry.action !== 'model-download') return null;
+  const model = MODEL_OFFERS.find((row) => row.tag === entry.resource)?.label ?? 'a model';
+  switch (entry.status) {
+    case 'started':
+      return `You asked Ollama to download ${model}.`;
+    case 'done':
+      return `Ollama finished downloading ${model}.`;
+    case 'cancelled':
+      return `The download of ${model} was stopped.`;
+    default:
+      return `The download of ${model} did not finish.`;
   }
 }
 

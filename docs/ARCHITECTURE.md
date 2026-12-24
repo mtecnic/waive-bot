@@ -210,7 +210,8 @@ src/providers/    types.ts, registry.ts, router.ts (roles and the completion pla
                   catalog.ts, health.ts, readiness.ts, adapters/openaiChat.ts,
                   adapters/anthropicMessages.ts, adapters/googleGenai.ts (checked against recorded
                   streams only), local/ (detect, identify, ollama, lmstudio, llamacpp, generic,
-                  probeWindow, scan, scanCache, contextFix: the one-tap fix for a too-small window)
+                  probeWindow, scan, scanCache, contextFix: the one-tap fix for a too-small window,
+                  ollamaPull: having Ollama download a model, section 23)
 src/renderer/     index.html, src/App.tsx, src/shell/ (rail, header, notices), src/state/appStore.ts,
                   src/features/: chat, sessions, approvals, activity, bots, routines, memory, meters,
                   files, settings, onboarding, discord
@@ -343,7 +344,7 @@ Renderer to main, from `src/shared/ipc.ts`. `WaivebotApi` is the page's whole re
 |---|---|---|
 | `settings` | `get`, `set` | `onChange` |
 | `vault` | `available`, `setSecret`, `hasSecret`, `deleteSecret` | |
-| `providers` | `detect`, `revalidate`, `forgetScan`, `listModels`, `scanNetwork`, `healthCheck`, `selfCheck`, `identify`, `contextFixOffer`, `applyContextFix` | `onScanProgress` |
+| `providers` | `detect`, `revalidate`, `forgetScan`, `listModels`, `scanNetwork`, `healthCheck`, `selfCheck`, `identify`, `contextFixOffer`, `applyContextFix`, `modelDownload`, `startModelDownload`, `cancelModelDownload` | `onScanProgress`, `onModelDownload` |
 | `app` | `openExternal`, `systemInfo`, `pickFolder`, `startupNotices`, `botFolder` (where a bot works, and whether that folder is inside one a sync program copies to the internet; read-only) | |
 | `background` (stage 4) | `status` (what this computer offers: a notification area, starting with Windows, notifications; read-only), `pendingPage` (a page a click outside the window asked for before the page listened; taken once) | `onNavigate` |
 | `sessions` | `list`, `read`, `remove` | `onChanged` |
@@ -895,7 +896,7 @@ Behaviour, as implemented:
 - **Threshold.** `MIN_AGENT_CONTEXT` is **64,000 tokens** (`src/shared/settings.ts`). When a runtime's loaded context is known and below it, a warning with the loaded value, the requirement and that runtime's fix is put first in `warnings`. The figure is the design research's threshold for the standard profile; Ollama's own documentation says agents "should be set to at least 64000 tokens". Since phase 2 the local profile (D5) has its own floor, `MIN_LOCAL_CONTEXT` of 16,384 tokens: below it the chat shows the small-window warning with that server's fix (`localProfile/advice.ts`) and the model is left out of the role lists (`tooSmallForRole`), except that a llama.cpp model whose listing states its trained size is still offered (3.1, item 35). Between 16,384 and 64,000, or with an unknown window, a model on this computer or network runs under the local profile.
 - **Where the user sees it.** Settings lists each detected runtime with its loaded context and warnings and an Add button. The chat view shows a banner only for the runtime behind the main model, and only when that provider is marked local and its base URL matches a detected runtime (`src/renderer/src/features/chat/contextNotice.ts`). An unknown context produces no warning of its own.
 - **When it runs.** At load, when the providers or the main model change, on the Detect button, and about a second after a turn on a local main model ends, because Ollama and LM Studio load a model on the first request.
-- **Warn, degrade, and one fix on request.** The app changes nothing on a runtime by itself. In the health check the owner can tap once to have an Ollama model copied with a 32,768-token window (`/api/create` with `from` and `num_ctx`) or an LM Studio model reloaded with one (`contextFix.ts`); the app then uses the copy and checks again. 32,768 is under the threshold above on purpose (memory grows with the window), so the memory line stays a warning. llama-server takes its window at start-up only, so there the written fix stays. Built against `test/fixtures/mockRuntimes.ts`; never run against a real server. A window a server states in a refusal is kept for later turns, and LM Studio's loaded window is read again after the first reply of a turn. Before a send, a prompt larger than the known window is refused by the host itself (`context/budget.ts`), and a model whose window cannot hold even the tool descriptions answers in words only and the chat says so.
+- **Warn, degrade, and one fix on request.** The app changes nothing on a runtime by itself. The health check asks for the window again once a local model has answered, when it was not known before: Ollama loads a model on its first request and can name the window only then. In the health check the owner can tap once to have an Ollama model copied with a 32,768-token window (`/api/create` with `from` and `num_ctx`) or an LM Studio model reloaded with one (`contextFix.ts`); the app then uses the copy and checks again. 32,768 is under the threshold above on purpose (memory grows with the window), so the memory line stays a warning. llama-server takes its window at start-up only, so there the written fix stays. Built against `test/fixtures/mockRuntimes.ts`; never run against a real server. A window a server states in a refusal is kept for later turns, and LM Studio's loaded window is read again after the first reply of a turn. Before a send, a prompt larger than the known window is refused by the host itself (`context/budget.ts`), and a model whose window cannot hold even the tool descriptions answers in words only and the chat says so.
 - **A server added by address** is identified (`identify.ts`: `owned_by`, an Ollama `digest`, `/api/version`, `/api/v0/models`, `/props`) and its window read through a ladder (`generic.ts`: listing fields, then `/tokenize`, TGI `/info`, SGLang `/server_info`). When nothing states the window, `probeWindow.ts` can ask for an impossibly long reply so that a server which checks limits states its window in the refusal. LM Studio's loaded window is read again once per turn after the first real reply (`rereadLmStudioContext`, called from `src/agent-host/index.ts`); a window stated in a refusal is kept in the host's memory (for good for an online provider, ten minutes for a local one) and is not written to the scan cache.
 - **No traffic beyond loopback** results from automatic detection. The app contacts another host only after the user adds a provider that points at it, types its address, or starts the network scan (D11).
 
@@ -2882,6 +2883,76 @@ Anybody who can send an invitation writes a file the app reads, and all bots sha
 - The list of standing permissions says "one calendar of the mailbox", not its name.
 - A write whose answer never came is reported as not made, as with the other calendars.
 - "Risky combinations" (10.9) count reading a calendar or contacts, of every provider, as reading what strangers wrote. From "Trusted" on they count writing to a calendar of a password mailbox as a way out, because the owner may have picked one that others see. Two things they do not count: an "Always" the owner gave below "Trusted" (as with the tools of an add-on), and at "Trusted" the calendar of a Google or Microsoft mailbox, which can be shared with others as well.
+
+## 24. Having Ollama download a model (as built, 2026-12-24)
+
+An owner with an empty Ollama used to be sent to a web page. Now the app shows a short list of models that fit the computer, and one press has Ollama download the chosen one. **Tried against the project's stand-in for Ollama only, never against a real Ollama.** The app downloads no model file itself: Ollama fetches it from its own library and checks every file against its SHA-256 fingerprint.
+
+### 24.1 Parts
+
+| Part | File | What it does |
+|---|---|---|
+| The list | `shared/modelOffers.ts` | Six rows with a date: id, Ollama's name, label, download size, window, pictures or not, least memory. Also the schemas of the request and the status. |
+| The request to Ollama | `providers/local/ollamaPull.ts` | `POST /api/pull` with `{ model, stream: true }` and nothing else. Reads the lines, adds up the parts, watches for a standstill, turns an error into one of ten reasons. |
+| The one download | `agent-host/modelDownload.ts` | Checks the row and the memory, finds the Ollama, looks at the free space, runs one download at a time, tells main how it goes. |
+| Passing on | `main/ipc.ts`, `main/agentHostSupervisor.ts` | Checks the request. Passes the status to the page, and says "stopped half way" when the agent host ends during a download. |
+| The page | `features/modelDownload/` | The list, the progress and the end of it (`ModelDownload`), the line below the other pages (`ModelDownloadBar`), the place in Settings (`ModelDownloadSettings`), every word (`copy.ts`). |
+| The guide | `features/onboarding/guideMachine.ts` | `ollamaHere` on the steps `nothing-found`, `scanning` and `scan-none`; the event `model-downloaded`; `wanted` on `detecting`. |
+
+### 24.2 Which models are offered
+
+`least memory = download size + 64,000 tokens x 64 KiB + 4 GiB`
+
+The first part is the file, which has to be in memory. The second is room for the window a bot needs. 64 KiB for each token is a round figure of our own; no model's page states one, and the real figure differs from model to model. The third is room for Windows and other programs. **It is an estimate.** It does not look at the graphics card: the app can usually not read how much memory that has (`HardwareInfo`).
+
+| Memory of the computer | Offered, largest first |
+|---|---|
+| 8 GB | nothing; the page says so and points to an online service |
+| 12 GB | Qwen 3.5 (4B) |
+| 16 GB | Gemma 4 (12B), Qwen 3.5 (9B), Qwen 3.5 (4B) |
+| 32 GB | Qwen 3.8 (27B), gpt-oss (20B) and the three above |
+| 64 GB | all six, Qwen 4 (35B) first |
+
+The page says before the list that a larger model is also slower, and that a smaller one is often the nicer choice without a strong graphics card. No row is painted as the one to take. When the memory cannot be read, nothing is offered. Rows that do not fit are counted and not shown, and the agent host refuses them (`too-big`). The sizes and windows were read from Ollama's own pages on the date of the list; nothing in the app renews them. The catalogue of the built-in runner (`managed/catalogue.ts`) stays empty.
+
+### 24.3 The way of a download
+
+1. The page sends `{ offerId, anyway? }`. Main checks it against the list, and the agent host checks it again on arrival. A model's name, an address or any other field is refused.
+2. The host looks for an Ollama as detection does, at the moment of the press, and takes only one that is on this computer (`location: 'this-pc'` and a loopback address). `ollamaPull.ts` checks the address once more before it sends anything.
+3. It looks at the free space of the drive that holds the folder in Ollama's own variable `OLLAMA_MODELS`, or else `.ollama` in the owner's own folder. Main reads the variable and hands it over in `init` (`ollamaModelsDir`), because the agent host reads nothing from the environment. Too little is answered with `low-disk` and both figures, and the owner can press "Download anyway", because Ollama can have been told another folder in its own window, which the app cannot see. When neither folder is there, nothing is said about space.
+4. The request is made with `node:http`: no redirect, no proxy, and no limit on how long an answer may be silent. Closing the connection is what stops Ollama.
+5. When Ollama says `success`, the guide looks at this PC again and takes the model as if the look had found it: provider, everyday model, health check, and the one-tap fix for the window (`contextFix.ts`). In Settings "Use ..." takes the same step (`withCandidate`) and shows the same check. There is no second way.
+
+**The figures.** Ollama names the parts one after the other, so the sum of the parts known so far starts small. The total is therefore the size in the list, or the sum of the parts once that is larger. What is done never goes down: a piece that Ollama fetches again does not take back what was counted. The page never shows more than 99 percent before the end. While the files are checked the bar has no length, because Ollama gives no figure then.
+
+**Standing still.** Five minutes without a new byte end a download, thirty while the files are checked. A line that repeats the same figure is no progress. Bytes that are fetched a second time are.
+
+**Going on.** The app keeps nothing of its own. "Go on" asks for the same model again, and Ollama goes on with the parts it kept.
+
+**The approval question.** A download takes disk space and the owner's internet connection, so it needs the owner's yes. That yes is the owner's own press on the button in the app's window, on the row that names the model and its size. No request in the approvals list is made for it, because nobody but the owner can ask: no tool, routine, workflow, message or model output reaches `startModelDownload`, no bot is told of it, and nothing resumes a download when the app starts.
+
+### 24.4 What crosses, and what does not
+
+- **Page to main to host:** `providers.startModelDownload { offerId, anyway? }`, `providers.cancelModelDownload`, `providers.modelDownload`.
+- **Host to main to page:** the event `providers.modelDownload` with a status: `none`, `running`, `done`, `cancelled` or `failed`. It has a strict schema and comes at most four times a second, besides changes of phase and the end.
+- **From Ollama:** a line has at most 64 KiB, a model at most 64 parts, and a figure has to be a whole number a part can have. Only `status`, `digest`, `total`, `completed` and `error` are read. Ollama's own words reach the page for one reason only (`other`), as at most 200 plain characters.
+- **Not crossing:** the address, and Ollama's digests and paths.
+- **The activity log:** `kind: model`, `action: model-download`, with `started`, `done`, `cancelled` or `failed`, the model's name, and for a failure the reason and none of Ollama's words.
+- **Tests only:** `modelDownload` in `WAIVEBOT_TEST_HOST` pretends another amount of memory or free space and shortens the standstill.
+
+### 24.5 Tests
+
+Unit: `modelOffers.test.ts` (the list, the arithmetic, the schemas), `ollamaPull.test.ts` (the request against the stand-in: parts, error lines, a cut, a standstill, a stop, rubbish and answers without end, an address elsewhere), `modelDownload.test.ts` (one at a time, only this computer, memory, free space, the end of the app), `modelDownloadWords.test.ts`, and additions to `guideMachine`, `onboardingCopy`, `health`, `hostSupervisor`, `testOverrides`, `egress` and `modelErrors`. End to end: `test/e2e/modelDownload.spec.ts`, five tests, the first of them from a new profile to an answer from the copy with the larger window. The stand-in is `startMockOllama` in `test/fixtures/mockRuntimes.ts`, which gained `/api/pull`, a default window and a fixed port.
+
+### 24.6 Limits and unverified points
+
+- **Never run against a real Ollama, and none of the six models was tried.** Ollama's page describes the request and its answer. The words of the later status lines, the error texts and the exact way the parts are reported are what Ollama is known to send, not what its page promises. If an error text is worded differently, the owner reads "Ollama had a problem" with Ollama's own words instead of the fitting sentence.
+- Whether Ollama keeps the parts of an interrupted download after Ollama itself was restarted is not known. It may throw them away. That is why the page says "usually".
+- The fix for the window makes a copy with 32,768 tokens, as before, while the check asks for 64,000 and the memory estimate leaves room for 64,000. So the memory line stays a warning after the fix. What is offered was not changed here.
+- The speed is not estimated. On a computer with 32 GB and no strong graphics card the first row (27B) will be slow. The page says so in words; the health check measures it afterwards.
+- A computer that goes to sleep during a download is not kept awake. The download then fails or stands still, and the owner goes on with one press.
+- The free space is looked at once, before the start.
+- When the app is quit the download ends. It is not started again by itself, and the next start does not mention it.
 
 ## 26. Telling the owner about a newer version (as built, 2026-12-24)
 
