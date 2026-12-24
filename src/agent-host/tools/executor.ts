@@ -269,12 +269,12 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
    * writes is an input. Where there is no record, the answer is "it has": not known is never "nothing read".
    */
   const MAX_SENDERS_REMEMBERED = 200;
-  const noteTakenIn = (spec: AnyToolSpec, output: ToolOutput, ctx: ToolRunContext): void => {
+  const noteTakenIn = (spec: AnyToolSpec, output: ToolOutput, ctx: ToolRunContext, framedRefusal = false): void => {
     const what = output.meta?.outside;
     // A command that may use the network can print whatever it fetched, and so can one that ran outside the
     // container, whatever the bot's network setting says. (A policy that does not say is not "off".)
     const onlineCommand = spec.contentKind === 'command' && (ctx.policy as Partial<ToolRunContext['policy']>).network?.mode !== 'off';
-    const fromOutside = spec.contentKind === 'external' || spec.category === 'fleet' || spec.category === 'fleet-task' || onlineCommand || what === 'content';
+    const fromOutside = framedRefusal || spec.contentKind === 'external' || spec.category === 'fleet' || spec.category === 'fleet-task' || onlineCommand || what === 'content';
     if (!fromOutside || what === 'none') return;
     try {
       ctx.turnState.update((state) => {
@@ -356,8 +356,11 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
     const ok = output.ok === true;
     // Counted before anything is cut or framed: what the conversation took in is a fact about the call, not about
     // its text. A call that failed counts as well when the tool ran: the error an outside service sent back
-    // is its words, and they reach the model.
-    if (ok || ran) noteTakenIn(spec, output, ctx);
+    // is its words, and they reach the model. A tool that refused before anybody was asked has not run, but it may
+    // have looked first (`approvalReads`) and say what it found: which tabs or columns there are, by names other
+    // people chose. It says so itself, by framing them as data; a refusal in the app's own fixed words does not count.
+    const framedRefusal = !ran && output.meta?.dataFramed === true;
+    if (ok || ran || framedRefusal) noteTakenIn(spec, output, ctx, framedRefusal);
     let status: ToolResultStatus = output.status ?? (ok ? 'ok' : 'error');
     // A tool cannot report success and failure at once; `ok` is what is logged, shown and counted.
     if (ok && status !== 'ok') status = 'ok';
@@ -576,7 +579,8 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
         if (early === null || typeof early !== 'object' || typeof early.modelText !== 'string' || typeof early.summary !== 'string') {
           return refused('internalError', 'error', `${spec.name} failed unexpectedly`);
         }
-        // The tool refused in its own fixed words before it did anything: nothing was brought in.
+        // The tool did nothing, and most refusals here are its own fixed words. One that repeats what it found
+        // while it looked is framed as data, and `shape` counts that as taken in from outside.
         return shape(spec, { ...early, ok: false }, ctx, [], false);
       }
       const descriptor = described.descriptor;

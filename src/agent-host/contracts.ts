@@ -372,6 +372,8 @@ export interface ToolOutput {
     /**
      * The tool already put everything in `modelText` that came from outside inside a data frame (`dataNote`),
      * so the executor does not add a second one. A flag, because the content itself must never be able to say so.
+     * In a refusal before asking (`RefusedBeforeAsking`) it also says that the refusal repeats something from
+     * outside, so the conversation counts as having read it (learned trust).
      */
     dataFramed?: boolean;
     /**
