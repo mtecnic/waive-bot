@@ -1,8 +1,10 @@
 import { expect, test } from '@playwright/test';
+import { presetOperations, shopPreset } from '../../src/shared/shopPresets';
 import { join } from 'node:path';
 import { buildShopDatabase } from '../fixtures/db/buildShop';
 import { INJECTION_NOTE } from '../fixtures/db/shopSql';
 import { INJECTED_NOTE, shopConnectorFor, startMockApi } from '../fixtures/mockApi';
+import { PRIVATE_IN_ORDER, startMockShop } from '../fixtures/mockShop';
 import { startMockOAuth } from '../fixtures/mockOAuth';
 import { startMockSsh } from '../fixtures/mockSsh';
 import { closeCurrent, launch, onClose } from './harness';
@@ -344,5 +346,146 @@ test('C2: a connection that signs in: the sign-in completes with the owner\'s ow
     expect(profileText(dir)).not.toContain(secret);
     expect(JSON.stringify(server.requests)).not.toContain(secret);
     expect(await page.content()).not.toContain(secret);
+  }
+});
+
+test('a ready-made shop connection: an address and a key are all it takes, the check says whether it works, a bot reads orders without the customer\'s private details, and a change asks', async () => {
+  // Put together here, so that no file holds a string in the shape of a real key.
+  const consumer = ['ck', 'e2e123'].join('_');
+  const secret = ['cs', 'e2e456'].join('_');
+  const shop = await startMockShop({ basic: `${consumer}:${secret}` });
+  onClose(() => shop.close());
+  const { page, server, dir } = await launch({
+    settings: { connectors: [{ kind: 'http-api', id: 'my-shop', name: 'My shop', baseUrl: `${shop.origin}/wp-json/wc/v3`, allowedHosts: [new URL(shop.origin).host], auth: { type: 'basic' }, operations: presetOperations(shopPreset('woocommerce'), false), preset: 'woocommerce' }] },
+    server: {
+      script: [
+        { toolCalls: [{ name: 'my-shop__list_orders', args: { status: 'processing' } }] },
+        { toolCalls: [{ name: 'my-shop__set_order_status', args: { id: '727', status: 'completed' } }] },
+        { text: 'Order 727 is completed.' },
+      ],
+    },
+  });
+  await waitForPicker(page, 'mock/mock-model');
+  await page.getByTestId('nav-connectors').click();
+
+  // A new one: a Stripe key that can do everything is turned away, and nothing is saved.
+  await page.getByTestId('connector-add').click();
+  await page.getByTestId('connector-add-stripe').click();
+  await page.getByTestId('connector-bot-assistant').check();
+  await page.getByTestId('preset-secret').fill(['sk', 'live', 'e2e'].join('_'));
+  await page.getByTestId('preset-save').click();
+  await expect(page.getByTestId('connector-note')).toContainText('can do everything in your Stripe account');
+  expect((readSettings(dir) as { connectors: unknown[] }).connectors).toHaveLength(1);
+
+  // The saved shop opens as the short form. A wrong key is stored and said to be wrong; the right one works.
+  await page.getByTestId('connector-row').filter({ hasText: 'My shop' }).click();
+  await expect(page.getByTestId('preset-editor')).toHaveAttribute('data-preset', 'woocommerce');
+  await page.getByTestId('connector-bot-assistant').check();
+  await page.getByTestId('preset-username').fill(consumer);
+  await page.getByTestId('preset-secret').fill(['cs', 'wrong'].join('_'));
+  await page.getByTestId('preset-save').click();
+  await expect(page.getByTestId('connector-note')).toContainText('Saved, but it does not work yet.');
+  await page.getByTestId('preset-username').fill(consumer);
+  await page.getByTestId('preset-secret').fill(secret);
+  await page.getByTestId('preset-changes').check();
+  await page.getByTestId('preset-save').click();
+  await expect(page.getByTestId('connector-note')).toContainText('Saved, and it works');
+  await expect(page.getByTestId('preset-secret')).toHaveValue('');
+  const tools = (readSettings(dir) as { bots: { id: string; tools: string[] }[] }).bots.find((bot) => bot.id === 'assistant')!.tools;
+  expect(tools).toContain('my-shop__list_orders');
+  expect(tools).toContain('my-shop__set_order_status');
+  // Everything about it is still there to look at.
+  await page.getByTestId('preset-all-settings').click();
+  await expect(page.getByTestId('connector-op-list_orders')).toBeVisible();
+  await expect(page.getByTestId('connector-op-set_order_status')).toHaveAttribute('data-access', 'write');
+
+  await page.getByTestId('nav-chat').click();
+  await send(page, 'Complete the open order');
+  await expect(page.getByTestId('approvals-badge')).toHaveText('1');
+  expect(shop.requests.filter((request) => request.method !== 'GET')).toEqual([]);
+  await openPlace(page, 'approvals');
+  const item = page.getByTestId('approval-item').first();
+  await expect(item).toContainText('/orders/727');
+  await expect(item).toContainText('completed');
+  await item.getByTestId('approval-allow-once').click();
+  await openPlace(page, 'chat');
+  await expect(assistantText(page, 0)).toContainText('Order 727 is completed.');
+  await turnOver(page);
+  expect(shop.requests.filter((request) => request.method !== 'GET').map((request) => [request.method, request.path, request.body])).toEqual([['PUT', '/wp-json/wc/v3/orders/727', '{"status":"completed"}']]);
+
+  // What the bot was given has the order and not what is nobody's business; the key is in the vault and on the wire only.
+  const read = toolTexts(dir)[0]!;
+  expect(read.modelText).toContain('Oak stool');
+  const told = JSON.stringify(chatRequests(server).map((request) => request.body));
+  for (const value of [...PRIVATE_IN_ORDER, secret]) expect(told).not.toContain(value);
+  expect(everyFile(dir).filter((file) => !/^vault\.json/.test(file.file) && file.text.includes(secret)).map((file) => file.file)).toEqual([]);
+});
+
+test('a ready-made Shopify connection: the client ID and secret are exchanged for a token in the main process, the check names what is missing, a bot finds an order, and a change asks', async () => {
+  const client = { id: 'e2e0client0id0000', secret: ['shpss', 'e2e789'].join('_') };
+  const shop = await startMockShop({ client });
+  onClose(() => shop.close());
+  const { app, page, server, dir } = await launch({
+    env: HOST_TAP_ENV,
+    settings: { connectors: [{ kind: 'http-api', id: 'my-shop', name: 'My shop', baseUrl: `${shop.origin}/admin/api/2026-10`, allowedHosts: [new URL(shop.origin).host], auth: shopPreset('shopify').auth, operations: presetOperations(shopPreset('shopify'), false), preset: 'shopify' }] },
+    server: {
+      script: [
+        { toolCalls: [{ name: 'my-shop__list_orders', args: { search: 'financial_status:paid' } }] },
+        { toolCalls: [{ name: 'my-shop__set_order_note', args: { id: 'gid://shopify/Order/1', note: 'Ring twice' } }] },
+        { text: 'The note is written.' },
+      ],
+    },
+  });
+  await waitForPicker(page, 'mock/mock-model');
+  await page.getByTestId('nav-connectors').click();
+  await page.getByTestId('connector-row').filter({ hasText: 'My shop' }).click();
+  await expect(page.getByTestId('preset-editor')).toHaveAttribute('data-preset', 'shopify');
+  await page.getByTestId('connector-bot-assistant').check();
+
+  // The shop refuses: the owner is told which of the known reasons it is.
+  shop.tokenError = 'app_not_installed';
+  await page.getByTestId('preset-username').fill(client.id);
+  await page.getByTestId('preset-secret').fill(client.secret);
+  await page.getByTestId('preset-changes').check();
+  await page.getByTestId('preset-save').click();
+  await expect(page.getByTestId('connector-note')).toContainText('The app is not installed in this shop yet.');
+
+  // It works, but the app was given fewer rights than the ticked box needs; then with all of them. The key is not typed again.
+  delete shop.tokenError;
+  await page.getByTestId('preset-save').click();
+  await expect(page.getByTestId('connector-note')).toContainText('still lacks these rights, and what they cover will not work: write_orders, write_products, write_inventory.');
+  shop.scopes += ',write_orders,write_products,write_inventory';
+  await page.getByTestId('preset-save').click();
+  await expect(page.getByTestId('connector-note')).toContainText('Saved, and it works');
+  await expect(page.getByTestId('connector-note')).not.toContainText('lacks');
+  // The full form knows this sign-in too, and which actions only read.
+  await page.getByTestId('preset-all-settings').click();
+  await expect(page.getByTestId('connector-op-list_orders')).toHaveAttribute('data-access', 'read');
+  await expect(page.getByTestId('connector-op-set_order_note')).toHaveAttribute('data-access', 'write');
+
+  await page.getByTestId('nav-chat').click();
+  await send(page, 'Note on the last paid order that they should ring twice');
+  await expect(page.getByTestId('approvals-badge')).toHaveText('1');
+  const changes = (): string[] => shop.requests.filter((request) => request.body.includes('mutation')).map((request) => request.body);
+  expect(changes()).toEqual([]);
+  await openPlace(page, 'approvals');
+  const item = page.getByTestId('approval-item').first();
+  await expect(item).toContainText('gid://shopify/Order/1');
+  await expect(item).toContainText('Ring twice');
+  await item.getByTestId('approval-allow-once').click();
+  await openPlace(page, 'chat');
+  await expect(assistantText(page, 0)).toContainText('The note is written.');
+  await turnOver(page);
+  expect(changes()).toHaveLength(1);
+  expect(JSON.parse(changes()[0]!)).toMatchObject({ variables: { id: 'gid://shopify/Order/1', note: 'Ring twice' } });
+
+  // The secret went to the shop's sign-in address only. Neither it nor a token reached the model, the agent host or a file in the clear.
+  expect(toolTexts(dir)[0]!.modelText).toContain('Ada Miller');
+  expect(shop.requests.filter((request) => request.path !== '/admin/oauth/access_token' && JSON.stringify([request.headers, request.body]).includes(client.secret))).toEqual([]);
+  expect(await sentToHost(app, [client.secret, ...shop.tokens])).toEqual([]);
+  const told = JSON.stringify(chatRequests(server).map((request) => request.body));
+  for (const value of [client.secret, ...shop.tokens]) {
+    expect(told).not.toContain(value);
+    expect(everyFile(dir).filter((file) => !/^vault\.json/.test(file.file) && file.text.includes(value)).map((file) => file.file)).toEqual([]);
   }
 });

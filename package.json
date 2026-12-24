@@ -19,6 +19,7 @@
     "test": "vitest run",
     "test:e2e": "playwright test",
     "evals": "vitest run --config vitest.evals.config.ts",
+    "scorecard": "node scripts/scorecard.mjs",
     "dist:dir": "electron-vite build && electron-builder --dir",
     "build:helper": "node scripts/build-win-helper.mjs",
     "dist:win": "node scripts/build-win-helper.mjs && electron-vite build && electron-builder --win",

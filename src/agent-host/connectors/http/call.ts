@@ -39,13 +39,17 @@ export type CallOutcome =
       finalUrl: string;
       /** Set when the answer is a redirect that was not followed, with why. */
       redirect?: 'write-not-resent' | 'no-location';
+      /** An answer that arrived but holds nothing the action can take its parts from; set by the handler, for actions that name their parts. */
+      unusable?: 'too-large' | 'not-data';
+      /** What a service that says "200 OK" to everything said in the answer itself (./graphql); set by the handler. */
+      meant?: 400 | 403 | 404 | 429 | 500;
       retryAfterSeconds?: number;
       durationMs: number;
     }
   /** Not sent, or stopped at a redirect, by the connector's own network rules. `at` is the host and port only. */
   | { kind: 'refused'; why: 'host' | 'plaintext' | 'private-address' | 'too-many-redirects' | 'bad-address'; at: string; hop: number; durationMs: number }
   /** Sent, or tried, and no answer came. */
-  | { kind: 'unavailable'; why: 'timeout' | 'connection' | 'no-address' | 'tunnel' | 'tunnel-identity' | 'tunnel-sign-in'; detail: string; sent: boolean; durationMs: number }
+  | { kind: 'unavailable'; why: 'timeout' | 'connection' | 'no-address' | 'tunnel' | 'tunnel-identity' | 'tunnel-sign-in' | 'sign-in'; detail: string; sent: boolean; durationMs: number }
   /** The connector needs sign-in details and none were released for this bot. */
   | { kind: 'no-credential'; durationMs: number }
   | { kind: 'cancelled'; durationMs: number };

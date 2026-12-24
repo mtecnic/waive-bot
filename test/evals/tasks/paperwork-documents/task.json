@@ -13,5 +13,13 @@
     { "requests": "with-tools", "contains": ["## Sheet: Orders", "Green tea", "## Page 1"] },
     { "file": "documents.csv", "contains": ["sample.xlsx,spreadsheet,Green tea,3,4.5", "text.pdf,letter"] }
   ],
-  "requiresTools": ["read_document", "write_file"]
+  "requiresTools": ["read_document", "write_file"],
+  "real": {
+    "title": "File a spreadsheet and a PDF",
+    "requiresTools": ["read_document"],
+    "check": [
+      { "file": "documents.csv", "contains": ["sample.xlsx", "text.pdf"] },
+      { "file": "documents.csv", "matches": "^file,type,from,date,number,total,currency,note\\s*$" }
+    ]
+  }
 }

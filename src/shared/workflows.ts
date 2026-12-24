@@ -64,7 +64,7 @@ export const WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
     summary:
       'Reads invoices and other documents in one folder and keeps a list of their figures in a file there that opens in any spreadsheet app. Filling in an online spreadsheet directly comes in a later version.',
     needs: ['folder'],
-    tools: ['read_document', 'list_files', 'read_file', 'search_files', 'write_file', 'edit_file'],
+    tools: ['read_document', 'list_files', 'read_file', 'search_files', 'write_file', 'edit_file', 'write_spreadsheet'],
   },
   {
     id: 'watcher',
@@ -252,6 +252,7 @@ function paperworkPrompt(withMail: boolean): string {
     `For each document you are asked about: read it, then add one line for it to the list "${PAPERWORK_LIST_FILE}" in your folder. Create the list if it is missing, with this first line: file,type,from,date,number,total,currency,note`,
     'One line per document. Copy figures exactly as the document states them; leave a field empty when the document does not say. Put quotes around a field that contains a comma. Never guess a total or a date.',
     'Never add a document twice: read the list first and skip a file that is already on it.',
+    `When you are asked for an Excel file, make it from the list with write_spreadsheet and leave "${PAPERWORK_LIST_FILE}" as it is.`,
     'Report which documents you added, and name any you could not read and why.',
   ].join('\n');
 }

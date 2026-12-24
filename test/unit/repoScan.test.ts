@@ -123,6 +123,8 @@ const DOCUMENTED_HOSTS: ReadonlySet<string> = new Set([
   'slack.com',
   'api.search.brave.com',
   'api.tavily.com',
+  // The one ready-made shop connection with a fixed address; contacted only once the owner entered a key (src/shared/shopPresets.ts).
+  'api.stripe.com',
   // The project's own page, named in the user-agent Discord asks every bot to send. Nothing is fetched from it.
   'github.com',
   // Not a host of its own: the first label of "autoconfig.<the domain of the owner's own mail address>", where a
@@ -133,6 +135,12 @@ const DOCUMENTED_HOSTS: ReadonlySet<string> = new Set([
   'host',
   'my-server',
 ]);
+
+/**
+ * Names in the shape of an address that say which format a file is in. They stand inside every Excel file, and
+ * nothing ever connects to them. Allowed in the one file that writes such a file, and nowhere else.
+ */
+const FORMAT_NAMES: Readonly<Record<string, string>> = { 'schemas.openxmlformats.org': 'src/agent-host/documents/xlsxWriter.ts' };
 
 function hostFindings(source: Source, allowed: ReadonlySet<string> = DOCUMENTED_HOSTS): Finding[] {
   const found: Finding[] = [];
@@ -145,6 +153,7 @@ function hostFindings(source: Source, allowed: ReadonlySet<string> = DOCUMENTED_
       continue;
     }
     if (allowed.has(host) || RESERVED_EXAMPLE.test(host)) continue;
+    if (FORMAT_NAMES[host] === source.path) continue;
     // Private addresses are the first rule's business; other bare addresses and names are this one's.
     if (/^(10|127|192\.168|172\.(1[6-9]|2\d|3[01])|169\.254)\./.test(host)) continue;
     found.push({ path: source.path, line: lineOf(source.text, match.index), what: `built-in address for ${host}, which is not a documented origin` });

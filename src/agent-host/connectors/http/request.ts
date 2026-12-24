@@ -1,5 +1,5 @@
 import { isBrokerHandle } from '../../../shared/broker';
-import type { ConnectorCredential, HttpApiConnector, HttpOperation } from '../../../shared/connectors';
+import type { ConnectorCredential, HttpApiConnector, HttpOperation, HttpParameter } from '../../../shared/connectors';
 import { hostAllowed } from '../../../shared/connectorTools';
 import { SECRET_MASK, secretForms } from '../framing';
 import { pathPlaceholders } from './schema';
@@ -28,6 +28,9 @@ export type PlanFailure =
   | { ok: false; reason: 'path-value'; parameter: string }
   | { ok: false; reason: 'missing'; parameter: string }
   | { ok: false; reason: 'header-value'; parameter: string }
+  /** A date that is not written as a day (2026-03-14) or as a full date and time. */
+  | { ok: false; reason: 'date-value'; parameter: string }
+  | { ok: false; reason: 'start-value'; parameter: string; startsWith: string }
   /** A form body holds names and plain values only; `parameter` is the field that was a list or had fields of its own. */
   | { ok: false; reason: 'form-value'; parameter: string }
   /** The address is not one this connector may call. */
@@ -64,6 +67,7 @@ export function headerParameterAllowed(name: string, auth: HttpApiConnector['aut
   const lower = name.toLowerCase();
   if (!HEADER_NAME.test(name) || RESERVED_HEADERS.has(lower)) return false;
   if (auth.type === 'api-key' && auth.in === 'header' && auth.name.toLowerCase() === lower) return false;
+  if (auth.type === 'client-credentials' && auth.header.toLowerCase() === lower) return false;
   return true;
 }
 
@@ -147,6 +151,23 @@ export function encodeFormBody(body: unknown): { ok: true; text: string } | { ok
   return { ok: true, text: new URLSearchParams(pairs).toString() };
 }
 
+/**
+ * A day as the service takes it. A day alone means its first moment on this
+ * computer, which is the owner's day; a full date and time is taken as it is.
+ */
+export function dateForWire(value: unknown, as: NonNullable<HttpParameter['dateAs']>): string | null {
+  const match = typeof value === 'string' ? /^(\d{4})-(\d{2})-(\d{2})(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})?)?$/.exec(value.trim()) : null;
+  if (match === null) return null;
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const calendar = new Date(Date.UTC(year, month - 1, day));
+  if (calendar.getUTCMonth() !== month - 1 || calendar.getUTCDate() !== day) return null;
+  const text = match[4] === undefined ? `${match[0]}T00:00:00` : match[0];
+  // Without a zone the text is local time, by the language's own rule.
+  const at = new Date(text).getTime();
+  if (Number.isNaN(at)) return null;
+  return as === 'unix-seconds' ? String(Math.floor(at / 1000)) : text;
+}
+
 export function planRequest(connector: HttpApiConnector, operation: HttpOperation, args: Record<string, unknown>): Plan {
   let base: URL;
   try {
@@ -167,6 +188,8 @@ export function planRequest(connector: HttpApiConnector, operation: HttpOperatio
   const prefix = base.pathname.replace(/\/+$/, '');
   const url = new URL(base.href);
   url.hash = '';
+  // Some services take a question from the address before the one in the body, and only the body's was looked at.
+  if (operation.graphql !== undefined) url.search = '';
   url.pathname = `${prefix}${path}`;
   // Whatever the template held, the address stays under the base address.
   if (url.origin !== base.origin || !(url.pathname === prefix || url.pathname.startsWith(`${prefix}/`))) return { ok: false, reason: 'host', url: url.href };
@@ -178,14 +201,21 @@ export function planRequest(connector: HttpApiConnector, operation: HttpOperatio
   for (const parameter of operation.parameters) {
     if (seen.has(parameter.name)) continue;
     seen.add(parameter.name);
+    let value = args[parameter.name];
+    if (parameter.startsWith !== undefined && value !== undefined && value !== null && !(typeof value === 'string' && value.startsWith(parameter.startsWith))) {
+      return { ok: false, reason: 'start-value', parameter: parameter.name, startsWith: parameter.startsWith };
+    }
     if (parameter.in === 'path') continue;
-    const value = args[parameter.name];
     if (value === undefined || value === null) {
       if (parameter.required) return { ok: false, reason: 'missing', parameter: parameter.name };
       continue;
     }
+    if (parameter.dateAs !== undefined) {
+      value = dateForWire(value, parameter.dateAs);
+      if (value === null) return { ok: false, reason: 'date-value', parameter: parameter.name };
+    }
     if (parameter.in === 'query') {
-      for (const text of queryValues(value)) url.searchParams.append(parameter.name, text);
+      for (const text of queryValues(value)) url.searchParams.append(parameter.sendAs ?? parameter.name, text);
     } else if (parameter.in === 'header') {
       if (!headerParameterAllowed(parameter.name, connector.auth)) continue;
       const text = scalarText(value);
@@ -193,9 +223,15 @@ export function planRequest(connector: HttpApiConnector, operation: HttpOperatio
       if (text === null || text.length > 4000 || /[\u0000-\u001f\u007f]/.test(text)) return { ok: false, reason: 'header-value', parameter: parameter.name };
       headers[parameter.name.toLowerCase()] = text;
     } else {
-      bodyFields[parameter.name] = value;
+      bodyFields[parameter.sendAs ?? parameter.name] = value;
       hasBodyFields = true;
     }
+  }
+  // Set last, so nothing a call sends can stand in for them.
+  for (const entry of operation.fixed ?? []) {
+    if (entry.in === 'query') url.searchParams.set(entry.name, entry.value);
+    // eslint-disable-next-line no-control-regex -- as for a header a call sends
+    else if (headerParameterAllowed(entry.name, connector.auth) && !/[\u0000-\u001f\u007f]/.test(entry.value)) headers[entry.name.toLowerCase()] = entry.value;
   }
 
   const sendsBody = operation.method !== 'GET' && operation.method !== 'HEAD';
@@ -204,6 +240,8 @@ export function planRequest(connector: HttpApiConnector, operation: HttpOperatio
     const whole = operation.bodySchema !== undefined && !seen.has('body') ? args['body'] : undefined;
     if (hasBodyFields) body = typeof whole === 'object' && whole !== null && !Array.isArray(whole) ? { ...(whole as Record<string, unknown>), ...bodyFields } : bodyFields;
     else if (whole !== undefined) body = whole;
+    // The question is the connection's own; what a call sends are only the values to put into it. They come first, so an owner who is asked reads them first.
+    if (operation.graphql !== undefined) body = { variables: bodyFields, query: operation.graphql };
   }
 
   const allowed = hopAllowed(connector, url);
@@ -263,6 +301,13 @@ export function attachCredential(auth: HttpApiConnector['auth'], url: string, he
       }
       return out;
     }
+    case 'client-credentials': {
+      const token = credential.apiKey;
+      if (token === undefined) return null;
+      out.secrets.push(...secretForms(token));
+      out.headers[auth.header.toLowerCase()] = token;
+      return out;
+    }
     case 'bearer': {
       const token = credential.bearer;
       if (token === undefined) return null;
@@ -299,6 +344,7 @@ export function credentialIsHandle(auth: HttpApiConnector['auth'], credential: C
     case 'none':
       return false;
     case 'api-key':
+    case 'client-credentials':
       return isBrokerHandle(credential.apiKey);
     case 'bearer':
       return isBrokerHandle(credential.bearer);
@@ -333,6 +379,7 @@ export function displayRequest(connector: Pick<HttpApiConnector, 'auth'>, reques
   let url = request.url;
   const auth = connector.auth;
   if (auth.type === 'api-key' && auth.in === 'header') headers[auth.name.toLowerCase()] = SECRET_MASK;
+  else if (auth.type === 'client-credentials') headers[auth.header.toLowerCase()] = SECRET_MASK;
   else if (auth.type === 'api-key') url = `${url}${url.includes('?') ? '&' : '?'}${encodeURIComponent(auth.name)}=${SECRET_MASK}`;
   else if (auth.type === 'bearer' || auth.type === 'oauth2') headers['authorization'] = `Bearer ${SECRET_MASK}`;
   else if (auth.type === 'basic') headers['authorization'] = `Basic ${SECRET_MASK}`;

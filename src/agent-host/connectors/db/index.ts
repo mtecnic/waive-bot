@@ -127,7 +127,7 @@ export function createDatabaseHandler(options: DatabaseHandlerOptions = {}): Dat
     } catch {
       credential = null;
     }
-    if (credential === null) {
+    if (credential === null || credential === 'not-answering') {
       throw new DbError('config', 'The sign-in details for this connection were not released. The bot may not have this connection switched on, or the app’s safe may be locked.');
     }
     for (const secret of [credential.dbPassword, credential.tunnelPassword, credential.tunnelPassphrase]) if (secret !== undefined) noteSecret?.(secret);

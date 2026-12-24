@@ -12,6 +12,8 @@ import { CALL_TIMEOUT_MS, executeCall } from './call';
 import type { PlanFailure, PlannedRequest } from './request';
 import { displayRequest, isFormRequest, planRequest } from './request';
 import { argsSchemaFor, pathPlaceholders } from './schema';
+import { readGraphql } from './graphql';
+import { shapeAnswer } from './shape';
 
 /**
  * The connector for an owner's own web service: one tool per operation.
@@ -85,6 +87,20 @@ function planFailureOutput(failure: PlanFailure, name: string): ToolOutput {
         modelText: `${REFUSAL_PREFIX}The value for "${failure.parameter}" must be one short line of text. ${RETRY_NOTE} Send the call again with a plain value.`,
         summary: 'Not sent: a value was not plain text',
       };
+    case 'date-value':
+      return {
+        ok: false,
+        status: 'invalid_args',
+        modelText: `${REFUSAL_PREFIX}The value for "${failure.parameter}" must be a day such as 2026-03-14. ${RETRY_NOTE} Send the call again with the date written that way.`,
+        summary: 'Not sent: a date was not written as a date',
+      };
+    case 'start-value':
+      return {
+        ok: false,
+        status: 'invalid_args',
+        modelText: `${REFUSAL_PREFIX}The value for "${failure.parameter}" must begin with ${failure.startsWith}, as earlier answers of this connection write it. ${RETRY_NOTE} Look the record up first if its id is not known, and do not guess one.`,
+        summary: 'Not sent: an id was not of the right kind',
+      };
     case 'form-value':
       return {
         ok: false,
@@ -106,6 +122,9 @@ function planFailureOutput(failure: PlanFailure, name: string): ToolOutput {
   }
 }
 
+/** The service that gives this connection its token is down or slow. Nothing was sent, and the saved details may be fine. */
+const SIGN_IN_DOWN: CallOutcome = { kind: 'unavailable', why: 'sign-in', detail: 'sign-in', sent: false, durationMs: 0 };
+
 const NOT_ANSWERING = 'The service is not answering right now';
 /** Said with every outage, so "could not ask" is never read as "asked, and there is nothing" (P-321). */
 const NOT_AN_ANSWER = 'This is an outage or a pause, not an answer: it says nothing about what the service holds, so do not conclude that nothing was found.';
@@ -116,11 +135,47 @@ function excerpt(text: string, name: string, max: number): string {
   return `\nWhat the service sent:\n${frameConnectorData(cut, name)}`;
 }
 
+/** How much of the values fits in the one line that names a request. The whole request is always on the card. */
+const VALUES_CHARS = 200;
+
+/**
+ * What a change is, in one line: the action, the address and the values sent. A service asked in GraphQL has one
+ * address for everything, so without the first and the last a new price and a new note would look the same in the
+ * owner's direct messages, where this line is all there is.
+ */
+function changeInOneLine(name: string, operation: HttpOperation, shown: { method: string; url: string; body?: unknown }): string {
+  const sent = operation.graphql !== undefined && typeof shown.body === 'object' && shown.body !== null ? (shown.body as { variables?: unknown }).variables : shown.body;
+  const values = sent === undefined ? '' : typeof sent === 'string' ? sent : JSON.stringify(sent);
+  const cut = values.length > VALUES_CHARS ? `${values.slice(0, VALUES_CHARS)}…` : values;
+  return `${name}: ${operation.name.replace(/_/g, ' ')}, ${shown.method} ${shown.url.slice(0, 250)}${cut === '' ? '' : ` with ${cut}`}`.slice(0, 500);
+}
+
 interface OutputContext {
   connector: HttpApiConnector;
   operation: HttpOperation;
   tool: string;
   writes: boolean;
+}
+
+/** A successful answer cut down to the parts the action names. Everything else is passed on as it came. */
+function shaped(outcome: CallOutcome, operation: HttpOperation): CallOutcome {
+  if ((operation.keep === undefined && operation.graphql === undefined) || outcome.kind !== 'response' || outcome.redirect !== undefined || outcome.status < 200 || outcome.status >= 300) return outcome;
+  let text: string | null = null;
+  if (!outcome.truncated && !outcome.binary) {
+    try {
+      if (operation.graphql !== undefined) {
+        const answer = readGraphql(outcome.text, operationAccess(operation) === 'write');
+        if (answer?.kind === 'said') return { ...outcome, text: answer.text, meant: answer.meant };
+        if (answer !== null) return { ...outcome, text: answer.text };
+      }
+      if (operation.keep !== undefined) text = shapeAnswer(outcome.text, operation.keep);
+    } catch {
+      // Lists within lists by the thousand, which no such service sends: not its data. After a change that says so, and not "not done".
+    }
+  }
+  // Nothing of it is passed on: a page where data was expected, or half a list, would be read as the answer.
+  if (text === null) return { ...outcome, text: '', binary: false, unusable: outcome.truncated ? 'too-large' : 'not-data' };
+  return { ...outcome, text };
 }
 
 /** One outcome, one wording. The page's test panel and the model's result are both built from this. */
@@ -187,6 +242,8 @@ export function describeOutcome(outcome: CallOutcome, context: OutputContext): {
                 ? 'the secure tunnel to it did not accept its sign-in details'
                 : outcome.why === 'tunnel'
                   ? 'the secure tunnel to it could not be opened'
+                  : outcome.why === 'sign-in'
+                    ? 'the address where this connection signs in gave no usable answer'
                   : `the connection failed${/^[A-Z0-9_]{2,40}$/.test(outcome.detail) ? ` (${outcome.detail})` : ''}`;
       const unsure = context.writes && outcome.sent ? ' It is not known whether the change was made: check with a read before sending it again.' : '';
       return {
@@ -194,13 +251,13 @@ export function describeOutcome(outcome: CallOutcome, context: OutputContext): {
         ...(outcome.why === 'timeout' ? { status: 'timeout' as const } : {}),
         headline: `FAILED: ${NOT_ANSWERING}: ${cause}. ${NOT_AN_ANSWER}${unsure}`,
         advice: `${RETRY_NOTE} Try once more later in this task, or say in your reply that "${name}" could not be reached.`,
-        summary: `${name} is not answering (${outcome.why === 'timeout' ? 'no answer in time' : outcome.why === 'no-address' ? 'address not found' : outcome.why.startsWith('tunnel') ? 'the tunnel could not be opened' : 'connection failed'})`,
+        summary: `${name} is not answering (${outcome.why === 'timeout' ? 'no answer in time' : outcome.why === 'no-address' ? 'address not found' : outcome.why.startsWith('tunnel') ? 'the tunnel could not be opened' : outcome.why === 'sign-in' ? 'signing in got no answer' : 'connection failed'})`,
         body: '',
       };
     }
     case 'response': {
-      const status = outcome.status;
-      const http = `HTTP ${status}`;
+      const status = outcome.meant ?? outcome.status;
+      const http = outcome.meant !== undefined ? 'as its answer says' : `HTTP ${status}`;
       if (outcome.redirect !== undefined) {
         return {
           ok: false,
@@ -222,7 +279,8 @@ export function describeOutcome(outcome: CallOutcome, context: OutputContext): {
           headline: `FAILED: ${NOT_ANSWERING}: ${cause}.${wait} ${NOT_AN_ANSWER}${unsure}`,
           advice: `${RETRY_NOTE} Try once more later in this task, or say in your reply that "${name}" could not be reached.`,
           summary: `${name} is not answering (${http})`,
-          body: '',
+          // A page of a server that is down says nothing of use; a reason given in the answer itself does.
+          body: outcome.meant !== undefined ? excerpt(outcome.text, name, ERROR_EXCERPT_CHARS) : '',
         };
       }
       if (status === 401 || status === 403) {
@@ -250,6 +308,19 @@ export function describeOutcome(outcome: CallOutcome, context: OutputContext): {
           advice: `${RETRY_NOTE} Correct what it objects to and send the call again; the same call will be rejected the same way.`,
           summary: `${name} rejected the request (${http})`,
           body: excerpt(outcome.text, name, ERROR_EXCERPT_CHARS),
+        };
+      }
+      if (outcome.unusable !== undefined) {
+        const large = outcome.unusable === 'too-large';
+        const unsure = context.writes ? ' It is not known whether the change was made: check with a read before sending it again.' : '';
+        return {
+          ok: false,
+          headline: large
+            ? `FAILED: The answer was too large to read. ${NOT_AN_ANSWER}${unsure}`
+            : `FAILED: Something answered at that address, but not with the data this service sends (${http}). ${NOT_AN_ANSWER}${unsure}`,
+          advice: large ? `${RETRY_NOTE} Ask for fewer at a time or a shorter period.` : `${PERMANENT_NOTE} Say in your reply that the address of "${name}" on the Your data page needs checking.`,
+          summary: large ? `The answer from ${name} was too large` : `${name} did not answer with its data`,
+          body: '',
         };
       }
       const lines: string[] = [];
@@ -368,7 +439,7 @@ export function createHttpApiHandler(options: HttpHandlerOptions = {}): Connecto
           kind: 'connector-call',
           action: 'connector-write',
           ruleKey: `connector:${connector.id}:${operation.name}`,
-          summary: `${name}: ${shown.method} ${shown.url}`.slice(0, 500),
+          summary: changeInOneLine(name, operation, shown),
           payload,
           reason: `The bot wants to change something in "${name}". This is the exact request that will be sent; the sign-in details are added by the app and are not shown.`,
           // A change to the owner's own system is asked about every single time.
@@ -383,12 +454,13 @@ export function createHttpApiHandler(options: HttpHandlerOptions = {}): Connecto
         // Asked for only now: after the checks, and for a change after the owner's yes.
         const credential = await deps.credential(connector.id, ctx.botId);
         if (credential === null) return toToolOutput({ kind: 'no-credential', durationMs: 0 }, context);
+        if (credential === 'not-answering') return toToolOutput(SIGN_IN_DOWN, context);
         for (const secret of credentialSecrets(credential)) ctx.noteSecret(secret);
         const outcome = await executeCall(connector, plan.request, { credential, tunnel: deps.tunnel, signal: ctx.signal, noteSecret: ctx.noteSecret, ...callOptions });
         if (outcome.kind === 'refused') await auditRefusal(ctx.services.audit, who(ctx), tool, connector.id, `why=${outcome.why} hop=${outcome.hop} at=${outcome.at}`);
         // A server on the way that shows another identity than the one the owner confirmed is recorded too: it is the other sign of somebody in between.
         if (outcome.kind === 'unavailable' && outcome.why === 'tunnel-identity') await auditRefusal(ctx.services.audit, who(ctx), tool, connector.id, 'why=tunnel-identity');
-        return toToolOutput(outcome, context);
+        return toToolOutput(shaped(outcome, operation), context);
       },
     };
   };
@@ -435,22 +507,28 @@ export function createHttpApiHandler(options: HttpHandlerOptions = {}): Connecto
                 ? 'The tunnel server did not accept its sign-in details.'
                 : outcome.why === 'tunnel'
                   ? 'The secure tunnel could not be opened.'
+                  : outcome.why === 'sign-in'
+                    ? 'The service did not answer when asked to sign in. The sign-in details may be fine: try again in a moment.'
                   : 'The connection to the service failed.';
       case 'response': {
-        const status = outcome.status;
-        if (outcome.redirect !== undefined) return `The service answered with a redirect (HTTP ${status}), which was not followed.`;
-        if (status === 429) return 'The service says it is being called too often (HTTP 429). Wait a little and try again.';
-        if (status >= 500) return `The service reported a fault of its own (HTTP ${status}).`;
-        if (status === 401 || status === 403) return `The service did not accept the sign-in details (HTTP ${status}).`;
-        if (status === 404 || status === 410) return `The service answered that nothing exists at that address (HTTP ${status}).`;
-        if (status >= 400 || status < 200 || status >= 300) return `The service rejected the request (HTTP ${status}).`;
+        const status = outcome.meant ?? outcome.status;
+        // The number is the service's own. Where only its answer said no, naming one would contradict the answer shown below.
+        const http = outcome.meant !== undefined ? '' : ` (HTTP ${status})`;
+        if (outcome.redirect !== undefined) return `The service answered with a redirect${http}, which was not followed.`;
+        if (status === 429) return `The service says it is being called too often${http}. Wait a little and try again.`;
+        if (status >= 500) return `The service reported a fault of its own${http}.`;
+        if (status === 401 || status === 403) return `The service did not accept the sign-in details${http}.`;
+        if (status === 404 || status === 410) return `The service answered that nothing exists at that address${http}.`;
+        if (status >= 400 || status < 200 || status >= 300) return `The service rejected the request${http}.`;
+        if (outcome.unusable === 'too-large') return 'The answer was too large to read. Ask for fewer at a time.';
+        if (outcome.unusable !== undefined) return 'Something answered at that address, but not with the data this service sends. Check the address.';
         return `It worked: the service answered (HTTP ${status}).`;
       }
     }
   };
 
   const testResult = (outcome: CallOutcome, context: OutputContext, request: NonNullable<ConnectorTestResult['request']>): ConnectorTestResult => {
-    const ok = outcome.kind === 'response' && outcome.redirect === undefined && outcome.status >= 200 && outcome.status < 300;
+    const ok = outcome.kind === 'response' && outcome.redirect === undefined && outcome.unusable === undefined && outcome.meant === undefined && outcome.status >= 200 && outcome.status < 300;
     const result: ConnectorTestResult = { ok, message: ownerMessage(outcome, context), request, durationMs: outcome.durationMs };
     if (outcome.kind === 'response') {
       const text = outcome.binary ? `(a file that is not text, ${outcome.bytes} bytes)` : outcome.text;
@@ -485,6 +563,10 @@ export function createHttpApiHandler(options: HttpHandlerOptions = {}): Connecto
               ? `The value for "${plan.parameter}" cannot be used in an address. Enter one plain id or name, without "/", "?", "#" or "..".`
               : plan.reason === 'header-value'
                 ? `The value for "${plan.parameter}" must be one short line of text.`
+                : plan.reason === 'date-value'
+                  ? `The value for "${plan.parameter}" must be a day, written like 2026-03-14.`
+                : plan.reason === 'start-value'
+                  ? `The value for "${plan.parameter}" must begin with ${plan.startsWith}`
                 : plan.reason === 'form-value'
                   ? `This action sends its content as a form, which holds names and plain values only. The value for "${plan.parameter}" is a list or has fields of its own.`
                 : plan.reason === 'plaintext'
@@ -501,6 +583,7 @@ export function createHttpApiHandler(options: HttpHandlerOptions = {}): Connecto
       if (credential === null) {
         return { ok: false, message: `This bot cannot use "${plainName(connector.name)}" yet. Tick the bot under "Bots that may use this", save, and enter the sign-in details if the service needs them.`, request };
       }
+      if (credential === 'not-answering') return { ok: false, message: ownerMessage(SIGN_IN_DOWN, context), request };
       const secrets = credentialSecrets(credential);
       const outcome = await executeCall(connector, plan.request, { credential, tunnel: deps.tunnel, signal, noteSecret: (value) => void secrets.push(value), ...callOptions });
       if (outcome.kind === 'refused') await auditRefusal(options.audit, { botId: req.botId }, tool, connector.id, `test-call why=${outcome.why} hop=${outcome.hop} at=${outcome.at}`);
@@ -515,14 +598,14 @@ export function createHttpApiHandler(options: HttpHandlerOptions = {}): Connecto
           detail: `by=owner ms=${outcome.durationMs}`,
         })
         .catch(() => undefined);
-      return mask(testResult(outcome, context, request), secrets);
+      return mask(testResult(shaped(outcome, operation), context, request), secrets);
     },
 
     async verify(connector, botId, deps, signal): Promise<{ ok: boolean; message: string }> {
       const name = plainName(connector.name);
       // The cheapest thing that proves the address and the sign-in: a read that needs no values, else a bare HEAD.
       const simple = connector.operations.find(
-        (operation) => operation.method === 'GET' && operationAccess(operation) === 'read' && pathPlaceholders(operation.path).length === 0 && !operation.parameters.some((parameter) => parameter.required),
+        (operation) => operation.method !== 'HEAD' && operationAccess(operation) === 'read' && pathPlaceholders(operation.path).length === 0 && !operation.parameters.some((parameter) => parameter.required),
       );
       let request: PlannedRequest;
       if (simple !== undefined) {
@@ -534,16 +617,18 @@ export function createHttpApiHandler(options: HttpHandlerOptions = {}): Connecto
         if (!probe.ok) return { ok: false, message: probe.reason === 'plaintext' ? 'The address starts with http://, which is only allowed for an address on your own network that is on the allowed list.' : 'The address of this connection is not on its own allowed list.' };
         request = probe.request;
       }
+      const context: OutputContext = { connector, operation: simple ?? { name: 'probe', description: '', method: 'HEAD', path: '/', parameters: [], bodyEncoding: 'json', access: 'read' }, tool: 'verify', writes: false };
       const credential = await deps.credential(connector.id, botId);
       if (credential === null) return { ok: false, message: `This bot cannot use "${name}" yet. Tick the bot under "Bots that may use this" and save first.` };
-      const outcome = await executeCall(connector, request, { credential, tunnel: deps.tunnel, signal, noteSecret: () => undefined, ...callOptions });
-      const context: OutputContext = { connector, operation: simple ?? { name: 'probe', description: '', method: 'HEAD', path: '/', parameters: [], bodyEncoding: 'json', access: 'read' }, tool: 'verify', writes: false };
+      if (credential === 'not-answering') return { ok: false, message: ownerMessage(SIGN_IN_DOWN, context) };
+      const answered = await executeCall(connector, request, { credential, tunnel: deps.tunnel, signal, noteSecret: () => undefined, ...callOptions });
+      const outcome = simple !== undefined ? shaped(answered, simple) : answered;
       if (outcome.kind !== 'response') return { ok: false, message: ownerMessage(outcome, context) };
       if (outcome.status === 401 || outcome.status === 403) return { ok: false, message: ownerMessage(outcome, context) };
       if (outcome.status === 429 || outcome.status >= 500) return { ok: false, message: ownerMessage(outcome, context) };
       // A bare address often has nothing at it (404, 405); the service answering at all is what was asked.
       if (simple === undefined) return { ok: true, message: `"${name}" is reachable and answered (HTTP ${outcome.status}).` };
-      if (outcome.status >= 200 && outcome.status < 300) return { ok: true, message: `"${name}" is reachable and accepted the sign-in details.` };
+      if (outcome.unusable === undefined && outcome.meant === undefined && outcome.status >= 200 && outcome.status < 300) return { ok: true, message: `"${name}" is reachable and accepted the sign-in details.` };
       return { ok: false, message: ownerMessage(outcome, context) };
     },
   };

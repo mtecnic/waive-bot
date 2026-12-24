@@ -53,13 +53,16 @@ Every line below is built. What kind of test stands behind it, and on which mach
 - Each message is read by a step that has no tools and passes on a summary.
 - Attachments are read in a separate limited process: PDF, Word, Excel, PowerPoint, the Office formats from before 2007, CSV and text.
 - A file can be looked at in a safe preview before it is sent to a bot.
+- A bot can write Excel files with headings, dates, amounts and totals, and never replaces a workbook that another program saved.
 - A message may carry up to 25 MB of attachments.
 - Through the same Google or Microsoft sign-in a bot can read your calendar and add, move, change or cancel an entry.
 - On Windows a mail server is also trusted through the certificate authorities in the computer's own store.
 
 ### Your data
 
-- A web service is connected from its OpenAPI description or a form, and can reach only the addresses listed for it.
+- Shopify is connected with the client ID and secret of a small app you make there: bots look up orders, products, stock and customers, and may ask to write an order's note, tag an order, set a price or adjust the stock if you allow it. Shopify gives the orders of the last 60 days.
+- WooCommerce and Stripe are connected with an address and a key: bots look up orders, stock, customers, payments and payouts, and in WooCommerce may ask to change an order's state, a stock figure or a price if you allow it.
+- Any other web service is connected from its OpenAPI description or a form, and can reach only the addresses listed for it.
 - SQLite, PostgreSQL, MySQL, MariaDB and SQL Server databases are read-only unless you switch changes on.
 - A database on an office server can be reached through an SSH server, with the host key pinned.
 - A database whose certificate cannot be checked can be trusted by its fingerprint.
@@ -134,6 +137,10 @@ Every line below is built. What kind of test stands behind it, and on which mach
 - Keyboard focus is always visible, and motion is switched off for people who ask their system for less.
 - The app's stylesheets fetch nothing: no font, no other stylesheet and no picture.
 
+### Finding out how good a model is
+
+- One command runs the project's test jobs with your own model, several times each, and prints how many were really done, how long they took and how many tokens they used.
+
 ### Not in this version
 
 Taken from the README, which gives the reason for each under [What is not built, and what is not proven](README.md#what-is-not-built-and-what-is-not-proven).
@@ -147,8 +154,8 @@ Taken from the README, which gives the reason for each under [What is not built,
 - Docker, WSL2 or SSH as a place to run commands.
 - Answering a request from Telegram or Slack; only Discord has the buttons.
 - WhatsApp, Teams, Signal, and email as a chat channel.
-- Google Sheets, and writing Excel files.
-- Ready-made connectors for shop or accounting tools, and an add-on catalogue.
+- Google Sheets.
+- Ready-made connections for Shopify and accounting tools, and an add-on catalogue.
 - Windows sign-in and Microsoft Entra ID sign-in for SQL Server.
 - A list of allowed sites for a bot's commands: inside a container a command has the whole internet or none.
 - The newest MCP revisions, and MCP resources and prompts.

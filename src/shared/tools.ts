@@ -158,6 +158,7 @@ export const BUILTIN_TOOL_NAMES = [
   'calendar_events',
   'calendar_create',
   'read_document',
+  'write_spreadsheet',
   'watch_page',
   'web_search',
   'browser_open',

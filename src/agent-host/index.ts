@@ -145,6 +145,7 @@ import { openSqlite, setSqliteDisabled, SqliteUnavailableError } from './storage
 import { delegateTool } from './tools/builtin/delegate';
 import { delegateTasksTool } from './tools/builtin/delegateTasks';
 import { editFileTool } from './tools/builtin/editApply';
+import { writeSpreadsheetTool } from './tools/builtin/writeSpreadsheet';
 import { deleteFileTool, listFilesTool, readFileTool, searchFilesTool, writeFileTool } from './tools/builtin/files';
 import { dailyNoteTool, memorySearchTool, rememberTool } from './tools/builtin/memory';
 import { notesTool } from './tools/builtin/notes';
@@ -218,6 +219,7 @@ const BUILTIN_TOOLS: AnyToolSpec[] = [
   listFilesTool,
   searchFilesTool,
   writeFileTool,
+  writeSpreadsheetTool,
   editFileTool,
   deleteFileTool,
   runCommandTool,
@@ -903,7 +905,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         const connector = getSettings().connectors.find((entry) => entry.id === connectorId);
         const direct = BROKERED.has('connector') && connector?.kind === 'http-api' && connector.tunnel === undefined;
         const released = await link.resolveConnectorSecret(connectorId, botId, direct ? { via: 'broker' } : undefined);
-        return released.ok ? released.value : null;
+        if (released.ok) return released.value;
+        return released.reason === 'not-answering' ? 'not-answering' : null;
       },
       tunnel: createTunnelOpener({ log }),
       settings: getSettings,

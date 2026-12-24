@@ -24,7 +24,7 @@ Every picture in this file is taken from the running app by a test, with made-up
 
 - **Handles the inbox.** Sorts new mail, writes draft replies, and sends only what you allow. It connects to any mailbox by IMAP and SMTP with a password, and to Gmail and Microsoft 365 by sign-in once you have registered an app of your own with them. One-time codes, password resets and security alerts are kept from every bot and every model.
 - **Reads your paperwork.** PDF, Word, Excel and PowerPoint files, the old Office formats included, in a separate limited process that is handed the bytes of one file and never a path.
-- **Answers from your own data.** SQLite, PostgreSQL, MySQL, MariaDB and SQL Server, web services, and CSV files in a folder you share. A database is read-only unless you switch changes on.
+- **Answers from your own data.** SQLite, PostgreSQL, MySQL, MariaDB and SQL Server, web services, a WooCommerce or Shopify shop, a Stripe account, and CSV files in a folder you share. A database is read-only unless you switch changes on.
 - **Works to a schedule, or when something arrives.** A task runs at set times, when new mail matches, or when a file lands in a watched folder. If you choose it for a task, its result also reaches you as a direct message on Discord. A lead bot can split a goal into tasks, hand them to helper bots and write up the result.
 - **Keeps going with the window closed.** On Windows it stays in the notification area. A bot can also be reached from Discord, Telegram or Slack.
 - **Keeps a bot's commands in a container.** On Windows each command runs inside an AppContainer that the app tests at every start and uses only if every test passed; on Linux, inside namespaces. Where no container holds, every command asks first.
@@ -59,7 +59,7 @@ This is a run from the source code, which is weaker than an installed app and is
 
 Every pull request is tested on hosted Linux and Windows machines. There the Windows installer is built and the packaged app is started once. The database clients were tried against real servers. **Everything else outside the app was a stand-in** (mail providers, Microsoft, Google, Discord, Telegram, Slack, web sites), **and every model answer in every test came from a script.**
 
-The developers have never run it in a Windows 11 desktop session, with a real model, a real mail account or a hosted database. The hosted Windows machine is a Windows Server with nobody at the screen. The installer is not signed, and nobody has installed it. Whoever starts it on their own PC with a real model is doing something no test here has done.
+One person has installed it on their own Windows PC and reported, on 2026-12-24, that it works. What they tried was not written down, so nothing more is claimed from it. No test has run in a Windows desktop session, with a real model, a real mail account or a hosted database: the hosted Windows machine is a Windows Server with nobody at the screen. The installer is not signed. How well a real model does the work can now be measured with one command (`node scripts/scorecard.mjs`); no result has been published yet.
 
 Two sections say exactly what was shown and what was not: [What was proven, and where](#what-was-proven-and-where) and [What is not built, and what is not proven](#what-is-not-built-and-what-is-not-proven).
 
@@ -391,12 +391,12 @@ State: Works (tested here)
 A result is always in the app. For each task you can also choose, on its form, "In the app and in my Discord direct messages". The morning briefing then reaches you when you are out.
 
 - **What it needs:** your bot on Discord connected, and your own account marked "This is me" on the Messaging page. The form says which of the two is missing. It does not need the switch for approval requests, and does not turn it on.
-- **What arrives:** the task's name, which bot, when, and then what the bot wrote, marked as the bot's own words. A long result comes in up to four messages, the last one ending "Open waivebot to read the rest". A task that failed, reached its spending limit or missed its time sends one short line. A quiet check-in that found nothing sends nothing, and neither does a run you stopped yourself.
+- **What arrives:** the task's name, which bot, when, and then what the bot wrote, marked as the bot's own words. A long result comes in up to four messages, the last one ending "Open waivebot to read the rest". A task that failed, reached its spending limit, missed its time or stopped without an answer sends one short line. A quiet check-in that found nothing sends nothing, and neither does a run you stopped yourself.
 - **Only to you.** It goes to the account you marked and to nobody else. When you move or remove that mark, or put another bot on Discord, the choice ends for every task and you make it again.
-- **Only you can choose it.** A bot that sets up a task for itself cannot switch this on. If anything but your own form changes a task that has it on (its instructions, name, bot or start), the choice ends before anything more is sent, and the Activity page says so.
-- **The text goes through Discord and is kept there.** Choose it only for tasks where that is fine. Nothing is attached, nobody is notified by a name in the text, a link shows its real address, and Discord is asked to draw no preview of a link (for a preview it would open the address by itself).
+- **Only you can choose it.** A bot that sets up a task for itself cannot switch this on. If anything but your own form changes a task that has it on (its instructions, name, bot or start), the choice ends before anything more is sent, and the Activity page says so. A run that had already begun when you made the choice or changed the task is not sent.
+- **The text goes through Discord and is kept there.** Choose it only for tasks where that is fine. Nothing is attached, nobody is notified by a name in the text, a link shows its real address, an invitation to a Discord server cannot be pressed, and Discord is asked to draw no preview of a link (for a preview it would open the address by itself). Passwords and keys the app has used since it was started are taken out if the bot repeats them; do not rely on that alone, because it cannot know every way of writing one.
 - **When Discord cannot be reached,** the result waits and is sent when the connection is back, unless it is more than a day old by then. It is sent once: if the app is closed or the connection breaks at the very moment of sending, waivebot does not send it again, so a result can be missing on Discord but does not come twice.
-- **Limits.** At most twelve results an hour for all tasks together; one line then says how many were held back. While "Pause all bots" is on nothing is sent; what finished just before is sent when you resume.
+- **Limits.** At most twelve results an hour for all tasks together, and at most six of them from tasks that new mail, a webhook or a new file starts; one line then says how many were held back. While "Pause all bots" is on nothing is sent; what finished just before is sent when you resume. Only a message that is being handed to Discord in the very moment you press Pause can still arrive.
 
 <p>
 <img src="docs/screenshots/core-routines.png" width="49%" alt="Scheduled tasks page with a task set for 08:00 on weekdays (shown in its advanced form, 0 8 * * 1-5) and one finished run">
@@ -431,6 +431,7 @@ State: Tested against mock services only
 - **Draft first**: a bot you allow can search, read summaries, label and write drafts. Sending is a question that shows the whole message, at every level. Two things of your own making can answer it for you: a sending rule you wrote, and [learned trust](#approvals-levels-and-learned-trust), once you chose to stop being asked for exactly that kind of message. A message may carry up to 25 MB of attachments; through Gmail and Microsoft 365 a large message goes up in pieces.
 - **Mail is treated as untrusted**: a step with no tools reads each message and passes on a summary. One-time codes, password resets and security alerts are kept from every bot; you can release a held message yourself, which cannot be taken back.
 - **Attachments and documents**: PDF, Word, Excel, PowerPoint (current files, and the `.doc`, `.xls` and `.ppt` files from before 2007), CSV and text are read by a separate limited process. A CSV exported on a Windows PC in its own code page is read with its letters, and the reader is told which character set was assumed. You can look at a safe preview before sending a file to a bot.
+- **Excel files**: a bot you allow can write one, with headings, filters, dates, amounts and totals. The app makes the file from the bot's columns and rows, so a bot cannot put a formula, a link or a macro into it, and it never replaces a workbook that you or another program saved. The request shows every cell. A new Paperwork helper has this switched on; for a bot you already have, tick "Write Excel files" on the Bots page.
 - **Calendar**: through the same Google or Microsoft sign-in a bot can read your day and add, move, change or cancel an entry. It asks first below the level Trusted, and at Trusted whenever other people would be invited.
 
 <p>
@@ -449,7 +450,8 @@ State: Tested against mock services only
 
 ### Your data: web services, databases, folders, webhooks
 
-- **HTTP APIs**: connect a web service from its OpenAPI description (a standard file that lists what a web service offers) or a form, with an API key, a login or an OAuth sign-in. Each connection can reach only the addresses listed for it.
+- **Shops, ready-made**: pick WooCommerce, Shopify or Stripe, give the shop's address and a key, tick the bots, and the app checks at once whether it works. Bots can then look up orders, products, stock, customers and sales figures (WooCommerce), orders, products, stock per location and customers (Shopify), or payments, invoices, payouts, disputes and the balance (Stripe). Amounts and dates arrive readable, and only the parts of an answer that matter: a customer's network address or a payment token is left out before a bot sees it. For WooCommerce you can also let bots ask to set an order's state, add a note, or change a stock figure or a price, and for Shopify to write an order's note, tag an order, set a price, or add to and take from the stock; refunds are never offered. For Shopify you make a small app of your own in Shopify's Dev Dashboard, with only the rights you want to give, and enter its client ID and secret; the check names the rights that are still missing. Stripe is reading only, and a live key that can do everything there is turned away in favour of a restricted one.
+- **HTTP APIs**: connect any other web service from its OpenAPI description (a standard file that lists what a web service offers) or a form, with an API key, a login or an OAuth sign-in. Each connection can reach only the addresses listed for it.
 - **Databases**: SQLite, PostgreSQL, MySQL or MariaDB, and Microsoft SQL Server, read-only unless you switch changes on. A change shows the exact statement and asks every time, unless you set that bot to Full auto. A database whose certificate cannot be checked (one it made itself, say) can be trusted by its fingerprint: you are shown it, and any other certificate is refused from then on.
 - **Tunnels**: a database on an office server can be reached through an SSH server, with the host key pinned.
 - **Watched folders**: a bot can list and query CSV files in a folder you share (Excel files read-only) and add a row after you say yes (at Full auto, without asking).
@@ -460,7 +462,7 @@ State: Tested against mock services only
 
 (The red warnings are intended: the test service is at a plain-http address on the same computer.)
 
-Gaps: SQL Server signs in with a SQL Server user name and password only (no Windows sign-in, no Microsoft Entra ID), and it has no read-only switch, so there the app checks each statement and undoes whatever a question did, and a read-only login is what really protects the data. MySQL and MariaDB sign in with a password the usual ways (MariaDB's ed25519 and PAM sign-ins are not built). None of the three was tried against a hosted service such as Azure SQL. Tunnel fields exist on the database page only; for a web service a tunnel must be written in the settings file. No Google Sheets and no writing of Excel files. No ready-made connectors for shop or accounting tools. Database passwords and SSH credentials are still handed to the agent process for the length of one call.
+Gaps: SQL Server signs in with a SQL Server user name and password only (no Windows sign-in, no Microsoft Entra ID), and it has no read-only switch, so there the app checks each statement and undoes whatever a question did, and a read-only login is what really protects the data. MySQL and MariaDB sign in with a password the usual ways (MariaDB's ed25519 and PAM sign-ins are not built). None of the three was tried against a hosted service such as Azure SQL. Tunnel fields exist on the database page only; for a web service a tunnel must be written in the settings file. No Google Sheets. WooCommerce, Shopify and Stripe were tried against a stand-in built from their documentation, never against a real shop or account. Shopify gives only the orders of the last 60 days unless the shop asked it for more, hides who ordered until the app is cleared for customer data there, and there are no sales reports and no shipping or cancelling; a web server that drops the sign-in header before it reaches WooCommerce does not work with it (the check then says that the sign-in was not accepted). No ready-made connection yet for an accounting tool. Database passwords and SSH credentials are still handed to the agent process for the length of one call.
 
 State: Tested against mock services only
 
@@ -605,8 +607,10 @@ This is the single reference for the state of every feature. The tour sections a
 | Mail-triggered tasks | Tested against mock services only | Fixed token budget; "email your bot" not on Microsoft 365, and its sender check never met a real mail service |
 | Mail (IMAP, Gmail, Microsoft 365) | Tested against mock services only | No real mail server or account; Google and Microsoft need an app registration (your own, or one that came with your copy) |
 | Attachments and documents | Works (tested here) | No text recognition on this computer; scanned pages without an embedded picture are not read; no old Office file written by Microsoft Office was tried |
+| Writing Excel files | Works (tested here) | Opened with LibreOffice and an Excel library, never with Microsoft Excel. No charts, no formulas but the app's own totals, and a change means writing the whole file again |
 | Calendar | Tested against mock services only | Microsoft calendar has unit tests only |
 | HTTP API connectors | Tested against mock services only | No tunnel fields on the page |
+| Ready-made shop connections (WooCommerce, Shopify, Stripe) | Tested against mock services only | Never tried with a real shop or account; Shopify gives the orders of the last 60 days only; Stripe is reading only |
 | Databases | Tested against real servers, on the Linux CI runner and on the build machine (SQLite, PostgreSQL 16, and MySQL 8.4, MariaDB 11.4 and SQL Server 2022 in containers) | No hosted service was tried. SQL Server: no Windows or Entra ID sign-in, and read-only rests on the login |
 | SSH tunnels | Tested against mock services only | Stand-in SSH server only |
 | Watched folders | Works (tested here) | Excel is read-only; no Google Sheets |
@@ -627,7 +631,7 @@ This is the single reference for the state of every feature. The tour sections a
 | Traces and the friction report | Works (tested here) | Sending traces out was tried against a stand-in only |
 | A Windows service, or anything that runs while the app does not | Not built | The app stays in the notification area instead; when it quits, everything stops |
 | Windows command container | Works (tested here), on the hosted Windows CI runner only | Release-blocking until tried on real desktops (Windows 10 and 11, arm64, per-user tool installs, security products) |
-| Windows installer | Built unsigned by the `windows-installer` CI job, and the packaged app started once there | Never installed on a PC; not signed; no auto-update; the app's own icon is in the build but nobody has looked at it on an installed copy |
+| Windows installer | Built unsigned by the `windows-installer` CI job, and the packaged app started once there | Installed on one Windows PC, whose owner reported that it works (2026-12-24); what was tried was not written down. Not signed; no auto-update |
 | Light and dark scheme | Works (tested here) | Only the two lists of colours are held together by a test; no test looks at a page in the dark scheme (one picture of it was taken and looked at), and nobody has seen either scheme on a Windows desktop |
 
 </details>
@@ -684,7 +688,7 @@ What was skipped, and why. On the Linux runner: the six tests that retake the pi
 - **Nothing runs while the app is not running.** Scheduled tasks, messaging bots, watched folders and the model runner live inside the app. On Windows, closing the window does not quit it (it stays in the notification area, see [Working with the window closed](#working-with-the-window-closed)); Quit does. There is no Windows service, and nothing runs before you sign in to Windows.
 - **The installer is not signed and there is no auto-update.** What a release still needs is listed in [Before a release](#before-a-release).
 - **The tests are not shown to be stable.** Before 2026-12-15 a few unit tests that waited a fixed length of time failed now and then and passed when run again (in `mailWire/imap.test.ts` and `discordIntegration.test.ts`; one run ended with an unhandled error from `approvalInbox.test.ts`), and three more failed on the slower hosted Windows machine. Those tests now wait for the thing they check. The run read for this file passed in full, which is one run and does not show that they are fixed. One end-to-end test ("Handle my inbox" in `workflows.spec.ts`) has failed now and then, cause not found.
-- Of the 101 written requirements, 55 are built, 43 are built in part, 2 are an interface only and 1 is not built. "Built" never means checked on a Windows desktop or against a real service. The list is in [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md).
+- Of the 101 written requirements, 55 are built, 44 are built in part and 2 are an interface only. "Built" never means checked on a Windows desktop or against a real service. The list is in [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md).
 
 ## What is not built, and what is not proven
 
@@ -693,7 +697,7 @@ Each line was checked against the code on 2026-12-07, and looked up in the code 
 **Not built**
 
 - **Downloading a model or a model runner for you.** The catalogue the download code reads is empty. You point the app at a `llama-server` program and a model file you already have, or at a model server that is already running.
-- **A signed installer and auto-update.** The installer is built unsigned; no update feed is configured. The app has an icon of its own (`build/icon.ico` and `build/icon.png`, rendered from `build/icon.svg` by `node scripts/make-icons.mjs`), which nobody has yet looked at on an installed copy.
+- **A signed installer and auto-update.** The installer is built unsigned; no update feed is configured. The app has an icon of its own (`build/icon.ico` and `build/icon.png`, rendered from `build/icon.svg` by `node scripts/make-icons.mjs`).
 - **A Windows service.** Nothing runs while the app is not running or before you sign in to Windows, and the app does not wake the computer for a scheduled time.
 - **Text recognition (OCR) on this computer.** A scanned page is read only when the PDF holds a picture of it, and then by the model you chose for pictures; if that model is online, the picture leaves your computer.
 - **Desktop control and driving your own signed-in browser.** The rules and approvals exist; no part that reads or clicks in another app exists for any system, so neither is offered.
@@ -707,8 +711,8 @@ Each line was checked against the code on 2026-12-07, and looked up in the code 
 - **Sending a task's result anywhere but the app and Discord.** Telegram is meant to be next; mail and Slack are not planned yet.
 - **Learned trust for anything but sending mail and Git on Windows.** A `push`, a command that throws work away and `clone` are never learned, and nothing is learned from an answer given on Discord.
 - **A switch for light or dark in the app.** The window follows the system's setting.
-- **Google Sheets, and writing Excel files.**
-- **Ready-made connectors** for shop or accounting tools, an add-on catalogue, and a publisher key that ships with the app.
+- **Google Sheets.** And in Excel files a bot writes: formulas, charts, and changes to a workbook that another program saved.
+- **Ready-made connections** for accounting tools (WooCommerce, Shopify and Stripe have one), an add-on catalogue, and a publisher key that ships with the app.
 - **The newest MCP revisions** (2025-11-25 and 2026-07-28), and MCP resources and prompts.
 - **A spending limit for outside services** other than model use, and subscription limits shown beside API spend.
 - **Sign-in to an IMAP mailbox other than by password**, and "email your bot" on Microsoft 365 mailboxes.
@@ -719,7 +723,7 @@ Each line was checked against the code on 2026-12-07, and looked up in the code 
 
 - **Anything on a Windows desktop.** See [What was proven, and where](#what-was-proven-and-where): hosted Windows Server only. That includes the command container, the Git route outside it and the rules learned for it.
 - **The notification area icon, Windows notifications and starting with Windows**: stand-ins only.
-- **Installing the app**: the installer is built; nobody has run it.
+- **Installing the app**: one owner installed it on their own Windows PC and reported that it works (2026-12-24). Which Windows version, and what was tried, was not written down.
 - **Answering a request from Discord.** Proven only against the project's stand-in for Discord, with a scripted model, on the hosted Linux and Windows runners. Not known: whether the real service reports a pressed button in a direct message the way its documentation says (if it does not, no button answers and requests wait in the app as before), and how the messages look in the real app.
 - **Results of scheduled tasks on Discord.** Proven only against the project's stand-in for Discord, with a scripted model. Not known: whether the real Discord draws no preview of a link when asked not to, how the messages look there, and whether twelve results an hour stay under its own limits.
 - **Everything that talks to an outside service except the four database engines**: stand-ins only. For databases: no hosted service, no SQL Server on Windows, no certificate from a public authority.
@@ -780,6 +784,7 @@ npm test               # unit tests (Vitest), about two minutes; run the build f
 npm start              # preview the production build
 npm run test:e2e       # end-to-end tests (Playwright driving Electron)
 npm run evals          # whole tasks against a scripted model
+node scripts/scorecard.mjs --model <name>   # the same tasks with a real model, several times each: how well does it do the work?
 npm run dist:dir       # build, then an unpacked app folder in release/
 npm run build:helper   # Windows only: compile the command container's helper (native/waivebot-run) to build/win/waivebot-run.exe
                        # with the C# compiler that is part of Windows; elsewhere it says "skipped" and does nothing
@@ -799,7 +804,7 @@ Notes:
 These need the owner and real machines. None can be done by a test on a hosted runner.
 
 1. **The Windows sandbox on real desktops.** The app and its command container (an AppContainer set up by the app's own helper) have run on the hosted Windows Server CI machine only. Before a release they need trying on real Windows 10 and 11 PCs, on arm64, with tools installed per user, and beside common security products. Git has proved unusable inside the AppContainer on the CI machine (it cannot open the NUL device there), so a Git command runs outside it, on a per-command approval or a rule learned from the owner's answers, and never unattended; that needs trying on real PCs too. If PowerShell proves unusable inside an AppContainer, the agreed fallback is a low-integrity container, which is not built. The same goes for the icon in the notification area, the notifications and starting with Windows, which have met stand-ins and a hosted runner with nobody at the screen.
-2. **Code signing and the installer.** The installer is built by CI and is unsigned; nobody has installed it. A signing identity is needed, then an installed copy tried on real PCs (its icon included) and an update channel.
+2. **Code signing and the installer.** The installer is built by CI and is unsigned; it has been installed on one PC. A signing identity is needed, then an installed copy tried on more PCs, and an update channel.
 3. **Google and Microsoft app registration.** Gmail and Microsoft 365 sign-in work only with an app registration. Today each user must make their own, unless whoever packaged their copy put a registration into it (the source code holds none); the steps for both are in [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md). Whether Google's verification or Microsoft's publisher check applies to a shipped app is not settled.
 4. **OpenAI's sign-in programme.** "Sign in with ChatGPT" needs enrolment in the programme and its real details. A way to switch the route off remotely is also not built.
 5. **A first run against real services.** A real model on a real runtime, a real mailbox, a real Discord, Telegram or Slack bot, a real MCP server, a hosted database, real `safeStorage`. Expect surprises: scopes, error wording, rate limits and server quirks were taken from documentation.

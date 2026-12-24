@@ -64,6 +64,7 @@ export const TOOL_WORDS: Record<string, ToolWords> = {
   mail_send: { doing: 'Sending a message', done: 'Sent a message', failed: 'The message was not sent', want: 'send a message' },
   calendar_events: { doing: 'Looking at your calendar', done: 'Looked at your calendar', failed: 'Could not look at your calendar', want: 'look at your calendar' },
   calendar_create: { doing: 'Adding a calendar entry', done: 'Added a calendar entry', failed: 'Could not add a calendar entry', want: 'add a calendar entry' },
+  write_spreadsheet: { doing: 'Writing an Excel file', done: 'Wrote an Excel file', failed: 'Could not write an Excel file', want: 'write an Excel file' },
   read_document: { doing: 'Reading a document', done: 'Read a document', failed: 'Could not read a document', want: 'read a document' },
   watch_page: { doing: 'Checking a web page', done: 'Checked a web page', failed: 'Could not check a web page', want: 'check a web page' },
   web_search: { doing: 'Searching the web', done: 'Searched the web', failed: 'Could not search the web', want: 'search the web' },

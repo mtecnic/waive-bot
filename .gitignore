@@ -7,6 +7,7 @@ playwright-report/
 *.log
 .DS_Store
 test/evals/results.jsonl
+test/evals/scorecard.md
 # Written by the tests on Windows (test/fixtures/engines/standIns.ts).
 test/fixtures/engines/*.cmd
 test/fixtures/engines/*.tmp

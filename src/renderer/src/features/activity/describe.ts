@@ -523,6 +523,7 @@ const RESULT_REASONS: Readonly<Record<string, string>> = {
   'may-not-have-arrived': 'It is not known whether Discord got it, and it is not sent twice.',
   'switched-off': 'It was switched off.',
   'not-saved': 'Your choice could not be saved on this computer.',
+  'nothing-to-show': 'There was not a word in it.',
 };
 
 /** A reminder on the same way, and the owner's one switch for all of them. */
