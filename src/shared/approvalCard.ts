@@ -146,6 +146,7 @@ export function offersAlways(item: Pick<ApprovalItem, 'alwaysAllowOffered' | 'fi
 const TOOL_GRANT_WORDS: Record<string, string> = {
   write_file: 'Create and replace files in the folders it may use',
   edit_file: 'Change files in the folders it may use',
+  write_spreadsheet: 'Create and replace Excel files in the folders it may use',
   delete_file: 'Delete files in the folders it may use (they go to Recently deleted)',
   delegate_tasks: 'Hand out the tasks of a goal to helpers',
 };

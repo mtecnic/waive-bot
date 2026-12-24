@@ -419,6 +419,7 @@ State: Tested against mock services only
 - **Draft first**: a bot you allow can search, read summaries, label and write drafts. Sending is a question that shows the whole message, at every level. Two things of your own making can answer it for you: a sending rule you wrote, and [learned trust](#approvals-levels-and-learned-trust), once you chose to stop being asked for exactly that kind of message. A message may carry up to 25 MB of attachments; through Gmail and Microsoft 365 a large message goes up in pieces.
 - **Mail is treated as untrusted**: a step with no tools reads each message and passes on a summary. One-time codes, password resets and security alerts are kept from every bot; you can release a held message yourself, which cannot be taken back.
 - **Attachments and documents**: PDF, Word, Excel, PowerPoint (current files, and the `.doc`, `.xls` and `.ppt` files from before 2007), CSV and text are read by a separate limited process. A CSV exported on a Windows PC in its own code page is read with its letters, and the reader is told which character set was assumed. You can look at a safe preview before sending a file to a bot.
+- **Excel files**: a bot you allow can write one, with headings, filters, dates, amounts and totals. The app makes the file from the bot's columns and rows, so a bot cannot put a formula, a link or a macro into it, and it never replaces a workbook that you or another program saved. The request shows every cell. A new Paperwork helper has this switched on; for a bot you already have, tick "Write Excel files" on the Bots page.
 - **Calendar**: through the same Google or Microsoft sign-in a bot can read your day and add, move, change or cancel an entry. It asks first below the level Trusted, and at Trusted whenever other people would be invited.
 
 <p>
@@ -591,6 +592,7 @@ This is the single reference for the state of every feature. The tour sections a
 | Mail-triggered tasks | Tested against mock services only | Fixed token budget; "email your bot" not on Microsoft 365, and its sender check never met a real mail service |
 | Mail (IMAP, Gmail, Microsoft 365) | Tested against mock services only | No real mail server or account; Google and Microsoft need an app registration (your own, or one that came with your copy) |
 | Attachments and documents | Works (tested here) | No text recognition on this computer; scanned pages without an embedded picture are not read; no old Office file written by Microsoft Office was tried |
+| Writing Excel files | Works (tested here) | Opened with LibreOffice and an Excel library, never with Microsoft Excel. No charts, no formulas but the app's own totals, and a change means writing the whole file again |
 | Calendar | Tested against mock services only | Microsoft calendar has unit tests only |
 | HTTP API connectors | Tested against mock services only | No tunnel fields on the page |
 | Databases | Tested against real servers, on the Linux CI runner and on the build machine (SQLite, PostgreSQL 16, and MySQL 8.4, MariaDB 11.4 and SQL Server 2022 in containers) | No hosted service was tried. SQL Server: no Windows or Entra ID sign-in, and read-only rests on the login |
@@ -692,7 +694,7 @@ Each line was checked against the code on 2026-12-07, and looked up in the code 
 - **Answering a request from Telegram or Slack.** Only Discord has the buttons. Also not built for Discord: "Always" for a request that was left for later, and a wait for your button in a turn with any bot other than the one that answers you there.
 - **Learned trust for anything but sending mail and Git on Windows.** A `push`, a command that throws work away and `clone` are never learned, and nothing is learned from an answer given on Discord.
 - **A switch for light or dark in the app.** The window follows the system's setting.
-- **Google Sheets, and writing Excel files.**
+- **Google Sheets.** And in Excel files a bot writes: formulas, charts, and changes to a workbook that another program saved.
 - **Ready-made connectors** for shop or accounting tools, an add-on catalogue, and a publisher key that ships with the app.
 - **The newest MCP revisions** (2025-11-25 and 2026-07-28), and MCP resources and prompts.
 - **A spending limit for outside services** other than model use, and subscription limits shown beside API spend.

@@ -144,6 +144,7 @@ import { openSqlite, setSqliteDisabled, SqliteUnavailableError } from './storage
 import { delegateTool } from './tools/builtin/delegate';
 import { delegateTasksTool } from './tools/builtin/delegateTasks';
 import { editFileTool } from './tools/builtin/editApply';
+import { writeSpreadsheetTool } from './tools/builtin/writeSpreadsheet';
 import { deleteFileTool, listFilesTool, readFileTool, searchFilesTool, writeFileTool } from './tools/builtin/files';
 import { dailyNoteTool, memorySearchTool, rememberTool } from './tools/builtin/memory';
 import { notesTool } from './tools/builtin/notes';
@@ -216,6 +217,7 @@ const BUILTIN_TOOLS: AnyToolSpec[] = [
   listFilesTool,
   searchFilesTool,
   writeFileTool,
+  writeSpreadsheetTool,
   editFileTool,
   deleteFileTool,
   runCommandTool,

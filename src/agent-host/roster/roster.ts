@@ -74,7 +74,7 @@ export function sessionStateBlock(bot: BotDefinition, ctx: SessionStateContext):
   if (bot.chatOnly || offered.length === 0) {
     lines.push('- Tools: OFF. You can only talk. Do not say you looked something up, opened a file or ran anything.');
   } else {
-    const canWrite = has('write_file', 'edit_file', 'delete_file');
+    const canWrite = has('write_file', 'edit_file', 'write_spreadsheet', 'delete_file');
     if (has('read_file', 'list_files', 'search_files') || canWrite) {
       const where = ctx.workspaceRoot !== undefined ? ` in the folder ${oneLine(ctx.workspaceRoot, 300)}` : ' in your folder';
       lines.push(`- Files: ON${where}. ${canWrite ? 'You may read and change files there.' : 'You may read files there but not change them.'}`);

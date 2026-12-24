@@ -12,6 +12,7 @@ import { deleteFileTool, listFilesTool, readFileTool, searchFilesTool, writeFile
 import { dailyNoteTool, memorySearchTool, rememberTool } from '../../../src/agent-host/tools/builtin/memory';
 import { notesTool } from '../../../src/agent-host/tools/builtin/notes';
 import { readDocumentTool } from '../../../src/agent-host/tools/builtin/readDocument';
+import { writeSpreadsheetTool } from '../../../src/agent-host/tools/builtin/writeSpreadsheet';
 import { scheduleTool } from '../../../src/agent-host/tools/builtin/schedule';
 import { createRunCommandTool } from '../../../src/agent-host/tools/builtin/shell';
 import { todoTool } from '../../../src/agent-host/tools/builtin/todo';
@@ -74,6 +75,7 @@ function builtinTools(): AnyToolSpec[] {
     delegateTool,
     scheduleTool,
     readDocumentTool,
+    writeSpreadsheetTool,
     watchPageTool,
     webSearchTool,
     ...browserTools,
