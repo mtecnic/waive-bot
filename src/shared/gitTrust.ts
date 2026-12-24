@@ -714,8 +714,8 @@ const REPOSITORY_SETTINGS: Readonly<Record<string, { named: boolean; check?: (va
   'user.email': { named: false },
   'init.defaultbranch': { named: false },
   // The name of the remote counts as much as its address. Git looks an address on the command line up among the
-  // names first: with a remote called "https://a/b", `git fetch https://a/b` goes to whatever that remote's own
-  // address is. So only a plain name passes, one no address can be mistaken for.
+  // names first: with a remote whose name is that very address, the command goes to whatever address the remote
+  // itself has. So only a plain name passes, one no address can be mistaken for.
   'remote.url': { named: true, check: (_value, name) => looksLikeRemoteName(name) },
   'remote.pushurl': { named: true, check: (_value, name) => looksLikeRemoteName(name) },
   // Only the mapping `git clone` and `git remote add` write: what is fetched lands under the remote's own name.
