@@ -429,14 +429,33 @@ describe('remote addresses', () => {
     for (const url of ['https://example.test/team/site.git', 'https://example.test/team/site', 'https://EXAMPLE.test/team/site/', 'https://user@example.test/team/site.git', 'https://user:token@example.test/team/site.git']) {
       expect(normaliseRemoteUrl(url), url).toBe('https://example.test/team/site');
     }
-    for (const url of ['ssh://git@example.test/team/site.git', 'git@example.test:team/site.git', 'example.test:team/site']) expect(normaliseRemoteUrl(url), url).toBe('ssh://example.test/team/site');
-    expect(normaliseRemoteUrl('ssh://git@example.test:2222/team/site.git')).toBe('ssh://example.test:2222/team/site');
+    for (const url of ['ssh://git@example.test/team/site.git', 'ssh://git@EXAMPLE.test/team/site/', 'git@example.test:/team/site']) expect(normaliseRemoteUrl(url), url).toBe('ssh://git@example.test/team/site');
+    expect(normaliseRemoteUrl('ssh://git@example.test:2222/team/site.git')).toBe('ssh://git@example.test:2222/team/site');
     expect(normaliseRemoteUrl('https://example.test/Team/site')).toBe('https://example.test/Team/site');
   });
 
   it('M6: the scheme is part of the pattern, so a rule learned over https is not a rule for ssh', () => {
     expect(normaliseRemoteUrl('https://example.test/team/site')).not.toBe(normaliseRemoteUrl('ssh://git@example.test/team/site'));
     expect(normaliseRemoteUrl('https://example.test/team/site')).not.toBe(normaliseRemoteUrl('git@example.test:team/site'));
+  });
+
+  it('over ssh the user is part of the place: two users on one computer are two places, and an address without one is none', () => {
+    expect(normaliseRemoteUrl('git@box.test:shop')).toBe('ssh://git@box.test/~/shop');
+    expect(normaliseRemoteUrl('mallory@box.test:shop')).toBe('ssh://mallory@box.test/~/shop');
+    expect(normaliseRemoteUrl('Git@box.test:shop')).toBe('ssh://Git@box.test/~/shop');
+    expect(normaliseRemoteUrl('ssh://mallory@box.test/shop')).not.toBe(normaliseRemoteUrl('ssh://git@box.test/shop'));
+    // Who it would be is then up to settings of ssh that nothing has read.
+    for (const url of ['box.test:shop', 'example.test:team/site', 'ssh://box.test/shop', 'ssh://@box.test/shop', 'ssh://git:secret@box.test/shop', 'ssh://-l@box.test/shop']) expect(normaliseRemoteUrl(url), url).toBeNull();
+  });
+
+  it('over ssh a path from the home folder of the user is another place than the same path from the top of the disk', () => {
+    // The short form without a slash starts in the home folder; Git writes that out as "/~/" in the long form.
+    for (const url of ['git@box.test:shop.git', 'git@box.test:~/shop', 'git@box.test:/~/shop', 'ssh://git@box.test/~/shop.git']) expect(normaliseRemoteUrl(url), url).toBe('ssh://git@box.test/~/shop');
+    for (const url of ['git@box.test:/shop', 'ssh://git@box.test/shop']) expect(normaliseRemoteUrl(url), url).toBe('ssh://git@box.test/shop');
+    // The home folder of somebody else on that computer.
+    for (const url of ['git@box.test:~ada/shop', 'ssh://git@box.test/~ada/shop']) expect(normaliseRemoteUrl(url), url).toBe('ssh://git@box.test/~ada/shop');
+    // "//~/shop" is a folder called "~" at the top of the disk, and not the home folder.
+    for (const url of ['ssh://git@box.test//~/shop', 'ssh://git@box.test//shop', 'https://box.test//shop']) expect(normaliseRemoteUrl(url), url).toBeNull();
   });
 
   it('H5: an address two programs could read differently is refused before it is taken apart', () => {

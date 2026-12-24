@@ -41,6 +41,7 @@ Every line below is built. What kind of test stands behind it, and on which mach
 - What a bot does while nobody is there is never answered by an "Allow for this task" and never runs at a looser level chosen in the chat.
 - After three allows in a row for the same narrow kind of mail, the next request offers to stop asking for exactly that.
 - The same is offered for one kind of Git command in one folder on Windows, while you are at the app.
+- In a scheduled task a bot set up after reading things other people wrote, a message such a rule covers asks all the same (except at Full auto).
 - One "Don't allow" ends such a learned rule, a rule not used for 60 days ends by itself, and every rule is listed with "Take back".
 - Some things ask at every level: deleting a bot's whole folder, a command with a warning sign, a command no container holds, and a file from outside handed to a bot.
 - Nothing a model, a mail, a web page or a chat message says can approve anything.

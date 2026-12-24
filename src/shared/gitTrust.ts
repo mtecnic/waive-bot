@@ -442,10 +442,17 @@ export function looksLikeRemoteName(word: string): boolean {
 }
 
 /**
- * A remote address reduced to "scheme://host/path", or null when it is not one a learned rule may go to. Only
- * https and ssh are taken: no plain http, no git://, no folder or file on this computer, no bundle, and no
- * address that names a helper program (`ext::…`, `anything::…`). The scheme is part of the result: a rule
- * learned over https is not a rule for ssh, which signs in with other keys and reads other settings.
+ * A remote address reduced to "https://host/path" or "ssh://user@host/path", or null when it is not one a
+ * learned rule may go to. Only https and ssh are taken: no plain http, no git://, no folder or file on this
+ * computer, no bundle, and no address that names a helper program (`ext::…`, `anything::…`). The scheme is part
+ * of the result: a rule learned over https is not a rule for ssh, which signs in with other keys and reads
+ * other settings.
+ *
+ * Over ssh the user is part of the place, not only of the sign-in: a path without a leading slash
+ * (`user@host:shop`) lies in that user's home folder on the other computer, and two users have two. So the user
+ * is kept as written, an address that leaves them out is not taken (who it is would then be decided by settings
+ * nothing here has read), and a path from the home folder ("ssh://user@host/~/shop", which is how Git writes the
+ * short form out) is another place than the same path from the top of the disk.
  *
  * An address is refused before it is taken apart if it holds anything two programs could read differently: a
  * question mark, a hash sign, a backslash, a blank, a control character, or a percent sign. (Git and the
@@ -458,18 +465,21 @@ export function normaliseRemoteUrl(raw: string): string | null {
   // eslint-disable-next-line no-control-regex
   if (url === '' || url.length > 2048 || /[\s\u0000-\u001f\u007f-\u009f?#\\%]/.test(url) || url.includes('::')) return null;
   const clean = (scheme: 'https' | 'ssh', authority: string, path: string): string | null => {
-    // At most one "user@" (ssh also "user:password@" never; https may carry a name), and nothing else odd.
+    // At most one "user@", and nothing else odd. Over https a password may stand there; ssh has no such thing.
     const at = authority.lastIndexOf('@');
     const user = at < 0 ? '' : authority.slice(0, at);
     const host = authority.slice(at + 1).toLowerCase();
-    if (user !== '' && !/^[A-Za-z0-9._~+-]{1,64}(:[A-Za-z0-9._~+-]{0,256})?$/.test(user)) return null;
+    if (scheme === 'https' && user !== '' && !/^[A-Za-z0-9._~+-]{1,64}(:[A-Za-z0-9._~+-]{0,256})?$/.test(user)) return null;
+    if (scheme === 'ssh' && !/^[A-Za-z0-9._~+][A-Za-z0-9._~+-]{0,63}$/.test(user)) return null;
     if (!/^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:\d{1,5})?$/.test(host)) return null;
-    let rest = path.replace(/^\/+/, '').replace(/\/+$/, '');
+    // Two slashes in front are a path of their own ("//~/shop" is not "~/shop").
+    if (path.startsWith('//')) return null;
+    let rest = path.replace(/^\//, '').replace(/\/+$/, '');
     if (rest.toLowerCase().endsWith('.git')) rest = rest.slice(0, -4);
     rest = rest.replace(/\/+$/, '');
     if (rest === '' || rest.split('/').some((piece) => piece === '' || piece === '.' || piece === '..')) return null;
     if (!/^[A-Za-z0-9._~/+@-]+$/.test(rest)) return null;
-    return `${scheme}://${host}/${rest}`;
+    return scheme === 'ssh' ? `ssh://${user}@${host}/${rest}` : `https://${host}/${rest}`;
   };
   const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/(.*)$/.exec(url);
   if (scheme !== null) {
@@ -482,7 +492,11 @@ export function normaliseRemoteUrl(raw: string): string | null {
   }
   // The short form of ssh: [user@]host:path. A single letter before the colon is a Windows drive, not a host.
   const short = /^((?:[A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9.-]+):(?!\/\/)(.+)$/.exec(url);
-  if (short !== null && !url.startsWith('/') && !url.startsWith('.') && !/^[A-Za-z]:[\\/]/.test(url)) return clean('ssh', short[1] as string, short[2] as string);
+  if (short !== null && !url.startsWith('/') && !url.startsWith('.') && !/^[A-Za-z]:[\\/]/.test(url)) {
+    // Without a slash or a `~` in front, the path starts in the home folder of the user on the other computer.
+    const path = short[2] as string;
+    return clean('ssh', short[1] as string, /^[/~]/.test(path) ? path : `~/${path}`);
+  }
   return null;
 }
 
@@ -741,8 +755,8 @@ const HOME_SETTINGS: ReadonlySet<string> = new Set(['user.name', 'user.email']);
 /**
  * What stands in the way in a configuration file: one short name per setting that is not on the list for its
  * place, or whose value is not one known to be harmless. An empty list means every setting in it is on the
- * list. `place`: the repository's own files (`config`, `config.worktree`), or the files Git reads in the
- * private home folder commands are given, which may say who a commit is by and nothing else.
+ * list. `place`: the repository's own `config`, or the files Git reads in the private home folder commands are
+ * given, which may say who a commit is by and nothing else.
  */
 export function gitConfigProblems(entries: readonly GitConfigEntry[], place: 'repository' | 'home'): string[] {
   const found = new Set<string>();

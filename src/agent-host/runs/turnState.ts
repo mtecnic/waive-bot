@@ -106,6 +106,22 @@ export const TurnState = z.object({
 });
 export type TurnState = z.infer<typeof TurnState>;
 
+/**
+ * What the conversation of a run has taken in from other people, with what started the run itself. No record, or
+ * one that cannot be read, is not known, and not known is "it has". A run that something from outside started, or
+ * whose task another bot wrote, has read a stranger's words before its first tool call.
+ */
+export function takenInBy(run: { turnState: { get(): TurnState }; outsideInput?: boolean }): { other: boolean; mailFrom: string[] } {
+  let seen: TurnState['takenIn'];
+  try {
+    seen = run.turnState.get().takenIn;
+  } catch {
+    seen = undefined;
+  }
+  if (seen === undefined) return { other: true, mailFrom: [] };
+  return { other: seen.other || run.outsideInput === true, mailFrom: [...seen.mailFrom].sort() };
+}
+
 export function emptyTurnState(): TurnState {
   return TurnState.parse({});
 }

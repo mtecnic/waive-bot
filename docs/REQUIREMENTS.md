@@ -1198,3 +1198,19 @@ Left as it is and written down: a phone, a card and a bank account number, and t
 **Existing tests changed for this, because behaviour changed on purpose.** `telegramApprovals.test.ts`: the test of a 429 expected the host to wait; now the main process does, and the test moves the clock. `discordApprovals.test.ts`: the test that a message which could not be posted does not count for the hour used a fault of the service (500), which may have arrived and now counts; it uses a refusal (403). `agentHost.test.ts`: the answer of a bot that is not online now says why. `results/delivery.test.ts`: two tests of a pause during a wait move the test's clock along with the real one. No test was skipped or removed.
 
 **Runs after that, 2026-12-24,** on the same machine and in the same way: both type checks and `npx eslint src test` clean; `npm run build` clean; the unit suite in two halves, 391 files (390 passed, 1 skipped), 9,790 tests passed, 72 skipped, 2 marked to do; `npm run evals` 11 passed; end to end the same seven specs, 40 passed. The rest of the end-to-end suite was not run. None of it ran on Windows, and none of it met the real Telegram or the real Discord.
+
+## Learned trust: where Git really goes, and tasks a bot sets up (2026-12-24)
+
+An independent review of a later change found three gaps in learned rules as they already were. All three concern only somebody who has chosen "stop asking" for a Git or a mail pattern. Each was tried before it was fixed, the first two with real Git.
+
+- **The address that was checked was not always the one Git used.** The check read `.git/config.worktree`, which Git ignores in every repository that passes the check, and did not look at `.git/remotes` and `.git/branches`, where old versions of Git kept addresses and where Git still looks. A bot can write all three, so a learned `git fetch` could go to another address than the rule names. Now a repository that holds any of them asks, and the card says why. The empty folders Git itself makes say nothing.
+- **An ssh address was kept without its user.** A rule for `git@host:shop` also covered `other@host:shop`, and a path in the user's home folder counted as the same path at the top of the disk. Both now belong to the address. **A rule for fetching over ssh has to be learned again;** the app drops the old one when it starts, with a line in the activity log. An ssh address without a user always asks.
+- **A bot could leave behind what it had read.** A message asks although a rule covers it when the conversation has read things other people wrote. A bot that had read such things could schedule the same message for a minute later, and the run started fresh. Now a task set up in such a conversation is marked, and each of its runs counts as one that has read such things. The mark stays for as long as the task is there, and its form says so. The owner's own tasks are not affected.
+
+**What stays as a limit.** A task a bot set up before this version has no mark. A note a bot saved to its memory, and a file in its own folder, count as the bot's own whoever the words came from (SECURITY.md, "What is left as risk").
+
+**Requirement whose status changed:** none.
+
+**Tests.** `test/unit/learnedTrust/gitReal.test.ts` (real Git goes to the other address in each of these cases, and the check asks or names another pattern), `gitCheck.test.ts`, `gitKind.test.ts`, `inbox.test.ts`, `scheduleTool.test.ts`, `schedulerEngine.test.ts`, and in `test/e2e/learnedTrust.spec.ts` a bot that sets up the same task before and after reading a stranger's mail.
+
+**Existing tests changed,** because what they expect changed on purpose: `gitKind.test.ts`, `gitCheck.test.ts`, `inbox.test.ts` and `patterns.test.ts` (an ssh address names its user, and one without a user is refused), and `gitCheck.test.ts` ("reads the per-working-copy configuration as well" is now "settings for one working folder ask, whatever they hold").

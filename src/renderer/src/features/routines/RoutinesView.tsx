@@ -509,6 +509,11 @@ export function RoutinesView() {
               <p className="muted" data-testid="routine-standalone-hint">
                 This task starts fresh each time. It does not remember any chat or its earlier runs, so it must say everything the bot needs: what to do, which files or websites, and where to put the result. Never write “as discussed”.
               </p>
+              {routines.find((routine) => routine.id === draft.id)?.othersWords === true && (
+                <p className="muted" data-testid="routine-others-words">
+                  A bot set this task up after reading things other people wrote. So what you stopped being asked about after allowing it several times is asked again in this task, unless the bot is at Full auto. If you do not want that, make a new task yourself.
+                </p>
+              )}
             </>
           )}
           <label>
