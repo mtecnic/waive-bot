@@ -16,6 +16,10 @@ export interface Reading {
   refused: boolean;
   /** The arguments of each `git` in the line, wherever it stands. Null where one of them is a value to be worked out. */
   gits: (string[] | null)[];
+  /** The name of every command in the line, in small letters. `(unknown)` where the name has to be worked out first. */
+  names: string[];
+  /** The name of every method the line calls, in small letters. `(unknown)` where it has to be worked out first. */
+  calls: string[];
   /** What the stand-in was really started with. Null when the line was not carried out. */
   runs: string[][] | null;
 }
@@ -44,6 +48,8 @@ foreach ($packed in [System.IO.File]::ReadAllLines($In)) {
     }
     $gits += ',' + ($words -join ',')
   }
+  $names = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $name = $_.GetCommandName(); if ($name) { $name.ToLowerInvariant() } else { '(unknown)' } })
+  $calls = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] }, $true) | ForEach-Object { if ($_.Member -is [System.Management.Automation.Language.StringConstantExpressionAst]) { $_.Member.Value.ToLowerInvariant() } else { '(unknown)' } })
   $ran = '-'
   $behind = @($ast.FindAll({ param($n) $n.PSObject.Properties['Background'] -and $n.Background }, $true)).Count
   if ($Run -eq 'yes' -and $behind -eq 0) {
@@ -51,7 +57,7 @@ foreach ($packed in [System.IO.File]::ReadAllLines($In)) {
     try { $null = . ([scriptblock]::Create($line)) 2>&1 3>&1 } catch { $null = $_ }
     $ran = 'r' + (Pack ([System.IO.File]::ReadAllText($env:WAIVEBOT_TEST_ARGS)))
   }
-  $answers.Add('read ' + $ran + ' ' + ($gits -join ' '))
+  $answers.Add('read ' + $ran + ' ' + (Pack ($names -join [char]1)) + '/' + (Pack ($calls -join [char]1)) + ' ' + ($gits -join ' '))
 }
 [System.IO.File]::WriteAllLines($Out, $answers)
 `;
@@ -136,10 +142,13 @@ export async function realPowershell(name: 'pwsh' | 'powershell', dir: string): 
       const answers = readFileSync(output, 'utf8').replace(/^\ufeff/, '').split(/\r?\n/).filter((answer) => answer !== '');
       if (answers.length !== lines.length) throw new Error(`${name} answered ${String(answers.length)} of ${String(lines.length)} lines`);
       return answers.map((answer): Reading => {
-        if (answer === 'refused') return { refused: true, gits: [], runs: null };
-        const [, ran = '-', ...gits] = answer.split(' ');
+        if (answer === 'refused') return { refused: true, gits: [], names: [], calls: [], runs: null };
+        const [, ran = '-', told = '/', ...gits] = answer.split(' ');
+        const [names = [], calls = []] = told.split('/').map((packed) => unpack(packed).split('\u0001').filter((entry) => entry !== ''));
         return {
           refused: false,
+          names,
+          calls,
           gits: gits.filter((git) => git !== '').map((git) => {
             const words = git.split(',').filter((word) => word !== '');
             return words.includes('?') ? null : words.map((word) => unpack(word.slice(1)));
@@ -211,4 +220,34 @@ export function randomLines(count: number, seed: number): string[] {
     for (let left = 1 + next(9); left > 0; left -= 1) line += pick(PIECES);
     return next(4) === 0 ? line + pick(ENDINGS) : line;
   });
+}
+
+/** What can stand in front of a command, or around it: the command goes where the `§` is. */
+const FRAMES: readonly string[] = [
+  '§', 'if (1) {} §', 'if (1) {a} else {} §', 'if (1) {} elseif (2) {} §', 'if(1){}§', 'try {} catch {} §', 'try {} finally {} §', 'try {} catch [Exception] {} §', 'while (0) {} §', 'for (;;) {} §', 'foreach ($i in 1) {} §', 'foreach ($i in §) {}', 'foreach ($i\nin §) {}', 'switch (1) {} §', 'switch (1) { 1 { § } }',
+  'do {} while (0) §', 'do {} until (0) §', 'do {} while (0)§', 'function f {} §', 'function f($a) {} §', 'filter f {} §', 'param () §', 'param ($a) §', 'param ($a = (§))', 'class A {} §', 'enum A {} §', 'trap {} §', 'trap [Exception] {} §', 'data {} §', 'data { a } §', 'begin {} §', 'begin { § }', ':x while (0) {} §', 'if (§) {}', 'if (1) { § }', 'if (1) {} #x\n§',
+  '& {} §', '& { § }', '. { § }', 'return §', 'exit §', 'throw §', 'return(§)', '$x = §', '$x=§', '$x =§', "$x['a']=§", '$x["a"] = §', '$x.a=§', '$x.a = $x[0] = §', '$x = $y = §', '$x=$y=§', '$x,$y=§', '$x, $y = §', '$x,$y=$x[(1)]=§', '$x[(1)]=§', '$x[(1)].a = §', '$script:x = $x, $y =$x[0] += §', '$x = if (1) {} §', '$x=if(1){}§', '$x = if (1) { § }', '$x += §', '$x ??= §', '[int]$x = §', '[int]$x=§', '${x}=§', '$x = $y, §',
+  '@{a = §}', '@{a=§}', '@{a=1;b=§}', '@{a=1\nb=§}', '@{"a b"=§}', "@{'a'=§}", '@{a = 1 | §}', '@{(§) = 1}', '@{a = if (1) {} §}', '@{a=@{b=§}}', '@(§)', '@(1; §)', '$(§)', '"$(§)"', '"a$(§)b"', 'echo (§)', 'echo $(§)', 'echo {§}', 'echo @{a=§}', 'echo "$(§)"', '(§).a', '(§)', '(1) + (§)', '-not (§)', '!(§)', '![bool](§)',
+  '$x | §', '1,2 | §', '1 | % { § }', '§ | sort', 'a; §', 'a\n§', 'a\r§', 'a && §', 'a || §', 'a & §', '$x && §', "'a'; §", '<# # #> §', '$x.y; §', '$x ? (§) : 1', '$x ?? (§)', '$x -and (§)', "'a' -f (§)", '[void](§)', '[void]§', '$x.y((§))', '$x::y((§))', "$x = 'a'; §", "$x = 'a' + (§)", '{ § }.Invoke()',
+  'echo a; if (1) {} §', '$x = 1..5; §', 'echo $x[0]; §', 'process { § }', 'end {} §', 'a | foreach { § }', 'a | foreach {} | §', 'function g { param($a) § }', 'try { § } catch { }', 'switch -regex (1) { a {} } §', 'if (1) {} else { § }', 'if (1)\n{}\n§', 'if (1) {}\nelse {} §', 'while(0){}§', "echo $x.y--% '\n§ #'", "echo $x[0]--% '\n§ #'", "echo a --% '\n§ #'", 'echo $x M\n§',
+];
+/** What goes there. Each does something the app has to see, or has to say that it cannot see it. */
+const DOINGS: readonly string[] = [
+  'git evil', 'Remove-Item evil', '& git evil', "& 'git' evil", '& $c evil', '. $c', ". './x.ps1'", ".'./x.ps1'", '.$c', "g''it evil", "Remove-It''em evil", "Remove-It\u201c\u201dem", '$s.Delete()', "[IO.File]::Delete('a')", "$x.y.Delete()", '$s."Delete"()', '$s.$m()', "'a'.Delete()", '(1).Delete()', '$s[0].Delete()', "$s['a'].Delete()", '$s::Delete()', '$s.Trim().Delete()', '$s.Delete().Trim()', '$s.Trim(); git evil', 'echo $s.Delete()', 'echo a $s.Delete()', "echo 'a'.Delete()", "echo [IO.File]::Delete('a')", 'echo a,$s.Delete()', 'echo -a:$s.Delete()',
+  'git evil; 1', 'git evil | sort', 'git evil 2>&1', 'git evil > x', '1 | git evil',
+];
+
+/** Every command of the one list in every place of the other. */
+export const framedLines = (): string[] => FRAMES.flatMap((frame) => DOINGS.map((doing) => frame.replace('§', () => doing)));
+
+/** Small pieces, each of which could end a word, join two, or begin something else. */
+const BITS: readonly string[] = [
+  '.', '..', "'a'", '"a"', '\u2018a\u2019', '\u201ca\u201d', "''", 'a', '1', '-', '--', '-a', '--a', '--a=', ':', '::', ',', '=', '/', '\\', '+', '!', '%', '~', '@', '[', ']', '*', '?', '#', '$x', '$', '`a', '^', ' ', '{}', '()', '\u2013', '1.5', '0x', 'kb', '&', '|', ';', '>', '2', '--%', '_', '1e', '.5', '$(1)', '@x', "`'",
+];
+
+/** Behind an ordinary first word, every sequence of so many of the pieces above. Three make about 140,000 lines. */
+export function pieceLines(length: 2 | 3): string[] {
+  let tails = BITS.map((bit) => bit);
+  for (let more = 1; more < length; more += 1) tails = tails.flatMap((tail) => BITS.map((bit) => tail + bit));
+  return tails.flatMap((tail) => (length === 2 ? [`git x ${tail}`, `git x ${tail} z`] : [`git x ${tail}`]));
 }

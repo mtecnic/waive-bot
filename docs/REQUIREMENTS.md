@@ -1146,22 +1146,31 @@ A gap in the check a learned Git rule for fetching goes through, found while rea
 
 Before a command runs, the app splits its line into commands and words: for the labels on the card, and to decide whether a learned Git rule covers it. PowerShell splits some lines differently than the app did. An independent review showed that a tricked bot could use this: a line could look like one harmless Git command and run a second one, which the card did not label and a learned rule let through.
 
-The app's reading was then compared with the real PowerShell 7.5.5. Of 1,063 random lines the app took to be readable, it had read 29 wrongly. Of 14,244 it takes to be readable now, none.
+The app's reading was then compared with the real PowerShell 7.5.5. Of 1,063 random lines the app took to be readable, it had read 29 wrongly. After the first correction none of 14,244 was wrong, and still a second review found eight more ways: random lines seldom hold a whole `if`, a table or a call on a value. So the comparison now also puts every command of one list in every place of another where a command can stand (4,896 lines), and every two or three small pieces side by side (143,364 lines). It looks not only at Git, but also at files that are removed, commands whose name is only worked out, and calls on a value. Of what the app says it can read, no line is read wrongly.
 
 - **Quotes.** The curly quotes a text program writes are quotes to PowerShell, and any single one closes any other. In `git commit -m 'x’; git push; ‘y'` the push is a command of its own.
 - **Line ends and blanks.** A lone carriage return ends a line, and with it a comment. A no-break space and other rare blanks part two words.
 - **Where a word ends.** A word that begins with a quoted text ends with it, so `'main'--output=x` is two arguments. The name of a parameter ends at a dot or a bracket and has no escapes (`-C.x`, ``-a`;``).
 - **Comments** begin only where a word could begin. After a value the same sign may begin one or not; where that changes what runs, the app says it cannot read the line.
 - **Redirections glued to a word** belong to the word, but `&` after them still ends the command (`git log a>&git push`).
-- **A command behind `return`, `throw`, `$y=` or `$a, $b =`** is seen and labelled like any other.
+- **A command behind `return`, `throw`, `$y=` or `$a, $b =`** is seen and labelled like any other, also behind a name with quotes or brackets (`$h['a']=git push`), and the call sign behind `=` or `return` is the call sign.
+- **A dot before a quote or a variable** is a word of its own: in `git -C .'--git-dir=e' status` Git gets three words, and works in the repository `e`.
+- **A command behind a block** (`if (1) {} git push`) is a command of its own, and so is one that stands as a value in a table (`@{a = git push}`).
+- **A name with quotes in it** (`Remove-It''em`) is run like any other. The app took it for a text that is only shown.
+- **A call on a value** (`$file.Delete()`) is unreadable wherever it stands on the line, not only at its beginning.
+- **Each entry of a list** is a place of its own: `cat a.txt,C:\secret\k` reads the second one too. The card said nothing of it.
+- **In a `sh` line** a command inside `$((…))` or `${…}`, or behind `$'…\'…'`, is no longer overlooked.
+- **Long lines.** A line made for it could keep the app reading for half a minute; the longest a command can be now takes less than half a second. A learned rule answers no command line longer than 8,000 characters.
 
 What the app cannot follow it calls unreadable, which always asks. A few unusual lines that ran without asking may ask now.
 
-**What stays as a limit.** The comparison is a test, not a proof: a form nobody thought of and 12,000 random lines did not hit could still be read wrongly.
+**What stays as a limit.** The comparison is a test, not a proof: a form that is in none of the lists could still be read wrongly. The second review found forms the first comparison had missed.
 
 **Requirement whose status changed:** none.
 
-**Tests.** `test/unit/powershellReading.test.ts` (needs a PowerShell: in CI on both systems, skipped on a computer without one), and the lines it found as fixed examples in `shellClassifier.test.ts` and `learnedTrust/gitCheck.test.ts`; eight of these fail with the earlier reading. **Existing tests changed:** none.
+**Tests.** `test/unit/powershellReading.test.ts` (needs a PowerShell: in CI on both systems, skipped on a computer without one), and the lines it found as fixed examples in `shellClassifier.test.ts` and `learnedTrust/gitCheck.test.ts`. Every form above has an example there that fails with the earlier reading.
+
+**Existing tests changed,** because what they expect changed on purpose, both in `shellClassifier.test.ts`: a word that is quoted only in part is no longer called known unless the quoted part is the value of a long option (`--message='New prices'`), and in `$a=$b=git push` the push is seen where the line was called unreadable.
 
 ## Waking the computer for a scheduled task (2026-12-24)
 

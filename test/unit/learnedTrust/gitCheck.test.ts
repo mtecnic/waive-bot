@@ -158,8 +158,29 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
       'git log -a`; git push',
       '$y=git push',
       'return git push',
+      // A dot in front of a quote is a word of its own: Git gets `-C .` and then an option, or another command.
+      "git -C .'--git-dir=e' status",
+      "git -C .'push' status",
+      "git log .'--output=out.txt'",
+      // What stands behind a block, in a table, behind a name with brackets, or in a name with quotes.
+      'if (1) {} git push',
+      'git status; if (1) {} git push',
+      '@{a = git push}',
+      "$x['a']=git push",
+      "g''it push",
+      'git status ;&2',
     ])
       expect((await inPowershell(line)).ok, JSON.stringify(line)).toBe(false);
+  });
+
+  it('a very long command line asks: nobody types one, and the longest reach the shell another way', async () => {
+    // A hundred names of files, together as long as the test wants the line to be.
+    const add = (length: number): string => {
+      const line = `git add ${`${'x'.repeat(70)} `.repeat(100)}`;
+      return line + 'y'.repeat(length - line.length);
+    };
+    expect(await judge(add(8000))).toMatchObject({ ok: true, atom: { kind: 'local' } });
+    expect(await why(add(8001))).toBe('command-too-long');
   });
 
   it('asks for every kind of Git command that is never learned', async () => {

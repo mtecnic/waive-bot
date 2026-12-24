@@ -39,6 +39,8 @@ export interface GitCheckFs {
   entries(path: string): Promise<{ name: string; kind: 'dir' | 'file' | 'link' | 'other' }[]>;
 }
 
+/** A longer command line than this asks. */
+const MAX_COMMAND_CHARS = 8000;
 const MAX_FILE_BYTES = 1_000_000;
 /** An index larger than this is not read: the repository asks. */
 const MAX_INDEX_BYTES = 64 * 1024 * 1024;
@@ -149,6 +151,9 @@ export interface GitCheckInput {
 /** The Git part of a command line that is one Git command and nothing else, with its words; or the reason there is none. */
 async function onlyGitPart(input: GitCheckInput, command: { command: string; cwd: string; shell: 'sh' | 'powershell' }, fs: GitCheckFs): Promise<{ part: CommandPart; args: string[]; verdict: Extract<GitVerdict, { learnable: true }> } | { why: string; git?: true }> {
   const { policy } = input;
+  // A long command line is not a Git command anybody types, and a very long one goes to the shell another way (on
+  // its standard input), where it is read by other rules than the ones the classifier follows.
+  if (command.command.length > MAX_COMMAND_CHARS) return { why: 'command-too-long', git: true };
   let classification: CommandClassification;
   try {
     classification = (input.classify ?? classifyCommand)(command.command, command.shell, {
