@@ -30,6 +30,7 @@ import type { SignInRouteId } from '../shared/signin';
 import { gatewayOff } from '../shared/gateway';
 import type { RoutineRun } from '../shared/routines';
 import type { RunSummary } from '../shared/runs';
+import type { ModelDownloadStatus } from '../shared/modelOffers';
 import { MANAGED_PROVIDER_ID } from '../shared/runtime';
 import type { HardwareInfo } from '../shared/runtime';
 import type { SandboxPolicy } from '../shared/sandbox';
@@ -181,6 +182,8 @@ export interface AgentHostSupervisorOptions {
   onRunnerChanged?(): void;
   /** This app's version, handed to the host (a remembered check of the command container is tied to it). */
   appVersion?: string;
+  /** Where Ollama was told to keep its models (OLLAMA_MODELS). The host only asks how much space is free there. */
+  ollamaModelsDir?: string;
   /** The work in flight changed. Also called with an empty list when the host has gone: nothing of its is running then. */
   onRuns?(runs: RunSummary[]): void;
   /** A scheduled run ended, was missed or was held back. */
@@ -261,6 +264,8 @@ export class AgentHostSupervisor {
   private readonly pendingNotices: MainToHostMessage[] = [];
   /** Brokered requests the current host has in flight, by its own request id, so each can be stopped. */
   private readonly brokerFetches = new Map<string, AbortController>();
+  /** The model download the current host last told about: it ends with that process, and somebody has to say so. */
+  private modelDownload: ModelDownloadStatus = { state: 'none' };
 
   constructor(private readonly options: AgentHostSupervisorOptions) {}
 
@@ -425,6 +430,7 @@ export class AgentHostSupervisor {
       if (overrides !== undefined && Object.keys(overrides).length > 0) init.testOverrides = overrides;
       if (this.options.windowsHelperPath !== undefined) init.windowsHelperPath = this.options.windowsHelperPath;
       if (this.options.appVersion !== undefined) init.appVersion = this.options.appVersion;
+      if (this.options.ollamaModelsDir !== undefined) init.ollamaModelsDir = this.options.ollamaModelsDir;
       this.post(init);
     });
     child.on('message', (message: unknown) => {
@@ -458,6 +464,11 @@ export class AgentHostSupervisor {
         this.broadcast(IPC.gatewayStatusChanged, status);
       }
       this.broadcast(IPC.mcpStatusChanged, []);
+      if (this.modelDownload.state === 'running') {
+        const { run, offerId, doneBytes } = this.modelDownload;
+        this.modelDownload = { state: 'failed', run, offerId, doneBytes, reason: 'cut-off' };
+        this.broadcast(IPC.providersModelDownloadChanged, this.modelDownload);
+      }
       this.broadcast(IPC.fleetChanged, null);
       this.broadcast(IPC.goalsChanged, null);
       if (!this.stopped) this.scheduleRestart(code);
@@ -584,6 +595,10 @@ export class AgentHostSupervisor {
         return;
       case 'providers.healthProgress':
         this.broadcast(IPC.providersHealthProgress, { model: message.model, progress: message.progress });
+        return;
+      case 'providers.modelDownload':
+        this.modelDownload = message.status;
+        this.broadcast(IPC.providersModelDownloadChanged, message.status);
         return;
       case 'discord.status':
         this.broadcast(IPC.discordStatusChanged, message.status);

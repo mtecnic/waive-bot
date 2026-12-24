@@ -121,6 +121,7 @@ import {
 } from '../shared/ipc';
 import { ENGINE_LABELS } from '../shared/engines';
 import { ReminderIdReq, ReminderLaterReq, RemindersToOwnerReq } from '../shared/reminders';
+import { StartModelDownloadReq } from '../shared/modelOffers';
 import { emptyFrictionReport } from '../shared/friction';
 import type { ReviewAvailability } from '../shared/review';
 import type { VoiceStatus } from '../shared/voice';
@@ -775,6 +776,11 @@ function registerDataIpc({ store, vault, supervisor, oauth, mailboxSecrets, conn
   handle(IPC.providersApplyContextFix, (payload) =>
     supervisor.rpc({ method: 'providers.applyContextFix', model: ContextFixReq.parse(payload).model }),
   );
+  handle(IPC.providersModelDownload, () => supervisor.rpc({ method: 'providers.modelDownload' }));
+  // The owner's own click in the app's window is the approval: nothing else reaches this channel. The page names a
+  // row of the list; a model name, an address or any other field is refused here, and again in the agent host.
+  handle(IPC.providersStartModelDownload, (payload) => supervisor.rpc({ method: 'providers.startModelDownload', req: StartModelDownloadReq.parse(payload) }));
+  handle(IPC.providersCancelModelDownload, () => supervisor.rpc({ method: 'providers.cancelModelDownload' }));
 
   // ----- Mail ---------------------------------------------------------------
 
