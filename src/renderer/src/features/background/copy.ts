@@ -6,7 +6,7 @@ export const backgroundCopy = {
   carryOnTitle: 'When a background job comes back',
   carryOn: 'When a background job comes back, carry on without waiting for me',
   carryOnOn:
-    'A bot that handed work to another bot reads the result and goes on with what you asked for, also while you are elsewhere. It uses tokens at that moment, within your limits. Anything that needs your yes waits on the Approvals page. After a few times in a row it stops and waits for you.',
+    'A bot that handed work to another bot reads the result and goes on with what you asked for, also while you are elsewhere. It uses tokens at that moment, within your limits. It works at the bot’s own level, even where you chose a looser one for the chat, and anything that needs your yes waits on the Approvals page. After a few times it stops and waits for you.',
   carryOnOff: 'The result waits. The bot reads it when you write your next message in that conversation.',
   title: 'When the window is closed',
   keepRunning: 'Keep running when the window is closed',

@@ -115,7 +115,7 @@ describe('how an answer is said where the request was', () => {
     // Not a request somebody is being asked about right now, nor one from a scheduled run, a background task or a messaging platform.
     expect(fromCarryingOn({ ...left, state: 'pending' })).toBe(false);
     for (const sessionId of ['routine-1', 'task-1', 'discord-1', 'group-1', undefined]) expect(fromCarryingOn({ ...left, sessionId })).toBe(false);
-    expect(outcomeWords(left, { decision: 'allow', scope: 'allow-once' })).toBe('You allowed this. Nothing was done yet: write to the bot in that conversation, and it can go on.');
+    expect(outcomeWords(left, { decision: 'allow', scope: 'allow-once' })).toBe('You allowed this, once, for the next time the bot tries. Nothing was done yet: to let it go on now, write to it in that conversation.');
     expect(outcomeWords(left, { decision: 'deny' })).toBe('You dismissed this. Nothing was done.');
     // A message is sent by the app the moment it is allowed: nobody is told that nothing was done.
     expect(outcomeWords({ ...left, kind: 'mail-send' }, { decision: 'allow', scope: 'allow-once' })).toBe('You allowed this. It is being done now.');

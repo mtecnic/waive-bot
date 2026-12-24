@@ -485,6 +485,20 @@ describe('ApprovalInbox', () => {
       expect(await second.inbox.request(nightly(), 'r2')).toMatchObject({ outcome: 'queued' });
     });
 
+    it('allowing what a bot left while it carried on by itself in a chat is for its next try there, whether the owner is back or not, and once', async () => {
+      const { inbox } = await rig(dir);
+      const left = (over: Partial<ApprovalRequestInput> = {}): ApprovalRequestInput => request({ sessionId: 'chat-1', unattended: true, ...over });
+      for (const unattended of [true, false]) {
+        await inbox.request(left(), 'r1');
+        expect(await inbox.decide(inbox.list()[0]?.id ?? '', { decision: 'allow' })).toBe(true);
+        // Anything else than what was shown is asked about.
+        expect(await inbox.request(left({ payload: { path: 'other.txt' } }), 'r2')).toMatchObject({ outcome: 'queued' });
+        expect(await inbox.decide(inbox.list()[0]?.id ?? '', { decision: 'deny' })).toBe(true);
+        expect(await inbox.request(left({ runId: 'run-next', unattended }), 'r3')).toMatchObject({ outcome: 'approved', via: 'grant', token: { scope: 'allow-once' } });
+        expect(inbox.grants()).toEqual([]);
+      }
+    });
+
     it('a scheduled task that writes different content each time can be given a standing permission from the queued card', async () => {
       const save = (content: string, run: string): ApprovalRequestInput =>
         request({ kind: 'tool-call', action: 'write', ruleKey: 'tool:write_file', summary: 'Write summary.txt', payload: { path: 'summary.txt', content }, runId: `run-${run}`, taskId: `task-${run}`, sessionId: 'routine-1', unattended: true });

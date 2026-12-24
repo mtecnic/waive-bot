@@ -71,7 +71,7 @@ export function ApprovalDetails({ item, titles, showSource, afterWhy }: DetailsP
           The bot asked for this while it carried on by itself in a conversation, with nobody there. Nothing was done.{' '}
           {doneAtOnce(item)
             ? 'If you allow it, it is done now, exactly as shown here.'
-            : 'Nothing is done now either, whichever you choose. “Allow next time” lets it do exactly what is shown here, once: then write to the bot in that conversation, and it can go on.'}
+            : 'Nothing is done now either, whichever you choose. “Allow next time” lets it do exactly what is shown here, once, the next time it tries: when you write to it in that conversation, or when it carries on by itself again.'}
         </p>
       )}
       {queued && !background && !carryingOn && (
