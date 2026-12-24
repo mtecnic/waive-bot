@@ -87,7 +87,7 @@ function describeSheetChange(payload: unknown): ApprovalDescription | null {
       ],
     };
   }
-  const named = found.rows.flatMap((row, r) => row.map((after, c) => ({ at: `row ${String(r + 1)}, column ${String(c + 1)}`, after })));
+  const named = found.rows.flatMap((row, r) => row.map((after, c) => ({ at: `new row ${String(r + 1)}, column ${String(c + 1)}`, after })));
   return {
     title: `Add ${String(found.rows.length)} ${found.rows.length === 1 ? 'row' : 'rows'} to a Google spreadsheet`,
     lines: [...where, ...noted(takeNote(named))],

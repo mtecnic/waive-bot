@@ -375,7 +375,7 @@ export const SETUP_GUIDE: Readonly<Record<'gmail' | 'microsoft', SetupGuide>> = 
       'Google only lets an app sign in when it is registered with Google. This app does not come with a registration, so you make your own once. It is free and takes about ten minutes. Press "Show the steps" for the whole walkthrough.',
     steps: [
       'Press "Open the Google Cloud console" below, sign in with your Google account and create a project. Any name will do.',
-      'In the menu choose "APIs & Services", then "Library". Find "Gmail API" and press Enable. If you want the calendar as well, enable "Google Calendar API" the same way.',
+      'In the menu choose "APIs & Services", then "Library". Find "Gmail API" and press Enable. If you want the calendar as well, enable "Google Calendar API" the same way, and for spreadsheets under "Your data" the "Google Sheets API".',
       'Choose "OAuth consent screen" (Google also calls it "Google Auth Platform"). For a company Google Workspace account choose "Internal" and you are done with this step. Otherwise choose "External", leave the app in "Testing", and add your own mail address under "Test users".',
       'Good to know for "External" in Testing: Google ends the sign-in after seven days. The mailbox then shows "sign in again", and one press signs you in for another seven days.',
       'Choose "Credentials", then "Create credentials", then "OAuth client ID". As application type choose "Desktop app". You do not have to enter any address.',

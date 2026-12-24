@@ -44,7 +44,7 @@ const MAX_TABS_KEPT = 200;
 export const SHEETS_COPY = {
   notSaved: 'Save this connection first, then sign in.',
   noRegistration:
-    'Signing in with Google needs an app registration, and this copy of the app came without one. Enter the client id of your own under Mail, "Connect a mailbox", Gmail: the same one is used here. The steps are in docs/OAUTH_SETUP.md.',
+    'Signing in with Google needs an app registration, and this copy of the app came without one. Enter the client id of your own under Mail, "Connect a mailbox", Gmail: the same one is used here. "Show the steps" there says how to get one; so does docs/OAUTH_SETUP.md.',
   noVault: 'Secure storage is not available on this computer, so the sign-in could not be saved. Nothing was stored.',
   notAllowed: 'Google did not give the permission this needs, so nothing was saved. Sign in again and leave the item for your spreadsheets ticked.',
   notKept: 'The sign-in finished, but Google did not let the app stay signed in. Nothing was saved. Try again and accept every step.',
@@ -53,7 +53,7 @@ export const SHEETS_COPY = {
   signInFirst: 'Sign in with Google first. Then the app can look up the link.',
   signInAgain: 'The sign-in with Google has ended. Sign in again, then add the link.',
   noAccess:
-    'Google did not let the app open this spreadsheet. Either the Google account you signed in with may not open it, or the Google Sheets API is not switched on in your Google project (docs/OAUTH_SETUP.md, step 2).',
+    'Google did not let the app open this spreadsheet. Either the Google account you signed in with may not open it, or the Google Sheets API is not switched on in your Google project: in the Google Cloud console choose "APIs & Services", "Library", "Google Sheets API", Enable.',
   notFound: 'Google knows no spreadsheet under this link. Check that you copied the whole address. An Excel file that is only kept in Google Drive cannot be used: save it as a Google spreadsheet first.',
   notAnswering: 'Google did not answer. Check your internet connection and try again.',
 } as const;
