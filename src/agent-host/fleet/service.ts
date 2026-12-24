@@ -630,7 +630,8 @@ export function createFleetService(deps: FleetServiceDeps): FleetService {
         ...(back !== undefined ? { origin: back } : {}),
         ...(again ? { again: true } : {}),
         // Also looked for here: a task written on the Team page may hold a file like any other message.
-        ...(request.othersWords === true || carriesOutsideWords(request.prompt) ? { othersWords: true } : {}),
+        // And in the app's own record of a task with the same words, so that running it again needs no word from the page.
+        ...(request.othersWords === true || carriesOutsideWords(request.prompt) || tasks.some((one) => one.othersWords === true && one.prompt === request.prompt) ? { othersWords: true } : {}),
         delivered: false,
       };
       tasks.push(task);

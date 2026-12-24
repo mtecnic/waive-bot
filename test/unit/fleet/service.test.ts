@@ -145,6 +145,8 @@ describe('a job of the owner\'s with a file in it', () => {
     for (const req of [
       { ...REQ, othersWords: true },
       { ...REQ, prompt: `Sort these. ${FILE_IS_DATA_LINE}` },
+      // Cut before the line behind the file, as a task from an earlier version may be; or a text the owner pasted.
+      { ...REQ, prompt: 'Sort these.\n\n----- Attached file: letter.txt -----\nDear shop,' },
     ]) {
       const w = await world();
       const first = await w.fleet.startTask(req);
@@ -156,6 +158,13 @@ describe('a job of the owner\'s with a file in it', () => {
       const again = await later.fleet.startTask(againRequest(later.fleet.tasks().find((task) => task.id === first.task.id) as FleetTask));
       if (!again.ok) throw new Error(again.message);
       await settled(later, again.task.id);
+      expect(later.turns.at(-1)?.request).toMatchObject({ outsideInput: true });
+      // The app's own record says it, also where the page leaves the word out or changes the title.
+      const { othersWords: _left, ...silent } = req as typeof req & { othersWords?: boolean };
+      const unsaid = await later.fleet.startTask({ ...silent, title: 'Another title' });
+      if (!unsaid.ok) throw new Error(unsaid.message);
+      expect(unsaid.task.othersWords).toBe(true);
+      await settled(later, unsaid.task.id);
       expect(later.turns.at(-1)?.request).toMatchObject({ outsideInput: true });
       await later.fleet.shutdown();
     }
