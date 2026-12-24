@@ -62,6 +62,7 @@ const REPOSITORY_CONCERNS: readonly (readonly [RegExp, string])[] = [
   [/^state-(rebase|sequencer|merge|cherry|revert|bisect)/, 'Git is in the middle of a step in this folder (a rebase, a merge or the like), and the rest of that step is written in a file a bot could have changed'],
   [/^state-(commondir|objects|info)|^link-in-git-folder$/, 'this repository is set up to read its settings or its contents from another folder'],
   [/^link-in-working-folder$/, 'this folder holds a link to another place, which Git would follow: files from there could be read into the repository or shown'],
+  [/^state-(config-worktree|remotes|branches)/, 'this repository holds a file that can name another address than the one its settings name'],
   [/^state-(modules|worktrees)|^submodules$|^repository-inside$/, 'there is another repository inside this one, which Git would run under its own settings'],
   [/^hooks-present$/, 'this repository holds a program that Git would normally start by itself (a hook); the app switches hooks off, but it is there'],
   [/^lfs-settings$|^attributes-filter$/, 'files in this repository are handed to another program on their way in or out (a filter, such as Git LFS)'],

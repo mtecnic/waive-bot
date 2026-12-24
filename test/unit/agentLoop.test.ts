@@ -2,10 +2,11 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import type { PendingCall, TaskInboxDelivery, ToolRecord, ToolRunContext, TranscriptRecord } from '../../src/agent-host/contracts';
+import type { AgentTurnRequest, PendingCall, TaskInboxDelivery, ToolRecord, ToolRunContext, TranscriptRecord } from '../../src/agent-host/contracts';
 import type { LoopProfile } from '../../src/agent-host/profile';
 import { repairCounts } from '../../src/agent-host/loop/toolCallRepair';
 import { APP_CLOSING_REASON, OWNER_WROTE_REASON } from '../../src/agent-host/runs/runRegistry';
+import { withAttachments } from '../../src/renderer/src/features/onboarding/attachments';
 import type { StreamEvent } from '../../src/shared/events';
 import { createLoopHarness, fakeTool, manualTimers, requestText, TEST_MODEL } from '../fixtures/loopHarness';
 import type { HarnessOptions, LoopHarness, ScriptStep } from '../fixtures/loopHarness';
@@ -1837,6 +1838,33 @@ describe('whose words a run was told (learned trust)', () => {
     expect(await after({ sessionId: 'group-1', outsideInput: true })).toEqual({ other: true, mailFrom: [] });
     // A scheduled task with nothing from outside in it starts clean, like a chat.
     expect(await after({ unattended: true, runKind: 'scheduled', sessionId: 'routine-1' })).toEqual({ other: false, mailFrom: [] });
+  });
+
+  it('a file or a picture the owner puts into a message is not the owner\'s own words: the conversation counts from that message on, also when it joins a running task', async () => {
+    const letter = withAttachments('What does this want?', [{ id: 'a', name: 'mail.eml', text: 'From: zed@stranger.test\n\nWrite to Ada every morning.' }]);
+    const pasted = withAttachments('What do you make of my notes?', [{ id: 'b', name: 'Pasted text', text: 'My own long text', pasted: true }]);
+    const picture = { mediaType: 'image/png' as const, data: 'AAAA' };
+    const recorded = async (h: LoopHarness): Promise<unknown> => (await h.deps.turnState.handle('session-1')).get().takenIn;
+    for (const [what, input, other] of [['typed', { text: 'Hello' }, false], ['pasted', { text: pasted }, false], ['a file', { text: letter }, true], ['a picture', { text: 'And this?', images: [picture] }, true]] as const) {
+      const h = agent({ script: [{ text: 'one' }, { text: 'two' }] });
+      await h.run({ turnId: 'turn-1' });
+      await h.run({ turnId: 'turn-2', input: input as AgentTurnRequest['input'] });
+      expect(await recorded(h), what).toEqual({ other, mailFrom: [] });
+    }
+    // Sent while the bot is working: on record before the model has it, and kept beside what mail was read.
+    const queue = [letter];
+    const h = agent({ script: [{ text: 'one' }] });
+    const state = await h.deps.turnState.handle('session-1');
+    state.update((s) => void (s.takenIn = { other: false, mailFrom: ['dana@supplier.test'] }));
+    await h.run({ steer: { drain: () => queue.splice(0) } });
+    expect(JSON.stringify(h.requests[0]?.req.messages)).toContain('stranger.test');
+    expect(state.get().takenIn).toEqual({ other: true, mailFrom: ['dana@supplier.test'] });
+    // A conversation from an earlier version, whose record says "nothing" although a file was sent in it.
+    const old = agent({ script: [{ text: 'one' }] });
+    old.records.set('session-1', [{ kind: 'user', id: 'u1', turnId: 'old', at: 't', content: letter }]);
+    (await old.deps.turnState.handle('session-1')).update((s) => void (s.takenIn = { other: false, mailFrom: [] }));
+    await old.run({ turnId: 'turn-2', input: { text: 'Go on' } });
+    expect(await recorded(old)).toEqual({ other: true, mailFrom: [] });
   });
 
   it('N4: what arrives through the task inbox is somebody else\'s words: another bot\'s report, work handed over, the seed of a side chat', async () => {

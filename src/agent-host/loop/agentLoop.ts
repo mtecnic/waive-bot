@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { access, readFile } from 'node:fs/promises';
 import { isAbsolute, relative, resolve } from 'node:path';
 import type { ApprovalDecision } from '../../shared/approvals';
+import { carriesOutsideWords } from '../../shared/attachedFiles';
 import { RUNNER_NOT_RUNNING } from '../../shared/runtime';
 import { isManagedRunnerModel } from '../../shared/settings';
 import type { BotDefinition } from '../../shared/bots';
@@ -1148,6 +1149,8 @@ async function step(t: Turn): Promise<Next> {
   const steer = [...t.steerBuffer, ...(t.req.steer?.drain() ?? [])].slice(0, t.profile.steerQueue);
   t.steerBuffer = [];
   for (const text of steer) {
+    // Before the message is in front of the model: a file in it counts from this step on.
+    if (carriesOutsideWords(text)) noteOutsideWords(t, 'a file added to a running task');
     append(t, { ...base(t), kind: 'user', content: text, steered: true });
     t.send({ type: 'steer-injected', text });
   }
@@ -1222,6 +1225,25 @@ async function step(t: Turn): Promise<Next> {
   return settleReply(t, reply);
 }
 
+/** From here on this conversation has read what somebody other than the owner wrote (learned trust; `TurnState.takenIn`). */
+function noteOutsideWords(t: Turn, what: string): void {
+  try {
+    t.state.update((state) => {
+      state.takenIn = { other: true, mailFrom: state.takenIn?.mailFrom ?? [] };
+    });
+  } catch (err) {
+    // A record that could not be written is taken away: no record counts as "it has" (tools/executor.ts).
+    t.deps.log(`${what} could not be noted as read`, err);
+    try {
+      t.state.update((state) => {
+        delete state.takenIn;
+      });
+    } catch {
+      /* nothing more to do: a state that cannot be read answers "it has" as well */
+    }
+  }
+}
+
 /**
  * Takes what is waiting in the task inbox for this conversation and adds
  * each delivery to the conversation as a notice the app composed.
@@ -1250,21 +1272,7 @@ function drainTaskInbox(t: Turn, before?: () => void): number {
   // What a delivery puts in front of the model is somebody else's words: another bot's report, work another
   // bot handed over, or, for a side chat, a piece of the conversation it was opened from. From here on this
   // conversation has read such words (learned trust; `TurnState.takenIn`), whatever its own tools brought in.
-  try {
-    t.state.update((state) => {
-      state.takenIn = { other: true, mailFrom: state.takenIn?.mailFrom ?? [] };
-    });
-  } catch (err) {
-    // A record that could not be written is taken away: no record counts as "it has" (tools/executor.ts).
-    t.deps.log('a delivery could not be noted as read', err);
-    try {
-      t.state.update((state) => {
-        delete state.takenIn;
-      });
-    } catch {
-      /* nothing more to do: a state that cannot be read answers "it has" as well */
-    }
-  }
+  noteOutsideWords(t, 'a delivery');
   for (const delivery of deliveries) {
     if (delivery.kind === 'side-context') {
       // The app's own note to a side chat. It lives in the conversation, not in the instructions, so that the
@@ -2527,9 +2535,11 @@ export async function runAgentTurn(
     // What this conversation has taken in from other people (learned trust). A new conversation starts with
     // nothing; one that already has a history and no record of it is taken to have read such things, because
     // nothing says it has not. Words this turn was told that are not the owner's own count from the start: an
-    // event started it, another bot wrote its task, or the caller brought the history along.
+    // event started it, another bot wrote its task, or the caller brought the history along. So do files and
+    // pictures the owner put into a message, this one or an earlier one of the conversation.
+    const attached = ('text' in req.input && (carriesOutsideWords(req.input.text) || (req.input.images?.length ?? 0) > 0)) || records.some((record) => record.kind === 'user' && carriesOutsideWords(record.content));
     state.update((s) => {
-      const told = req.outsideInput === true || req.parent !== undefined || ownHistory;
+      const told = req.outsideInput === true || req.parent !== undefined || ownHistory || attached;
       if (s.takenIn === undefined) s.takenIn = { other: told || records.length > 0, mailFrom: [] };
       else if (told && !s.takenIn.other) s.takenIn = { ...s.takenIn, other: true };
     });
