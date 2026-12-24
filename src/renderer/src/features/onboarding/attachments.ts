@@ -2,7 +2,7 @@
 // user message as a clearly marked block. Pure helpers; the reading itself is
 // done by the caller with the page's own File API.
 
-import { FILE_IS_DATA_LINE } from '../../../../shared/attachedFiles';
+import { ATTACHED_FILE_MARK, FILE_IS_DATA_LINE } from '../../../../shared/attachedFiles';
 
 export const MAX_ATTACHMENT_BYTES = 200 * 1024;
 export const ATTACHMENT_EXTENSIONS = ['txt', 'md', 'csv', 'json', 'eml', 'log'] as const;
@@ -61,7 +61,7 @@ function safeName(name: string): string {
   return cleaned === '' ? 'file' : cleaned.slice(0, 120);
 }
 
-const OPEN = '----- Attached file: ';
+const OPEN = ATTACHED_FILE_MARK;
 const CLOSE = '----- End of file: ';
 const TAIL = ' -----';
 
