@@ -25,7 +25,7 @@ Every picture in this file is taken from the running app by a test, with made-up
 - **Handles the inbox.** Sorts new mail, writes draft replies, and sends only what you allow. It connects to any mailbox by IMAP and SMTP with a password, and to Gmail and Microsoft 365 by sign-in once you have registered an app of your own with them. One-time codes, password resets and security alerts are kept from every bot and every model.
 - **Reads your paperwork.** PDF, Word, Excel and PowerPoint files, the old Office formats included, in a separate limited process that is handed the bytes of one file and never a path.
 - **Answers from your own data.** SQLite, PostgreSQL, MySQL, MariaDB and SQL Server, web services, and CSV files in a folder you share. A database is read-only unless you switch changes on.
-- **Works to a schedule, or when something arrives.** A task runs at set times, when new mail matches, or when a file lands in a watched folder. A lead bot can split a goal into tasks, hand them to helper bots and write up the result.
+- **Works to a schedule, or when something arrives.** A task runs at set times, when new mail matches, or when a file lands in a watched folder. If you choose it for a task, its result also reaches you as a direct message on Discord. A lead bot can split a goal into tasks, hand them to helper bots and write up the result.
 - **Keeps going with the window closed.** On Windows it stays in the notification area. A bot can also be reached from Discord, Telegram or Slack.
 - **Keeps a bot's commands in a container.** On Windows each command runs inside an AppContainer that the app tests at every start and uses only if every test passed; on Linux, inside namespaces. Where no container holds, every command asks first.
 - **Counts what it uses.** Ceilings for tokens and cost, per task and per day, are held by the app and not by the model.
@@ -386,12 +386,24 @@ State: Works (tested here)
 - **Email your bot**: with "Only from these people" on, mail from listed senders is the job itself, accepted only when your mail service confirms the sender.
 - A new file in a watched folder or a signed call from another program can also start a task (see [Your data](#your-data-web-services-databases-folders-webhooks)).
 
+#### Send me the result: in your own direct messages on Discord
+
+A result is always in the app. For each task you can also choose, on its form, "In the app and in my Discord direct messages". The morning briefing then reaches you when you are out.
+
+- **What it needs:** your bot on Discord connected, and your own account marked "This is me" on the Messaging page. The form says which of the two is missing. It does not need the switch for approval requests, and does not turn it on.
+- **What arrives:** the task's name, which bot, when, and then what the bot wrote, marked as the bot's own words. A long result comes in up to four messages, the last one ending "Open waivebot to read the rest". A task that failed, reached its spending limit or missed its time sends one short line. A quiet check-in that found nothing sends nothing, and neither does a run you stopped yourself.
+- **Only to you.** It goes to the account you marked and to nobody else. When you move or remove that mark, or put another bot on Discord, the choice ends for every task and you make it again.
+- **Only you can choose it.** A bot that sets up a task for itself cannot switch this on. If anything but your own form changes a task that has it on (its instructions, name, bot or start), the choice ends before anything more is sent, and the Activity page says so.
+- **The text goes through Discord and is kept there.** Choose it only for tasks where that is fine. Nothing is attached, nobody is notified by a name in the text, a link shows its real address, and Discord is asked to draw no preview of a link (for a preview it would open the address by itself).
+- **When Discord cannot be reached,** the result waits and is sent when the connection is back, unless it is more than a day old by then. It is sent once: if the app is closed or the connection breaks at the very moment of sending, waivebot does not send it again, so a result can be missing on Discord but does not come twice.
+- **Limits.** At most twelve results an hour for all tasks together; one line then says how many were held back. While "Pause all bots" is on nothing is sent; what finished just before is sent when you resume.
+
 <p>
 <img src="docs/screenshots/core-routines.png" width="49%" alt="Scheduled tasks page with a task set for 08:00 on weekdays (shown in its advanced form, 0 8 * * 1-5) and one finished run">
 <img src="docs/screenshots/data-mail-task.png" width="49%" alt="The form of a task that new mail starts: the mailbox, fields for sender, recipient, subject and label, at most six runs an hour, a note that the bot gets a summary and never the message, and the switch Only from these people">
 </p>
 
-Gaps: tasks run only while the app is running (its window may be closed, see the next section). The token budget of a mail-started task is fixed at 200,000 with no field. Emailing a bot is not available on Microsoft 365 mailboxes, and on a mailbox connected with a password only after you enter the name your mail server signs its checks with. The sender check was never tried against a real mail service. Mail above the hourly limit still costs one summary call per message. The timed part needs no outside service; the mail part ran against stand-in mail servers.
+Gaps: tasks run only while the app is running (its window may be closed, see the next section). The token budget of a mail-started task is fixed at 200,000 with no field. Emailing a bot is not available on Microsoft 365 mailboxes, and on a mailbox connected with a password only after you enter the name your mail server signs its checks with. The sender check was never tried against a real mail service. Mail above the hourly limit still costs one summary call per message. The timed part needs no outside service; the mail part ran against stand-in mail servers. Sending a result to Discord ran against a stand-in for Discord only, with a scripted model: that Discord draws no preview when asked not to, and how the messages look there, rest on its documentation. Results go to Discord only, not to Telegram, Slack or mail, and there is no picture of such a message for the reason given under [Approvals](#approvals-levels-and-learned-trust).
 
 State: Tested against mock services only
 
@@ -458,6 +470,7 @@ State: Tested against mock services only
 - Unknown people are denied by default. A first direct message gets a short code, and the bot answers only after you approve that person in the app.
 - On a platform a bot gives words only. Tools are off unless you switch them on for that platform and tick them per person. Whatever the bot's level does not let through still waits in Approvals (for people on a platform a bot never gets more than "Auto inside its folder", without commands or deletes), and nothing typed on a platform can approve it. The one exception to the waiting is you, on Discord, once you switched "Send approval requests from all my bots to my Discord DMs" on: then the bot waits for your button in your own direct messages.
 - **Approvals in your own direct messages (Discord only, off by default).** "Send approval requests from all my bots to my Discord DMs" lets the bot on Discord send you, and only you, the requests of all your bots with buttons to answer them; see [Approvals](#approvals-levels-and-learned-trust), which also has the picture of the switch. It needs "This is me" on your own name, and goes off again when that mark moves or the bot gets another token. Telegram and Slack have no such buttons.
+- **Results of scheduled tasks in your own direct messages (Discord only, chosen per task).** See [Send me the result](#send-me-the-result-in-your-own-direct-messages-on-discord). It is a choice of its own and works with approval requests on or off.
 - **How the bot behaves** is set per platform, with three presets to start from ("Just me", "People I approved", "Anyone") and the settings themselves below them:
   - *What the bot knows.* By default nothing from this PC. You can let it use the answering bot's saved memory (read only). The notes about you, and a short recap of your latest chat with that bot in the app, go only to the approved person you marked with "This is me", and only in a direct message with them. Without that mark nobody gets either.
   - *When it answers.* By default direct messages, mentions and its command. It can also answer every message in the channels or groups you ticked. Each platform needs a switch of its own for that (Discord: the Message Content intent; Telegram: group privacy off; Slack: two more event subscriptions); the page lists the steps. If Discord refuses the intent the bot stops and says so.
@@ -587,6 +600,7 @@ This is the single reference for the state of every feature. The tour sections a
 | Bots, Team page, hand-offs, group chats | Works (tested here) | A late result does not wake a bot |
 | Lead bot and goals (tasks handed out side by side) | Works (tested here), with a scripted model only | How a real model plans is unknown; a helper that is not a copy of the lead has no folder unless both bots share one; a continued goal restarts its unfinished tasks; routines wait while a goal runs |
 | Scheduled tasks | Works (tested here) | Run only while the app is running; a missed time is made up once, at the next start |
+| Results of scheduled tasks in your Discord direct messages | Tested against mock services only | Never met the real Discord; the text is kept by Discord; a result can be missing there after a crash or a broken connection, never doubled |
 | Working with the window closed (notification area, start with Windows, notifications, pause) | Tested against mock services only | Never run on a Windows desktop or any real desktop; no service outlives the app |
 | Mail-triggered tasks | Tested against mock services only | Fixed token budget; "email your bot" not on Microsoft 365, and its sender check never met a real mail service |
 | Mail (IMAP, Gmail, Microsoft 365) | Tested against mock services only | No real mail server or account; Google and Microsoft need an app registration (your own, or one that came with your copy) |
@@ -690,6 +704,7 @@ Each line was checked against the code on 2026-12-07, and looked up in the code 
 - **A low-integrity container** as a second line on Windows, should PowerShell prove unusable inside an AppContainer somewhere. Agreed as the fallback, not built.
 - **WhatsApp, Teams, Signal**, and email as a chat channel.
 - **Answering a request from Telegram or Slack.** Only Discord has the buttons. Also not built for Discord: "Always" for a request that was left for later, and a wait for your button in a turn with any bot other than the one that answers you there.
+- **Sending a task's result anywhere but the app and Discord.** Telegram is meant to be next; mail and Slack are not planned yet.
 - **Learned trust for anything but sending mail and Git on Windows.** A `push`, a command that throws work away and `clone` are never learned, and nothing is learned from an answer given on Discord.
 - **A switch for light or dark in the app.** The window follows the system's setting.
 - **Google Sheets, and writing Excel files.**
@@ -706,6 +721,7 @@ Each line was checked against the code on 2026-12-07, and looked up in the code 
 - **The notification area icon, Windows notifications and starting with Windows**: stand-ins only.
 - **Installing the app**: the installer is built; nobody has run it.
 - **Answering a request from Discord.** Proven only against the project's stand-in for Discord, with a scripted model, on the hosted Linux and Windows runners. Not known: whether the real service reports a pressed button in a direct message the way its documentation says (if it does not, no button answers and requests wait in the app as before), and how the messages look in the real app.
+- **Results of scheduled tasks on Discord.** Proven only against the project's stand-in for Discord, with a scripted model. Not known: whether the real Discord draws no preview of a link when asked not to, how the messages look there, and whether twelve results an hour stay under its own limits.
 - **Everything that talks to an outside service except the four database engines**: stand-ins only. For databases: no hosted service, no SQL Server on Windows, no certificate from a public authority.
 - **Everything a real model does**: how well it uses the tools, splits a goal into tasks, respects "this is data", behaves at Trusted or Full auto, or what any of it costs.
 - **The Linux command container for an ordinary user**: tested as root in a container only.
