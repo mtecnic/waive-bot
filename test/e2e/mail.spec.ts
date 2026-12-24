@@ -360,6 +360,11 @@ test('E3: a second folder ticked on the mailbox card is fetched and can be searc
   const before = (await status())?.messages ?? 0;
   world.mail.addMessage('INBOX', rawMail({ from: 'erin@customer.example', to: IMAP_USER, subject: 'Fresh this minute', text: 'Do you still have the green vase?' }));
   await expect.poll(async () => (await status())?.messages ?? 0, { timeout: 15_000 }).toBe(before + 1);
+
+  // The same mailbox connected again (a new password, say): the folder stays ticked and what the bot may do stays.
+  expect(await connectImapMailbox(page)).toBe(id);
+  const saved = (await page.evaluate('window.waivebot.settings.get().then((s) => s.mail.mailboxes)')) as { id: string; folders: string[]; grants: { botId: string; read: boolean }[] }[];
+  expect(saved.map((entry) => ({ id: entry.id, folders: entry.folders, bots: entry.grants.filter((grant) => grant.read).map((grant) => grant.botId) }))).toEqual([{ id, folders: ['Archive'], bots: ['assistant'] }]);
 });
 
 test('E3: against a mail server that cannot announce new mail the card says mail is checked every N minutes, and mail still arrives that way', async () => {
