@@ -1138,6 +1138,6 @@ The owner asked for true automation with Git and approved both as settings that 
 
 **Requirement whose status changed:** none.
 
-**Existing tests changed, because behaviour changed on purpose.** `patterns.test.ts` and `settings.test.ts`: the default settings have two more fields, both false. `patterns.test.ts`: a push is a pattern now, with its branch. `gitKind.test.ts`: a push has a table of options and two labels; that it is "never" without the setting is tested as before. `gitCheck.test.ts` and `gitReal.test.ts`: the judgement of four commands carries one more field. `gitRoute.test.ts`: one sentence of the container's description names the setting.
+**Existing tests changed, because behaviour changed on purpose.** `patterns.test.ts` and `settings.test.ts`: the default settings have two more fields, both false. `patterns.test.ts`: a push is a pattern now, with its branch. `gitKind.test.ts`: a push has a table of options and two labels; that it is "never" without the setting is tested as before. `gitCheck.test.ts` and `gitReal.test.ts`: the judgement of four commands carries one more field. `gitRoute.test.ts`: one sentence of the container's description and two on the approval card name the settings. `flows/templates.test.ts`: the workflow "Check my code changes" says that on Windows it can do its job only with the second setting, where it said never.
 
 **Tests.** See ARCHITECTURE.md, 24.2. **Never tried on a Windows desktop, with a real model or against a real Git server.**

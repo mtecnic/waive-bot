@@ -257,7 +257,8 @@ describe('run_command: a Git command where the Windows container may not open NU
     expect(GIT_OUTSIDE_REASON).toMatch(/Git cannot start inside the container/);
     expect(GIT_OUTSIDE_REASON).toMatch(/can read and change whatever your account can/);
     expect(GIT_OUTSIDE_REASON).toMatch(/no “Always allow”/);
-    expect(GIT_OUTSIDE_REASON).toMatch(/never runs in scheduled or unattended work/);
+    expect(GIT_OUTSIDE_REASON).toMatch(/never runs in scheduled or unattended work, unless you switched on in Settings/);
+    expect(GIT_OUTSIDE_REASON).toMatch(/throw work away is asked about every time, and so is a push, unless you switched on in Settings/);
     // The host and the main process must name the same key.
     expect(MAIN_PREFIX).toBe(OUTSIDE_CONTAINER_RULE_PREFIX);
   });

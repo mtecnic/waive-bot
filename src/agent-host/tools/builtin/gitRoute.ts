@@ -118,7 +118,7 @@ export async function commandUsesGit(classification: Pick<CommandClassification,
 
 /** What a workflow is told when its check command is a Git command on a PC where Git only runs outside the container. */
 export const GIT_CHECK_REFUSED =
-  'The check command was not run: it is a Git command, and on this PC Git cannot start inside the protective container. Outside it a Git command runs only after you approve it while you are there, so it is never run by a workflow. Use a check that does not need Git.';
+  'The check command was not run: it is a Git command, and on this PC Git cannot start inside the protective container. Outside it, only a Git command a bot asked for can run, never the check command of a workflow. Use a check that does not need Git.';
 
 /**
  * The same question for a command line that has not been classified yet (a workflow's check command). A line
