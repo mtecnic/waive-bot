@@ -235,7 +235,7 @@ State: Works (tested here), on the hosted Windows runner only
 
 ### Approvals, levels and learned trust
 
-**One inbox for every question, answered where you are.** A file write, a command, a web page, an email, a hand-off: each waits with its complete content. The answers are allow once, allow for this task, always allow, or don't allow; a request shows only the answers that suit it. Sending mail has no "always allow" button; that is what a sending rule, or learned trust, is for. With no answer, nothing is done.
+**One inbox for every question, answered where you are.** A file write, a command, a web page, an email, a hand-off: each waits with its complete content. The answers are allow once, allow for this task, always allow, or don't allow; a request shows only the answers that suit it. "Allow for this task" is for the time you are there: what the bot asks for later in the same task while nobody is there is put to you again. Sending mail has no "always allow" button; that is what a sending rule, or learned trust, is for. With no answer, nothing is done.
 
 **Three places to answer, all in the app's window.**
 
@@ -256,7 +256,7 @@ An action is shown as waiting only when you are really being asked: one that a r
 
 #### Five levels, per bot
 
-How much a bot does without asking is yours to set on the Bots page, and for one conversation in the chat's "Asking" picker, which shows the bot's level until you choose another:
+How much a bot does without asking is yours to set on the Bots page, and for one conversation in the chat's "Asking" picker, which shows the bot's level until you choose another. A looser level chosen in a chat counts while you are there; what runs there without you is held to the stricter of the two:
 
 | Level | Runs without asking | Still asks |
 |---|---|---|
@@ -360,9 +360,10 @@ State: Works (tested here)
 - **Team page**: who is working, waiting or resting, with Stop, the conversation, and a side chat for each task. Resting bots collapse.
 - **Hand-offs**: a bot can hand a task to another bot in the background and gets a summary back. You can name a bot with @ to give it a task.
 - **Carrying on by itself**: when a job a bot handed out comes back and you are not talking to that bot, it reads the result and goes on with what you had asked for. The conversation says so first, in the app's words: "A background job came back, so Assistant carried on by itself.", with the name of the job.
-  - *It gets no new power.* Whatever needs your yes waits on the Approvals page and is not done, as with a scheduled task.
-  - *It cannot go on for ever.* At most five times in a row until you write again, and at most ten times an hour in one conversation. Your token and cost limits hold as well. When one of these is reached, the conversation says so once and the result waits for you.
-  - *You go first.* Write while it works and it stops and answers you. After you press Stop it stays quiet until you write again. "Pause all bots" holds it too.
+  - *It gets no new power.* Whatever needs your yes waits on the Approvals page and is not done, as with a scheduled task. An "Allow for this task" you gave while you were there does not answer for it, and a looser level you chose in that chat does not count. "Allow next time" is for exactly what you were shown, once, whichever comes first: you write there, or the bot carries on by itself again.
+  - *It stays on your model.* It runs on the model you last used in that conversation and on no other, not even one you set up to fall back on. If that model cannot be reached, the result waits for you.
+  - *It cannot go on for ever.* At most five times until you write again, however many jobs it handed out and however far apart they come back, and at most ten times an hour in one conversation. Your token and cost limits hold as well. When one of these is reached, the conversation says so once and the result waits for you.
+  - *You go first.* Write while it works and it stops and answers you. After you press Stop, also in the moment before it has begun, it stays quiet until you write again. "Pause all bots" holds it too.
   - *The switch* is in Settings: "When a background job comes back, carry on without waiting for me". It is on by default. Switched off, the result waits for your next message.
 - **Group chats**: two to six bots share one conversation and can pass a question on a limited number of times.
 - **A lead bot and goals**: tick "This is the lead bot" on one bot. Give it a goal on the Team page and it plans the work as tasks, hands them to the bots it may hand work to or to copies of itself, waits for them and writes the final answer. The plan is shown as a tree: every task with its bot, its state, what it has used so far and a short result, with Stop on one task or on everything. Below the level Trusted, the lead asks for your OK before it hands out tasks, and shows the whole plan.
@@ -380,7 +381,7 @@ State: Works (tested here)
 
 ![Part of a bot's page: the list of things it may do, each with a tick box and a plain sentence, and a note that web search cannot work while internet access is off](docs/screenshots/bots-tools.png)
 
-Gaps: carrying on by itself was tried with scripted bots only, so nothing is known about how sensibly a real model goes on, or what that costs. It happens in your own chats in the app and nowhere else: in a group chat a result waits for your next message, and what a scheduled task handed out is shown on the Team page. Goals: every "bot" in the tests was a script, so nothing is known about how well a real model plans or how much a goal costs. Two bots with folders of their own share none, so a helper that is not a copy of the lead works without files unless both bots are given the same folder. A continued goal starts its unfinished tasks from the beginning. While a goal is going, scheduled tasks and other background tasks wait for it. A goal started from a messaging platform loses its "reply here" when the app restarts.
+Gaps: a bot that handed out many jobs whose results come back one by one stops after five of them and waits for you; the rest are read when you write. Carrying on by itself was tried with scripted bots only, so nothing is known about how sensibly a real model goes on, or what that costs. It happens in your own chats in the app and nowhere else: in a group chat a result waits for your next message, and what a scheduled task handed out is shown on the Team page. Goals: every "bot" in the tests was a script, so nothing is known about how well a real model plans or how much a goal costs. Two bots with folders of their own share none, so a helper that is not a copy of the lead works without files unless both bots are given the same folder. A continued goal starts its unfinished tasks from the beginning. While a goal is going, scheduled tasks and other background tasks wait for it. A goal started from a messaging platform loses its "reply here" when the app restarts.
 
 State: Works (tested here)
 
