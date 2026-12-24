@@ -88,6 +88,7 @@ Every line below is built. What kind of test stands behind it, and on which mach
 - A result that finished while Discord could not be reached is sent when the connection is back, once, unless it is more than a day old.
 - Notifications say that something waits or finished, in fixed words and counts only, and each kind can be switched off.
 - "Start with Windows" and "Keep this computer awake while a bot is working" exist and are off by default.
+- On Windows a sleeping computer can be woken for a task or reminder: tick "If this computer is asleep, wake it for this" on its form. The form says so when the power plan does not allow it.
 
 ### Messaging
 

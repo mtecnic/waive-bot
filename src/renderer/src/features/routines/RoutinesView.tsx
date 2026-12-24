@@ -21,6 +21,8 @@ import { MailFields, senderCheckOf } from './MailFields';
 import { SEND_RESULT_COPY, SendResultField } from './SendResultField';
 import { describeTrigger, EMPTY_FOLDER_WHEN, EMPTY_MAIL_WHEN, EMPTY_WHEN, fromTrigger, isTimed, MIN_PROMPT_CHARS, needsAttention, plainError, QUIET_REPLY, runLabelWithWaiting, toTrigger, WEEKDAYS } from './schedule';
 import type { MailWhen, WhenForm, WhenKind } from './schedule';
+import { WAKE_COPY } from './wakeCopy';
+import { WakeField } from './WakeField';
 import './routines.css';
 
 
@@ -163,7 +165,7 @@ export function RoutinesView() {
     const botId = botOf(routine.botId) === undefined && routine.remind === undefined ? (bots?.[0]?.id ?? routine.botId) : routine.botId;
     const perHour = routine.rateCap.perMs === 3_600_000 ? routine.rateCap.maxRuns : DEFAULT_MAX_RUNS;
     const policy = catchUpPolicy(routine);
-    setDraft({ id: routine.id, saveId: routine.id, name: routine.name, prompt: routine.prompt, botId, heartbeat: routine.heartbeat, when: fromTrigger(routine.trigger), maxRunsPerHour: perHour, catchUp: policy.enabled, catchUpHours: Math.max(1, Math.round(policy.maxLateMs / 3_600_000)), toDiscord: routine.alsoSendTo?.includes('discord-dm') === true, ...(routine.remind !== undefined ? { remind: true } : {}) });
+    setDraft({ id: routine.id, saveId: routine.id, name: routine.name, prompt: routine.prompt, botId, heartbeat: routine.heartbeat, when: fromTrigger(routine.trigger), maxRunsPerHour: perHour, catchUp: policy.enabled, catchUpHours: Math.max(1, Math.round(policy.maxLateMs / 3_600_000)), toDiscord: routine.alsoSendTo?.includes('discord-dm') === true, wake: routine.wakeComputer === true, ...(routine.remind !== undefined ? { remind: true } : {}) });
   };
 
   const patchWhen = (patch: Partial<WhenForm>): void => setDraft((current) => (current === null ? current : { ...current, when: { ...current.when, ...patch } }));
@@ -246,6 +248,8 @@ export function RoutinesView() {
         ...(byMail || remind ? {} : { catchUp: { enabled: draft.catchUp ?? true, maxLateMinutes: catchUpMinutes(draft.catchUpHours) } }),
         // The main process keeps this one and refuses it when it cannot be done.
         ...(!remind && draft.toDiscord === true ? { alsoSendTo: ['discord-dm'] } : {}),
+        // Nothing to wake for where something that happens starts the task.
+        ...(!byMail && draft.wake === true ? { wakeComputer: true } : {}),
       };
       const saved = await window.waivebot.routines.save(routine);
       if (!alive.current) return;
@@ -404,6 +408,7 @@ export function RoutinesView() {
                     {routine.remind !== undefined ? ` · only reminds you${routine.remind === 'bot' ? `, set by ${bot ?? 'a bot that was deleted'}` : ''}` : bot !== undefined ? ` · ${bot}` : ''}
                     {routine.heartbeat ? ' · quiet when there is nothing to report' : ''}
                     {routine.alsoSendTo?.includes('discord-dm') === true ? <span data-testid="routine-sends">{` · ${SEND_RESULT_COPY.inList}`}</span> : null}
+                    {routine.wakeComputer === true ? <span data-testid="routine-wakes">{` · ${WAKE_COPY.inList}`}</span> : null}
                   </span>
                   {bot === undefined && routine.remind === undefined && (
                     <span className="routine-orphan" data-testid="routine-orphan">
@@ -600,6 +605,7 @@ export function RoutinesView() {
             </label>
           )}
           {draft.when.kind !== 'once' && draft.when.kind !== 'mail' && draft.when.kind !== 'folder' && draft.when.kind !== 'webhook' && <p className="muted">Times are in this computer’s time zone ({timezone}).</p>}
+          {draft.when.kind !== 'mail' && draft.when.kind !== 'folder' && draft.when.kind !== 'webhook' && <WakeField wake={draft.wake === true} remind={draft.remind === true} onChange={(wake) => setDraft({ ...draft, wake })} />}
           {draft.remind === true ? (
             <RemindersToDiscordField onOpenMessaging={() => setView('gateway')} />
           ) : (

@@ -25,6 +25,8 @@ export interface Draft {
   catchUpHours?: number;
   /** "Send me the result": also to the owner's direct messages on Discord. Unset means in the app only. */
   toDiscord?: boolean;
+  /** For a task with a time, on Windows: end the computer's sleep for it. Unset means no. */
+  wake?: boolean;
 }
 
 type DraftUpdate = Draft | null | ((current: Draft | null) => Draft | null);
