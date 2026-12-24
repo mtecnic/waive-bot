@@ -125,13 +125,13 @@ describe('Git command kinds: what changes the repository on this computer and th
 });
 
 describe('Git command kinds: fetching, and why sending is none', () => {
-  it('what fetches is `fetch`: fetch, pull and ls-remote, from the one remote the command names or the default one', () => {
+  it('what fetches is `fetch`: fetch and ls-remote, from the one remote the command names or the default one', () => {
     expect(judge('fetch')).toMatchObject({ learnable: true, kind: 'fetch', sub: 'fetch', remote: null });
     expect(judge('fetch origin')).toMatchObject({ kind: 'fetch', remote: 'origin' });
     expect(judge('fetch --prune --tags origin main')).toMatchObject({ kind: 'fetch', remote: 'origin' });
     expect(judge('fetch --depth=1 upstream')).toMatchObject({ kind: 'fetch', remote: 'upstream' });
-    expect(judge('pull')).toMatchObject({ kind: 'fetch', sub: 'pull', remote: null });
-    expect(judge('pull --ff-only origin main')).toMatchObject({ kind: 'fetch', remote: 'origin' });
+    // A pull is two commands in one, and the second reads the repository's settings after the other side had its time.
+    for (const line of ['pull', 'pull --ff-only origin main', 'pull --rebase']) expect(kind(line), line).toBe('never:fetches-and-merges');
     expect(judge('ls-remote --heads origin')).toMatchObject({ kind: 'fetch', sub: 'ls-remote', remote: 'origin' });
     expect(judge('fetch https://example.test/team/site.git main')).toMatchObject({ kind: 'fetch', remote: 'https://example.test/team/site.git' });
   });
@@ -165,9 +165,9 @@ describe('Git command kinds: fetching, and why sending is none', () => {
     expect(kind('clone --depth=1 https://example.test/team/site.git copy')).toBe('never:makes-a-repository');
   });
 
-  it('a fetch that maps what it brings onto names of its own, and a pull that rebases, are never learned', () => {
-    for (const line of ['fetch origin main:main', 'fetch origin +refs/heads/*:refs/heads/*', 'pull origin +main', 'fetch origin refs/heads/*']) expect(kind(line), line).toBe('never:fetch-maps-refs');
-    for (const line of ['pull --rebase', 'pull -r', 'pull --rebase=interactive', 'pull --autostash', 'fetch --prune-tags', 'fetch -P', 'fetch --refmap=x origin', 'fetch --filter=blob:none origin', 'pull --verify-signatures']) expect(kind(line), line).toBe('never:unknown-option');
+  it('a fetch that maps what it brings onto names of its own is never learned', () => {
+    for (const line of ['fetch origin main:main', 'fetch origin +refs/heads/*:refs/heads/*', 'fetch origin +main', 'fetch origin refs/heads/*']) expect(kind(line), line).toBe('never:fetch-maps-refs');
+    for (const line of ['fetch --prune-tags', 'fetch -P', 'fetch --refmap=x origin', 'fetch --filter=blob:none origin', 'merge --verify-signatures v1', 'merge --autostash v1']) expect(kind(line), line).toBe('never:unknown-option');
   });
 });
 
@@ -189,7 +189,6 @@ describe('H1: options are matched whole against a list per subcommand; anything 
       'commit --file=/etc/passwd',
       'commit --templat=/etc/passwd',
       'merge --strateg=ours feature',
-      'pull --rebas',
       'status --ignore-submod=none',
       'add --pathspec-from-fil=/tmp/x',
       'log --show-sig',
@@ -238,8 +237,7 @@ describe('H1: options are matched whole against a list per subcommand; anything 
       'fetch --all',
       'fetch --multiple a b',
       'fetch --some-new-option origin',
-      'pull -s ours',
-      'pull -X theirs',
+      'merge -X theirs',
       'ls-remote --server-option=x origin',
       'ls-remote -o x origin',
       'checkout --recurse-submodules main',
@@ -342,7 +340,6 @@ describe('N1: a long option never takes the next word; its value is glued on wit
       'log -n',
       'ls-files -x',
       'merge -m',
-      'pull -j',
       'revert -m',
       'show -G',
       'show -S',

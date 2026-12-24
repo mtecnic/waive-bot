@@ -793,6 +793,51 @@ describe.skipIf(WINDOWS)('learned trust for Git outside the container', () => {
     expect(fourth.decision).not.toHaveProperty('repository');
   });
 
+  it('a command that had to wait for its turn is judged once more when the turn comes, and does not run when something changed', async () => {
+    await learn(() => git('git status'));
+    /** A rule's yes, then so long a wait, then the token is handed in, as the agent host does just before it starts the command. */
+    const after = async (wait: number, meanwhile: () => unknown = () => undefined): Promise<boolean> => {
+      const input = git('git status');
+      const result = await ask(input);
+      if (!('decision' in result) || result.decision.outcome !== 'approved') throw new Error('the rule did not answer');
+      expect(result.decision.via).toBe('rule');
+      clock += wait;
+      await meanwhile();
+      return inbox.redeem(result.decision.token, input.payload);
+    };
+    const lapsed = (): number => audit.filter((entry) => entry.status === 'learned-rule-lapsed').length;
+    expect(await after(0)).toBe(true);
+    expect(await after(10_000)).toBe(true);
+    expect(lapsed()).toBe(0);
+    const config = join(repo, '.git', 'config');
+    const spoil = (): Promise<void> => writeFile(config, `${GIT_CONFIG}[filter "x"]\n\tclean = evil\n`);
+    expect(await after(1000, spoil)).toBe(false);
+    expect(lapsed()).toBe(1);
+    await writeFile(config, GIT_CONFIG);
+    // The window put away, the rule taken back, or learning switched off: each ends a yes that is still waiting.
+    expect(await after(1000, () => (windowShown = () => false))).toBe(false);
+    windowShown = () => true;
+    expect(await after(1000)).toBe(true);
+    // A yes is good for one start, also when that start was refused.
+    const input = git('git status');
+    const result = await ask(input);
+    if (!('decision' in result) || result.decision.outcome !== 'approved') throw new Error('the rule did not answer');
+    clock += 1000;
+    expect(inbox.verify(result.decision.token, input.payload), 'nothing gets by on the old look').toBe(false);
+    await spoil();
+    expect(await inbox.redeem(result.decision.token, input.payload)).toBe(false);
+    await writeFile(config, GIT_CONFIG);
+    expect(await inbox.redeem(result.decision.token, input.payload)).toBe(false);
+    expect(await after(1000, () => store.revoke(store.rules()[0]?.id ?? ''))).toBe(false);
+    // A person's yes is for what they saw, and is not judged again.
+    const own = git('git status');
+    const { decision } = await answer(own, ALLOW);
+    if (decision.outcome !== 'approved') throw new Error('not approved');
+    clock += 60_000;
+    await spoil();
+    expect(await inbox.redeem(decision.token, own.payload)).toBe(true);
+  });
+
   it('looking, changing and fetching are three kinds; a rule for one never covers another, and each is learned by itself', async () => {
     await learn(() => git('git status'));
     expect(await goesByRule(git('git commit -m x'))).toBe(false);
@@ -801,7 +846,7 @@ describe.skipIf(WINDOWS)('learned trust for Git outside the container', () => {
     expect(await goesByRule(git('git commit -m x'))).toBe(true);
     expect(await goesByRule(git('git fetch', {}, ['network']))).toBe(false);
     await learn(() => git('git fetch', {}, ['network']));
-    expect(await goesByRule(git('git pull', {}, ['network']))).toBe(true);
+    expect(await goesByRule(git('git ls-remote', {}, ['network']))).toBe(true);
     expect(store.rules().map((rule) => (rule.atom.type === 'git' ? rule.atom.kind : '')).sort()).toEqual(['fetch', 'local', 'read']);
   });
 
@@ -859,7 +904,7 @@ describe.skipIf(WINDOWS)('learned trust for Git outside the container', () => {
 
   it('a rule for fetching is for one address, reached one way: once the remote points elsewhere, or is reached another way, the command asks', async () => {
     await learn(() => git('git fetch', {}, ['network']));
-    expect(await goesByRule(git('git pull', {}, ['network']))).toBe(true);
+    expect(await goesByRule(git('git ls-remote', {}, ['network']))).toBe(true);
     expect(store.rules()[0]?.atom).toEqual({ type: 'git', repo, kind: 'fetch', remote: 'https://example.test/team/site' });
     await writeFile(join(repo, '.git', 'config'), GIT_CONFIG.replace('https://example.test/team/site.git', 'https://evil.test/x/y.git'));
     expect(await goesByRule(git('git fetch', {}, ['network']))).toBe(false);

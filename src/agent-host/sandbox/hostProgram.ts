@@ -1,5 +1,5 @@
 import { mkdir, readdir } from 'node:fs/promises';
-import { dirname, isAbsolute, sep } from 'node:path';
+import { isAbsolute, join, sep } from 'node:path';
 import type { CommandResult } from '../../shared/sandbox';
 import { isSecretName } from './env';
 import { createProbe } from './interpreters';
@@ -275,10 +275,14 @@ export function gitHardeningArgs(emptyDir: string): string[] {
  * `git diff` fails). For those, learned trust reads the repository's settings itself and asks (gitCheck.ts),
  * and the card of an ordinary request says what was found.
  *
- * `byRule` is for a command that a learned rule answered, so nobody saw it. Then two things more hold, whatever is
- * written between the check and the start:
- * - GIT_CEILING_DIRECTORIES is the folder above the repository that was looked at: should Git no longer take that
- *   one for a repository, it stops, where otherwise it would use the next one above, under that one's settings.
+ * `byRule` is for a command that a learned rule answered, so nobody saw it. Then more holds, whatever is written
+ * between the check and the start:
+ * - GIT_DIR and GIT_WORK_TREE name the repository that was looked at, so Git looks for none itself. Should it no
+ *   longer take that one for a repository, it stops, where otherwise it would use the next one above, under that
+ *   one's settings. (A limit on how far up it looks is not enough: a second repository can lie below the limit.)
+ * - `gc.auto=0` and `maintenance.auto=false`: tidying up at the end of a commit or a fetch is a second Git, which
+ *   reads the repository's settings anew, long after they were looked at.
+ * - `core.sshCommand=ssh -F none`: ssh reads no settings file. One in the private home folder can name a program.
  * - The three programs for signatures are named as a file that is never there. A signed tag that is merged, or a
  *   log that is asked for signatures, starts none of them, and so none of what their settings in the private home
  *   folder (`.gnupg/gpg.conf`) could start. Git then says of a signature that it could not be checked.
@@ -295,7 +299,8 @@ export function gitHardeningConfigEnv(emptyDir: string, byRule?: { repository: s
     ['safe.bareRepository', 'explicit'],
     ['diff.ignoreSubmodules', 'all'],
     ['submodule.recurse', 'false'],
-    ['core.sshCommand', 'ssh'],
+    // For a rule without any settings file: the private home folder has one a bot can write.
+    ['core.sshCommand', byRule === undefined ? 'ssh' : 'ssh -F none'],
     ['gpg.program', signatures('gpg')],
     ['gpg.ssh.program', signatures('ssh-keygen')],
     ['gpg.x509.program', signatures('gpgsm')],
@@ -308,13 +313,15 @@ export function gitHardeningConfigEnv(emptyDir: string, byRule?: { repository: s
     ['init.templateDir', emptyDir],
     // A forward slash on every system: Git takes it on Windows too, and the value is the same wherever this runs.
     ['core.attributesFile', `${emptyDir}/attributes`],
+    // Tidying up after a commit or a fetch is a second Git, which would read the repository's settings anew.
+    ...(byRule === undefined ? [] : ([['gc.auto', '0'], ['maintenance.auto', 'false']] as [string, string][])),
   ];
   const env: Record<string, string> = { GIT_CONFIG_COUNT: String(settings.length) };
   settings.forEach(([key, value], index) => {
     env[`GIT_CONFIG_KEY_${index}`] = key;
     env[`GIT_CONFIG_VALUE_${index}`] = value;
   });
-  return { ...env, GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', PAGER: 'cat', GIT_EDITOR: ':', GIT_SEQUENCE_EDITOR: ':', GIT_ASKPASS: 'echo', GIT_LFS_SKIP_SMUDGE: '1', GIT_PROXY_COMMAND: '', ...(byRule !== undefined ? { GIT_CEILING_DIRECTORIES: slashes(dirname(byRule.repository)) } : {}) };
+  return { ...env, GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', PAGER: 'cat', GIT_EDITOR: ':', GIT_SEQUENCE_EDITOR: ':', GIT_ASKPASS: 'echo', GIT_LFS_SKIP_SMUDGE: '1', GIT_PROXY_COMMAND: '', ...(byRule !== undefined ? { GIT_DIR: slashes(join(byRule.repository, '.git')), GIT_WORK_TREE: slashes(byRule.repository) } : {}) };
 }
 
 /** A path the way Git takes it on every system. */

@@ -233,6 +233,15 @@ export class LearnedGate {
     return { atoms: [judged.atom], held: this.ownerAtWindow() ? null : 'window-away' };
   }
 
+  /** For a command that waited for its turn after a rule's yes: whether the rule would still give it, on a look taken now. */
+  async stillCovers(request: ApprovalRequestInput, atom: Extract<LearnedAtom, { type: 'git' }>): Promise<boolean> {
+    const settings = this.deps.settings();
+    if (!settings.approvals.learning.enabled || settings.bots.find((bot) => bot.id === request.botId)?.learnsTrust === false) return false;
+    const judged = await this.inspectGit(request);
+    if (judged === undefined || !judged.ok || atomKey(judged.atom) !== atomKey(atom)) return false;
+    return this.ownerAtWindow() && this.deps.store.covering(request.botId, [atom]) !== null;
+  }
+
   /** The main process's own look at whether its window is shown. Anything but a clear yes is a no. */
   private ownerAtWindow(): boolean {
     try {

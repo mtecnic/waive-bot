@@ -434,7 +434,7 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
       expect(connections.length).toBeGreaterThan(0);
 
       expect(await asks(`git ls-remote '${address}'`)).toBe('address-not-https-or-ssh');
-      expect(await asks(`git pull '${address}' main`)).toBe('address-not-https-or-ssh');
+      expect(await asks(`git fetch '${address}' main`)).toBe('address-not-https-or-ssh');
       // A push is never a rule's to answer, wherever it goes.
       expect(await asks(`git push '${address}' main`)).toBe('git-sends');
       await writeFile(join(repo, '.git', 'config'), `${await readFile(join(repo, '.git', 'config'), 'utf8')}[remote "origin"]\n\turl = ${address}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`);
@@ -509,7 +509,6 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
       { option: 'blame -L', args: ['blame', '-L', '--porcelain', 'f.txt'], control: { args: ['blame', '--porcelain', 'f.txt'], shows: /^author /m }, took: (run) => (expect(run.code).not.toBe(0), expect(run.out).not.toMatch(/^author /m)) },
       // A number of jobs: "--dry-run" is none. Git stops before it would talk to anybody.
       { option: 'fetch -j', args: ['fetch', '-j', '--dry-run'], took: (run) => (expect(run.code).not.toBe(0), expect(run.out).toMatch(/`j'|`jobs'/)) },
-      { option: 'pull -j', args: ['pull', '-j', '--dry-run'], took: (run) => (expect(run.code).not.toBe(0), expect(run.out).toMatch(/`j'|`jobs'/)) },
       { option: 'branch -u', args: ['branch', '-u', '--quiet'], took: (run) => (expect(run.code).not.toBe(0), expect(run.out).toContain("'--quiet'")) },
       { option: 'switch -c', args: ['switch', '-c', '--detach'], took: (run) => (expect(run.code).not.toBe(0), expect(run.out).toContain("'--detach'")) },
       { option: 'cherry-pick -m', args: ['cherry-pick', '-m', '--no-commit', 'other'], took: (run) => (expect(run.code).not.toBe(0), expect(run.out).toMatch(/`m'|`mainline'|mainline/)) },
@@ -572,12 +571,15 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
     await writeFile(join(other, 'secret.txt'), 'OUTSIDE-CONTENT\n');
     git(other, ['add', 'secret.txt'], setup);
     git(other, ['commit', '-q', '-m', 'secret'], setup);
-    const commit = git(other, ['rev-parse', 'HEAD'], setup).out.trim();
+    // The folder of a loose object is named by the first two characters of its name, which nobody chooses. One this
+    // repository has already cannot be replaced by a link here, so commits are made until there is one it has not.
+    const nameOf = (): string => git(other, ['rev-parse', 'HEAD'], setup).out.trim();
+    while (existsSync(join(repo, '.git', 'objects', nameOf().slice(0, 2)))) expect(git(other, ['commit', '-q', '--amend', '-m', `secret ${nameOf()}`], setup).code).toBe(0);
+    const commit = nameOf();
     expect(git(repo, ['cat-file', '-e', commit]).code).not.toBe(0);
 
     // A loose-object folder that is really the other repository's.
     const two = commit.slice(0, 2);
-    expect(existsSync(join(repo, '.git', 'objects', two))).toBe(false);
     await symlink(join(other, '.git', 'objects', two), join(repo, '.git', 'objects', two));
     expect(git(repo, ['cat-file', '-t', commit]).out.trim()).toBe('commit');
     expect(await judge('git log')).toEqual({ ok: false, why: 'link-in-git-folder', repository: true, kind: 'read' });
@@ -761,6 +763,32 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
     await mkdir(join(home, '.gnupg'));
     await writeFile(join(home, '.gnupg', 'gpg.conf'), 'dirmngr-program /tmp/anything\n');
     expect(await asks('git merge --no-edit v1')).toBe('home-gnupg-settings');
+  });
+
+  it('by rule, no second Git tidies up after a commit, and ssh is told to read no settings file', async () => {
+    const setup = routeEnv({ GIT_CONFIG_COUNT: '0' });
+    const programs = join(base, 'programs');
+    await mkdir(programs);
+    await writeFile(join(programs, 'ssh'), `#!/bin/sh\necho "$@" > ${mark}\nexit 1\n`);
+    await chmod(join(programs, 'ssh'), 0o755);
+    const PATH = `${programs}:${process.env['PATH'] ?? ''}`;
+    const byRule = { ...routeEnv({ PATH }), ...gitHardeningConfigEnv(noHooks, { repository: repo }) };
+    // That second Git would read the settings anew, whatever they say by then.
+    const started = async (env: Record<string, string>): Promise<string> => {
+      const trace = join(base, 'trace.txt');
+      await rm(trace, { force: true });
+      expect(git(repo, ['commit', '--allow-empty', '-m', 'x'], { ...env, GIT_TRACE: trace }).code).toBe(0);
+      return readFile(trace, 'utf8');
+    };
+    expect(await started(routeEnv())).toMatch(/run_command: .*git (maintenance run|gc) .*--auto/);
+    expect(await started(byRule)).not.toContain('run_command:');
+    git(repo, ['remote', 'add', 'box', 'git@box.invalid:shop.git'], setup);
+    for (const [env, first] of [[routeEnv({ PATH }), ''], [byRule, '-F none ']] as const) {
+      git(repo, ['fetch', 'box'], env);
+      const said = await readFile(mark, 'utf8');
+      expect(said).toContain('git@box.invalid');
+      expect(said.startsWith('-F none ')).toBe(first !== '');
+    }
   });
 
   it('N8: the index as real Git writes it is read the way Git reads it, in every version, and a repository inside is found', async () => {

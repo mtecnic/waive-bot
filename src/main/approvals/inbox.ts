@@ -22,7 +22,7 @@ import { sheetTickFor } from '../sheetTicks';
 import type { TickedRows } from '../sheetTicks';
 import { payloadHash } from './hash';
 import { SheetRowCount } from './sheetRowCount';
-import type { LearnedNotice, LearnedRule, LearnProgress } from '../../shared/learnedTrust';
+import type { LearnedAtom, LearnedNotice, LearnedRule, LearnProgress } from '../../shared/learnedTrust';
 import { patternKey } from './learnedGate';
 import type { Judged, LearnedGate, LearnPlace } from './learnedGate';
 import type { ConnectionGone } from './rules';
@@ -167,6 +167,8 @@ export const QUEUED_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 export const MESSAGING_NEXT_RUN_LIFETIME_MS = 60 * 60 * 1000;
 /** A token is used at once by the action it was issued for; this only bounds a stuck caller. */
 export const TOKEN_LIFETIME_MS = 5 * 60 * 1000;
+/** For so long what was seen in a repository is taken to be so still. From the answer to the start takes a few thousandths of a second. */
+const LOOK_HOLDS_MS = 250;
 /** "For this task" does not outlive a working day; a task still going after that asks again. */
 const TASK_GRANT_LIFETIME_MS = 24 * 60 * 60 * 1000;
 /** A runaway bot cannot bury the inbox or grow its file without bound. */
@@ -211,6 +213,8 @@ interface IssuedToken {
   request: ApprovalRequestInput;
   /** The owner's tick for a spreadsheet that gave this yes. It is looked at again when the token is used. */
   tick?: TickedRows;
+  /** The Git pattern of the learned rule that gave this yes, and when the repository had been looked at. */
+  git?: { atom: Extract<LearnedAtom, { type: 'git' }>; lookedAt: number };
 }
 
 /**
@@ -499,9 +503,11 @@ export class ApprovalInbox {
       // The repository is looked at once, for the rule and for the card alike, and for the card also where no
       // rule could apply: what it finds can run a program for an owner who clicks Allow just the same.
       let inspected: Awaited<ReturnType<LearnedGate['inspectGit']>>;
+      let lookedAt = 0;
       if (this.deps.learned !== undefined && resolution.mustAsk !== null) {
         try {
           inspected = await this.deps.learned.inspectGit(request);
+          lookedAt = this.deps.now().getTime();
           if (inspected !== undefined && !inspected.ok) repositoryConcern = inspected.repository === true ? inspected.why : inspected.concern;
         } catch (err) {
           logFault(err);
@@ -528,7 +534,10 @@ export class ApprovalInbox {
             if (!recorded) return denied('audit-unavailable');
             this.deps.learned.store.noteUsed(rules);
             const git = judged.atoms.find((atom) => atom.type === 'git');
-            return { outcome: 'approved', token: this.issueToken(approvalId, hash, 'allow-once', request, now), via: 'rule', ...(git !== undefined ? { repository: git.repo } : {}) };
+            const token = this.issueToken(approvalId, hash, 'allow-once', request, now);
+            const issued = this.tokens.get(approvalId);
+            if (git !== undefined && issued !== undefined) issued.git = { atom: git, lookedAt };
+            return { outcome: 'approved', token, via: 'rule', ...(git !== undefined ? { repository: git.repo } : {}) };
           }
           learn = this.deps.learned.progress(bot.id, judged, place);
         }
@@ -811,6 +820,38 @@ export class ApprovalInbox {
   }
 
   /**
+   * `verify`, for an action that is about to start. A learned rule's yes to a Git command was given on what the
+   * repository held at that moment, and a command can wait for its turn behind others for as long as those take. So
+   * when more than a moment has passed, the repository is looked at once more, and the yes holds only if the rule
+   * would still give it: the same pattern, the rule still there, the owner still at the window. Otherwise it is
+   * used up, and the bot can ask again.
+   */
+  async redeem(token: ApprovalToken, payload: unknown): Promise<boolean> {
+    const parsed = ApprovalToken.safeParse(token);
+    const issued = parsed.success ? this.tokens.get(parsed.data.approvalId) : undefined;
+    if (issued?.git !== undefined && !issued.used && this.lookIsOld(issued.git)) {
+      const { atom } = issued.git;
+      let holds = false;
+      try {
+        holds = (await this.deps.learned?.stillCovers(issued.request, atom)) === true;
+      } catch (err) {
+        logFault(err);
+      }
+      if (!holds) {
+        issued.used = true;
+        await this.record(issued.request, 'learned-rule-lapsed', `approval ${issued.token.approvalId}; the repository, the rule or the window was no longer as it was when the command's turn came`);
+        return false;
+      }
+      issued.git.lookedAt = this.deps.now().getTime();
+    }
+    return this.verify(token, payload);
+  }
+
+  private lookIsOld(git: { lookedAt: number }): boolean {
+    return !(this.deps.now().getTime() - git.lookedAt <= LOOK_HOLDS_MS);
+  }
+
+  /**
    * True only for an unexpired token this inbox issued, presented with the
    * exact payload it was issued for, and only the first time: a token is
    * single-use. One changed byte in the payload is another hash and is refused.
@@ -835,6 +876,8 @@ export class ApprovalInbox {
       return false;
     }
     if (hash !== issued.token.payloadHash) return false;
+    // A learned rule's yes to a Git command that is not fresh any more: only `redeem` can look again.
+    if (issued.git !== undefined && this.lookIsOld(issued.git)) return false;
     issued.used = true;
     if (issued.tick !== undefined) {
       const tick = this.tickCovering(issued.request);

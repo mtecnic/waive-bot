@@ -84,7 +84,7 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
 
   it('fetching is a pattern keyed by the one address it comes from, scheme included; sending is no pattern at all', async () => {
     expect(await judge('git fetch', { findings: ['network'] })).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'fetch', remote: ADDRESS } });
-    expect(await judge('git pull origin main', { findings: ['network'] })).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'fetch', remote: ADDRESS } });
+    expect(await judge('git fetch origin main', { findings: ['network'] })).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'fetch', remote: ADDRESS } });
     // A push always asks, in a clean repository as in any other, and is not "a command a rule could answer".
     expect(await judge('git push', { findings: ['publishes', 'network'] })).toEqual({ ok: false, why: 'git-sends' });
     expect(await judge('git push origin main')).toEqual({ ok: false, why: 'git-sends' });
@@ -105,7 +105,7 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     for (const url of ['https://evil.test?@example.test/team/site', 'https://evil.test#@example.test/team/site']) {
       expect(await why(`git fetch '${url}' main`), url).toBe('address-not-https-or-ssh');
       await writeFile(join(repo, '.git', 'config'), CONFIG.replace('https://example.test/team/site.git', url));
-      expect(await why('git pull'), url).toBe('address-not-https-or-ssh');
+      expect(await why('git ls-remote'), url).toBe('address-not-https-or-ssh');
       expect(await why('git fetch'), url).toBe('address-not-https-or-ssh');
     }
   });
@@ -170,7 +170,7 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     expect(await why('git status', { findings: ['network'] })).toBe('finding-network');
     expect(await why('git add .', { findings: ['publishes'] })).toBe('finding-publishes');
     expect(await why('git fetch', { findings: ['destructive'] })).toBe('finding-destructive');
-    expect(await why('git pull', { findings: ['destructive', 'network'] })).toBe('finding-destructive');
+    expect(await why('git ls-remote', { findings: ['destructive', 'network'] })).toBe('finding-destructive');
   });
 
   it('asks when text is fed to the command, and for anything that is not the command tool\'s outside-the-container request', async () => {
@@ -203,14 +203,36 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     expect(await why('git status', { cwd: join(work, 'link') })).toBe('outside-the-bots-folder');
   });
 
+  it.skipIf(NO_SYMLINKS)('`-C` through a link asks, also where it stays in the bot\'s folder: Git on Windows goes by the words of a path and would look for the repository beside the link', async () => {
+    await mkdir(join(repo, 'src'), { recursive: true });
+    await mkdir(join(work, 'd'));
+    await symlink(join(repo, 'src'), join(work, 'd', 'link'), 'junction');
+    for (const line of ['git -C d/link status', 'git -C d/link add -A', 'git -C ./d/link diff', 'git -C d -C link status']) expect(await why(line, { cwd: work }), line).toBe('folder-through-a-link');
+    expect(await why('git -C link -C .. status', { cwd: join(work, 'd') })).toBe('folder-through-a-link');
+    expect(await why('git -C ../d/link status')).toBe('folder-through-a-link');
+    // The folder a command starts in is another matter: the app opens it behind the link and starts Git there.
+    expect(await judge('git status', { cwd: join(work, 'd', 'link') })).toMatchObject({ ok: true, atom: { repo } });
+    for (const line of ['git -C src status', 'git -C src -C .. status']) expect(await judge(line), line).toMatchObject({ ok: true, atom: { repo } });
+  });
+
+  it('a folder whose name Windows would change for Git asks: `shop.` is `shop` to it, and not to this check', async () => {
+    for (const name of ['shop.', 'shop ', 'shop...']) {
+      const odd = join(work, name);
+      await makeRepo(odd);
+      expect(await why('git status', { cwd: odd }), name).toBe('folder-name-windows-changes');
+      expect(await why(`git -C "${name}" status`, { cwd: work }), name).toBe('folder-name-windows-changes');
+      await rm(odd, { recursive: true });
+    }
+  });
+
   it('a fetch that names no remote asks where a branch follows another one than `origin`; one that names it does not', async () => {
     await writeFile(join(repo, '.git', 'config'), `${CONFIG}[remote "fork"]\n\turl = https://example.test/me/site.git\n[branch "side"]\n\tremote = fork\n\tmerge = refs/heads/side\n`);
     // Which branch is checked out is not asked: Git and a second reader of that file need not agree on it.
     for (const head of ['ref: refs/heads/main\n', 'ref: refs/heads/side\n']) {
       await writeFile(join(repo, '.git', 'HEAD'), head);
-      for (const command of ['git fetch', 'git pull', 'git ls-remote']) expect(await judge(command), command).toEqual({ ok: false, why: 'remote-not-one-address', kind: 'fetch' });
+      for (const command of ['git fetch', 'git ls-remote']) expect(await judge(command), command).toEqual({ ok: false, why: 'remote-not-one-address', kind: 'fetch' });
       expect(await judge('git fetch origin')).toMatchObject({ ok: true, atom: { remote: ADDRESS } });
-      expect(await judge('git pull fork side')).toMatchObject({ ok: true, atom: { remote: 'https://example.test/me/site' } });
+      expect(await judge('git fetch fork side')).toMatchObject({ ok: true, atom: { remote: 'https://example.test/me/site' } });
     }
   });
 

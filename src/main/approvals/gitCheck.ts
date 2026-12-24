@@ -1,5 +1,5 @@
 import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { botWritableRoots, isGitPart } from '../../agent-host/tools/builtin/gitRoute';
 import { classifyCommand } from '../../agent-host/tools/builtin/shellClassifier';
 import type { CommandClassification, CommandPart } from '../../agent-host/tools/builtin/shellClassifier';
@@ -22,10 +22,10 @@ import type { SandboxPolicy } from '../../shared/sandbox';
  * is not known, and whatever cannot be established, is a reason to ask the owner; nothing here ever turns
  * "unknown" into "fine".
  *
- * This runs at the moment the main process decides, immediately before it would answer without asking. The
- * time between this look and the command starting is the time it takes to hand the answer to the agent host.
- * What is found here is also held to when the command runs: the answer names the repository that was looked at,
- * and Git is started so that it does not look for one above it (`gitHardeningConfigEnv`, sandbox/hostProgram.ts).
+ * This runs at the moment the main process decides, immediately before it would answer without asking, and once
+ * more if the command then had to wait for its turn (`redeem`, inbox.ts). What is left is the time from there until
+ * the shell and Git have started. What is found here is also held to when the command runs: the answer names the
+ * repository that was looked at, and Git is told to use that one (`gitHardeningConfigEnv`, sandbox/hostProgram.ts).
  */
 
 /** The file calls this needs. Swapped in tests. */
@@ -123,6 +123,9 @@ function insideOf(parent: string, child: string): boolean {
   const rel = relative(parent, child);
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
+
+/** Two spellings of one place. Windows tells no upper from lower case. */
+const samePath = (a: string, b: string): boolean => a === b || (sep === '\\' && a.toLowerCase() === b.toLowerCase());
 
 /** A folder on another computer or a device (`\\host\share`, `//host/share`, `\\.\`, `\\?\`): never opened from here. */
 const elsewhere = (path: string): boolean => /^[\\/]{2}/.test(path);
@@ -430,12 +433,20 @@ async function inspectPlaceInner(
     start = await fs.realpath(cwd);
     if (!insideOf(root, start)) return no('outside-the-bots-folder');
     for (const dir of dirs) {
-      start = await fs.realpath(resolve(start, dir));
+      // Git on Windows goes by the words of a path: `-C d/link` is a folder in `d` for it, wherever the junction
+      // `link` leads, and it looks for the repository upwards from there, in `d`. Followed here, that would be
+      // another one than the one behind the link. So a step that is not where its words say asks.
+      const named = resolve(start, dir);
+      start = await fs.realpath(named);
       if (!insideOf(root, start)) return no('outside-the-bots-folder');
+      if (!samePath(start, named)) return no('folder-through-a-link');
     }
   } catch {
     return no('folder-not-found');
   }
+  // Windows drops a dot or a blank at the end of a name, for Git and not for this process: `shop.` can be a folder of
+  // its own here and `shop` for Git.
+  if (relative(root, start).split(/[\\/]/).some((name) => /[. ]$|:/.test(name))) return no('folder-name-windows-changes');
 
   // The repository: the nearest folder upwards that has a real `.git` folder, never above the bot's own folder.
   // A folder on the way that is itself laid out as a repository would be the one Git uses, with its own settings.

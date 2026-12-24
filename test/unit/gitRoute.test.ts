@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
@@ -728,15 +728,27 @@ describe('the settings that travel in the environment', { timeout: 90_000 }, () 
     // the numbered ones is empty, and no other variable but the one above.
     expect(Object.entries(env).filter(([, value]) => value === '').map(([name]) => name)).toEqual(['GIT_PROXY_COMMAND']);
 
-    // For a command that a rule answered: the same, but no program for signatures, and no look above the repository.
+    // For a command that a rule answered: the same, but it is told the repository, starts no program for signatures,
+    // has ssh read no settings file, and does not tidy up.
     const none = `${dir}/none`;
-    const above = ON_WINDOWS ? 'C:/Users/Test User/ws' : '/home/test user/ws';
+    const shop = ON_WINDOWS ? 'C:/Users/Test User/ws/shop' : '/home/test user/ws/shop';
     const signatures = Object.fromEntries(['gpg.program', 'gpg.ssh.program', 'gpg.x509.program'].map((name) => [`GIT_CONFIG_VALUE_${settings.findIndex(([key]) => key === name)}`, none]));
-    expect(gitHardeningConfigEnv(dir, { repository: ON_WINDOWS ? 'C:\\Users\\Test User\\ws\\shop' : `${above}/shop` })).toEqual({ ...env, ...signatures, GIT_CEILING_DIRECTORIES: above });
+    expect(gitHardeningConfigEnv(dir, { repository: ON_WINDOWS ? 'C:\\Users\\Test User\\ws\\shop' : shop })).toEqual({
+      ...env,
+      ...signatures,
+      [`GIT_CONFIG_VALUE_${settings.findIndex(([key]) => key === 'core.sshCommand')}`]: 'ssh -F none',
+      GIT_CONFIG_COUNT: '20',
+      GIT_CONFIG_KEY_18: 'gc.auto',
+      GIT_CONFIG_VALUE_18: '0',
+      GIT_CONFIG_KEY_19: 'maintenance.auto',
+      GIT_CONFIG_VALUE_19: 'false',
+      GIT_DIR: `${shop}/.git`,
+      GIT_WORK_TREE: shop,
+    });
   });
 
-  // On Windows this is the only place that shows the form in which Git takes the folder it must not look above.
-  it.runIf(gitHere)('with real Git: a command that a rule answered does not go on to the repository above when Git no longer takes the checked one for a repository', { timeout: 180_000 }, async () => {
+  // On Windows this is the only place that shows how Git there takes the repository it is told, and a junction.
+  it.runIf(gitHere)('with real Git: a command that a rule answered works in the repository that was checked, or in none', { timeout: 180_000 }, async () => {
     const policy = policyIn('ceiling');
     const noHooks = join(base, 'ceiling', 'no-hooks');
     mkdirSync(noHooks);
@@ -753,6 +765,22 @@ describe('the settings that travel in the environment', { timeout: 90_000 }, () 
     for (const dir of [top, inner]) expect((await run('git init -q .', dir, false)).exitCode).toBe(0);
     const where = 'git rev-parse --show-toplevel';
     for (const cwd of [inner, join(inner, 'src')]) expect(slashed((await run(where, cwd, true)).stdout.trim())).toBe(slashed(inner));
+    // It is used as if Git had found it itself, also from a folder further down.
+    writeFileSync(join(inner, 'src', 'a.txt'), 'a\n');
+    expect((await run('git add a.txt', join(inner, 'src'), true)).stderr).toBe('');
+    expect((await run('git status --short', inner, true)).stdout.trim()).toBe('A  src/a.txt');
+
+    // A way to it through a link that lies in another repository. Git on Windows goes by the words of a path.
+    const beside = join(top, 'beside');
+    mkdirSync(beside);
+    expect((await run('git init -q .', beside, false)).exitCode).toBe(0);
+    symlinkSync(join(inner, 'src'), join(beside, 'link'), 'junction');
+    const through = 'git -C beside/link rev-parse --show-toplevel';
+    const found = slashed((await run(through, top, false)).stdout.trim());
+    console.log(`[gitRoute.test] through a link that lies in "beside" and leads to "shop/src", Git by itself works in ${found}`);
+    expect([slashed(beside), slashed(inner)]).toContain(found);
+    expect(slashed((await run(through, top, true)).stdout.trim())).toBe(slashed(inner));
+
     writeFileSync(join(inner, '.git', 'HEAD'), 'x\n');
     for (const cwd of [inner, join(inner, 'src')]) {
       expect(slashed((await run(where, cwd, false)).stdout.trim()), 'without it Git goes on upwards').toBe(slashed(top));
