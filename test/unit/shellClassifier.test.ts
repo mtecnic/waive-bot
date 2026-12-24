@@ -891,6 +891,96 @@ describe('the exact words of a part (for whoever must know what a command really
     }
   });
 
+  /** The words of every Git command in a line, null for one that is not known exactly, or 'asks' where the app says it cannot read the line. */
+  const gits = (line: string): (readonly string[] | null)[] | 'asks' => {
+    const result = ps(line);
+    return result.opaque ? 'asks' : result.parts.filter((part) => part.program === 'git').map((part) => part.args ?? null);
+  };
+
+  // Each of these was carried out by PowerShell 7.5.5 with a stand-in for Git (test/unit/powershellReading.test.ts
+  // does it again wherever there is a PowerShell). They stand here as well so that every computer checks them.
+  it('PowerShell: the curly quotes of a text program are quotes, and a second command behind them is seen', () => {
+    expect(gits("git commit -m 'x\u2019; git push; \u2018y'")).toEqual([['commit', '-m', 'x'], ['push']]);
+    expect(gits('git commit -m \u201cx"; git push; "y\u201d')).toEqual([['commit', '-m', 'x'], ['push']]);
+    expect(gits('git commit -m "x\u201e; git push')).toEqual([['commit', '-m', 'x'], ['push']]);
+    expect(ps("git commit -m 'x\u2019; Remove-Item a; \u2018y'").findings).toContain('destructive');
+    expect(gits('git log \u201ctwo words\u201d')).toEqual([['log', 'two words']]);
+    expect(gits("git log \u201cit\u2019s\u201d")).toEqual([['log', 'it\u2019s']]);
+    expect(gits("git log 'a\u2018\u2019b'; git push")).toEqual([null, ['push']]);
+    expect(gits('git log @\u2018\nx\n\u2019@')).toBe('asks');
+  });
+
+  it('PowerShell: a carriage return ends a line, and more than the space bar\'s blank parts two words', () => {
+    expect(gits('git status\rgit push')).toEqual([['status'], ['push']]);
+    expect(gits('git status # x\rgit push')).toEqual([['status'], ['push']]);
+    expect(gits('git status\r\ngit log')).toEqual([['status'], ['log']]);
+    expect(gits('git push\u00a0origin\u2003--force\u2028bot\u0085x')).toEqual([['push', 'origin', '--force', 'bot', 'x']]);
+    expect(gits('git log a\u200bb')).toEqual([null]);
+    // To sh it is a character of the word.
+    for (const part of sh('git status x\ry').parts) expect(part.args).toBeUndefined();
+  });
+
+  it('PowerShell: a word that begins with a quoted text ends with it, so what is glued to it is an argument of its own', () => {
+    expect(gits("git push 'origin'--force bot")).toEqual([['push', 'origin', '--force', 'bot']]);
+    expect(gits('git push "origin"--force bot')).toEqual([['push', 'origin', '--force', 'bot']]);
+    expect(gits("git -C 'sub'--git-dir=evil diff")).toEqual([['-C', 'sub', '--git-dir=evil', 'diff']]);
+    expect(gits("& 'git'push")).toEqual([['push']]);
+    expect(gits("git add 'a.txt'<#x#>--force")).toEqual([['add', 'a.txt', '--force']]);
+    // One that begins without a quote goes on to the next blank.
+    expect(gits("git log a'b c'd")).toEqual([['log', 'ab cd']]);
+    expect(gits("git log --format='%h %s'x")).toEqual([['log', '--format=%h %sx']]);
+    // In a list each entry is read like a word.
+    expect(gits("git push 'x','a'--force")).toEqual([null]);
+    // A question to the value: what comes out is not known.
+    for (const line of ["git log 'abc'.Length", "git log 'abc'[0]", "git log 'abc'::x"]) expect(gits(line), line).toEqual([null]);
+  });
+
+  it('PowerShell: a comment begins where a word could, and nowhere else', () => {
+    expect(gits('git add a<#; git push #>')).toEqual([null, ['push']]);
+    expect(gits('git log a#b')).toEqual([null]);
+    expect(gits("git log $(1)#'\n; git push #'")).toEqual([null, ['push']]);
+    expect(gits("git log (1)#'\n; git push #'")).toEqual([null, ['push']]);
+    expect(gits("&{git log a # } 'x\n; git push}#'")).toBe('asks');
+    // After a value the same sign may begin one. Where that would change what is run, the app does not guess.
+    expect(gits("return 1#'\ngit push #'")).toBe('asks');
+    expect(gits("$y.z#'\ngit push #'")).toBe('asks');
+    expect(gits("$y = 1#'\ngit push #'")).toBe('asks');
+  });
+
+  it('PowerShell: the name of a parameter ends at a dot or a bracket, and has no escapes', () => {
+    for (const line of ['git -C.x status', 'git log -a[0]', 'git log -n:5', 'git log -a$HOME', 'git push \u2013force']) expect(gits(line), line).toEqual([null]);
+    for (const line of ['git log -a`; git push', 'git log -a` b', 'git log -a`\ngit push']) expect(gits(line), line).toBe('asks');
+    expect(gits('git log --foo.bar -5.5')).toEqual([['log', '--foo.bar', '-5.5']]);
+    expect(ps('Remove-Item \u2013Recurse \u2013Force C:\\').findings).toEqual(ps('Remove-Item -Recurse -Force C:\\').findings);
+  });
+
+  it('PowerShell: a sign that leads into a file, glued to an argument, is a character of it; the "&" after it still ends the command', () => {
+    expect(gits('git log a>&git push')).toEqual([null, ['push']]);
+    expect(gits('git log a>b')).toEqual([null]);
+    expect(gits('git log 7>x')).toEqual([null]);
+    expect(gits('git log 2>&1')).toEqual([['log']]);
+    expect(gits("git log >'x'--force")).toEqual([null]);
+    for (const line of ['git log >&1', 'git log >& git push', 'git log 1>&2', 'git log <x']) expect(gits(line), line).toBe('asks');
+  });
+
+  it('PowerShell: a command behind "return" or a name that is given its result is still that command', () => {
+    for (const line of ['return git push', 'throw git push', '$y=git push', '$y = git push', '$y =git push', '$y.z = git push', '$a, $b = git push', '$a = $b = git push', '$y += git push', '$y??=git push']) {
+      const result = ps(line);
+      expect(result.findings, line).toEqual(expect.arrayContaining(['publishes', 'network']));
+      expect(result.parts.at(-1), line).toMatchObject({ program: 'git', subcommand: 'push' });
+    }
+    // Glued together, nothing is known of the second name: unreadable, not harmless.
+    expect(gits('$a=$b=git push')).toBe('asks');
+    expect(ps('return 5').parts).toHaveLength(1);
+    expect(keys(ps('$y = "a b"'))).toEqual(['shell:set-variable']);
+    expect(keys(ps('$y = $z'))).toEqual(['shell:set-variable']);
+    expect(ps('$env:PATH="a\nb"').findings).toEqual(['environment-injection']);
+  });
+
+  it('PowerShell: after "--%" everything is handed on as it stands, up to the end of the line whatever quotes it holds, so it is not followed', () => {
+    expect(gits("git --% 'x\ngit push'")).toBe('asks');
+  });
+
   it('the labels and the rule key do not depend on it', () => {
     expect(sh('git add *').parts[0]).toMatchObject({ ruleKey: 'shell:git add', findings: [] });
     expect(sh('git add .').parts[0]).toMatchObject({ ruleKey: 'shell:git add', findings: [], args: ['add', '.'] });
