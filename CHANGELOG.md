@@ -26,7 +26,8 @@ Every line below is built. What kind of test stands behind it, and on which mach
 - Conversations are kept and reopen after a restart.
 - Workflows run a list of steps with limits on turns, tokens, cost and time.
 - A bot set to "review its changes first" works in a separate Git working copy, and you accept or reject each file.
-- Voice (hold a button to talk, replies read aloud) is off until you supply a speech service.
+- Replies can be read aloud by a voice of your own computer, on request or each time one is finished; nothing leaves the computer for that, and it is off until you switch voice on.
+- Hold a button to talk instead of typing, once you supply a speech service.
 - Handing a task to your own Claude Code, Codex CLI or GitHub Copilot CLI is off until you supply the program.
 - A Hermes or OpenClaw folder can be brought across after a preview that names every file.
 
