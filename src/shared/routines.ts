@@ -85,6 +85,9 @@ export type RoutineTrigger = z.infer<typeof RoutineTrigger>;
  */
 export const MIN_ROUTINE_PROMPT_CHARS = 20;
 
+/** The longest reminder. It is read on a phone: a sentence or two, not a task. */
+export const MAX_REMINDER_CHARS = 500;
+
 /** How late a missed run may still be made up, unless the task says otherwise: a day. */
 export const DEFAULT_CATCH_UP_LATE_MINUTES = 24 * 60;
 /** Ten minutes is where a run starts to count as late at all, so a smaller limit would mean "never". */
@@ -116,6 +119,13 @@ export const Routine = z.object({
   enabled: z.boolean(),
   trigger: RoutineTrigger,
   prompt: z.string().min(1).max(20_000),
+  /**
+   * A reminder: when it is due, `prompt` is told to the owner as it stands. No bot runs and no model is asked, so
+   * it also works while none can be reached. The value says whose words they are: the owner's, from their form, or
+   * a bot's (`botId`), and whoever is shown them is told which. The scheduler refuses one that is longer than
+   * `MAX_REMINDER_CHARS` or that something other than the clock would start.
+   */
+  remind: z.enum(['owner', 'bot']).optional(),
   /** At most `maxRuns` starts in any window of `perMs`. */
   rateCap: z
     .object({
@@ -152,8 +162,15 @@ export const Routine = z.object({
 });
 export type Routine = z.infer<typeof Routine>;
 
-/** A task's catch-up rule with the defaults filled in. */
-export function catchUpPolicy(routine: Pick<Routine, 'catchUp'>): { enabled: boolean; maxLateMs: number } {
+/** The name of a reminder in the list of tasks: the start of its words, on one line. */
+export function reminderName(text: string): string {
+  const line = text.trim().replace(/\s+/g, ' ');
+  return line.length <= 80 ? line : `${line.slice(0, 79).trimEnd()}…`;
+}
+
+/** A task's catch-up rule with the defaults filled in. A reminder is told however late: that it was forgotten is just what must not happen. */
+export function catchUpPolicy(routine: Pick<Routine, 'catchUp' | 'remind'>): { enabled: boolean; maxLateMs: number } {
+  if (routine.remind !== undefined) return { enabled: true, maxLateMs: MAX_CATCH_UP_LATE_MINUTES * 60_000 };
   return { enabled: routine.catchUp?.enabled ?? true, maxLateMs: (routine.catchUp?.maxLateMinutes ?? DEFAULT_CATCH_UP_LATE_MINUTES) * 60_000 };
 }
 
@@ -186,6 +203,8 @@ export const RoutineRun = z.object({
    * that were made, an error). Said once, when the run ends, and not kept in the history.
    */
   answered: z.boolean().optional(),
+  /** A reminder that came due: `summary` is its words, and this is whose they are. Said once, when it is due, and not kept in the history. */
+  reminder: z.object({ by: z.enum(['owner', 'bot']), botId: OpaqueId }).optional(),
   /** Whether the user has been told about this run (missed and failed runs are surfaced once). */
   notified: z.boolean(),
   /** For a run started by an event: what identifies the event, so the same one never starts two runs. */

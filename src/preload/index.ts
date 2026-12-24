@@ -73,6 +73,12 @@ const IPC: typeof SharedIpc = {
   routinesStatus: 'routines:status',
   routinesChanged: 'routines:changed',
   routinesRunFinished: 'routines:runFinished',
+  remindersDue: 'reminders:due',
+  remindersDone: 'reminders:done',
+  remindersLater: 'reminders:later',
+  remindersToDiscord: 'reminders:toDiscord',
+  remindersSetToDiscord: 'reminders:setToDiscord',
+  remindersChanged: 'reminders:changed',
   usageSummary: 'usage:summary',
   usageMeter: 'usage:meter',
   runsList: 'runs:list',
@@ -419,6 +425,18 @@ const api: WaivebotApi = {
     status: () => ipcRenderer.invoke(IPC.routinesStatus),
     onChanged: (cb) => subscribe<null>(IPC.routinesChanged, () => cb()),
     onRunFinished: (cb) => subscribe(IPC.routinesRunFinished, cb),
+  },
+  reminders: {
+    due: () => ipcRenderer.invoke(IPC.remindersDue),
+    done: async (id) => {
+      await ipcRenderer.invoke(IPC.remindersDone, { id });
+    },
+    later: async (id, minutes) => {
+      await ipcRenderer.invoke(IPC.remindersLater, { id, minutes });
+    },
+    toDiscord: () => ipcRenderer.invoke(IPC.remindersToDiscord),
+    setToDiscord: (on) => ipcRenderer.invoke(IPC.remindersSetToDiscord, { on }),
+    onChanged: (cb) => subscribe(IPC.remindersChanged, cb),
   },
   usage: {
     summary: () => ipcRenderer.invoke(IPC.usageSummary),

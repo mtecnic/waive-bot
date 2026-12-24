@@ -28,6 +28,8 @@ export const EVENT_QUEUE_MAX = 200;
 export const EVENT_CLAIM_KEEP_MS = 400 * 24 * 3_600_000;
 
 const SUMMARY_CHARS = 5000;
+/** 1 for a reminder, 0 for a task, also for a row that cannot be read: `claimDue` then releases it as before. */
+const IS_REMINDER = `(CASE WHEN json_valid(definition) THEN json_extract(definition, '$.remind') IS NOT NULL ELSE 0 END)`;
 
 export interface RunSlot {
   key: string;
@@ -66,7 +68,7 @@ export interface SchedulerStore {
    * `limit`), records a 'running' run for each and clears their next-run
    * time, so a second tick cannot start the same run again.
    */
-  claimDue(nowIso: string, limit: number): ClaimedRun[];
+  claimDue(nowIso: string, limit: number, which?: 'tasks' | 'reminders'): ClaimedRun[];
   /** A run the user started by hand: claimed the same way, whatever its next time, and its schedule is left alone. */
   claimNow(routineId: string, nowIso: string): ClaimedRun | null;
   /** Ends a run that is still 'running'. A run that has already ended is left as it is and null is returned. */
@@ -361,13 +363,13 @@ export function openSchedulerStore(db: SqliteDb): SchedulerStore {
       return out;
     },
 
-    claimDue(nowIso, limit) {
+    claimDue(nowIso, limit, which) {
       if (!(limit > 0)) return [];
       return db.transaction(() => {
         const due = db
           .prepare(
             `SELECT id, next_run_at FROM routines
-             WHERE enabled = 1 AND running_run_id IS NULL AND next_run_at IS NOT NULL AND next_run_at <= ?
+             WHERE enabled = 1 AND running_run_id IS NULL AND next_run_at IS NOT NULL AND next_run_at <= ?${which === undefined ? '' : ` AND ${IS_REMINDER} = ${which === 'reminders' ? 1 : 0}`}
              ORDER BY next_run_at, rowid LIMIT ?`,
           )
           .all(nowIso, Math.floor(limit));

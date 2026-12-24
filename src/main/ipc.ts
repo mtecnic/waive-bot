@@ -114,6 +114,7 @@ import {
   VoiceTranscribeReq,
 } from '../shared/ipc';
 import { ENGINE_LABELS } from '../shared/engines';
+import { ReminderIdReq, ReminderLaterReq, RemindersToDiscordReq } from '../shared/reminders';
 import { emptyFrictionReport } from '../shared/friction';
 import type { ReviewAvailability } from '../shared/review';
 import type { VoiceStatus } from '../shared/voice';
@@ -134,6 +135,7 @@ import type { Settings } from '../shared/settings';
 import type { AgentHostSupervisor } from './agentHostSupervisor';
 import type { ApprovalInbox } from './approvals/inbox';
 import type { LearnedTrust } from './approvals/learned';
+import type { DueReminders } from './reminders/due';
 import type { ResultDelivery } from './results/delivery';
 import type { AuditLog } from './audit/auditLog';
 import type { BotSecrets } from './botSecrets';
@@ -171,7 +173,9 @@ export interface IpcDeps {
   /** The learned rules (approvals/learned.ts): read and taken back from the page, never made by it. */
   learned: Pick<LearnedTrust, 'rules' | 'revoke'>;
   /** Where the results of scheduled tasks are sent (results/delivery.ts): the owner's choice comes in with a save and is kept there. */
-  results: Pick<ResultDelivery, 'list' | 'save' | 'removed'>;
+  results: Pick<ResultDelivery, 'list' | 'save' | 'removed' | 'remindersToDiscord' | 'setRemindersToDiscord'>;
+  /** The reminders that came due and wait in the window's bar. */
+  reminders: Pick<DueReminders, 'list' | 'done' | 'later'>;
   audit: AuditLog;
   botSecrets: BotSecrets;
   oauth: OAuthService;
@@ -690,6 +694,15 @@ export function registerIpc(deps: IpcDeps): () => void {
   handle(IPC.routinesHistory, (payload) => supervisor.rpc({ method: 'routines.history', ...RoutineHistoryReq.parse(payload) }));
   handle(IPC.routinesRunNow, (payload) => supervisor.rpc({ method: 'routines.runNow', id: RoutineIdReq.parse(payload).id }));
   handle(IPC.routinesStatus, () => supervisor.rpc({ method: 'routines.status' }));
+
+  handle(IPC.remindersDue, () => deps.reminders.list());
+  handle(IPC.remindersDone, (payload) => deps.reminders.done(ReminderIdReq.parse(payload).id));
+  handle(IPC.remindersLater, (payload) => {
+    const { id, minutes } = ReminderLaterReq.parse(payload);
+    return deps.reminders.later(id, minutes);
+  });
+  handle(IPC.remindersToDiscord, () => results.remindersToDiscord());
+  handle(IPC.remindersSetToDiscord, (payload) => results.setRemindersToDiscord(RemindersToDiscordReq.parse(payload).on));
 
   handle(IPC.usageSummary, () => supervisor.rpc({ method: 'usage.summary' }));
   handle(IPC.runsList, () => supervisor.rpc({ method: 'runs.list' }));

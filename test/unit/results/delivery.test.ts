@@ -15,7 +15,7 @@ import { ResultDelivery, withoutTexts } from '../../../src/main/results/delivery
 import type { AuditInput } from '../../../src/shared/audit';
 import { defaultBot } from '../../../src/shared/bots';
 import { DISCORD_OWNER_NEEDS } from '../../../src/shared/discordOwner';
-import { RESULT_KEEP_MS, RESULT_MAX_PER_HOUR, RESULT_MAX_PER_HOUR_OUTSIDE } from '../../../src/shared/discordResults';
+import { REMINDER_MAX_PER_HOUR, RESULT_KEEP_MS, RESULT_MAX_PER_HOUR, RESULT_MAX_PER_HOUR_OUTSIDE } from '../../../src/shared/discordResults';
 import type { DiscordResultPost, DiscordResultPosted } from '../../../src/shared/discordResults';
 import { Routine, RUN_SUMMARY_CHARS } from '../../../src/shared/routines';
 import type { RoutineRun } from '../../../src/shared/routines';
@@ -1285,6 +1285,149 @@ describe('what the owner takes back while a message is already on its way', () =
     made.settingsChangeUnheard({ enabled: false }, false);
     expect(await made.discord.postResult({ ownerUserId: OWNER, content: 'x' })).toEqual({ ok: false, why: 'later' });
     expect(made.mock.messages).toEqual([]);
+  });
+});
+
+describe('reminders', () => {
+  const remind = (made: Rig, id: string, text: string, over: Record<string, unknown> = {}): Promise<Routine> =>
+    made.scheduler.save(Routine.parse({ id, botId: 'assistant', name: text.slice(0, 40), enabled: true, trigger: { kind: 'once', at: new Date(clock + HOUR).toISOString() }, prompt: text, remind: 'bot', ...over }));
+  const due = async (made: Rig): Promise<void> => {
+    await made.scheduler.tick();
+    await made.results.settled();
+  };
+
+  it('stay in the app until the owner switches them on, and then arrive as they stand, with whose words they are', async () => {
+    const made = await rig();
+    expect(made.results.remindersToDiscord()).toEqual({ on: false, problem: null });
+    await remind(made, 'r1', 'Call Ada.');
+    clock += HOUR;
+    await due(made);
+    expect(sent(made)).toEqual([]);
+
+    expect(await made.results.setRemindersToDiscord(true)).toEqual({ on: true, problem: null });
+    await remind(made, 'r2', 'Call **Ada** about the [invoice](https://shop.example/i/7).\n@everyone');
+    await remind(made, 'r3', 'Take the bins out.', { remind: 'owner' });
+    clock += HOUR;
+    await due(made);
+    expect(sent(made)).toHaveLength(2);
+    expect(sent(made)[0]).toMatch(/^\*\*Reminder\*\* for \d+ Oct 2026, \d\d:00\nSet by your bot Assistant, in its own words:\n> Call Ada about the invoice \(<https:\/\/shop\.example\/i\/7>\)\.\n> \\@everyone$/);
+    expect(sent(made)[1]).toMatch(/^\*\*Reminder\*\* for .*\nYou wrote:\n> Take the bins out\.$/);
+    expect(made.mock.messages.every((message) => message.channelId === OWNER_DM && message.buttons.length === 0)).toBe(true);
+    // The log names the reminder by its id, and holds none of its words.
+    expect(rows(made)).toEqual(['result-sending-on: reminders', expect.stringMatching(/^result-sent: reminder r2; \d+ characters in 1 message$/), 'result-sent: reminder r3; 18 characters in 1 message']);
+  });
+
+  it('say when they come late, and hold no secret of the app', async () => {
+    const made = await rig();
+    await made.results.setRemindersToDiscord(true);
+    const secret = ['horse', 'battery', 'staple', '77'].join('-');
+    made.secrets.push(secret);
+    await remind(made, 'r1', `The code is ${secret} for the gate.`);
+    clock += 3 * HOUR;
+    await due(made);
+    expect(sent(made)).toHaveLength(1);
+    expect(sent(made)[0]).toContain('It comes late: waivebot was not running then, or your bots were paused.');
+    expect(sent(made)[0]).not.toContain('battery');
+  });
+
+  it('cannot be switched on while nobody is marked as the owner, and end when the mark moves', async () => {
+    const made = await rig({ discord: { ownerUserId: undefined } });
+    await expect(made.results.setRemindersToDiscord(true)).rejects.toThrow(DISCORD_OWNER_NEEDS['no-owner']);
+    expect(made.results.remindersToDiscord()).toEqual({ on: false, problem: 'no-owner' });
+    made.setDiscord({ ownerUserId: OWNER });
+    await made.results.setRemindersToDiscord(true);
+    const told = made.told();
+    made.setDiscord({ ownerUserId: OTHER });
+    expect(made.results.remindersToDiscord().on).toBe(false);
+    expect(made.told()).toBe(told + 1);
+    // Nor does it come back with the mark.
+    made.setDiscord({ ownerUserId: OWNER });
+    await remind(made, 'r1', 'Call Ada.');
+    clock += HOUR;
+    await due(made);
+    expect(made.mock.messages).toEqual([]);
+    expect(rows(made)).toEqual(['result-sending-on: reminders', 'result-sending-off: reminders; owner-changed']);
+  });
+
+  it('wait for the connection, through a restart, and go before the results that wait; switching off takes them back', async () => {
+    const made = await rig({ offline: true });
+    // Not due while this test lasts.
+    await made.save({ trigger: { kind: 'cron', expression: '0 23 * * *', timezone: 'UTC' } });
+    await made.results.setRemindersToDiscord(true);
+    await made.run({ summary: 'First result' });
+    await made.run({ summary: 'Second result' });
+    await remind(made, 'r1', 'One.');
+    clock += HOUR;
+    await due(made);
+    await remind(made, 'r2', 'Two.');
+    clock += HOUR;
+    await due(made);
+    await made.restartMain();
+    expect(made.results.remindersToDiscord().on).toBe(true);
+    await connect(made);
+    expect(sent(made).map((content) => content.split('> ')[1])).toEqual(['One.', 'Two.', 'First result', 'Second result']);
+
+    await made.discord.stop();
+    await remind(made, 'r3', 'Three.');
+    clock += HOUR;
+    await due(made);
+    expect((await stateOf(made)).waiting).toHaveLength(1);
+    await made.results.setRemindersToDiscord(false);
+    expect((await stateOf(made)).waiting).toEqual([]);
+    expect(rows(made).slice(-2)).toEqual(['result-sending-off: reminders; switched-off', 'result-not-sent: reminder r3; switched-off']);
+    await connect(made);
+    expect(made.mock.messages).toHaveLength(4);
+  });
+
+  it('one the owner deletes while it waits is not sent', async () => {
+    const made = await rig({ offline: true });
+    await made.results.setRemindersToDiscord(true);
+    await remind(made, 'r1', 'One.');
+    clock += HOUR;
+    await due(made);
+    await made.scheduler.remove('r1');
+    await made.results.removed('r1');
+    await connect(made);
+    expect(made.mock.messages).toEqual([]);
+    expect(rows(made).at(-1)).toBe('result-not-sent: reminder r1; switched-off');
+  });
+
+  it('have an hour of their own: a morning full of results keeps none back, and a flood of them ends and is counted', async () => {
+    const made = await rig();
+    await made.save();
+    await made.results.setRemindersToDiscord(true);
+    for (let i = 0; i < RESULT_MAX_PER_HOUR + 1; i += 1) await made.run({ summary: `Result ${i}` });
+    expect(sent(made)).toHaveLength(RESULT_MAX_PER_HOUR);
+    await remind(made, 'r', 'Again.');
+    for (let i = 0; i < REMINDER_MAX_PER_HOUR + 2; i += 1) await made.report({ routineId: 'r', summary: `Reminder ${i}`, reminder: { by: 'bot', botId: 'assistant' } });
+    expect(sent(made).filter((content) => content.startsWith('**Reminder**'))).toHaveLength(REMINDER_MAX_PER_HOUR);
+    clock += HOUR;
+    await wake(made);
+    expect(sent(made).at(-1)).toBe('3 more messages were held back, reminders among them: there were too many in one hour. Open waivebot to read them.');
+  });
+
+  it('are not switched on by a choice that could not be saved', async () => {
+    const made = await rig();
+    await made.save();
+    const undo = await blockWrites(made);
+    await expect(made.results.setRemindersToDiscord(true)).rejects.toThrow('could not be saved');
+    expect(made.results.remindersToDiscord().on).toBe(false);
+    await undo();
+    await made.restartMain();
+    expect(made.results.remindersToDiscord().on).toBe(false);
+  });
+
+  it('a file from before there were reminders is read as it is, with the switch off', async () => {
+    const made = await rig();
+    await made.save();
+    const before = JSON.parse(await readFile(made.file, 'utf8')) as Record<string, unknown>;
+    delete before['reminders'];
+    await writeFile(made.file, JSON.stringify(before));
+    await made.restartMain();
+    expect((await stateOf(made)).choices).toHaveLength(1);
+    expect(made.results.remindersToDiscord().on).toBe(false);
+    await made.run();
+    expect(sent(made)).toHaveLength(1);
   });
 });
 

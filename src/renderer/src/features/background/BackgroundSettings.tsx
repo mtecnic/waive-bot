@@ -5,7 +5,7 @@ import type { Settings } from '../../../../shared/settings';
 import { useAppStore } from '../../state/appStore';
 import { backgroundCopy, closeHint } from './copy';
 
-const NOTIFICATION_TEST_IDS: Record<NotificationKind, string> = { approvals: 'bg-notify-approvals', tasks: 'bg-notify-tasks', safety: 'bg-notify-safety' };
+const NOTIFICATION_TEST_IDS: Record<NotificationKind, string> = { approvals: 'bg-notify-approvals', reminders: 'bg-notify-reminders', tasks: 'bg-notify-tasks', safety: 'bg-notify-safety' };
 
 /**
  * "When the window is closed": whether the app stays in the notification

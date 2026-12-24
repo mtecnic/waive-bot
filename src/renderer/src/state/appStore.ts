@@ -423,7 +423,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   acceptRoutineRun({ run, routineName }) {
     // While the page is open the run shows up in its history; a banner above it would say the same thing twice.
-    if (get().view === 'routines' || run.status === 'running') return;
+    // A reminder that came due has a bar of its own.
+    if (get().view === 'routines' || run.status === 'running' || run.reminder !== undefined) return;
     const current = get().routineNotices;
     if (current.some((notice) => notice.id === run.id)) return;
     set({ routineNotices: [...current, routineNotice(routineName, run)].slice(-MAX_ROUTINE_NOTICES), routinesUnseen: get().routinesUnseen + 1 });
@@ -435,6 +436,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
       // Only what this start of the app recorded: an older missed run was shown when it happened.
       const since = performance.timeOrigin - START_GRACE_MS;
       for (const routine of routines) {
+        // Of a reminder whose time passed while the app was closed, the newest is told late.
+        if (routine.remind !== undefined) continue;
         const runs = await window.waivebot.routines.history(routine.id, 10);
         const newest = runs.find((run) => (run.status === 'missed' || run.status === 'stale') && recordedAt(run) >= since);
         if (newest !== undefined) get().acceptRoutineRun({ run: newest, routineName: routine.name });

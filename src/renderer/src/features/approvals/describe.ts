@@ -250,6 +250,21 @@ export function actionFields(item: Pick<ApprovalItem, 'payload' | 'kind'>, conte
       if (payload['heartbeat'] === true) add('Notices', 'Only when there is something to report');
       return fields;
     }
+    case 'remind_me': {
+      const when = asRecord(payload['when']);
+      if (asText(payload['text']) === null || when === null) return null;
+      add('You will be shown', asText(payload['text']), true);
+      const minutes = when['inMinutes'];
+      add(
+        'When',
+        typeof minutes === 'number'
+          ? `${minutes} minute${minutes === 1 ? '' : 's'} after your answer`
+          : typeof when['cron'] === 'string'
+            ? triggerWords({ kind: 'cron', expression: when['cron'], timezone: when['timezone'] })
+            : triggerWords({ kind: 'once', at: when['at'] }),
+      );
+      return fields;
+    }
     case 'remember':
     case 'daily_note': {
       const facts = Array.isArray(payload['facts']) ? payload['facts'].filter((fact): fact is string => typeof fact === 'string') : [];

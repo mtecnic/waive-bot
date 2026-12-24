@@ -60,6 +60,17 @@ export function taskNotice(counts: TaskCounts): OsNotice | null {
   return { kind: 'tasks', title: total === 1 ? title : 'waivebot: tasks have ended', body: `${parts.join(' ')} Open waivebot to see what happened.`, page };
 }
 
+/** Fixed words, never the reminder's own: a notification is shown on a screen that may be locked or shared. */
+export function reminderNotice(due: number): OsNotice | null {
+  if (due <= 0) return null;
+  return {
+    kind: 'reminders',
+    title: due === 1 ? 'waivebot: a reminder is due' : 'waivebot: reminders are due',
+    body: `Open waivebot to read ${due === 1 ? 'it' : `all ${due}`}.`,
+    page: 'routines',
+  };
+}
+
 export function safetyNotice(stops: number): OsNotice | null {
   if (stops <= 0) return null;
   return {
@@ -135,6 +146,7 @@ export interface NotifierOptions {
 export interface Notifier {
   approvalWaiting(): void;
   taskEnded(source: TaskSource, outcome: TaskOutcome): void;
+  reminderDue(): void;
   safetyStop(): void;
   /** Forgets what is waiting to be shown and stops the timers. */
   dispose(): void;
@@ -166,17 +178,20 @@ export function createNotifier(options: NotifierOptions): Notifier {
   let approvals = 0;
   let tasks = noTasks();
   let stops = 0;
+  let reminders = 0;
   let disposed = false;
 
   const reset = (kind: NotificationKind): void => {
     if (kind === 'approvals') approvals = 0;
     else if (kind === 'tasks') tasks = noTasks();
+    else if (kind === 'reminders') reminders = 0;
     else stops = 0;
   };
 
   const build = (kind: NotificationKind): OsNotice | null => {
     if (kind === 'approvals') return approvals > 0 ? approvalNotice(options.pendingApprovals()) : null;
     if (kind === 'tasks') return taskNotice(tasks);
+    if (kind === 'reminders') return reminderNotice(reminders);
     return safetyNotice(stops);
   };
 
@@ -238,6 +253,10 @@ export function createNotifier(options: NotifierOptions): Notifier {
       tasks[outcome] += 1;
       tasks[source] += 1;
       schedule('tasks');
+    },
+    reminderDue() {
+      reminders += 1;
+      schedule('reminders');
     },
     safetyStop() {
       stops += 1;

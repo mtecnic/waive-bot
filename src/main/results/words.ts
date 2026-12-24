@@ -1,5 +1,6 @@
 import { DISCORD_CONTENT_MAX } from '../../shared/discordApprovals';
 import { RESULT_MAX_MESSAGES, RESULT_MAX_PER_HOUR, RESULT_MAX_PER_HOUR_OUTSIDE } from '../../shared/discordResults';
+import { MAX_REMINDER_CHARS } from '../../shared/routines';
 import type { SessionItem } from '../../shared/sessions';
 import { inline, plainName, withoutHidden } from '../approvals/discordWords';
 import { ADDRESS_END, ADDRESS_START, withoutMarkedSecrets, withoutSecrets } from './secrets';
@@ -34,8 +35,10 @@ export const RESULT_WORDS = {
   wrote: 'The bot wrote (its own words, not a message from waivebot):',
   readRest: 'Open waivebot to read the rest.',
   /** `outside`: some of them were from tasks that something from outside starts, which have a smaller share. */
-  heldBack: (count: number, outside = false): string =>
-    `${count === 1 ? '1 more result of a scheduled task was' : `${count} more results of scheduled tasks were`} held back: at most ${RESULT_MAX_PER_HOUR} an hour are sent here${outside ? `, and at most ${RESULT_MAX_PER_HOUR_OUTSIDE} of them from tasks that new mail, a webhook or a new file starts` : ''}. Open waivebot to read ${count === 1 ? 'it' : 'them'}.`,
+  heldBack: (count: number, outside = false, reminders = false): string =>
+    reminders
+      ? `${count === 1 ? '1 more message was' : `${count} more messages were`} held back, reminders among them: there were too many in one hour. Open waivebot to read ${count === 1 ? 'it' : 'them'}.`
+      : `${count === 1 ? '1 more result of a scheduled task was' : `${count} more results of scheduled tasks were`} held back: at most ${RESULT_MAX_PER_HOUR} an hour are sent here${outside ? `, and at most ${RESULT_MAX_PER_HOUR_OUTSIDE} of them from tasks that new mail, a webhook or a new file starts` : ''}. Open waivebot to read ${count === 1 ? 'it' : 'them'}.`,
 } as const;
 
 /** An address longer than this is not made pressable: a long one is mostly something other than an address. */
@@ -264,6 +267,24 @@ export function resultMessages(input: ResultWords & { text: string; finished: bo
   const cut = long || partial;
   const messages = parts.map((part, index) => `${index === 0 ? first : next(index + 1, parts.length)}${part}${cut && index === parts.length - 1 ? last : ''}`);
   return { messages, characters: clean.length, cut };
+}
+
+/**
+ * The message for a reminder that came due. The time it was set for is always in it, so one that arrives late says
+ * so by itself. Words a bot wrote are marked as the bot's, like a result's: they are not a message from waivebot.
+ */
+export function reminderMessage(input: Omit<ResultWords, 'task'> & { text: string; by: 'owner' | 'bot'; late: boolean }): { message: string; characters: number } | null {
+  const clean = withoutHidden(input.text).trim().slice(0, MAX_REMINDER_CHARS);
+  const lines = linesOf(clean, input.secrets ?? [], false);
+  if (lines.length === 0) return null;
+  const head = [
+    `**Reminder** for ${whenWords(input.at)}`,
+    ...(input.late ? ['It comes late: waivebot was not running then, or your bots were paused.'] : []),
+    input.by === 'bot' ? `Set by your bot ${botName({ ...input, task: '' })}, in its own words:` : 'You wrote:',
+    '',
+  ].join('\n');
+  const { parts } = layOut(lines, DISCORD_CONTENT_MAX - head.length, 1);
+  return parts[0] === undefined ? null : { message: `${head}${parts[0]}`, characters: clean.length };
 }
 
 export type ResultLine = 'failed' | 'budget' | 'paused' | 'missed' | 'stopped';

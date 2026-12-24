@@ -1,5 +1,5 @@
 import type { AuditInput } from '../../shared/audit';
-import { catchUpPolicy, Routine, RoutineEvent } from '../../shared/routines';
+import { catchUpPolicy, isEventTrigger, MAX_REMINDER_CHARS, Routine, RoutineEvent } from '../../shared/routines';
 import type { FireResult, RoutineRun, RoutineRunStatus, RunNowResult, SchedulerStatus } from '../../shared/routines';
 import type { Timers } from '../../providers/types';
 import type { SchedulerApi } from '../contracts';
@@ -64,6 +64,10 @@ export { MISSED_ROWS_CAP };
 /** Runs claimed per tick, and running at once. */
 const CLAIM_LIMIT = 3;
 const MAX_RUNNING = 3;
+/** Reminders told per tick. They cost nothing and do not wait for a task that is still at work. */
+const REMINDERS_PER_TICK = 20;
+/** A reminder that was for one time leaves the list this long after it was told. */
+export const REMINDER_KEEP_MS = 30 * 24 * 3_600_000;
 const DEFAULT_GLOBAL_CAP = { maxRuns: 30, perMs: 3_600_000 };
 /** How much of the previous run's report the next run is shown. */
 const PREVIOUS_SUMMARY_CHARS = 1000;
@@ -83,6 +87,8 @@ export const SCHEDULER_TEXTS = {
   missedNoCatchUp: 'Missed: the app was not running at this time, and this task is set not to run late.',
   missedTooLate: 'Missed: the app was not running at this time, and by the time it was back it was too late to run it.',
   failed: 'The run failed.',
+  reminderTooLong: `A reminder can have at most ${MAX_REMINDER_CHARS} characters.`,
+  reminderNeedsTime: 'A reminder needs a time.',
   eventsWaiting: 'This task has started as often as its limit allows for now. New mail that matches is waiting and will be handled when the limit allows.',
   eventsWaitingGlobal: 'Scheduled tasks together have started as often as allowed for now. New mail that matches this task is waiting and will be handled when the limit allows.',
   eventsTurnedAway: `More than ${EVENT_QUEUE_MAX} messages are already waiting for this task, so newer ones are not being added. Raise the task's limit or narrow what it matches.`,
@@ -237,7 +243,10 @@ export function createScheduler(options: SchedulerOptions): SchedulerApi {
       });
     }
     // One announcement per routine, for the newest missed time; the rest are in its history.
-    if (newest !== undefined) emitFinished(newest, routine);
+    if (newest === undefined) return;
+    // The newest time of a reminder is told late, and that says it all.
+    if (routine.remind !== undefined && plan.skipped === undefined) store.markNotified(newest.id);
+    else emitFinished(newest, routine);
   };
 
   /**
@@ -317,7 +326,7 @@ export function createScheduler(options: SchedulerOptions): SchedulerApi {
       // Null: already recorded (as interrupted at shutdown). The first record stands and is not announced twice.
       if (finished === null) return;
       if (quiet) store.markNotified(finished.id);
-      else emitFinished(answered ? { ...finished, answered } : finished, routine);
+      else emitFinished({ ...finished, ...(answered ? { answered } : {}), ...(routine.remind !== undefined ? { reminder: { by: routine.remind, botId: routine.botId } } : {}) }, routine);
     };
 
     // Said in the activity log, so "why did this run at eleven?" has an answer there: when it was due.
@@ -329,7 +338,8 @@ export function createScheduler(options: SchedulerOptions): SchedulerApi {
       if (!manual && event === undefined) {
         const slots = store.takeRunSlots(
           [
-            { key: '*', max: globalCap.maxRuns, perMs: globalCap.perMs },
+            // A reminder asks no model, so it takes nothing from what the tasks may do in an hour, and they cannot hold it up.
+            ...(routine.remind !== undefined ? [] : [{ key: '*', max: globalCap.maxRuns, perMs: globalCap.perMs }]),
             { key: `routine:${routine.id}`, max: routine.rateCap.maxRuns, perMs: routine.rateCap.perMs },
           ],
           nowIso(),
@@ -339,6 +349,7 @@ export function createScheduler(options: SchedulerOptions): SchedulerApi {
           return;
         }
       }
+      if (routine.remind !== undefined) return finish('success', routine.prompt, undefined, false);
       // A run a message started is told nothing about earlier runs: what one message made a run say must not reach the next message's run.
       const previous = event !== undefined ? undefined : store.history(routine.id, 20).find((row) => row.id !== run.id && row.summary !== undefined && ['success', 'partial', 'error', 'over-budget'].includes(row.status));
       const prompt = composeRunPrompt(routine, run, previous);
@@ -442,14 +453,15 @@ export function createScheduler(options: SchedulerOptions): SchedulerApi {
       for (const stored of store.list()) catchUp(stored, now);
       // Runs that are being made up start one per look, never together: after a weekend away the tasks that
       // came due meanwhile follow each other half a minute apart instead of all asking the model at once.
-      const lateWaiting = store.list().some(({ routine, nextRunAt }) => routine.enabled && nextRunAt !== null && now.getTime() - Date.parse(nextRunAt) >= LATE_MS);
+      for (const claim of store.claimDue(now.toISOString(), REMINDERS_PER_TICK, 'reminders')) track(execute(claim, false));
+      const lateWaiting = store.list().some(({ routine, nextRunAt }) => routine.enabled && routine.remind === undefined && nextRunAt !== null && now.getTime() - Date.parse(nextRunAt) >= LATE_MS);
       const limit = Math.min(firstTick || lateWaiting ? 1 : CLAIM_LIMIT, MAX_RUNNING - running.size);
       firstTick = false;
       if (limit <= 0) {
         drainEvents();
         return;
       }
-      for (const claim of store.claimDue(now.toISOString(), limit)) track(execute(claim, false));
+      for (const claim of store.claimDue(now.toISOString(), limit, 'tasks')) track(execute(claim, false));
       drainEvents();
     } finally {
       ticking = false;
@@ -476,6 +488,8 @@ export function createScheduler(options: SchedulerOptions): SchedulerApi {
     } else if (routine.trigger.kind === 'once' && !Number.isFinite(Date.parse(routine.trigger.at))) {
       throw new CronError('The date and time of this task cannot be read.');
     }
+    if (routine.remind !== undefined && isEventTrigger(routine.trigger)) throw new CronError(SCHEDULER_TEXTS.reminderNeedsTime);
+    if (routine.remind !== undefined && routine.prompt.length > MAX_REMINDER_CHARS) throw new CronError(SCHEDULER_TEXTS.reminderTooLong);
     return routine;
   };
 
@@ -490,6 +504,12 @@ export function createScheduler(options: SchedulerOptions): SchedulerApi {
         store.markStaleOnStart(now.toISOString());
         store.pruneEventClaims(now.toISOString());
         repair(now);
+        // Told and done: without this the list would fill with every reminder there ever was.
+        for (const { routine, nextRunAt } of store.list()) {
+          if (routine.remind === undefined || routine.trigger.kind !== 'once' || routine.enabled || nextRunAt !== null) continue;
+          const told = Date.parse(store.history(routine.id, 1)[0]?.finishedAt ?? '');
+          if (now.getTime() - told > REMINDER_KEEP_MS) store.remove(routine.id);
+        }
       } catch {
         // A store that fails here fails again on the first tick, where it is contained the same way.
       }

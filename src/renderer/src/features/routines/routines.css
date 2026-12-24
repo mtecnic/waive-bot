@@ -262,3 +262,8 @@
   flex-basis: 100%;
   overflow-wrap: anywhere;
 }
+
+.routines-new {
+  display: flex;
+  gap: var(--space-2);
+}

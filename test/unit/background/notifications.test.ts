@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { approvalNotice, createNotifier, noticeOfAudit, NOTIFY_DEFAULTS, safetyNotice, taskNotice, taskOutcomeOfRun } from '../../../src/main/background/notifications';
+import { approvalNotice, createNotifier, noticeOfAudit, NOTIFY_DEFAULTS, reminderNotice, safetyNotice, taskNotice, taskOutcomeOfRun } from '../../../src/main/background/notifications';
 import type { OsNotice } from '../../../src/main/background/notifications';
 import type { NotificationKind } from '../../../src/shared/background';
 import { RoutineRunStatus } from '../../../src/shared/routines';
@@ -10,7 +10,7 @@ function rig(over: Partial<{ groupMs: number; gapMs: number; windowMs: number; m
   const timers: { id: number; at: number; fn: () => void }[] = [];
   let ids = 0;
   const shown: OsNotice[] = [];
-  const state = { enabled: { approvals: true, tasks: true, safety: true } as Record<NotificationKind, boolean>, watching: false, pending: 0 };
+  const state = { enabled: { approvals: true, reminders: true, tasks: true, safety: true } as Record<NotificationKind, boolean>, watching: false, pending: 0 };
   const notifier = createNotifier({
     now: () => clock.t,
     timers: {
@@ -53,6 +53,21 @@ describe('what a notification says', () => {
     expect(approvalNotice(1)).toEqual({ kind: 'approvals', title: 'waivebot needs your answer', body: '1 request is waiting on the Approvals page. Nothing is done until you answer.', page: 'approvals' });
     expect(approvalNotice(4)?.body).toBe('4 requests are waiting on the Approvals page. Nothing is done until you answer.');
     expect(approvalNotice(0)).toBeNull();
+  });
+
+  it('a reminder that is due: that there is one, and never its words', () => {
+    expect(reminderNotice(1)).toEqual({ kind: 'reminders', title: 'waivebot: a reminder is due', body: 'Open waivebot to read it.', page: 'routines' });
+    expect(reminderNotice(3)).toMatchObject({ title: 'waivebot: reminders are due', body: 'Open waivebot to read all 3.' });
+    expect(reminderNotice(0)).toBeNull();
+    const r = rig();
+    r.notifier.reminderDue();
+    r.notifier.reminderDue();
+    r.advance(groupMs);
+    expect(r.shown).toEqual([reminderNotice(2)]);
+    r.state.enabled.reminders = false;
+    r.notifier.reminderDue();
+    r.advance(gapMs + groupMs);
+    expect(r.shown).toHaveLength(1);
   });
 
   it('tasks that ended: counts by how they ended, and the page that has them', () => {
