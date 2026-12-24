@@ -146,6 +146,12 @@ export const REFUSALS = {
     alternative: 'Continue with what does not need it instead, and say in your reply what was not done.',
     policy: 'list',
   },
+  calendarRemoved: {
+    text: 'The calendar this was for is no longer one the owner lets bots use, so the request was closed and nothing was written.',
+    permanent: true,
+    alternative: 'Continue with what does not need it instead, and say in your reply what was not done.',
+    policy: 'list',
+  },
   noPolicy: {
     text: 'This run has no permission settings, so nothing that needs them can be done in it.',
     permanent: true,

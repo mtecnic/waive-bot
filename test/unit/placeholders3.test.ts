@@ -534,7 +534,7 @@ describe('real: the host protocol of phase 3 (contract)', () => {
 
 describe('real: where the new secrets live and where each may go (contract)', () => {
   it('gives each new kind of secret a namespace of its own, with names only of its own form', async () => {
-    expect(SCOPED_NAMESPACES).toEqual(['mailbox', 'connector', 'oauthclient', 'search', 'mcp', 'webhook', 'voice', 'signin', 'mcpoauth', 'relay', 'connectoroauth']);
+    expect(SCOPED_NAMESPACES).toEqual(['mailbox', 'connector', 'oauthclient', 'search', 'mcp', 'webhook', 'voice', 'signin', 'mcpoauth', 'relay', 'connectoroauth', 'maildav']);
     const vault = new Vault(dir, new FakeCipher());
     await vault.setScopedSecret('voice', 'stt', 'canary-voice', 'voice|stt|http://127.0.0.1:8000');
     expect(await vault.getScopedSecret('voice', 'stt', 'voice|stt|http://127.0.0.1:8000')).toBe('canary-voice');

@@ -1,4 +1,5 @@
 import type { BotDefinition } from '../../../../shared/bots';
+import { hasCalendar, hasContacts } from '../../../../shared/dav';
 import type { MailAttachmentView, MailboxConfig, MailDraft, MailDraftEdit, MailGrant, SendRule } from '../../../../shared/mail';
 import { EmailAddress } from '../../../../shared/mail';
 import type { Settings } from '../../../../shared/settings';
@@ -21,8 +22,13 @@ export const TAB_COPY: Readonly<Record<MailTab, string>> = {
   rules: 'Sending rules',
 };
 
-export const GRANT_FLAGS = ['read', 'draft', 'organise', 'send', 'calendar'] as const;
+export const GRANT_FLAGS = ['read', 'draft', 'organise', 'send', 'calendar', 'contacts'] as const;
 export type GrantFlag = (typeof GRANT_FLAGS)[number];
+
+/** The columns to show. Contacts get one only once an address book is in use somewhere: before that it would be an empty column for everybody. */
+export function grantFlagsFor(mailboxes: readonly MailboxConfig[]): readonly GrantFlag[] {
+  return mailboxes.some(hasContacts) ? GRANT_FLAGS : GRANT_FLAGS.filter((flag) => flag !== 'contacts');
+}
 
 export const FLAG_COPY: Readonly<Record<GrantFlag, { head: string; help: string }>> = {
   read: { head: 'Read', help: 'Search this mailbox and read summaries of its messages.' },
@@ -30,10 +36,11 @@ export const FLAG_COPY: Readonly<Record<GrantFlag, { head: string; help: string 
   organise: { head: 'Tidy', help: 'Label, move and mark messages. Nothing is deleted for good.' },
   send: { head: 'Ask to send', help: 'Ask you to send a draft. You see the whole message first, unless a sending rule below covers it.' },
   calendar: { head: 'Calendar', help: 'Look at the calendar that belongs to this mailbox, or also ask you to add, change and cancel entries.' },
+  contacts: { head: 'Contacts', help: 'Look people up in the address books you chose for this mailbox: name, organisation, email and phone. It cannot change them, and finding somebody there does not let it write to them.' },
 };
 
 /** The tools a bot needs on its list for each thing it may do with mail. */
-export const TOOLS_FOR: Readonly<Record<'read' | 'draft' | 'organise' | 'send' | 'calendar-read' | 'calendar-write', readonly string[]>> = {
+export const TOOLS_FOR: Readonly<Record<'read' | 'draft' | 'organise' | 'send' | 'calendar-read' | 'calendar-write' | 'contacts-read', readonly string[]>> = {
   read: ['mail_search', 'mail_read', 'mail_attachment'],
   draft: ['mail_draft', 'mail_attach'],
   organise: ['mail_organise'],
@@ -41,6 +48,7 @@ export const TOOLS_FOR: Readonly<Record<'read' | 'draft' | 'organise' | 'send' |
   'calendar-read': ['calendar_events'],
   // Adding, changing and cancelling all ask the owner first; the grant only decides whether the bot may ask.
   'calendar-write': ['calendar_create', 'calendar_update', 'calendar_cancel'],
+  'contacts-read': ['contacts_search'],
 };
 
 type Need = keyof typeof TOOLS_FOR;
@@ -53,6 +61,7 @@ function needs(grant: MailGrant): Need[] {
     ...(grant.send ? (['send'] as const) : []),
     ...(grant.calendar !== 'none' ? (['calendar-read'] as const) : []),
     ...(grant.calendar === 'write' ? (['calendar-write'] as const) : []),
+    ...(grant.contacts === 'read' ? (['contacts-read'] as const) : []),
   ];
 }
 
@@ -83,7 +92,7 @@ export type GrantValue = boolean | MailGrant['calendar'];
 export function applyGrant(settings: Settings, botId: string, mailboxId: string, flag: GrantFlag, value: GrantValue): Settings {
   const mailbox = settings.mail.mailboxes.find((entry) => entry.id === mailboxId);
   if (mailbox === undefined || !settings.bots.some((bot) => bot.id === botId)) return settings;
-  const patch: Partial<Omit<MailGrant, 'botId'>> = flag === 'calendar' ? { calendar: value === true ? 'read' : value === false ? 'none' : value } : { [flag]: value === true };
+  const patch: Partial<Omit<MailGrant, 'botId'>> = flag === 'calendar' ? { calendar: value === true ? 'read' : value === false ? 'none' : value } : flag === 'contacts' ? { contacts: value === true || value === 'read' ? 'read' : 'none' } : { [flag]: value === true };
   const mailboxes = settings.mail.mailboxes.map((entry) => (entry.id === mailboxId ? withGrant(entry, botId, patch) : entry));
   // A bot that may no longer send from a mailbox has no use for a rule that lets it send from there unasked.
   const sendRules = settings.mail.sendRules.filter((rule) => rule.botId !== botId || mailboxes.some((entry) => entry.id === rule.mailboxId && grantOf(entry, botId).send));
@@ -99,8 +108,10 @@ export function grantBlocked(mailbox: MailboxConfig, bot: Pick<BotDefinition, 'c
   if (bot.chatOnly) return 'This bot only chats and uses no tools.';
   if (flag === 'organise' && !mailbox.features.organise) return 'Tidy: this mailbox was connected for reading only. Switch on \u201cTidy up\u201d for it under Mailboxes first.';
   if (flag === 'send' && !mailbox.features.send) return 'Ask to send: this mailbox was connected without sending. Switch on \u201cSend\u201d for it under Mailboxes first.';
-  if (flag === 'calendar' && (!mailbox.features.calendar || mailbox.provider === 'imap')) return mailbox.provider === 'imap' ? 'Calendar: a mailbox connected with a password has no calendar here.' : 'Calendar: no calendar is connected with this mailbox. Switch on \u201cCalendar\u201d for it under Mailboxes first.';
-  if (bot.preset === 'locked' && flag !== 'read' && flag !== 'calendar') return 'This bot is set to "look, never touch", so it cannot change or send anything.';
+  if (flag === 'calendar' && !hasCalendar(mailbox)) return 'Calendar: no calendar was chosen for this mailbox. Set it up under Mailboxes, "Calendar and contacts".';
+  if (flag === 'contacts' && !hasContacts(mailbox)) return mailbox.provider === 'imap' ? 'Contacts: no address book was chosen for this mailbox. Set it up under Mailboxes, "Calendar and contacts".' : 'Contacts: only a mailbox connected with a password can have an address book here.';
+  if (flag === 'calendar' && !mailbox.features.calendar) return 'Calendar: no calendar is connected with this mailbox. Switch on \u201cCalendar\u201d for it under Mailboxes first.';
+  if (bot.preset === 'locked' && flag !== 'read' && flag !== 'calendar' && flag !== 'contacts') return 'This bot is set to "look, never touch", so it cannot change or send anything.';
   return null;
 }
 
@@ -112,14 +123,14 @@ export function grantBlocked(mailbox: MailboxConfig, bot: Pick<BotDefinition, 'c
 export function greyedReasons(mailboxes: readonly MailboxConfig[], bots: readonly Pick<BotDefinition, 'chatOnly' | 'preset'>[]): { reasons: string[]; fixUnderMailboxes: boolean } {
   const reasons: string[] = [];
   let fixUnderMailboxes = false;
-  for (const flag of GRANT_FLAGS) {
+  for (const flag of grantFlagsFor(mailboxes)) {
     for (const mailbox of mailboxes) {
       for (const bot of bots) {
         const reason = grantBlocked(mailbox, bot, flag);
         if (reason === null) continue;
         if (!reasons.includes(reason)) reasons.push(reason);
         // Only what the mailbox itself lacks is switched on under Mailboxes; a bot's own setting is not.
-        if (!bot.chatOnly && ((flag === 'organise' && !mailbox.features.organise) || (flag === 'send' && !mailbox.features.send) || (flag === 'calendar' && !mailbox.features.calendar && mailbox.provider !== 'imap'))) {
+        if (!bot.chatOnly && ((flag === 'organise' && !mailbox.features.organise) || (flag === 'send' && !mailbox.features.send) || (flag === 'calendar' && !(mailbox.features.calendar && hasCalendar(mailbox))) || (flag === 'contacts' && mailbox.provider === 'imap' && !hasContacts(mailbox)))) {
           fixUnderMailboxes = true;
         }
       }

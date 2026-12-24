@@ -26,6 +26,7 @@ const NEED_WORDS: Record<MailNeed, string> = {
   send: 'send from',
   'calendar-read': 'look at the calendar of',
   'calendar-write': 'add to the calendar of',
+  'contacts-read': 'look people up in the address book of',
 };
 
 export type ChosenMailbox = { ok: true; mailbox: MailboxConfig } | { ok: false; output: ToolOutput };
@@ -66,6 +67,8 @@ export function mailboxAllows(ctx: ToolRunContext, mailboxId: string, need: Mail
       return access.organise;
     case 'send':
       return access.send;
+    case 'contacts-read':
+      return access.contacts === 'read';
     default:
       return false;
   }

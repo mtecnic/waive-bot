@@ -3,7 +3,7 @@ import type { MailGrant, SendRule } from '../../../../shared/mail';
 import type { Settings } from '../../../../shared/settings';
 import { useAppStore } from '../../state/appStore';
 import { CALENDAR_GRANT_COPY, grantOf } from '../mailboxes/mailboxCopy';
-import { addKnownContact, applyGrant, FLAG_COPY, GRANT_FLAGS, grantBlocked, greyedReasons, newSendRule, NOTHING_WITHOUT_YES, RULE_LIMITS, ruleProblem, ruleSentence, ruleTargets, withoutRule, withRule } from './mailLogic';
+import { addKnownContact, applyGrant, FLAG_COPY, grantBlocked, grantFlagsFor, greyedReasons, newSendRule, NOTHING_WITHOUT_YES, RULE_LIMITS, ruleProblem, ruleSentence, ruleTargets, withoutRule, withRule } from './mailLogic';
 import type { GrantFlag, GrantValue } from './mailLogic';
 import { changeSettings } from './settingsActions';
 
@@ -25,6 +25,7 @@ export function AccessSection(props: { settings: Settings }) {
   };
 
   const greyed = greyedReasons(mailboxes, settings.bots);
+  const flags = grantFlagsFor(mailboxes);
 
   if (mailboxes.length === 0) return <p className="muted">Connect a mailbox first. You can then say here which bot may do what with it.</p>;
 
@@ -42,7 +43,7 @@ export function AccessSection(props: { settings: Settings }) {
             <tr>
               <th scope="col">Bot</th>
               <th scope="col">Mailbox</th>
-              {GRANT_FLAGS.map((flag) => (
+              {flags.map((flag) => (
                 <th key={flag} scope="col" title={FLAG_COPY[flag].help}>
                   {FLAG_COPY[flag].head}
                 </th>
@@ -60,7 +61,7 @@ export function AccessSection(props: { settings: Settings }) {
                       {/* A mailbox that was never renamed is called by its address: said once, not twice. */}
                       {mailbox.label} {mailbox.label !== mailbox.address && <span className="muted">({mailbox.address})</span>}
                     </td>
-                    {GRANT_FLAGS.map((flag) => {
+                    {flags.map((flag) => {
                       const blocked = grantBlocked(mailbox, bot, flag);
                       const testId = `mail-grant-${bot.id}-${mailbox.id}-${flag}`;
                       const label = `${bot.name}: ${FLAG_COPY[flag].head} in ${mailbox.label}`;
@@ -75,7 +76,7 @@ export function AccessSection(props: { settings: Settings }) {
                               ))}
                             </select>
                           ) : (
-                            <input type="checkbox" data-testid={testId} aria-label={label} checked={blocked === null && grant[flag]} disabled={blocked !== null} onChange={(e) => set(bot.id, mailbox.id, flag, e.target.checked)} />
+                            <input type="checkbox" data-testid={testId} aria-label={label} checked={blocked === null && (flag === 'contacts' ? grant.contacts === 'read' : grant[flag])} disabled={blocked !== null} onChange={(e) => set(bot.id, mailbox.id, flag, e.target.checked)} />
                           )}
                         </td>
                       );
@@ -103,7 +104,7 @@ export function AccessSection(props: { settings: Settings }) {
         </div>
       )}
       <dl className="mail-legend">
-        {GRANT_FLAGS.map((flag) => (
+        {flags.map((flag) => (
           <div key={flag}>
             <dt>{FLAG_COPY[flag].head}</dt>
             <dd className="muted">{FLAG_COPY[flag].help}</dd>

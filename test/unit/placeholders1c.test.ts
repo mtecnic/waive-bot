@@ -195,6 +195,12 @@ describe('real: the host side of the control channel (contract)', () => {
     port.deliver({ type: 'secret.resolved', requestId: request.requestId, value: JSON.stringify({ kind: 'oauth', accessToken: 'at', expiresAt: '2026-01-01T00:00:00Z', refreshToken: 'must-not-pass' }) });
     expect(await asked).toEqual({ ok: true, value: { kind: 'oauth', accessToken: 'at', expiresAt: '2026-01-01T00:00:00Z' } });
 
+    // Nothing is said about a stand-in unless one is asked for: main then decides what may leave as it is.
+    expect('via' in request).toBe(false);
+    void l.resolveMailboxSecret('shop', 'clerk', 'contacts-read', undefined, { via: 'broker' });
+    expect(port.last('secret.resolve')).toMatchObject({ use: 'contacts-read', via: 'broker' });
+    port.deliver({ type: 'secret.resolved', requestId: port.last('secret.resolve').requestId, value: null, reason: 'not-granted' });
+
     const sync = l.resolveMailboxSecret('shop', undefined, 'sync');
     expect('botId' in port.last('secret.resolve')).toBe(false);
     port.deliver({ type: 'secret.resolved', requestId: port.last('secret.resolve').requestId, value: null, reason: 'needs-sign-in' });
@@ -264,7 +270,7 @@ describe('real: what is set up for a bot decides what it is offered (contract)',
     expect(configuredFor(bot, services(settings))).toEqual({
       memory: true,
       scheduler: true,
-      mail: { read: true, draft: true, organise: false, send: false, calendar: 'none' },
+      mail: { read: true, draft: true, organise: false, send: false, calendar: 'none', contacts: 'none' },
       documents: true,
       connectors: ['crm'],
       // Nothing of phase 2 is set up here; what is, is pinned in placeholders2.test.ts.

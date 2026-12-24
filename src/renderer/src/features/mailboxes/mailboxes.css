@@ -195,6 +195,18 @@
   max-width: 420px;
 }
 
+.mb-dav > summary > span {
+  margin-left: var(--space-2);
+}
+
+.mb-dav > :not(summary) {
+  margin-top: var(--space-2);
+}
+
+.mb-dav-part > p {
+  margin: 0 0 var(--space-1);
+}
+
 .mb-folder-list {
   list-style: none;
   margin: 0.25rem 0;
