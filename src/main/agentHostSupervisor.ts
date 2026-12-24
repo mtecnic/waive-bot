@@ -176,6 +176,8 @@ export interface AgentHostSupervisorOptions {
   onRuns?(runs: RunSummary[]): void;
   /** A scheduled run ended, was missed or was held back. */
   onRoutineRunFinished?(run: RoutineRun): void;
+  /** The set of scheduled tasks changed: one was saved or removed, by the page or by a bot, or its next time moved. */
+  onRoutinesChanged?(): void;
   /**
    * Test builds only: sees every message on its way to the host, so a test
    * can prove that none of them carries a secret the broker should have
@@ -569,6 +571,7 @@ export class AgentHostSupervisor {
         return;
       case 'routines.changed':
         this.broadcast(IPC.routinesChanged, null);
+        this.options.onRoutinesChanged?.();
         return;
       case 'routines.runFinished':
         this.broadcast(IPC.routinesRunFinished, { run: message.run, routineName: message.routineName });
