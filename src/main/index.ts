@@ -35,6 +35,8 @@ import { BotSecrets } from './botSecrets';
 import { createCredentialBroker } from './broker/credentialBroker';
 import { createBackgroundService } from './background/service';
 import type { BackgroundService } from './background/service';
+import { createVersionNotice } from './updates/versionNotice';
+import { version as OWN_VERSION } from '../../package.json';
 import { createHostTap } from './hostTap';
 import { createDavSetup } from './mail/davSetup';
 import { BrowserService } from './browser/browserService';
@@ -58,6 +60,7 @@ import { createQuickEntry, electronQuickEntrySeam } from './quickEntry';
 import { createRelayClient } from './relay/client';
 import { botsUseBrowser, startupBrowserCheck } from './startupChecks';
 import { ConnectorSecrets } from './connectorSecrets';
+import { createGoogleSheetsService } from './googleSheetsService';
 import { ImageService } from './images/imageService';
 import { MailboxSecrets } from './mailboxSecrets';
 import { createOAuthService } from './oauth/oauthService';
@@ -70,6 +73,7 @@ import { DueReminders } from './reminders/due';
 import { OwnerResults } from './results/places';
 import { selectCipher } from './safeStorageCipher';
 import { SettingsStore } from './settingsStore';
+import { sheetTickChanges } from './sheetTicks';
 import { Vault } from './vault';
 import { createMainWindow, setVoiceSwitch } from './window';
 import { windowIsShown } from './windowShown';
@@ -351,6 +355,15 @@ async function main(): Promise<void> {
   });
   const mailboxSecrets = new MailboxSecrets(vault, oauth, { audit });
   const connectorSecrets = new ConnectorSecrets(vault, { settings: () => store.get(), audit, oauth, tokens: { listedFetch: createGuardedFetch({ allowLoopback: false, ownNetwork: true }), guardedFetch: createGuardedFetch({ allowLoopback: false }) } });
+  const googleSheets = createGoogleSheetsService({
+    store,
+    secrets: connectorSecrets,
+    oauth,
+    vaultAvailable: () => vault.available(),
+    fetch: (input, init) => fetch(input, init),
+    ...(overrides.host.googleSheetsApiBase !== undefined ? { apiBase: overrides.host.googleSheetsApiBase } : {}),
+    audit,
+  });
   // A removed mailbox, connector or bot takes its saved sign-ins with it.
   mailboxSecrets.attach(store);
   connectorSecrets.attach(store);
@@ -377,7 +390,7 @@ async function main(): Promise<void> {
   // for those a raw value is never released, whatever the host asks.
   // Under test only (the overrides are empty in a packaged build): the made-up authority behind the stand-in servers.
   const mailTestCa = overrides.host.mailTestCaFile !== undefined ? readFileSync(overrides.host.mailTestCaFile, 'utf8') : undefined;
-  const broker = createCredentialBroker({ fetch: (input, init) => fetch(input, init), hostOverrides: overrides.host, enforce: BROKER_ENFORCED, audit, now, log, ...(mailTestCa !== undefined ? { testCa: mailTestCa } : {}) });
+  const broker = createCredentialBroker({ fetch: (input, init) => fetch(input, init), hostOverrides: overrides.host, settings: () => store.get(), sheetsTokenStands: (connectorId, token) => connectorSecrets.sheetsTokenStands(connectorId, token), enforce: BROKER_ENFORCED, audit, now, log, ...(mailTestCa !== undefined ? { testCa: mailTestCa } : {}) });
   // Test builds only: what main told the host and what the broker released, for a test that drives this process.
   const hostTap = overrides.hostTap === true ? createHostTap() : null;
   if (hostTap !== null) {
@@ -564,12 +577,24 @@ async function main(): Promise<void> {
     },
     log,
   });
+  // Asks nobody until the owner switched it on.
+  const versionNotice = createVersionNotice({
+    settings: () => store.get(),
+    // Not app.getVersion(): started from its built file, as from source, that names Electron's version.
+    current: OWN_VERSION,
+    fetch: (url, init) => fetch(url, init),
+    openExternal: (url) => shell.openExternal(url),
+    onChanged: (status) => tellWindow(IPC.updatesChanged, status),
+    now: () => Date.now(),
+    ...(overrides.releasesOrigin !== undefined ? { origin: overrides.releasesOrigin } : {}),
+  });
   // The microphone may be used by the app's own page only while the owner has voice switched on.
   setVoiceSwitch(() => store.get().voice.enabled);
   // Who may use which mailbox is part of the settings; every change of it is written to the activity log (E18).
   // So is how much each bot may do without asking, and the owner's "I accept this risk" for a bot at Full auto.
   let mailBefore = store.get().mail;
   let botsBefore = store.get().bots;
+  let settingsBefore = store.get();
   store.onChange((settings) => {
     const changes = mailAccessChanges(mailBefore, settings.mail);
     mailBefore = settings.mail;
@@ -577,8 +602,12 @@ async function main(): Promise<void> {
     const trust = trustChanges(botsBefore, settings.bots);
     botsBefore = settings.bots;
     for (const entry of trust) void audit.append(entry).catch((err: unknown) => log('a change of a bot\'s level could not be written to the activity log', err));
+    // And which spreadsheets rows may be added to without asking, since when, and what ended it.
+    const ticks = sheetTickChanges(settingsBefore, settings);
+    settingsBefore = settings;
+    for (const entry of ticks) void audit.append(entry).catch((err: unknown) => log('a change of what may be added to a spreadsheet unasked could not be written to the activity log', err));
     webhooks.onSettingsChanged(settings.webhooks);
-    for (const tell of [() => desktop.onSettingsChanged(), () => relay.onSettingsChanged(), () => quickEntry.sync(), () => background?.onSettingsChanged()]) {
+    for (const tell of [() => desktop.onSettingsChanged(), () => relay.onSettingsChanged(), () => quickEntry.sync(), () => background?.onSettingsChanged(), () => versionNotice.onSettingsChanged()]) {
       try {
         tell();
       } catch (err) {
@@ -606,6 +635,7 @@ async function main(): Promise<void> {
   });
   disposeHelpers = () => {
     background?.dispose();
+    versionNotice.dispose();
     parser.dispose();
     images.dispose();
     browser.dispose();
@@ -782,6 +812,7 @@ async function main(): Promise<void> {
       now,
     }),
     connectorSecrets,
+    googleSheets,
     parser,
     images,
     browser,
@@ -796,6 +827,7 @@ async function main(): Promise<void> {
     relay,
     quickEntryProblem: () => quickEntry.problem(),
     background: { statusNow: () => service.statusNow(), takePendingPage: () => service.takePendingPage() },
+    updates: versionNotice,
     startupNotices: async () => {
       const notice = await browserNotice;
       // The quick-entry key may be held by another program; said once at start, where the owner will see it.

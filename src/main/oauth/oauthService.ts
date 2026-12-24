@@ -58,6 +58,11 @@ export interface OAuthService {
   revoke(provider: OAuthProviderId, token: string): Promise<boolean>;
   /** Null when there is no app registration for this provider: none of the owner's own, and none that came with the app. */
   configFor(provider: OAuthProviderId, features: MailFeatures): OAuthFlowConfig | null;
+  /**
+   * What a sign-in with Google for something else than a mailbox needs: the same registration, its client secret
+   * included, with the permissions named here. Null when there is no registration. For the main process alone.
+   */
+  googleConfig(scopes: readonly string[]): Promise<OAuthFlowConfig | null>;
   /** Whose registration a sign-in with this provider uses right now. */
   clientSource(provider: OAuthProviderId): OAuthClientSource;
   /** Which providers this copy of the app came with a registration for. Never the ids themselves. */
@@ -152,17 +157,18 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
   const builtinAvailable = (): { google: boolean; microsoft: boolean } => ({ google: builtin.google !== undefined, microsoft: builtin.microsoft !== undefined });
   const clientSource = (provider: OAuthProviderId): OAuthClientSource => oauthClientSource(provider, deps.settings().integrations.oauth, builtinAvailable());
 
-  const configFor = (provider: OAuthProviderId, features: MailFeatures): OAuthFlowConfig | null => {
+  const configWith = (provider: OAuthProviderId, scopes: string[]): OAuthFlowConfig | null => {
     const oauth = deps.settings().integrations.oauth;
     const source = clientSource(provider);
     // The owner's own registration first; the one that came with the app only when they have entered none.
     const clientId = source === 'own' ? (provider === 'google' ? oauth.google.clientId : oauth.microsoft.clientId) : source === 'builtin' ? builtin[provider]?.clientId : undefined;
     if (clientId === undefined || clientId === '') return null;
     const endpoints = endpointsFor(provider, oauth, deps.overrides);
-    const base = { authUrl: endpoints.authUrl, tokenUrl: endpoints.tokenUrl, clientId, scopes: scopesFor(provider, features) };
+    const base = { authUrl: endpoints.authUrl, tokenUrl: endpoints.tokenUrl, clientId, scopes };
     // Google hands back a refresh token only when asked for offline access with the consent page shown.
     return provider === 'google' ? { ...base, extraParams: { access_type: 'offline', prompt: 'consent' } } : base;
   };
+  const configFor = (provider: OAuthProviderId, features: MailFeatures): OAuthFlowConfig | null => configWith(provider, scopesFor(provider, features));
 
   /** A form POST to a token or revoke address: never redirected, never left hanging. */
   const post = async (url: string, form: Record<string, string>, signal?: AbortSignal, basic?: string, stranger = false): Promise<{ status: number; json: unknown } | null> => {
@@ -491,6 +497,12 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
 
     revoke,
     configFor,
+    async googleConfig(scopes) {
+      const config = configWith('google', [...scopes]);
+      if (config === null) return null;
+      const clientSecret = await clientSecretFor('google');
+      return { ...config, ...(clientSecret !== null && clientSecret !== '' ? { clientSecret } : {}) };
+    },
   };
 }
 

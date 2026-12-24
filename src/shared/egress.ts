@@ -1,10 +1,12 @@
 import { davPartitionsUnder } from './dav';
 import { DISCORD_ORIGIN } from './discord';
 import { SLACK_ORIGIN, TELEGRAM_ORIGIN } from './gateway';
+import { GOOGLE_SHEETS_ORIGIN } from './googleSheets';
 import { OAUTH_ENDPOINTS } from './oauth';
 import { RUNTIME_DOWNLOAD_HOSTS } from './runtime';
 import { searchOrigin } from './search';
 import type { Settings } from './settings';
+import { RELEASES_ORIGIN } from './updates';
 import { isLoopbackHost } from './url';
 
 /**
@@ -87,6 +89,11 @@ export function egressDestinations(settings: Settings): EgressDestination[] {
   for (const connector of settings.connectors) {
     if (!connector.enabled || connector.kind === 'files') continue;
     const why = `Your connection "${connector.name}"`;
+    if (connector.kind === 'google-sheets') {
+      addUrl(GOOGLE_SHEETS_ORIGIN, why);
+      for (const url of [OAUTH_ENDPOINTS.google.authUrl, OAUTH_ENDPOINTS.google.tokenUrl]) addUrl(url, `${why} (signing in)`);
+      continue;
+    }
     if (connector.tunnel !== undefined) add(connector.tunnel.port === 22 ? connector.tunnel.host.toLowerCase() : `${connector.tunnel.host.toLowerCase()}:${connector.tunnel.port}`, `${why} (secure tunnel)`);
     if (connector.kind === 'database') {
       // Through a tunnel the database is reached from the far end, not from this PC.
@@ -147,6 +154,8 @@ export function egressDestinations(settings: Settings): EgressDestination[] {
   if (settings.runtime.enabled && settings.runtime.binaryPath === undefined) {
     for (const host of RUNTIME_DOWNLOAD_HOSTS) add(host, 'Downloading the built-in model runner and its models, when you ask for it');
   }
+
+  if (settings.updates.check) addUrl(RELEASES_ORIGIN, 'Asking once a day whether there is a newer waivebot, which you switched on');
 
   for (const bot of settings.bots) {
     if (bot.network.mode === 'allowlist') for (const host of bot.network.hosts) add(host.toLowerCase(), `Sites the bot "${bot.name}" may open`);

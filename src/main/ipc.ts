@@ -7,6 +7,7 @@ import { IMAGE_MAX_BYTES, IMAGE_MAX_EDGE } from '../shared/attachments';
 import type { ExtractionResult, ParserReply, PreviewResult } from '../shared/attachments';
 import { AuditListReq } from '../shared/audit';
 import type { BackgroundPage, BackgroundStatus } from '../shared/background';
+import type { VersionNotice } from './updates/versionNotice';
 import type { DavCheckResult } from '../shared/dav';
 import { discordOff } from '../shared/discord';
 import type { DiscordStatus, DiscordTokenCheck } from '../shared/discord';
@@ -111,6 +112,8 @@ import {
   ReviewDecideReq,
   ReviewIdReq,
   ReviewStatusReq,
+  SheetLetAddRowsReq,
+  SheetLookUpReq,
   SignInRouteReq,
   VoiceSpeakReq,
   VoiceTestReq,
@@ -126,7 +129,7 @@ import { TOKEN_REFUSED } from './oauth/clientCredentials';
 import type { McpAuth } from './oauth/mcpAuth';
 import type { SignInRoutes } from './oauth/signInRoutes';
 import type { RelayClient } from './relay/client';
-import type { ConnectorPickFilePurpose, ExportBotResult, IntegrationId, OkMessage, PickedFile, PickFolderPurpose, PrepareImageResult } from '../shared/ipc';
+import type { ConnectorPickFilePurpose, ExportBotResult, IntegrationId, OkMessage, PickedFile, PickFolderPurpose, PrepareImageResult, SheetLookUp } from '../shared/ipc';
 import { MailboxConfig, reconnectedMailbox } from '../shared/mail';
 import { domainOfAddress } from '../shared/mailPresets';
 import type { MailAutodetectResult } from '../shared/mailPresets';
@@ -147,6 +150,7 @@ import type { AuditLog } from './audit/auditLog';
 import type { BotSecrets } from './botSecrets';
 import type { BrowserService } from './browser/browserService';
 import type { ConnectorSecrets } from './connectorSecrets';
+import type { GoogleSheetsService } from './googleSheetsService';
 import type { Importer } from './importer/importer';
 import type { ImageService } from './images/imageService';
 import type { MailboxSecrets } from './mailboxSecrets';
@@ -188,6 +192,7 @@ export interface IpcDeps {
   oauth: OAuthService;
   mailboxSecrets: MailboxSecrets;
   connectorSecrets: ConnectorSecrets;
+  googleSheets: GoogleSheetsService;
   parser: ParserSupervisor;
   images: ImageService;
   browser: BrowserService;
@@ -208,6 +213,8 @@ export interface IpcDeps {
   startupNotices?(): Promise<string[]>;
   /** Running without a window: what this computer offers, and a page a click outside the window asked for. */
   background?: { statusNow(): Promise<BackgroundStatus>; takePendingPage(): BackgroundPage | null };
+  /** Being told about a newer version of the app (updates/versionNotice.ts). */
+  updates: Pick<VersionNotice, 'status' | 'look' | 'open'>;
   /** What the system said about the quick-entry shortcut the last time it was registered; undefined when it is active or off. */
   quickEntryProblem?(): string | undefined;
   /**
@@ -612,6 +619,10 @@ export function registerIpc(deps: IpcDeps): () => void {
   handle(IPC.appPickFolder, (payload, event) => pickFolder(PickFolderReq.parse(payload).purpose, event));
   handle(IPC.backgroundStatus, async (): Promise<BackgroundStatus> => (await deps.background?.statusNow()) ?? { trayAvailable: false, keepRunning: false, closeAction: 'quit', startWithSystem: { available: false }, wake: { available: false }, notificationsSupported: false });
   handle(IPC.backgroundPendingPage, () => deps.background?.takePendingPage() ?? null);
+  // None of the three takes anything from the page: the address asked and the page opened are made in main.
+  handle(IPC.updatesStatus, () => deps.updates.status());
+  handle(IPC.updatesLook, () => deps.updates.look());
+  handle(IPC.updatesOpen, () => deps.updates.open());
   handle(IPC.appStartupNotices, async () => {
     let found: string[] = [];
     try {
@@ -757,7 +768,7 @@ export function registerIpc(deps: IpcDeps): () => void {
  * in through these channels goes to the vault (and, to be checked, to the
  * host for that one call); no channel returns one.
  */
-function registerDataIpc({ store, vault, supervisor, oauth, mailboxSecrets, connectorSecrets, parser, images, pickFileOverride, audit, mailAutodetect, davSetup }: IpcDeps): void {
+function registerDataIpc({ store, vault, supervisor, oauth, mailboxSecrets, connectorSecrets, googleSheets, parser, images, pickFileOverride, audit, mailAutodetect, davSetup }: IpcDeps): void {
   handle(IPC.providersContextFixOffer, (payload) =>
     supervisor.rpc({ method: 'providers.contextFixOffer', model: ContextFixReq.parse(payload).model }),
   );
@@ -999,6 +1010,16 @@ function registerDataIpc({ store, vault, supervisor, oauth, mailboxSecrets, conn
       return { ok: false, message: 'The sign-in worked, but it could not be saved on this computer.' };
     }
     return { ok: true };
+  });
+  handle(IPC.connectorsSheetsSignIn, (payload): Promise<OkMessage> => googleSheets.signIn(ConnectorIdReq.parse(payload).connectorId));
+  handle(IPC.connectorsSheetsSignOut, (payload) => googleSheets.signOut(ConnectorIdReq.parse(payload).connectorId));
+  handle(IPC.connectorsSheetsLookUp, (payload): Promise<SheetLookUp> => {
+    const { connectorId, link } = SheetLookUpReq.parse(payload);
+    return googleSheets.lookUp(connectorId, link);
+  });
+  handle(IPC.connectorsSheetsLetAddRows, (payload): Promise<OkMessage> => {
+    const { connectorId, spreadsheetId, on } = SheetLetAddRowsReq.parse(payload);
+    return googleSheets.letAddRows(connectorId, spreadsheetId, on);
   });
   /**
    * The system's own file dialog, shown by the main process. For an API

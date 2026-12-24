@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { createFilesHandler } from '../../../src/agent-host/connectors/files/index';
 import { createConnectorService } from '../../../src/agent-host/connectors/service';
 import type { ConnectorDeps } from '../../../src/agent-host/connectors/types';
-import type { ExecutedCall, OfferCtx, SpillStore, ToolRegistry, ToolRunContext } from '../../../src/agent-host/contracts';
+import type { ExecutedCall, OfferCtx, SpillStore, ToolRegistry, ToolRunContext, TurnStateHandle } from '../../../src/agent-host/contracts';
 import { STANDARD_PROFILE } from '../../../src/agent-host/profile';
 import { memoryTurnStateHandle } from '../../../src/agent-host/runs/turnState';
 import { createToolExecutor } from '../../../src/agent-host/tools/executor';
@@ -40,7 +40,8 @@ export interface FilesRig {
   /** What was handed to the document reader: declared name and size. */
   parsed: { name: string; bytes: number }[];
   offeredNames(botId: string): string[];
-  execute(botId: string, name: string, args?: unknown): Promise<ExecutedCall>;
+  /** `turnState`: the saved state of the conversation, for a test that looks at it. */
+  execute(botId: string, name: string, args?: unknown, turnState?: TurnStateHandle): Promise<ExecutedCall>;
   setDecide(decide: Decide): void;
 }
 
@@ -99,7 +100,7 @@ export function createFilesRig(options: { settings: Record<string, unknown>; sta
     setDecide: (next) => {
       decide = next;
     },
-    execute(botId, name, args = {}) {
+    execute(botId, name, args = {}, turnState = memoryTurnStateHandle()) {
       const bot = botOf(botId);
       const services = {
         approvals: {
@@ -147,7 +148,7 @@ export function createFilesRig(options: { settings: Record<string, unknown>; sta
         signal: new AbortController().signal,
         policy: { botId: bot.id, workspaceRoot: '/ws', network: { mode: 'off' }, deniedPaths: options.deniedPaths ?? [], stateDir: options.stateDir },
         services,
-        turnState: memoryTurnStateHandle(),
+        turnState,
         noteSecret: () => undefined,
         emit: () => undefined,
       } as unknown as ToolRunContext;

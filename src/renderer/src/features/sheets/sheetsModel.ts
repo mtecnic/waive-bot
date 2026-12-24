@@ -20,7 +20,7 @@ export const SHEETS_COPY = {
   none: 'No folder is shared yet.',
   append: 'Rows may be added to CSV files here',
   appendWhy: 'Even then a bot must show you the exact rows and get your yes, every single time, and a copy of the file as it was is kept first.',
-  xlsx: 'Excel files (.xlsx) can be read but not changed: rows can only be added to CSV files. Google Sheets is not available in this version.',
+  xlsx: 'Excel files (.xlsx) can be read but not changed: rows can only be added to CSV files. Spreadsheets in Google Sheets are a connection of their own: press “Add a connection” above.',
   bots: 'Which bots may use these folders',
   read: 'Read files',
   addRows: 'Add rows',

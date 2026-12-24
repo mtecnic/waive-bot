@@ -129,6 +129,8 @@ const DOCUMENTED_HOSTS: ReadonlySet<string> = new Set([
   'api.tavily.com',
   // The one ready-made shop connection with a fixed address; contacted only once the owner entered a key (src/shared/shopPresets.ts).
   'api.stripe.com',
+  // Google Sheets; contacted only once the owner made that connection and signed in (docs/ARCHITECTURE.md 20, src/shared/googleSheets.ts).
+  'sheets.googleapis.com',
   // The project's own page, named in the user-agent Discord asks every bot to send. Nothing is fetched from it.
   'github.com',
   // Not a host of its own: the first label of "autoconfig.<the domain of the owner's own mail address>", where a
@@ -141,10 +143,14 @@ const DOCUMENTED_HOSTS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Names in the shape of an address that say which format a file is in. They stand inside every Excel file, and
- * nothing ever connects to them. Allowed in the one file that writes such a file, and nowhere else.
+ * Names in the shape of an address that nothing ever connects to. Each is allowed in the one file that needs it, and
+ * nowhere else in the source: what stands inside every Excel file, and the beginning of the link to a spreadsheet
+ * the owner copies from their browser, which is checked and shown as an example.
  */
-const FORMAT_NAMES: Readonly<Record<string, string>> = { 'schemas.openxmlformats.org': 'src/agent-host/documents/xlsxWriter.ts' };
+const FORMAT_NAMES: Readonly<Record<string, string>> = {
+  'schemas.openxmlformats.org': 'src/agent-host/documents/xlsxWriter.ts',
+  'docs.google.com': 'src/shared/googleSheets.ts',
+};
 
 /**
  * A name on the owner's own network that is the same in every home: Home Assistant gives itself this one, and its
