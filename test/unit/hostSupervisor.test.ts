@@ -250,6 +250,16 @@ describe('the supervisor and a button pressed on Discord', () => {
     w.stop();
   });
 
+  it('tells the main process as well as the page that the scheduled tasks changed', async () => {
+    let changed = 0;
+    const w = await start({}, { onRoutinesChanged: () => void (changed += 1) });
+    w.child.say({ type: 'event', event: 'routines.changed' });
+    w.child.say({ type: 'event', event: 'sessions.changed' });
+    await settle();
+    expect(changed).toBe(1);
+    w.stop();
+  });
+
   it('hands on each line the host had written to the activity log, after it was written', async () => {
     const seen: unknown[] = [];
     const written: unknown[] = [];

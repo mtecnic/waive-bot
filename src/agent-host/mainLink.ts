@@ -40,7 +40,7 @@ export type ScopedSecretReply<T> = { ok: true; value: T } | { ok: false; reason:
 /** The parser has its own wall clock in main; this only bounds a main process that never answers. */
 const PARSER_REPLY_TIMEOUT_MS = PARSER_LIMITS.wallMs + 15_000;
 const IMAGE_REPLY_TIMEOUT_MS = 30_000;
-const SECRET_REFUSALS: readonly SecretRefusal[] = ['needs-sign-in', 'not-granted', 'unknown', 'vault'];
+const SECRET_REFUSALS: readonly SecretRefusal[] = ['needs-sign-in', 'not-granted', 'unknown', 'vault', 'not-answering'];
 /** A page load has its own time limit in main; this only bounds a main process that never answers. */
 const BROWSER_REPLY_TIMEOUT_MS = 75_000;
 const BROWSER_REFUSALS: readonly string[] = ['not-allowed', 'needs-approval', 'blocked-address', 'load-failed', 'http-error', 'unavailable', 'no-page'];

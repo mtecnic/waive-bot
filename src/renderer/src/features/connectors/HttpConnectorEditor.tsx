@@ -53,6 +53,8 @@ function authOfType(type: ConnectorAuth['type'], current: ConnectorAuth): Connec
   if (type === current.type) return current;
   if (type === 'api-key') return { type, in: 'header', name: 'X-Api-Key' };
   if (type === 'oauth2') return { type, authorizationUrl: 'https://', tokenUrl: 'https://', clientId: '', scopes: [], clientAuth: 'none' };
+  // Comes with a ready-made connection only; the list below does not offer it to others.
+  if (type === 'client-credentials') return current;
   return { type };
 }
 
@@ -331,7 +333,9 @@ export function HttpConnectorEditor({ settings, saveSettings, saved, onSaved, on
   };
 
   const auth = draft.auth;
-  const needsTypedSecret = auth.type === 'api-key' || auth.type === 'bearer' || auth.type === 'basic';
+  // A name and a secret that belong together, in two boxes.
+  const typedPair = auth.type === 'basic' || auth.type === 'client-credentials';
+  const needsTypedSecret = auth.type === 'api-key' || auth.type === 'bearer' || typedPair;
   const tickedBots = settings.bots.filter((bot) => allowed.has(bot.id));
   const testOperation = testing !== null ? saved?.operations.find((operation) => operation.name === testing) : undefined;
 
@@ -566,7 +570,7 @@ export function HttpConnectorEditor({ settings, saveSettings, saved, onSaved, on
         <label className="connector-field">
           How the service knows it is you
           <select data-testid="connector-auth-type" value={auth.type} onChange={(e) => patch({ auth: authOfType(e.target.value as ConnectorAuth['type'], auth) })}>
-            {(Object.keys(AUTH_LABELS) as ConnectorAuth['type'][]).map((type) => (
+            {(Object.keys(AUTH_LABELS) as ConnectorAuth['type'][]).filter((type) => type !== 'client-credentials' || auth.type === type).map((type) => (
               <option key={type} value={type}>
                 {AUTH_LABELS[type]}
               </option>
@@ -662,22 +666,22 @@ export function HttpConnectorEditor({ settings, saveSettings, saved, onSaved, on
         )}
         {needsTypedSecret && (
           <div className="connector-secret-box">
-            {auth.type === 'basic' && (
+            {typedPair && (
               <label className="connector-field">
-                User name
+                {auth.type === 'basic' ? 'User name' : 'Client ID'}
                 <input data-testid="connector-secret-username" value={secret.username} maxLength={320} autoComplete="off" onChange={(e) => setSecret({ ...secret, username: e.target.value })} />
               </label>
             )}
             <label className="connector-field">
-              {auth.type === 'basic' ? 'Password' : auth.type === 'api-key' ? 'Key' : 'Token'}
+              {auth.type === 'basic' ? 'Password' : auth.type === 'client-credentials' ? 'Client secret' : auth.type === 'api-key' ? 'Key' : 'Token'}
               <input
                 type="password"
                 data-testid="connector-secret"
-                value={auth.type === 'basic' ? secret.password : secret.key}
+                value={typedPair ? secret.password : secret.key}
                 maxLength={16_384}
                 autoComplete="new-password"
                 placeholder={Object.values(hasSecret).some(Boolean) ? 'Stored. Type here only to replace it.' : ''}
-                onChange={(e) => setSecret(auth.type === 'basic' ? { ...secret, password: e.target.value } : { ...secret, key: e.target.value })}
+                onChange={(e) => setSecret(typedPair ? { ...secret, password: e.target.value } : { ...secret, key: e.target.value })}
               />
               <span className="muted">
                 Kept in the app&apos;s protected store, added to a request only as it leaves for the service&apos;s own address, and never shown to a bot or on this page again. If you later change the address, the allowed addresses or the kind of sign-in, it has to be entered again.

@@ -118,6 +118,7 @@ import { emptyFrictionReport } from '../shared/friction';
 import type { ReviewAvailability } from '../shared/review';
 import type { VoiceStatus } from '../shared/voice';
 import type { DesktopService } from './desktop/service';
+import { TOKEN_REFUSED } from './oauth/clientCredentials';
 import type { McpAuth } from './oauth/mcpAuth';
 import type { SignInRoutes } from './oauth/signInRoutes';
 import type { RelayClient } from './relay/client';
@@ -131,9 +132,12 @@ import type { MailboxStatus, MailConnectResult } from '../shared/mail';
 import { newMailboxId } from '../shared/mailAccess';
 import type { OAuthFlowResult } from '../shared/oauth';
 import type { Settings } from '../shared/settings';
+import type { ConnectorVerifyResult } from '../shared/connectors';
+import { missingScopes, shopPreset } from '../shared/shopPresets';
 import type { AgentHostSupervisor } from './agentHostSupervisor';
 import type { ApprovalInbox } from './approvals/inbox';
 import type { LearnedTrust } from './approvals/learned';
+import type { ResultDelivery } from './results/delivery';
 import type { AuditLog } from './audit/auditLog';
 import type { BotSecrets } from './botSecrets';
 import type { BrowserService } from './browser/browserService';
@@ -169,6 +173,8 @@ export interface IpcDeps {
   approvals: ApprovalInbox;
   /** The learned rules (approvals/learned.ts): read and taken back from the page, never made by it. */
   learned: Pick<LearnedTrust, 'rules' | 'revoke'>;
+  /** Where the results of scheduled tasks are sent (results/delivery.ts): the owner's choice comes in with a save and is kept there. */
+  results: Pick<ResultDelivery, 'list' | 'save' | 'removed'>;
   audit: AuditLog;
   botSecrets: BotSecrets;
   oauth: OAuthService;
@@ -255,7 +261,7 @@ function handle(channel: string, handler: (payload: unknown, event: IpcMainInvok
  * Returns a function that removes the handlers.
  */
 export function registerIpc(deps: IpcDeps): () => void {
-  const { store, vault, supervisor, approvals, audit, botSecrets, pickFolderOverride } = deps;
+  const { store, vault, supervisor, approvals, audit, results, botSecrets, pickFolderOverride } = deps;
   handle(IPC.settingsGet, () => store.get());
   handle(IPC.settingsSet, (payload) => {
     const req = SettingsSetReq.parse(payload);
@@ -669,17 +675,18 @@ export function registerIpc(deps: IpcDeps): () => void {
     await supervisor.rpc({ method: 'memory.rejectProposal', id: MemoryProposalReq.parse(payload).id });
   });
 
-  handle(IPC.routinesList, () => supervisor.rpc({ method: 'routines.list' }));
+  handle(IPC.routinesList, () => results.list(() => supervisor.rpc({ method: 'routines.list' })));
   handle(IPC.routinesSave, async (payload) => {
     const { routine } = RoutineSaveReq.parse(payload);
     // X-32: a task another app can start never exists without a secret to check the call against.
     const problem = await webhookSaveProblem(routine, (id) => vault.hasScopedSecret('webhook', id, webhookBinding(id)));
     if (problem !== null) throw new Error(problem);
-    return supervisor.rpc({ method: 'routines.save', routine });
+    return results.save(routine, (task) => supervisor.rpc({ method: 'routines.save', routine: task }));
   });
   handle(IPC.routinesRemove, async (payload) => {
     const { id } = RoutineIdReq.parse(payload);
     await supervisor.rpc({ method: 'routines.remove', id });
+    await results.removed(id);
     // The secret that signed its webhook has nothing left to sign for.
     await vault.deleteScopedSecret('webhook', id).catch(() => undefined);
   });
@@ -974,7 +981,17 @@ function registerDataIpc({ store, vault, supervisor, oauth, mailboxSecrets, conn
   });
   handle(IPC.connectorsImportOpenApi, (payload) => supervisor.rpc({ method: 'connectors.importOpenApi', text: OpenApiImportReq.parse(payload).text }));
   handle(IPC.connectorsTestCall, (payload) => supervisor.rpc({ method: 'connectors.testCall', req: ConnectorTestCallReq.parse(payload) }));
-  handle(IPC.connectorsVerify, (payload) => supervisor.rpc({ method: 'connectors.verify', ...ConnectorBotReq.parse(payload) }));
+  handle(IPC.connectorsVerify, async (payload): Promise<unknown> => {
+    const req = ConnectorBotReq.parse(payload);
+    // Known here only: why a service gave no token for the id and secret, and what the token may do.
+    const token = await connectorSecrets.checkToken(req.connectorId, req.botId);
+    if (token !== null && 'problem' in token) return { ok: false, message: TOKEN_REFUSED[token.problem] };
+    const result = (await supervisor.rpc({ method: 'connectors.verify', ...req })) as ConnectorVerifyResult;
+    const connector = store.get().connectors.find((entry) => entry.id === req.connectorId);
+    if (token?.scopes === undefined || connector?.kind !== 'http-api' || connector.preset === undefined) return result;
+    const missing = missingScopes(shopPreset(connector.preset), connector.operations, token.scopes);
+    return missing.length === 0 ? result : { ...result, message: `${result.message} The key still lacks these rights, and what they cover will not work: ${missing.join(', ')}. Add them to the app and approve them in the shop, then check again.` };
+  });
   handle(IPC.connectorsDbSchema, (payload) => supervisor.rpc({ method: 'connectors.dbSchema', ...ConnectorBotReq.parse(payload) }));
   handle(IPC.connectorsProbeHostKey, (payload) => supervisor.rpc({ method: 'connectors.probeHostKey', ...ProbeHostKeyReq.parse(payload) }));
 }

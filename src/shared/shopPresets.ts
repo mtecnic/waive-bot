@@ -9,8 +9,9 @@ import { operationAccess } from './connectorTools';
  * same question before every change.
  *
  * Checked against the services' own documentation on 2026-12-24:
- * woocommerce.github.io/woocommerce-rest-api-docs (wc/v3) and
- * docs.stripe.com (version 2026-12-16.endive).
+ * woocommerce.github.io/woocommerce-rest-api-docs (wc/v3),
+ * docs.stripe.com (version 2026-12-16.endive) and shopify.dev (Admin API
+ * 2026-10, each question also checked against the schema Shopify publishes).
  */
 
 export type ShopPresetId = NonNullable<HttpApiConnector['preset']>;
@@ -29,6 +30,10 @@ export interface ShopPreset {
   keyLabels: { username?: string; secret: string };
   /** Said beside the choice to let bots ask for changes; absent where there are none. */
   changesNote?: string;
+  /** What an address looks like, in the empty box. */
+  addressHint?: string;
+  /** The rights the key needs, where the service says which it has: to look things up, and on top of that for changes. */
+  scopes?: { read: readonly string[]; changes: readonly string[] };
   operations: readonly HttpOperation[];
 }
 
@@ -126,7 +131,111 @@ const STRIPE: ShopPreset = {
   ],
 };
 
-export const SHOP_PRESETS: readonly ShopPreset[] = [WOOCOMMERCE, STRIPE];
+// ----- Shopify ------------------------------------------------------------------------------------------
+
+const variable = (name: string, description: string, over: Partial<HttpParameter> = {}): HttpParameter => ({ name, in: 'body', required: false, schema: { type: 'string', maxLength: 500 }, description, ...over });
+const gid = (name: string, kind: 'Order' | 'Product' | 'ProductVariant' | 'Location'): HttpParameter => variable(name, `The id as an earlier answer gave it, such as gid://shopify/${kind}/123`, { required: true, startsWith: `gid://shopify/${kind}/` });
+const number = (name: string, description: string, required = false): HttpParameter => variable(name, description, { required, schema: { type: 'integer' } });
+const shopifyPages = (most: number): HttpParameter[] => [
+  variable('limit', `How many at most, up to ${most}. 10 if left out`, { schema: { type: 'integer', minimum: 1, maximum: most } }),
+  variable('after', 'For the next ones: the "after" an earlier answer gave'),
+];
+const shopify = (name: string, description: string, parameters: HttpParameter[], graphql: string): HttpOperation => ({
+  name,
+  description,
+  method: 'POST',
+  path: '/graphql.json',
+  parameters,
+  bodyEncoding: 'json',
+  access: graphql.startsWith('query') ? 'read' : 'write',
+  graphql,
+});
+
+// Named field by field, so an answer holds nothing else: no network address of a customer, no tokens, no street in a list.
+const MONEY = '{ shopMoney { amount currencyCode } }';
+const SHOPIFY_ORDER = `id name createdAt cancelledAt displayFinancialStatus displayFulfillmentStatus currentTotalPriceSet ${MONEY} email customer { displayName } note tags`;
+const SHOPIFY_VARIANT = 'id title sku price compareAtPrice inventoryQuantity';
+const ORDER_SEARCH = 'Shopify search words, joined by a space: financial_status:paid, fulfillment_status:unfulfilled, status:open, created_at:>=2026-03-14, name:1001, email:ada@example.com, sku:ABC, tag:gift. Left out: all';
+
+const SHOPIFY: ShopPreset = {
+  id: 'shopify',
+  name: 'Shopify',
+  about: 'Your Shopify shop: orders, products, stock and customers.',
+  auth: { type: 'client-credentials', tokenPath: '/admin/oauth/access_token', header: 'X-Shopify-Access-Token' },
+  steps: [
+    'Open dev.shopify.com/dashboard with the account your shop belongs to. Under Apps choose "Create app", then "Start from Dev Dashboard", and name it, for example "waivebot".',
+    'On the Versions page enter these under Scopes: read_orders, read_products, read_inventory, read_locations, read_customers. Only if bots may also ask to change things, add write_orders, write_products and write_inventory. Then press "Release".',
+    'Under Settings, Access requests, find "Protected customer data access" and ask for name, e-mail, phone and address. Without it bots do not see who ordered.',
+    'Press "Install app" and choose your shop.',
+    'Under Settings copy the Client ID and the Client secret here.',
+  ],
+  keyLabels: { username: 'Client ID', secret: 'Client secret' },
+  addressHint: 'my-shop.myshopify.com',
+  changesNote: 'Write the note of an order, add tags to it, change a price, and add to or take from the stock. You are asked every time, with the exact change, unless you set that bot to Full auto. Refunds, cancelling and shipping are not offered.',
+  scopes: { read: ['read_orders', 'read_products', 'read_inventory', 'read_locations', 'read_customers'], changes: ['write_orders', 'write_products', 'write_inventory'] },
+  operations: [
+    shopify('shop', 'The name, currency and time zone of the shop.', [], 'query Shop { shop { name currencyCode ianaTimezone myshopifyDomain } }'),
+    shopify(
+      'list_orders',
+      'List or find orders, newest first, with customer, items and total. Shopify gives only the orders of the last 60 days, unless the shop asked it for more.',
+      [variable('search', ORDER_SEARCH), ...shopifyPages(50)],
+      `query Orders($search: String, $limit: Int = 10, $after: String) { orders(first: $limit, after: $after, query: $search, sortKey: CREATED_AT, reverse: true) { nodes { ${SHOPIFY_ORDER} lineItems(first: 10) { nodes { title variantTitle sku quantity } } } pageInfo { hasNextPage endCursor } } }`,
+    ),
+    shopify(
+      'get_order',
+      'Read one order in full: address, items, shipping, tax and tracking numbers.',
+      [gid('id', 'Order')],
+      `query Order($id: ID!) { order(id: $id) { ${SHOPIFY_ORDER} phone displayAddress { name company address1 address2 zip city provinceCode countryCodeV2 } currentSubtotalPriceSet ${MONEY} currentShippingPriceSet ${MONEY} currentTotalTaxSet ${MONEY} currentTotalDiscountsSet ${MONEY} lineItems(first: 50) { nodes { title variantTitle sku quantity unfulfilledQuantity discountedTotalSet ${MONEY} variant { id } } } fulfillments(first: 10) { status createdAt trackingInfo { company number } } } }`,
+    ),
+    shopify('count_orders', 'Count the orders that fit a search, up to 10,000. Orders older than 60 days are not counted, unless the shop asked Shopify for more.', [variable('search', ORDER_SEARCH)], 'query OrderCount($search: String) { ordersCount(query: $search) { count precision } }'),
+    shopify(
+      'list_products',
+      'List or find products with their price range and total stock.',
+      [variable('search', 'Shopify search words, joined by a space: words of the title, status:active, vendor:Acme, tag:sale, sku:ABC, inventory_total:<5. Left out: all'), ...shopifyPages(50)],
+      'query Products($search: String, $limit: Int = 10, $after: String) { products(first: $limit, after: $after, query: $search) { nodes { id title status vendor productType totalInventory tracksInventory priceRangeV2 { minVariantPrice { amount currencyCode } maxVariantPrice { amount currencyCode } } onlineStoreUrl } pageInfo { hasNextPage endCursor } } }',
+    ),
+    shopify(
+      'get_product',
+      'Read one product with its description and its variants: article number, price and stock of each.',
+      [gid('id', 'Product')],
+      `query Product($id: ID!) { product(id: $id) { id title status vendor productType description tags totalInventory onlineStoreUrl variants(first: 50) { nodes { ${SHOPIFY_VARIANT} } } } }`,
+    ),
+    shopify(
+      'list_stock',
+      'List or find single articles (variants) with price and stock, for example those that run low.',
+      [variable('search', 'Shopify search words, joined by a space: inventory_quantity:<5, sku:ABC, product_status:active, vendor:Acme. Left out: all'), ...shopifyPages(50)],
+      `query Stock($search: String, $limit: Int = 10, $after: String) { productVariants(first: $limit, after: $after, query: $search) { nodes { ${SHOPIFY_VARIANT} product { id title } } pageInfo { hasNextPage endCursor } } }`,
+    ),
+    shopify(
+      'stock_by_location',
+      'Read how many of one article are available at each location, with the ids needed to change it.',
+      [gid('id', 'ProductVariant')],
+      'query StockByLocation($id: ID!) { productVariant(id: $id) { id title sku product { id title } inventoryItem { tracked inventoryLevels(first: 20) { nodes { location { id name } quantities(names: ["available"]) { name quantity } } } } } }',
+    ),
+    shopify(
+      'list_customers',
+      'List or find customers, with how many orders they placed and what they spent.',
+      [variable('search', 'Shopify search words, joined by a space: a name, email:ada@example.com, orders_count:>3, country:Netherlands, tag:vip. Left out: all'), ...shopifyPages(50)],
+      'query Customers($search: String, $limit: Int = 10, $after: String) { customers(first: $limit, after: $after, query: $search) { nodes { id displayName defaultEmailAddress { emailAddress } numberOfOrders amountSpent { amount currencyCode } createdAt tags defaultAddress { city countryCodeV2 } } pageInfo { hasNextPage endCursor } } }',
+    ),
+    shopify('set_order_note', 'Write the note of one order. It replaces the note that is there: read the order first and keep what must stay. Customers do not see it.', [gid('id', 'Order'), variable('note', 'The whole new note', { required: true, schema: { type: 'string', maxLength: 2000 } })], 'mutation SetOrderNote($id: ID!, $note: String!) { orderUpdate(input: { id: $id, note: $note }) { order { id name note } userErrors { field message } } }'),
+    shopify('add_order_tags', 'Add tags to one order. Tags it already has stay.', [gid('id', 'Order'), variable('tags', 'The tags to add', { required: true, schema: { type: 'array', items: { type: 'string', maxLength: 40 }, maxItems: 10 } })], 'mutation AddOrderTags($id: ID!, $tags: [String!]!) { tagsAdd(id: $id, tags: $tags) { node { id ... on Order { name tags } } userErrors { field message } } }'),
+    shopify(
+      'set_price',
+      'Set the price of one article (variant), in the shop\'s currency, such as "24.50".',
+      [gid('product_id', 'Product'), gid('variant_id', 'ProductVariant'), variable('price', 'The new price, such as 24.50', { required: true, schema: { type: 'string', maxLength: 20 } })],
+      'mutation SetPrice($product_id: ID!, $variant_id: ID!, $price: Money!) { productVariantsBulkUpdate(productId: $product_id, variants: [{ id: $variant_id, price: $price }]) { productVariants { id title sku price } userErrors { field message } } }',
+    ),
+    shopify(
+      'adjust_stock',
+      'Add to or take from the available stock of one article at one location. Read stock_by_location first. It is only done if the stock is still the number you read, so a sale in between is not overwritten.',
+      [gid('product_id', 'Product'), gid('variant_id', 'ProductVariant'), gid('location_id', 'Location'), number('change', 'How many to add (5) or take away (-2)', true), number('available_now', 'The available number stock_by_location just gave', true)],
+      'mutation AdjustStock($product_id: ID!, $variant_id: ID!, $location_id: ID!, $change: Int!, $available_now: Int!) { productVariantsBulkUpdate(productId: $product_id, variants: [{ id: $variant_id, quantityAdjustments: [{ locationId: $location_id, adjustment: $change, changeFromQuantity: $available_now }] }]) { productVariants { id title sku inventoryQuantity } userErrors { field message } } }',
+    ),
+  ],
+};
+
+export const SHOP_PRESETS: readonly ShopPreset[] = [WOOCOMMERCE, SHOPIFY, STRIPE];
 
 export function shopPreset(preset: ShopPresetId): ShopPreset {
   const found = SHOP_PRESETS.find((entry) => entry.id === preset);
@@ -141,10 +250,19 @@ export function presetOperations(preset: ShopPreset, changes: boolean): HttpOper
 
 export type AddressCheck = { ok: true; baseUrl: string } | { ok: false; message: string };
 
+/** Shopify answers under the shop's own name at myshopify.com only, whatever address customers use. */
+function shopifyAddress(typed: string): AddressCheck {
+  const bare = typed.toLowerCase().replace(/^https?:\/\//, '');
+  const name = /^admin\.shopify\.com\/store\/([a-z0-9][a-z0-9-]*)(\/.*)?$/.exec(bare)?.[1] ?? /^([a-z0-9][a-z0-9-]*)(\.myshopify\.com)?(\/.*)?$/.exec(bare)?.[1];
+  if (name === undefined || name.length > 60) return { ok: false, message: 'Enter the shop\'s address at Shopify itself, such as my-shop.myshopify.com. It is under Settings, Domains in your Shopify admin; the address your customers use does not work here.' };
+  return { ok: true, baseUrl: `https://${name}.myshopify.com/admin/api/2026-10` };
+}
+
 /** The address of the shop's interface from what the owner typed: the shop's own address, with or without https:// and a folder. */
 export function shopAddress(preset: ShopPreset, typed: string): AddressCheck {
   if (preset.baseUrl !== undefined) return { ok: true, baseUrl: preset.baseUrl };
   const trimmed = typed.trim();
+  if (preset.id === 'shopify') return shopifyAddress(trimmed);
   if (trimmed === '') return { ok: false, message: 'Enter the address of your shop, such as https://shop.example.com.' };
   let url: URL;
   try {
@@ -160,7 +278,7 @@ export function shopAddress(preset: ShopPreset, typed: string): AddressCheck {
 }
 
 /** The shop's address as the owner knows it, from the saved one. */
-export const shopAddressShown = (baseUrl: string): string => baseUrl.replace(/\/wp-json\/wc\/v\d+$/, '');
+export const shopAddressShown = (baseUrl: string): string => baseUrl.replace(/\/(wp-json\/wc\/v\d+|admin\/api\/\d{4}-\d{2})$/, '');
 
 /**
  * What is wrong with a key as typed, or null. A Stripe key that can do
@@ -174,6 +292,12 @@ export function keyProblem(preset: ShopPreset, key: { username: string; secret: 
     if (/^pk_/.test(secret)) return 'This is the publishable key, which cannot read anything. Make a key as described above; it starts with rk_.';
     // sk_test_ belongs to a sandbox, where there is no real money.
     return /^(rk_(live|test)|sk_test)_[A-Za-z0-9_]+$/.test(secret) ? null : 'That does not look like a Stripe key. It starts with rk_live_ or rk_test_.';
+  }
+  if (preset.id === 'shopify') {
+    if (/^shp(at|ca|pa)_/.test(secret)) return 'This is an access token of an older kind of app. This connection needs the Client ID and the Client secret of an app made as described above.';
+    if (/^shpss_/.test(key.username.trim())) return 'The Client secret stands in the box for the Client ID.';
+    if (/^\d+$/.test(key.username.trim())) return 'That is the number of the app, from the address of its page. The Client ID is on the app\'s Settings page, beside the Client secret.';
+    return /^[A-Za-z0-9]{10,100}$/.test(key.username.trim()) && /^[A-Za-z0-9_-]{10,200}$/.test(secret) ? null : 'Those do not look like the Client ID and Client secret of a Shopify app.';
   }
   if (/^cs_/.test(key.username.trim()) && /^ck_/.test(secret)) return 'The two keys are the wrong way round.';
   return /^ck_[A-Za-z0-9]+$/.test(key.username.trim()) && /^cs_[A-Za-z0-9]+$/.test(secret) ? null : 'Those do not look like WooCommerce keys. The first starts with ck_ and the second with cs_.';
@@ -195,4 +319,11 @@ export function withChanges(preset: ShopPreset, saved: readonly HttpOperation[],
   const writes = presetOperations(preset, true).filter((operation) => operationAccess(operation) === 'write');
   if (!changes) return saved.filter((operation) => !writes.some((write) => write.name === operation.name));
   return [...saved, ...writes.filter((write) => !saved.some((operation) => operation.name === write.name))];
+}
+
+/** The rights the key was not given that this connection needs. A right to change something includes looking at it. */
+export function missingScopes(preset: ShopPreset, operations: readonly Pick<HttpOperation, 'name'>[], granted: readonly string[]): string[] {
+  if (preset.scopes === undefined) return [];
+  const wanted = [...preset.scopes.read, ...(presetAllowsChanges(preset, operations) ? preset.scopes.changes : [])];
+  return wanted.filter((scope) => !granted.includes(scope) && !granted.includes(scope.replace(/^read_/, 'write_')));
 }

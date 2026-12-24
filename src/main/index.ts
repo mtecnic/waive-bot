@@ -17,6 +17,8 @@ import { resolveSandboxPolicy } from './policy/sandboxPolicy';
 import { SignInRouteId } from '../shared/signin';
 import { AgentHostSupervisor } from './agentHostSupervisor';
 import { DiscordApprovalPosted } from '../shared/discordApprovals';
+import { DiscordResultPosted } from '../shared/discordResults';
+import type { SessionView } from '../shared/sessions';
 import { DiscordApprovals } from './approvals/discordApprovals';
 import { ApprovalInbox } from './approvals/inbox';
 import { LearnedTrust } from './approvals/learned';
@@ -57,6 +59,7 @@ import { registerIpc } from './ipc';
 import { configureUserDataDir, documentsDir, testOverrides, userDataDir } from './paths';
 import { relayTestSwitches } from './testOverrides';
 import { bindingForKey, INTEGRATION_ORIGINS, NO_DESTINATION, webhookBinding } from './secretBinding';
+import { ResultDelivery } from './results/delivery';
 import { selectCipher } from './safeStorageCipher';
 import { SettingsStore } from './settingsStore';
 import { Vault } from './vault';
@@ -316,7 +319,7 @@ async function main(): Promise<void> {
     ...(overrides.oauth !== undefined ? { overrides: overrides.oauth } : {}),
   });
   const mailboxSecrets = new MailboxSecrets(vault, oauth, { audit });
-  const connectorSecrets = new ConnectorSecrets(vault, { settings: () => store.get(), audit, oauth });
+  const connectorSecrets = new ConnectorSecrets(vault, { settings: () => store.get(), audit, oauth, tokens: { listedFetch: createGuardedFetch({ allowLoopback: false, ownNetwork: true }), guardedFetch: createGuardedFetch({ allowLoopback: false }) } });
   // A removed mailbox, connector or bot takes its saved sign-ins with it.
   mailboxSecrets.attach(store);
   connectorSecrets.attach(store);
@@ -385,6 +388,26 @@ async function main(): Promise<void> {
   /** The check of installed packages made at every start; the startup notices wait for it. */
   let pluginsChecked: Promise<void> = Promise.resolve();
   const hostRpc: AgentHostSupervisor['rpc'] = (call) => (supervisor === null ? Promise.reject(new Error('The app is still starting. Try again in a moment.')) : supervisor.rpc(call));
+  // The results of scheduled tasks in the owner's own direct messages on Discord, for the tasks the owner chose. The
+  // choice, the decision and the text are this process's; the agent host is asked for the task and posts.
+  const results = new ResultDelivery({
+    file: join(dir, 'results', 'state.json'),
+    settings: () => store.get(),
+    audit,
+    routines: () => hostRpc({ method: 'routines.list' }),
+    session: async (id) => (await hostRpc({ method: 'sessions.read', id })) as SessionView | null,
+    online: async () => ((await hostRpc({ method: 'discord.status' })) as { state?: unknown } | null)?.state === 'online',
+    post: async (message) => {
+      const posted = DiscordResultPosted.safeParse(await hostRpc({ method: 'discord.resultPost', message }));
+      return posted.success ? posted.data : { ok: false, why: 'unknown' };
+    },
+    withdraw: () => void hostRpc({ method: 'discord.resultWithdraw' }).catch(() => undefined),
+    secrets: () => vault.releasedValues(),
+    onChoicesChanged: () => tellWindow(IPC.routinesChanged, null),
+  });
+  await results.load().catch((err: unknown) => log('where results are sent could not be read', err));
+  // The owner's mark on Discord may have moved, and "Pause all bots" may have ended.
+  store.onChange(() => results.onSettingsChanged());
   const importer = createImporter({
     homeDir: homedir(),
     ...(overrides.importHomes !== undefined ? { homes: overrides.importHomes } : {}),
@@ -568,7 +591,11 @@ async function main(): Promise<void> {
     approvals,
     discordApprovals,
     // What waits in the inbox without a message (left for later before a restart, or asked while the bot was offline) is sent now.
-    onDiscordOnline: () => discordApprovals.onDiscordOnline(),
+    // So are the results of scheduled tasks that ended meanwhile.
+    onDiscordOnline: () => {
+      discordApprovals.onDiscordOnline();
+      results.onDiscordOnline();
+    },
     // Whether a message that was allowed from Discord really went out is read from the host's own record of it.
     onHostRecord: (entry) => discordApprovals.onHostRecord(entry),
     audit,
@@ -594,9 +621,15 @@ async function main(): Promise<void> {
     // only if the file is there (and only after its self-test passed).
     ...(process.platform === 'win32' ? { windowsHelperPath: app.isPackaged ? join(process.resourcesPath, 'win', 'waivebot-run.exe') : join(__dirname, '..', '..', 'build', 'win', 'waivebot-run.exe') } : {}),
     appVersion: app.getVersion(),
-    // Keeping the computer awake follows what is really running; scheduled runs that end may be announced.
+    // Keeping the computer awake follows what is really running; scheduled runs that end may be announced, and
+    // their result sent to the owner where they chose that for the task.
     onRuns: (runs) => background?.onRuns(runs),
-    onRoutineRunFinished: (run) => background?.onRoutineRunFinished(run),
+    onRoutineRunFinished: (run) => {
+      background?.onRoutineRunFinished(run);
+      results.onRunFinished(run);
+    },
+    // A task whose result the owner is sent is compared with what they saved as soon as it changes.
+    onRoutinesChanged: () => results.onRoutinesChanged(),
     onHostState: (state) => {
       commandsContained = false;
       commandsHeld = false;
@@ -665,6 +698,7 @@ async function main(): Promise<void> {
     supervisor: host,
     approvals,
     learned: learnedRules,
+    results,
     audit,
     botSecrets,
     oauth,

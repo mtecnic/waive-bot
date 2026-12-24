@@ -29,6 +29,7 @@ import type { StreamEvent } from './events';
 import type { DiscordStatus, DiscordTokenCheck } from './discord';
 import { DiscordApprovalEdit, DiscordApprovalPost, DiscordApprovalPress } from './discordApprovals';
 import type { DiscordApprovalVerdict } from './discordApprovals';
+import { DiscordResultPost } from './discordResults';
 import type { DeletedFile, FileChange, RestoreResult, UndoTaskResult } from './files';
 import { FleetTaskRequest } from './fleet';
 import type { FleetBoard, FleetStartResult } from './fleet';
@@ -1596,7 +1597,7 @@ export type HostControlRequest = z.infer<typeof HostControlRequest>;
 export type BrokerFetchRequest = z.infer<typeof BrokerFetchRequest>;
 
 /** Why a scoped secret was not released. Never carries anything about the secret itself. */
-export type SecretRefusal = 'needs-sign-in' | 'not-granted' | 'unknown' | 'vault';
+export type SecretRefusal = 'needs-sign-in' | 'not-granted' | 'unknown' | 'vault' | 'not-answering';
 
 export type PreparedImage =
   | { ok: true; mediaType: 'image/png' | 'image/jpeg' | 'image/webp'; dataBase64: string; width: number; height: number }
@@ -1657,6 +1658,16 @@ export const HostRpcCall = z.discriminatedUnion('method', [
    */
   z.object({ method: z.literal('discord.approvalPost'), message: DiscordApprovalPost }),
   z.object({ method: z.literal('discord.approvalEdit'), edit: DiscordApprovalEdit }),
+  /**
+   * Post one message of a scheduled task's result into the owner's direct messages (shared/discordResults.ts).
+   * Main decided that it may go and wrote the text. Answered with `DiscordResultPosted`.
+   */
+  z.object({ method: z.literal('discord.resultPost'), message: DiscordResultPost }),
+  /**
+   * The owner has just taken back what the message on its way was sent for. The host does not post it if it has
+   * not begun to; what became of it is still the answer to `discord.resultPost`.
+   */
+  z.object({ method: z.literal('discord.resultWithdraw') }),
   z.object({ method: z.literal('providers.selfCheck') }),
   z.object({ method: z.literal('providers.identify'), input: IdentifyReq.shape.input }),
   z.object({ method: z.literal('sessions.list') }),
