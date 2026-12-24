@@ -316,7 +316,7 @@ async function main(): Promise<void> {
     ...(overrides.oauth !== undefined ? { overrides: overrides.oauth } : {}),
   });
   const mailboxSecrets = new MailboxSecrets(vault, oauth, { audit });
-  const connectorSecrets = new ConnectorSecrets(vault, { settings: () => store.get(), audit, oauth });
+  const connectorSecrets = new ConnectorSecrets(vault, { settings: () => store.get(), audit, oauth, tokens: { fetch: (input, init) => fetch(input, init), guardedFetch: createGuardedFetch({ allowLoopback: false }) } });
   // A removed mailbox, connector or bot takes its saved sign-ins with it.
   mailboxSecrets.attach(store);
   connectorSecrets.attach(store);

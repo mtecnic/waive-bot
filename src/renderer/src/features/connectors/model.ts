@@ -124,11 +124,11 @@ export interface AccessMark {
   label: string;
 }
 
-type AccessFields = Pick<HttpOperation, 'method' | 'access' | 'accessRaised'>;
+type AccessFields = Pick<HttpOperation, 'method' | 'access' | 'accessRaised' | 'graphql'>;
 
-/** A write whatever the owner ticks: by its method (anything but GET and HEAD), or because it was stored as one. */
+/** A write whatever the owner ticks: by its method (anything but GET, HEAD and a GraphQL question that only reads), or because it was stored as one. */
 function writesByNature(operation: AccessFields): boolean {
-  return operationAccess({ method: operation.method, access: operation.access }) === 'write';
+  return operationAccess({ method: operation.method, access: operation.access, ...(operation.graphql !== undefined ? { graphql: operation.graphql } : {}) }) === 'write';
 }
 
 /**
@@ -312,6 +312,7 @@ export const AUTH_LABELS: Record<ConnectorAuth['type'], string> = {
   bearer: 'A token',
   basic: 'A user name and password',
   oauth2: "Sign in on the service's own page",
+  'client-credentials': 'A client ID and secret of your own app',
 };
 
 type OAuthClientAuth = Extract<ConnectorAuth, { type: 'oauth2' }>['clientAuth'];
@@ -365,6 +366,7 @@ export function secretInputFor(auth: ConnectorAuth, fields: SecretFields): Conne
     case 'bearer':
       return fields.key !== '' ? { bearer: fields.key } : null;
     case 'basic':
+    case 'client-credentials':
       return fields.username !== '' && fields.password !== '' ? { basic: { username: fields.username, password: fields.password } } : null;
     default:
       return null;

@@ -94,14 +94,41 @@ export function hostAllowed(connector: Pick<HttpApiConnector, 'baseUrl' | 'allow
 }
 
 /**
+ * Whether a GraphQL document can only read: it holds exactly one operation
+ * and that is a `query`, which by the language's own rules changes nothing.
+ * GraphQL sends reads and changes alike as POST, so the document is what
+ * tells them apart. Anything not plainly that, a shape this does not know
+ * included, is taken for a change.
+ */
+export function graphqlReads(document: string): boolean {
+  if (document.includes('"""')) return false;
+  // Texts and remarks may hold any word; what is left is the structure.
+  const bare = document.replace(/"(?:\\.|[^"\\\r\n])*"|#[^\r\n]*/g, ' ');
+  if (bare.includes('"')) return false;
+  const open: string[] = [];
+  const words: string[] = [];
+  for (const [token] of bare.matchAll(/[A-Za-z_][A-Za-z0-9_]*|[{}()[\]]/g)) {
+    if (token === '{' || token === '(' || token === '[') {
+      // An operation without a word before it: allowed by the language, not used here.
+      if (open.length === 0 && words.length === 0) return false;
+      open.push(token);
+    } else if (token === '}' || token === ')' || token === ']') {
+      if (open.pop() !== (token === '}' ? '{' : token === ')' ? '(' : '[')) return false;
+    } else if (open.length === 0) words.push(token);
+  }
+  return open.length === 0 && words[0] === 'query' && words.filter((word) => word === 'query').length === 1 && !words.includes('mutation') && !words.includes('subscription');
+}
+
+/**
  * What approving is needed for. Decided from the method, not from the stored
- * `access` field: only GET and HEAD can ever be a read, whatever a settings
- * file that was edited by hand or restored from elsewhere says. A read the
- * owner raised to 'write' stays one. The stored field can only make an
+ * `access` field: only GET and HEAD, and a GraphQL document that can only
+ * read, can ever be a read, whatever a settings file that was edited by hand
+ * or restored from elsewhere says. A read the owner raised to 'write' stays one. The stored field can only make an
  * operation stricter, never looser.
  */
-export function operationAccess(operation: Pick<HttpOperation, 'method' | 'access' | 'accessRaised'>): 'read' | 'write' {
-  if (operation.method !== 'GET' && operation.method !== 'HEAD') return 'write';
+export function operationAccess(operation: Pick<HttpOperation, 'method' | 'access' | 'accessRaised' | 'graphql'>): 'read' | 'write' {
+  const reads = operation.method === 'GET' || operation.method === 'HEAD' || (operation.method === 'POST' && operation.graphql !== undefined && graphqlReads(operation.graphql));
+  if (!reads) return 'write';
   return operation.accessRaised === true || operation.access === 'write' ? 'write' : 'read';
 }
 

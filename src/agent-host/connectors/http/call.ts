@@ -41,6 +41,8 @@ export type CallOutcome =
       redirect?: 'write-not-resent' | 'no-location';
       /** An answer that arrived but holds nothing the action can take its parts from; set by the handler, for actions that name their parts. */
       unusable?: 'too-large' | 'not-data';
+      /** What a service that says "200 OK" to everything said in the answer itself (./graphql); set by the handler. */
+      meant?: 400 | 403 | 404 | 429 | 500;
       retryAfterSeconds?: number;
       durationMs: number;
     }

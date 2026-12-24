@@ -30,6 +30,7 @@ export type PlanFailure =
   | { ok: false; reason: 'header-value'; parameter: string }
   /** A date that is not written as a day (2026-03-14) or as a full date and time. */
   | { ok: false; reason: 'date-value'; parameter: string }
+  | { ok: false; reason: 'start-value'; parameter: string; startsWith: string }
   /** A form body holds names and plain values only; `parameter` is the field that was a list or had fields of its own. */
   | { ok: false; reason: 'form-value'; parameter: string }
   /** The address is not one this connector may call. */
@@ -66,6 +67,7 @@ export function headerParameterAllowed(name: string, auth: HttpApiConnector['aut
   const lower = name.toLowerCase();
   if (!HEADER_NAME.test(name) || RESERVED_HEADERS.has(lower)) return false;
   if (auth.type === 'api-key' && auth.in === 'header' && auth.name.toLowerCase() === lower) return false;
+  if (auth.type === 'client-credentials' && auth.header.toLowerCase() === lower) return false;
   return true;
 }
 
@@ -197,8 +199,11 @@ export function planRequest(connector: HttpApiConnector, operation: HttpOperatio
   for (const parameter of operation.parameters) {
     if (seen.has(parameter.name)) continue;
     seen.add(parameter.name);
-    if (parameter.in === 'path') continue;
     let value = args[parameter.name];
+    if (parameter.startsWith !== undefined && value !== undefined && value !== null && !(typeof value === 'string' && value.startsWith(parameter.startsWith))) {
+      return { ok: false, reason: 'start-value', parameter: parameter.name, startsWith: parameter.startsWith };
+    }
+    if (parameter.in === 'path') continue;
     if (value === undefined || value === null) {
       if (parameter.required) return { ok: false, reason: 'missing', parameter: parameter.name };
       continue;
@@ -233,6 +238,8 @@ export function planRequest(connector: HttpApiConnector, operation: HttpOperatio
     const whole = operation.bodySchema !== undefined && !seen.has('body') ? args['body'] : undefined;
     if (hasBodyFields) body = typeof whole === 'object' && whole !== null && !Array.isArray(whole) ? { ...(whole as Record<string, unknown>), ...bodyFields } : bodyFields;
     else if (whole !== undefined) body = whole;
+    // The question is the connection's own; what a call sends are only the values to put into it. They come first, so an owner who is asked reads them first.
+    if (operation.graphql !== undefined) body = { variables: bodyFields, query: operation.graphql };
   }
 
   const allowed = hopAllowed(connector, url);
@@ -292,6 +299,13 @@ export function attachCredential(auth: HttpApiConnector['auth'], url: string, he
       }
       return out;
     }
+    case 'client-credentials': {
+      const token = credential.apiKey;
+      if (token === undefined) return null;
+      out.secrets.push(...secretForms(token));
+      out.headers[auth.header.toLowerCase()] = token;
+      return out;
+    }
     case 'bearer': {
       const token = credential.bearer;
       if (token === undefined) return null;
@@ -328,6 +342,7 @@ export function credentialIsHandle(auth: HttpApiConnector['auth'], credential: C
     case 'none':
       return false;
     case 'api-key':
+    case 'client-credentials':
       return isBrokerHandle(credential.apiKey);
     case 'bearer':
       return isBrokerHandle(credential.bearer);
@@ -362,6 +377,7 @@ export function displayRequest(connector: Pick<HttpApiConnector, 'auth'>, reques
   let url = request.url;
   const auth = connector.auth;
   if (auth.type === 'api-key' && auth.in === 'header') headers[auth.name.toLowerCase()] = SECRET_MASK;
+  else if (auth.type === 'client-credentials') headers[auth.header.toLowerCase()] = SECRET_MASK;
   else if (auth.type === 'api-key') url = `${url}${url.includes('?') ? '&' : '?'}${encodeURIComponent(auth.name)}=${SECRET_MASK}`;
   else if (auth.type === 'bearer' || auth.type === 'oauth2') headers['authorization'] = `Bearer ${SECRET_MASK}`;
   else if (auth.type === 'basic') headers['authorization'] = `Basic ${SECRET_MASK}`;

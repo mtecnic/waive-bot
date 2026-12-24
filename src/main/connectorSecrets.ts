@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { AuditInput } from '../shared/audit';
 import { ConnectorCredential, ConnectorSecretInput } from '../shared/connectors';
-import type { ConnectorConfig } from '../shared/connectors';
+import type { ConnectorConfig, HttpApiConnector } from '../shared/connectors';
 import { connectorToolNames } from '../shared/connectorTools';
 import { ID_PATTERN } from '../shared/ids';
 import type { SecretRefusal } from '../shared/ipc';
@@ -9,6 +10,8 @@ import type { OAuthTokenSet } from '../shared/oauth';
 import type { Settings } from '../shared/settings';
 import { findBot } from '../shared/settings';
 import type { SettingsSource } from './botSecrets';
+import { requestToken } from './oauth/clientCredentials';
+import type { TokenAnswer, TokenFetchers, TokenRefusal } from './oauth/clientCredentials';
 import type { OAuthService } from './oauth/oauthService';
 import { connectorBinding, connectorOAuthClientBinding } from './secretBinding';
 import type { Vault } from './vault';
@@ -31,10 +34,19 @@ export interface ConnectorSecretsOptions {
   audit?: { append(entry: AuditInput): Promise<unknown> };
   /** For connectors that sign in: turns a saved refresh token into an access token. */
   oauth?: Pick<OAuthService, 'refresh'>;
+  /** For connectors with a client id and secret: how the token address is reached. */
+  tokens?: TokenFetchers;
   now?(): Date;
 }
 
 const MIN_TOKEN_LIFE_MS = 60_000;
+/**
+ * A token from a client id and secret is used again for this long at most, however long the service says it lasts:
+ * it carries the rights the app had when it was made, so new rights (or fewer) count within the hour.
+ */
+const MAX_TOKEN_REUSE_MS = 60 * 60_000;
+/** While a token is being asked for, everyone who needs it waits for that one answer; the request itself ends sooner than this. */
+const REQUEST_SHARED_MS = 60_000;
 
 function secretKey(connectorId: string, botId: string): string {
   return `${connectorId}:${botId}`;
@@ -48,6 +60,13 @@ function secretKey(connectorId: string, botId: string): string {
  * that bot's allowlist. No method returns a value to the page.
  */
 export class ConnectorSecrets {
+  /**
+   * Tokens made from a client id and secret, for this run of the app only, under a fingerprint of the very id, secret
+   * and address each was made with. Bots that hold the same id and secret share one: whether an older token stays
+   * valid once a new one is made is not documented.
+   */
+  private readonly tokens = new Map<string, { connectorId: string; until: number; answer: Promise<TokenAnswer> }>();
+
   constructor(
     private readonly vault: Vault,
     private readonly options: ConnectorSecretsOptions,
@@ -77,6 +96,7 @@ export class ConnectorSecrets {
 
   async remove(connectorId: string, botId: string): Promise<void> {
     if (!ID_PATTERN.test(connectorId) || !ID_PATTERN.test(botId)) return;
+    this.forgetTokens(connectorId);
     await this.vault.deleteScopedSecret('connector', secretKey(connectorId, botId));
     await this.record({ kind: 'credential', botId, status: 'removed', resource: `connector ${connectorId}` });
   }
@@ -133,6 +153,14 @@ export class ConnectorSecrets {
     }
     const { oauthTokens, ...typed } = stored ?? {};
     const value: ConnectorCredential = { ...typed };
+    if (connector.kind === 'http-api' && connector.auth.type === 'client-credentials') {
+      // The id and the secret stay here: the host is given a token made with them, and nothing else.
+      delete value.basic;
+      const made = await this.tokenFor(connector, typed.basic);
+      if (made === null) return refuse('needs-sign-in', 'nothing-entered');
+      if (!made.ok) return refuse(made.why === 'unreachable' ? 'unknown' : 'needs-sign-in', `token-${made.why}`);
+      value.apiKey = made.token;
+    }
     if (connector.kind === 'http-api' && connector.auth.type === 'oauth2') {
       if (oauthTokens === undefined) return refuse('needs-sign-in', 'not-signed-in');
       const now = (this.options.now?.() ?? new Date()).getTime();
@@ -157,6 +185,42 @@ export class ConnectorSecrets {
     }
     if (stored !== null) await this.record({ kind: 'credential', botId, status: 'released', resource: `connector ${connectorId}` });
     return { value: ConnectorCredential.parse(value) };
+  }
+
+  /**
+   * For the owner's own check of a connection: whether its client id and secret give a token right now, and which
+   * rights come with it. A new one is asked for, so rights just added count at once. Null when nothing of the kind
+   * is set up. The token itself is not returned.
+   */
+  async checkToken(connectorId: string, botId: string, settings: Settings = this.options.settings()): Promise<{ problem: TokenRefusal } | { scopes?: string[] } | null> {
+    const { connector, binding } = this.locate(connectorId, botId, settings);
+    if (connector?.kind !== 'http-api' || connector.auth.type !== 'client-credentials' || binding === null) return null;
+    const typed = (await this.read(connectorId, botId, binding).catch(() => null))?.basic;
+    this.forgetTokens(connectorId);
+    const made = await this.tokenFor(connector, typed);
+    if (made === null) return null;
+    return made.ok ? { ...(made.scopes !== undefined ? { scopes: made.scopes } : {}) } : { problem: made.why };
+  }
+
+  private forgetTokens(connectorId: string): void {
+    for (const [key, entry] of this.tokens) if (entry.connectorId === connectorId) this.tokens.delete(key);
+  }
+
+  private async tokenFor(connector: HttpApiConnector, typed: { username: string; password: string } | undefined): Promise<TokenAnswer | null> {
+    if (typed === undefined || this.options.tokens === undefined) return null;
+    const now = (): number => (this.options.now?.() ?? new Date()).getTime();
+    const key = createHash('sha256').update(JSON.stringify([connectorBinding(connector, ''), typed.username, typed.password])).digest('hex');
+    const known = this.tokens.get(key);
+    if (known !== undefined && known.until > now()) return known.answer;
+    // Calls that come at the same time share one request.
+    const entry = { connectorId: connector.id, until: now() + REQUEST_SHARED_MS, answer: requestToken(connector, { id: typed.username, secret: typed.password }, this.options.tokens) };
+    this.tokens.set(key, entry);
+    const answer = await entry.answer;
+    if (answer.ok) {
+      this.vault.noteReleased(answer.token);
+      entry.until = now() + Math.min(answer.expiresInMs - MIN_TOKEN_LIFE_MS, MAX_TOKEN_REUSE_MS);
+    } else if (this.tokens.get(key) === entry) this.tokens.delete(key);
+    return answer;
   }
 
   /** Removes credentials whose connector or bot no longer exists, now and whenever settings change. */

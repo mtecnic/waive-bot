@@ -12,6 +12,7 @@ import { CALL_TIMEOUT_MS, executeCall } from './call';
 import type { PlanFailure, PlannedRequest } from './request';
 import { displayRequest, isFormRequest, planRequest } from './request';
 import { argsSchemaFor, pathPlaceholders } from './schema';
+import { readGraphql } from './graphql';
 import { shapeAnswer } from './shape';
 
 /**
@@ -93,6 +94,13 @@ function planFailureOutput(failure: PlanFailure, name: string): ToolOutput {
         modelText: `${REFUSAL_PREFIX}The value for "${failure.parameter}" must be a day such as 2026-03-14. ${RETRY_NOTE} Send the call again with the date written that way.`,
         summary: 'Not sent: a date was not written as a date',
       };
+    case 'start-value':
+      return {
+        ok: false,
+        status: 'invalid_args',
+        modelText: `${REFUSAL_PREFIX}The value for "${failure.parameter}" must begin with ${failure.startsWith}, as earlier answers of this connection write it. ${RETRY_NOTE} Look the record up first if its id is not known, and do not guess one.`,
+        summary: 'Not sent: an id was not of the right kind',
+      };
     case 'form-value':
       return {
         ok: false,
@@ -133,8 +141,13 @@ interface OutputContext {
 
 /** A successful answer cut down to the parts the action names. Everything else is passed on as it came. */
 function shaped(outcome: CallOutcome, operation: HttpOperation): CallOutcome {
-  if (operation.keep === undefined || outcome.kind !== 'response' || outcome.redirect !== undefined || outcome.status < 200 || outcome.status >= 300) return outcome;
-  const text = outcome.truncated || outcome.binary ? null : shapeAnswer(outcome.text, operation.keep);
+  if ((operation.keep === undefined && operation.graphql === undefined) || outcome.kind !== 'response' || outcome.redirect !== undefined || outcome.status < 200 || outcome.status >= 300) return outcome;
+  if (operation.graphql !== undefined) {
+    const answer = outcome.truncated || outcome.binary ? null : readGraphql(outcome.text);
+    if (answer?.kind === 'said') return { ...outcome, text: answer.text, meant: answer.meant };
+    if (answer !== null) return { ...outcome, text: answer.text };
+  }
+  const text = outcome.truncated || outcome.binary || operation.keep === undefined ? null : shapeAnswer(outcome.text, operation.keep);
   // Nothing of it is passed on: a page where data was expected, or half a list, would be read as the answer.
   if (text === null) return { ...outcome, text: '', binary: false, unusable: outcome.truncated ? 'too-large' : 'not-data' };
   return { ...outcome, text };
@@ -216,8 +229,8 @@ export function describeOutcome(outcome: CallOutcome, context: OutputContext): {
       };
     }
     case 'response': {
-      const status = outcome.status;
-      const http = `HTTP ${status}`;
+      const status = outcome.meant ?? outcome.status;
+      const http = outcome.meant !== undefined ? 'as its answer says' : `HTTP ${status}`;
       if (outcome.redirect !== undefined) {
         return {
           ok: false,
@@ -467,7 +480,7 @@ export function createHttpApiHandler(options: HttpHandlerOptions = {}): Connecto
                   ? 'The secure tunnel could not be opened.'
                   : 'The connection to the service failed.';
       case 'response': {
-        const status = outcome.status;
+        const status = outcome.meant ?? outcome.status;
         if (outcome.redirect !== undefined) return `The service answered with a redirect (HTTP ${status}), which was not followed.`;
         if (status === 429) return 'The service says it is being called too often (HTTP 429). Wait a little and try again.';
         if (status >= 500) return `The service reported a fault of its own (HTTP ${status}).`;
@@ -482,7 +495,7 @@ export function createHttpApiHandler(options: HttpHandlerOptions = {}): Connecto
   };
 
   const testResult = (outcome: CallOutcome, context: OutputContext, request: NonNullable<ConnectorTestResult['request']>): ConnectorTestResult => {
-    const ok = outcome.kind === 'response' && outcome.redirect === undefined && outcome.unusable === undefined && outcome.status >= 200 && outcome.status < 300;
+    const ok = outcome.kind === 'response' && outcome.redirect === undefined && outcome.unusable === undefined && outcome.meant === undefined && outcome.status >= 200 && outcome.status < 300;
     const result: ConnectorTestResult = { ok, message: ownerMessage(outcome, context), request, durationMs: outcome.durationMs };
     if (outcome.kind === 'response') {
       const text = outcome.binary ? `(a file that is not text, ${outcome.bytes} bytes)` : outcome.text;
@@ -519,6 +532,8 @@ export function createHttpApiHandler(options: HttpHandlerOptions = {}): Connecto
                 ? `The value for "${plan.parameter}" must be one short line of text.`
                 : plan.reason === 'date-value'
                   ? `The value for "${plan.parameter}" must be a day, written like 2026-03-14.`
+                : plan.reason === 'start-value'
+                  ? `The value for "${plan.parameter}" must begin with ${plan.startsWith}`
                 : plan.reason === 'form-value'
                   ? `This action sends its content as a form, which holds names and plain values only. The value for "${plan.parameter}" is a list or has fields of its own.`
                 : plan.reason === 'plaintext'
@@ -556,7 +571,7 @@ export function createHttpApiHandler(options: HttpHandlerOptions = {}): Connecto
       const name = plainName(connector.name);
       // The cheapest thing that proves the address and the sign-in: a read that needs no values, else a bare HEAD.
       const simple = connector.operations.find(
-        (operation) => operation.method === 'GET' && operationAccess(operation) === 'read' && pathPlaceholders(operation.path).length === 0 && !operation.parameters.some((parameter) => parameter.required),
+        (operation) => operation.method !== 'HEAD' && operationAccess(operation) === 'read' && pathPlaceholders(operation.path).length === 0 && !operation.parameters.some((parameter) => parameter.required),
       );
       let request: PlannedRequest;
       if (simple !== undefined) {
@@ -578,7 +593,7 @@ export function createHttpApiHandler(options: HttpHandlerOptions = {}): Connecto
       if (outcome.status === 429 || outcome.status >= 500) return { ok: false, message: ownerMessage(outcome, context) };
       // A bare address often has nothing at it (404, 405); the service answering at all is what was asked.
       if (simple === undefined) return { ok: true, message: `"${name}" is reachable and answered (HTTP ${outcome.status}).` };
-      if (outcome.unusable === undefined && outcome.status >= 200 && outcome.status < 300) return { ok: true, message: `"${name}" is reachable and accepted the sign-in details.` };
+      if (outcome.unusable === undefined && outcome.meant === undefined && outcome.status >= 200 && outcome.status < 300) return { ok: true, message: `"${name}" is reachable and accepted the sign-in details.` };
       return { ok: false, message: ownerMessage(outcome, context) };
     },
   };
