@@ -23,6 +23,7 @@ import {
 } from '../../src/shared/mail';
 import type { SendRuleFacts } from '../../src/shared/mail';
 import { CalendarEventInput } from '../../src/shared/calendar';
+import { MailboxDav } from '../../src/shared/dav';
 import { OAUTH_ENDPOINTS, OAuthSettings, scopesFor } from '../../src/shared/oauth';
 import { applyWorkflow, GOALS_BUILT, WORKFLOW_TEMPLATES } from '../../src/shared/workflows';
 import { Settings } from '../../src/shared/settings';
@@ -58,7 +59,7 @@ describe('mail settings', () => {
     const box = MailboxConfig.parse({ id: 'a', label: 'A', provider: 'gmail', address: 'a@example.test' });
     expect(box).toMatchObject({ enabled: true, features: { organise: false, send: false, calendar: false }, retentionDays: 30, pollMinutes: 5, maxSendsPerDay: 100, ownDomains: [], grants: [] });
     const withGrant = MailboxConfig.parse({ id: 'a', label: 'A', provider: 'gmail', address: 'a@example.test', grants: [{ botId: 'assistant' }] });
-    expect(withGrant.grants[0]).toEqual({ botId: 'assistant', read: false, draft: false, organise: false, send: false, calendar: 'none' });
+    expect(withGrant.grants[0]).toEqual({ botId: 'assistant', read: false, draft: false, organise: false, send: false, calendar: 'none', contacts: 'none' });
   });
 
   it('has no way to say "no encryption" for a password mailbox, and no place for a password', () => {
@@ -89,16 +90,16 @@ describe('who may do what with which mailbox', () => {
   const settings = mail();
 
   it('gives a bot exactly what it was granted on a mailbox, and nothing on one it was not granted', () => {
-    expect(grantFor(settings, 'reader', 'shop')).toEqual({ read: true, draft: false, organise: false, send: false, calendar: 'none' });
+    expect(grantFor(settings, 'reader', 'shop')).toEqual({ read: true, draft: false, organise: false, send: false, calendar: 'none', contacts: 'none' });
     expect(grantFor(settings, 'stranger', 'shop')).toEqual(NO_MAIL_ACCESS);
     expect(grantFor(settings, 'reader', 'nowhere')).toEqual(NO_MAIL_ACCESS);
   });
 
   it('never lets a grant reach past what the mailbox was connected for', () => {
     // 'shop' has no calendar feature: the calendar grant counts for nothing there.
-    expect(grantFor(settings, 'clerk', 'shop')).toEqual({ read: true, draft: true, organise: true, send: true, calendar: 'none' });
+    expect(grantFor(settings, 'clerk', 'shop')).toEqual({ read: true, draft: true, organise: true, send: true, calendar: 'none', contacts: 'none' });
     // 'office' was connected for reading and the calendar only: no sending, no tidying, whatever the grant says.
-    expect(grantFor(settings, 'clerk', 'office')).toEqual({ read: true, draft: false, organise: false, send: false, calendar: 'read' });
+    expect(grantFor(settings, 'clerk', 'office')).toEqual({ read: true, draft: false, organise: false, send: false, calendar: 'read', contacts: 'none' });
   });
 
   it('gives nothing on a mailbox that is switched off', () => {
@@ -107,8 +108,8 @@ describe('who may do what with which mailbox', () => {
   });
 
   it('sums a bot\'s access across mailboxes for deciding which tools it is offered', () => {
-    expect(mailAccessFor(settings, 'clerk')).toEqual({ read: true, draft: true, organise: true, send: true, calendar: 'read' });
-    expect(mailAccessFor(settings, 'reader')).toEqual({ read: true, draft: false, organise: false, send: false, calendar: 'none' });
+    expect(mailAccessFor(settings, 'clerk')).toEqual({ read: true, draft: true, organise: true, send: true, calendar: 'read', contacts: 'none' });
+    expect(mailAccessFor(settings, 'reader')).toEqual({ read: true, draft: false, organise: false, send: false, calendar: 'none', contacts: 'none' });
     expect(mailAccessFor(settings, 'stranger')).toEqual(NO_MAIL_ACCESS);
     expect(mailAccessFor(Settings.parse({}), 'assistant')).toEqual(NO_MAIL_ACCESS);
   });
@@ -324,6 +325,14 @@ describe('connecting the same mailbox again', () => {
 
   it('takes the server, the name, what was allowed and that it is switched on from the new sign-in', () => {
     expect(reconnectedMailbox(before, signedIn)).toMatchObject({ label: 'Shop mail', enabled: true, imap: { host: 'new.example.test' }, features: { organise: true, send: false } });
+  });
+
+  it('keeps the calendar and contacts set up beside the mail, and whether the calendar is on, whatever the form says', () => {
+    const dav = MailboxDav.parse({ calendarUrl: 'https://dav.example.test/', ownPassword: true });
+    const withCalendar: MailboxConfig = { ...before, dav, features: { ...before.features, calendar: true } };
+    expect(reconnectedMailbox(withCalendar, signedIn)).toMatchObject({ dav, features: { organise: true, send: false, calendar: true } });
+    // Without one there is nothing to keep: the form decides.
+    expect(reconnectedMailbox({ ...before, features: { ...before.features, calendar: true } }, signedIn).features.calendar).toBe(false);
   });
 
   it('keeps a setting this test does not know of', () => {

@@ -43,6 +43,9 @@ export function mailAccessChanges(before: MailSettings, after: MailSettings): Au
     if (hadCalendar !== hasCalendar) {
       out.push({ kind: 'grant', botId, action: 'calendar', status: hasCalendar === 'none' ? 'revoked' : 'granted', resource, detail: `calendar ${hadCalendar} -> ${hasCalendar}` });
     }
+    const hadContacts = old?.contacts ?? 'none';
+    const hasContacts = next?.contacts ?? 'none';
+    if (hadContacts !== hasContacts) out.push({ kind: 'grant', botId, action: 'contacts', status: hasContacts === 'none' ? 'revoked' : 'granted', resource });
   }
 
   const rulesWas = new Map(before.sendRules.map((rule) => [rule.id, rule]));

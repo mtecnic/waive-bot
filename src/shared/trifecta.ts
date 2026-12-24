@@ -2,8 +2,9 @@ import type { BotDefinition } from './bots';
 import { DEFAULT_BOT_ID } from './bots';
 import { connectorsForBot, connectorToolName, DB_TOOL_EXECUTE, FILES_TOOL_APPEND, filesAllowAppend, operationAccess } from './connectorTools';
 import type { ConnectorConfig } from './connectors';
+import { davCalendars } from './dav';
 import { homeActionClass, homeStaysInside } from './homeAssistant';
-import { mailAccessFor } from './mailAccess';
+import { mailAccessFor, mailboxesFor } from './mailAccess';
 import { mcpOfTool, mcpToolName } from './mcp';
 import type { McpServerConfig } from './mcp';
 import { levelAtLeast } from './sandbox';
@@ -27,8 +28,10 @@ import type { Settings } from './settings';
  * level that runs something without asking which reaches beyond this
  * computer makes that thing a way out the owner does not see each use of.
  * So "Trusted" counts web searches, every add-on tool on a server that
- * reaches the internet, and the lights and music of a home that is not in
- * the owner's own network, and "Full auto" counts changes through a connection
+ * reaches the internet, the lights and music of a home that is not in the
+ * owner's own network, and entries written to a calendar of a password
+ * mailbox (such a calendar is often one that others see as well), and "Full
+ * auto" counts changes through a connection
  * or a database, coding programs, steps in other apps and invitations as
  * well. The rule is then what holds those back (main/approvals/inbox.ts).
  */
@@ -94,6 +97,9 @@ const MAX_DELEGATION_DEPTH = 64;
 
 const MAIL_READ_TOOLS = ['mail_search', 'mail_read', 'mail_attachment'];
 const CALENDAR_TOOLS = ['calendar_events', 'calendar_create', 'calendar_update', 'calendar_cancel'];
+/** Those that show what stands in an entry. Anybody who can invite the owner, or shares the calendar, writes there. */
+const CALENDAR_READ_TOOLS = ['calendar_events', 'calendar_update', 'calendar_cancel'];
+const CALENDAR_WRITE_TOOLS = ['calendar_create', 'calendar_update', 'calendar_cancel'];
 const MEMORY_TOOLS = ['memory_search', 'remember', 'daily_note'];
 // A command can print any file the bot may read, so it reads files as surely as read_file does.
 const FILE_READ_TOOLS = ['read_file', 'list_files', 'search_files', 'read_document', 'run_command'];
@@ -180,6 +186,7 @@ function ownSources(settings: Settings, bot: BotDefinition, facts: TrifectaFacts
   const online = bot.network.mode !== 'off';
   const browser = bot.tools.some(isBrowserTool);
   const mail = mailAccessFor(settings, bot.id);
+  const writable = mailboxesFor(settings, bot.id, 'calendar-write');
   // What the bot's level runs without asking (main/approvals/rules.ts). Below "Trusted" each of these asks, so
   // the owner sees every use and it is not counted.
   const trusted = levelAtLeast(bot.preset, 'trusted');
@@ -193,6 +200,8 @@ function ownSources(settings: Settings, bot: BotDefinition, facts: TrifectaFacts
   if (browser) add('untrusted-content', 'reads pages in the browser');
   if (tools.has('research')) add('untrusted-content', 'researches on the web');
   if (mail.read && has(MAIL_READ_TOOLS)) add('untrusted-content', 'reads mail that anyone can send');
+  if (mail.calendar !== 'none' && has(CALENDAR_READ_TOOLS)) add('untrusted-content', 'reads calendar entries, which other people can write');
+  if (mail.contacts === 'read' && tools.has('contacts_search')) add('untrusted-content', 'reads contacts, which can hold what other people wrote');
   if (tools.has('run_engine') && Object.values(settings.engines.entries).some((entry) => entry?.enabled === true)) {
     add('untrusted-content', 'reads what another coding program reports');
   }
@@ -214,6 +223,7 @@ function ownSources(settings: Settings, bot: BotDefinition, facts: TrifectaFacts
   // ----- The owner's private data -----
   if (mail.read && has(MAIL_READ_TOOLS)) add('private-data', 'reads your mail');
   if (mail.calendar !== 'none' && has(CALENDAR_TOOLS)) add('private-data', 'reads your calendar');
+  if (mail.contacts === 'read' && tools.has('contacts_search')) add('private-data', 'looks people up in your contacts');
   for (const connector of connectorsForBot(settings.connectors, bot.tools)) add('private-data', `uses your connection "${connector.name}"`);
   if (bot.memoryScope !== 'none' && has(MEMORY_TOOLS)) add('private-data', 'reads what it was told to remember');
   if (has(FILE_READ_TOOLS)) add('private-data', bot.extraFolders.length > 0 ? 'reads files in its folder and the extra folders' : 'reads files in its folder');
@@ -257,6 +267,11 @@ function ownSources(settings: Settings, bot: BotDefinition, facts: TrifectaFacts
     for (const connector of connectorsForBot(settings.connectors, bot.tools)) {
       if (worksHomeOutside(connector, tools)) add('outbound', `changes things through your connection "${connector.name}" without asking`);
     }
+    // Nobody can be invited there, but the owner picks the calendar from a list, and one that others see too shows
+    // them whatever is written into it.
+    if (has(CALENDAR_WRITE_TOOLS)) {
+      for (const mailbox of writable) if (davCalendars(mailbox).some((calendar) => calendar.readOnly !== true)) add('outbound', `writes to the calendar of "${mailbox.label}" without asking, and others may see that calendar`);
+    }
   }
   if (full) {
     // "Full auto" runs these without asking, so each is a way out the owner no longer sees every use of.
@@ -266,7 +281,7 @@ function ownSources(settings: Settings, bot: BotDefinition, facts: TrifectaFacts
     }
     if (tools.has('run_engine') && Object.values(settings.engines.entries).some((entry) => entry?.enabled === true)) add('outbound', 'starts a coding program without asking, and that program uses the internet by itself');
     if (tools.has('desktop_act') && settings.desktop.enabled && settings.desktop.apps.some((app) => app.access === 'interact')) add('outbound', 'clicks and types in your other apps without asking');
-    if (mail.calendar === 'write' && has(['calendar_create', 'calendar_update', 'calendar_cancel'])) add('outbound', 'invites people to calendar entries without asking');
+    if (writable.some((mailbox) => mailbox.provider !== 'imap') && has(CALENDAR_WRITE_TOOLS)) add('outbound', 'invites people to calendar entries without asking');
   }
 
   // The same reason twice (two tools, one meaning) is said once.

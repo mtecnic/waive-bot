@@ -14,7 +14,24 @@ export interface CalendarEvent {
   attendees: string[];
   organizer?: string;
   description?: string;
+  /** Which calendar it is in, where a mailbox has more than one in use. The calendar's own name: untrusted. */
+  calendar?: string;
+  /** One plain sentence, in the app's words, about an entry that takes place more than once. */
+  repeats?: string;
 }
+
+/**
+ * Which of a mailbox's calendars an entry is in, or goes into. Only for a
+ * password mailbox, where the owner chose the calendars: one of them can be
+ * shared with others and the next one private, so a yes is for one of them.
+ */
+export const CalendarPlace = z.object({
+  /** The calendar's address as it is kept in settings. This is what a yes is bound to. */
+  address: z.string().min(1).max(1000),
+  /** What the owner saw it called when they chose it. The server's own words. */
+  name: z.string().max(200),
+});
+export type CalendarPlace = z.infer<typeof CalendarPlace>;
 
 /**
  * An event a bot wants to add. This object is the approval payload: what the
@@ -23,6 +40,7 @@ export interface CalendarEvent {
  */
 export const CalendarEventInput = z.object({
   mailboxId: z.string().regex(ID_PATTERN),
+  calendar: CalendarPlace.optional(),
   title: z.string().min(1).max(300),
   /** ISO 8601. */
   start: z.string().min(1).max(64),
@@ -71,6 +89,7 @@ export const CalendarChangeInput = z
   .object({
     op: z.enum(['update', 'cancel']),
     mailboxId: z.string().regex(ID_PATTERN),
+    calendar: CalendarPlace.optional(),
     eventId: z.string().min(1).max(1024),
     before: z.object({
       title: z.string().max(300),
