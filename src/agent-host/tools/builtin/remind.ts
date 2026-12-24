@@ -165,6 +165,6 @@ export const remindTool: ToolSpec<Args> = {
       return { ok: false, status: 'error', modelText: statusLine(false, `the reminder could not be saved.${why}`), summary: 'The reminder could not be saved' };
     }
     const summary = `Reminder set, ${words(payload, next)}: ${reminderName(payload.text)}`;
-    return { ok: true, modelText: [statusLine(true, summary), 'Tell the user the time in a few words.'].join('\n'), summary, ui: { kind: 'text', text: summary } };
+    return { ok: true, modelText: [statusLine(true, summary), 'Tell the user the time in a few words. You cannot change or cancel it, and another one does not replace it: for that the user opens the Scheduled tasks page.'].join('\n'), summary, ui: { kind: 'text', text: summary } };
   },
 };

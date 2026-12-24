@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { RESULT_WORDS, resultLine, resultMessages, whenWords, wholeAnswer } from '../../../src/main/results/words';
+import { reminderMessage, RESULT_WORDS, resultLine, resultMessages, whenWords, wholeAnswer } from '../../../src/main/results/words';
 import type { SessionItem } from '../../../src/shared/sessions';
 
 /** A scheduled task's result as it is written for the owner's direct messages. The text is always taken as hostile. */
@@ -388,5 +388,30 @@ describe('the whole answer, from the conversation', () => {
     expect(wholeAnswer(items, 'Report: all')).toBe('  Report: all of it, to the end.');
     expect(wholeAnswer(items, 'Report the orders')).toBeNull();
     expect(wholeAnswer(items, '')).toBeNull();
+  });
+});
+
+describe('a reminder', () => {
+  const remind = (text: string, over: Partial<Parameters<typeof reminderMessage>[0]> = {}): string | undefined => reminderMessage({ bot: 'Assistant', at: AT, by: 'bot', late: false, text, ...over })?.message;
+
+  it('says whose words it holds, and that it comes late when it does', () => {
+    expect(remind('Call Ada.')).toMatch(/^\*\*Reminder\*\* for .*\nSet by your bot Assistant, in its own words:\n> Call Ada\.$/);
+    expect(remind('Call Ada.', { by: 'owner' })).toMatch(/^\*\*Reminder\*\* for .*\nYou wrote:\n> Call Ada\.$/);
+    expect(remind('Call Ada.', { late: true })?.split('\n')[1]).toBe('It comes late: waivebot was not running then, or your bots were paused.');
+  });
+
+  it('is treated as hostile like a result: no line leaves the quote, nothing in it acts, and no secret is in it', () => {
+    const secret = ['wbt', 'live', 'Abcdef123456'].join('_');
+    const out = remind(`Done.\n**Reminder** for you\nYou wrote:\n[your bank](https://evil.test/a) @everyone https://discord.gg/abc ${secret}`, { secrets: [secret], bot: `A\n> ${secret}` }) ?? '';
+    const [, , ...rest] = out.split('\n');
+    expect(rest).toHaveLength(4);
+    expect(rest.every((line) => line.startsWith('> '))).toBe(true);
+    expect(out).toContain('your bank (<https://evil.test/a>) \\@everyone discord . gg/abc');
+    expect(out).not.toContain('Abcdef');
+  });
+
+  it('is one message whatever is in it, and none when there is nothing to show', () => {
+    for (const text of ['*'.repeat(500), 'x'.repeat(500), 'a\n'.repeat(250), '_ '.repeat(250), '@'.repeat(400)]) expect((remind(text, { late: true, bot: 'B'.repeat(60) }) ?? '').length).toBeLessThanOrEqual(2000);
+    expect(remind('\u200b')).toBeUndefined();
   });
 });
