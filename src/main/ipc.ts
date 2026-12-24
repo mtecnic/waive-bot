@@ -984,7 +984,7 @@ function registerDataIpc({ store, vault, supervisor, oauth, mailboxSecrets, conn
     if (token !== null && 'problem' in token) return { ok: false, message: TOKEN_REFUSED[token.problem] };
     const result = (await supervisor.rpc({ method: 'connectors.verify', ...req })) as ConnectorVerifyResult;
     const connector = store.get().connectors.find((entry) => entry.id === req.connectorId);
-    if (token?.scopes === undefined || !result.ok || connector?.kind !== 'http-api' || connector.preset === undefined) return result;
+    if (token?.scopes === undefined || connector?.kind !== 'http-api' || connector.preset === undefined) return result;
     const missing = missingScopes(shopPreset(connector.preset), connector.operations, token.scopes);
     return missing.length === 0 ? result : { ...result, message: `${result.message} The key still lacks these rights, and what they cover will not work: ${missing.join(', ')}. Add them to the app and approve them in the shop, then check again.` };
   });

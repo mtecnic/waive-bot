@@ -49,7 +49,7 @@ export type CallOutcome =
   /** Not sent, or stopped at a redirect, by the connector's own network rules. `at` is the host and port only. */
   | { kind: 'refused'; why: 'host' | 'plaintext' | 'private-address' | 'too-many-redirects' | 'bad-address'; at: string; hop: number; durationMs: number }
   /** Sent, or tried, and no answer came. */
-  | { kind: 'unavailable'; why: 'timeout' | 'connection' | 'no-address' | 'tunnel' | 'tunnel-identity' | 'tunnel-sign-in'; detail: string; sent: boolean; durationMs: number }
+  | { kind: 'unavailable'; why: 'timeout' | 'connection' | 'no-address' | 'tunnel' | 'tunnel-identity' | 'tunnel-sign-in' | 'sign-in'; detail: string; sent: boolean; durationMs: number }
   /** The connector needs sign-in details and none were released for this bot. */
   | { kind: 'no-credential'; durationMs: number }
   | { kind: 'cancelled'; durationMs: number };

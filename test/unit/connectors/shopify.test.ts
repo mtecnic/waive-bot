@@ -4,8 +4,10 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readGraphql } from '../../../src/agent-host/connectors/http/graphql';
 import { displayRequest, planRequest } from '../../../src/agent-host/connectors/http/request';
+import { DEFAULT_CONTROL_TIMEOUT_MS } from '../../../src/agent-host/mainLink';
 import { ConnectorSecrets } from '../../../src/main/connectorSecrets';
-import { requestToken, TOKEN_REFUSED, tokenAddress } from '../../../src/main/oauth/clientCredentials';
+import { REQUEST_TIMEOUT_MS, requestToken, TOKEN_REFUSED, tokenAddress } from '../../../src/main/oauth/clientCredentials';
+import { createGuardedFetch } from '../../../src/main/oauth/guardedFetch';
 import { connectorBinding } from '../../../src/main/secretBinding';
 import { Vault } from '../../../src/main/vault';
 import type { AuditInput } from '../../../src/shared/audit';
@@ -29,6 +31,8 @@ let secrets: ConnectorSecrets;
 let settings: Settings;
 let audit: AuditInput[];
 let now: number;
+/** When set, the token address is this and not the stand-in. */
+let tokenFetch: typeof fetch | undefined;
 
 const never = (): Promise<Response> => Promise.reject(new Error('not to be used here'));
 
@@ -44,12 +48,14 @@ beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'waivebot-shopify-'));
   audit = [];
   now = Date.parse('2026-12-24T08:00:00.000Z');
+  tokenFetch = undefined;
   setUp(true);
+  const listedFetch = createGuardedFetch({ allowLoopback: false, ownNetwork: true });
   secrets = new ConnectorSecrets(new Vault(dir, new FakeCipher()), {
     settings: () => settings,
     audit: { append: (entry) => (audit.push(entry), Promise.resolve()) },
-    // The stand-in is an address on this computer that the connection lists by name, so the guarded way is not taken.
-    tokens: { fetch, guardedFetch: never },
+    // The stand-in is an address on this computer that the connection lists by name, so the way for strangers' addresses is not taken.
+    tokens: { listedFetch: (input, init) => (tokenFetch ?? listedFetch)(input, init), guardedFetch: never },
     now: () => new Date(now),
   });
 });
@@ -63,7 +69,10 @@ const enter = (key: { id: string; secret: string } = CLIENT): Promise<void> => s
 /** The real tools and the real store of keys, with the owner's answer to every question given beforehand. */
 function rig(decide: Decide = denyByUser): Rig {
   const made = createRig({ settings: { connectors: settings.connectors, bots: settings.bots }, decide });
-  made.deps.credential = async (connectorId, botId) => (await secrets.resolve(connectorId, botId, settings)).value;
+  made.deps.credential = async (connectorId, botId) => {
+    const released = await secrets.resolve(connectorId, botId, settings);
+    return released.reason === 'not-answering' ? 'not-answering' : released.value;
+  };
   return made;
 }
 
@@ -83,6 +92,8 @@ describe('GraphQL: what only reads', () => {
       'query A { x(a: """ " """) } mutation B { y }',
       'query A { x',
       'query A { x(] }',
+      'query A { x } { y }',
+      'fragment F on X { y } { z }',
       'fragment F on X { y } mutation B { y }',
       '',
     ])
@@ -194,8 +205,75 @@ describe('Shopify: the sign-in', () => {
     for (const tokenPath of ['//evil.example/x', '/\\evil.example', 'https://evil.example/x', '/a/../b', '/a?b', '']) expect(HttpApiConnector.safeParse({ ...good, auth: { ...good.auth, tokenPath } }).success, tokenPath).toBe(false);
     // An address the owner did not list by name goes the guarded way, which refuses one inside their network.
     let guarded = 0;
-    const answer = await requestToken({ ...good, baseUrl: 'https://mill-lane.myshopify.com/admin/api/2026-10', allowedHosts: [] }, CLIENT, { fetch: never, guardedFetch: () => ((guarded += 1), Promise.reject(new Error('refused'))) });
+    const answer = await requestToken({ ...good, baseUrl: 'https://mill-lane.myshopify.com/admin/api/2026-10', allowedHosts: [] }, CLIENT, { listedFetch: never, guardedFetch: () => ((guarded += 1), Promise.reject(new Error('refused'))) });
     expect([answer, guarded]).toEqual([{ ok: false, why: 'unreachable' }, 1]);
+  });
+
+  it('an address the owner listed is held to the rules of every other call: unencrypted only inside their network, and never where a cloud keeps its keys', async () => {
+    const at = (host: string, scheme = 'http'): HttpApiConnector => ({ ...setUp(false), baseUrl: `${scheme}://${host}/admin/api/2026-10`, allowedHosts: [host] });
+    const looked: string[] = [];
+    const answers: Record<string, string> = { 'shop.example.test': '93.184.216.34', 'nas.example.test': '169.254.169.254' };
+    const listedFetch = createGuardedFetch({ allowLoopback: false, ownNetwork: true, lookup: (name) => (looked.push(name), Promise.resolve([{ address: answers[name] ?? '127.0.0.1' }])) });
+    const ask = (connector: HttpApiConnector): ReturnType<typeof requestToken> => requestToken(connector, CLIENT, { listedFetch, guardedFetch: never }, 2_000);
+    expect(await ask(at('shop.example.test'))).toEqual({ ok: false, why: 'not-allowed' });
+    expect(await ask(at('8.8.8.8'))).toEqual({ ok: false, why: 'not-allowed' });
+    expect(await ask(at('169.254.169.254'))).toEqual({ ok: false, why: 'unreachable' });
+    expect(await ask(at('nas.example.test', 'https'))).toEqual({ ok: false, why: 'unreachable' });
+    expect(looked).toEqual(['shop.example.test', 'nas.example.test']);
+    // A name of the owner's own that leads to a machine of theirs is what the list is for.
+    expect(await ask(at(`localshop.test:${new URL(shop.origin).port}`))).toMatchObject({ ok: true });
+  });
+
+  it('what the owner takes away while the token is being asked for is not handed out at the end', async () => {
+    const whole = settings;
+    const ways: [string, () => unknown][] = [
+      ['switched off', () => (settings = { ...whole, connectors: whole.connectors.map((entry) => ({ ...entry, enabled: false })) })],
+      ['taken from the bot', () => (settings = { ...whole, bots: whole.bots.map((bot) => ({ ...bot, tools: [] })) })],
+      ['pointed elsewhere', () => (settings = { ...whole, connectors: whole.connectors.map((entry) => ({ ...entry, baseUrl: 'https://other.myshopify.com/admin/api/2026-10' }) as HttpApiConnector) })],
+      ['key removed', () => secrets.remove('shopify', 'assistant')],
+    ];
+    for (const [name, takeAway] of ways) {
+      settings = whole;
+      await enter();
+      let reached = (): void => undefined;
+      let answerNow = (): void => undefined;
+      const atService = new Promise<void>((resolve) => (reached = resolve));
+      const answered = new Promise<void>((resolve) => (answerNow = resolve));
+      tokenFetch = async () => {
+        reached();
+        await answered;
+        return new Response(JSON.stringify({ access_token: 'made-just-now', expires_in: 3600 }));
+      };
+      const waiting = secrets.resolve('shopify', 'assistant', settings);
+      await atService;
+      await takeAway();
+      answerNow();
+      expect(await waiting, name).toEqual({ value: null, reason: 'not-granted' });
+      tokenFetch = undefined;
+      await secrets.remove('shopify', 'assistant');
+    }
+    // Nor does the owner's own check send the secret for a connection that is off, or for a bot that may not use it.
+    settings = whole;
+    await enter();
+    const before = shop.requests.length;
+    for (const off of [{ ...whole, connectors: whole.connectors.map((entry) => ({ ...entry, enabled: false })) }, { ...whole, bots: whole.bots.map((bot) => ({ ...bot, tools: [] })) }]) {
+      settings = off;
+      expect(await secrets.checkToken('shopify', 'assistant')).toBeNull();
+    }
+    expect(shop.requests).toHaveLength(before);
+  });
+
+  it('a token address that is down reads as "not answering", and never as "nothing is saved"', async () => {
+    await enter();
+    tokenFetch = () => Promise.resolve(new Response('busy', { status: 503 }));
+    expect(await secrets.resolve('shopify', 'assistant', settings)).toEqual({ value: null, reason: 'not-answering' });
+    const r = rig();
+    const told = await r.execute('assistant', 'shopify__shop', {});
+    expect([told.ok, told.modelText]).toEqual([false, expect.stringMatching(/not answering right now: the address where this connection signs in/)]);
+    expect(told.modelText).not.toContain('need to be entered');
+    expect(await r.service.verify('shopify', 'assistant')).toMatchObject({ ok: false, message: expect.stringContaining('did not answer when asked to sign in') as unknown });
+    // The agent host stops waiting for the main process after a time of its own. The exchange has to end before that.
+    expect(REQUEST_TIMEOUT_MS).toBeLessThan(DEFAULT_CONTROL_TIMEOUT_MS);
   });
 
   it('is entered again when the shop, the token address or the header changes', () => {
@@ -239,7 +317,7 @@ describe('Shopify: what a bot is given', () => {
   });
 
   it('fields the service withheld are named beside the data, so a gap is not read as "none"', () => {
-    const answer = readGraphql(JSON.stringify({ data: { customers: { nodes: [{ id: 'gid://shopify/Customer/1', displayName: 'Ada', defaultEmailAddress: null }], pageInfo: { hasNextPage: false, endCursor: null } } }, errors: [{ message: 'This app is not approved to use the email field.' }] }));
+    const answer = readGraphql(JSON.stringify({ data: { customers: { nodes: [{ id: 'gid://shopify/Customer/1', displayName: 'Ada', defaultEmailAddress: null }], pageInfo: { hasNextPage: false, endCursor: null } } }, errors: [{ message: 'This app is not approved to use the email field.' }] }), false);
     expect(answer).toEqual({ kind: 'data', text: '{"left_out_by_the_service":["This app is not approved to use the email field."]}\n{"more":false}\n{"id":"gid://shopify/Customer/1","displayName":"Ada"}' });
   });
 
@@ -261,6 +339,62 @@ describe('Shopify: what a bot is given', () => {
     expect([stale.ok, stale.modelText.includes('no longer the one expected')]).toEqual([false, true]);
     const made = await rig(approveOnce).execute('assistant', 'shopify__adjust_stock', { ...change, available_now: 5 });
     expect([made.ok, made.modelText.includes('"inventoryQuantity": 3')]).toEqual([true, true]);
+  });
+
+  it('a change is called done only when the answer names what changed and holds no error', async () => {
+    await enter();
+    const root = (value: unknown, errors?: unknown): unknown => ({ data: { orderUpdate: value }, ...(errors !== undefined ? { errors } : {}) });
+    const order = { id: 'gid://shopify/Order/1', note: 'Ring twice' };
+    const internal = [{ message: 'Internal error', extensions: { code: 'INTERNAL_SERVER_ERROR' } }];
+    const throttled = [{ message: 'Throttled', extensions: { code: 'THROTTLED' } }];
+    const unknown = /It is not known whether the change was made: check with a read/;
+    let deep = '1';
+    for (let level = 0; level < 20_000; level += 1) deep = `[${deep}]`;
+    const cases: [string, unknown, RegExp][] = [
+      ['an error beside an empty result', root({ order: null, userErrors: [] }, internal), unknown],
+      ['too many calls, beside a result', root({ order: null, userErrors: [] }, throttled), unknown],
+      ['an error beside a full result', root({ order, userErrors: [] }, internal), unknown],
+      ['an error that is one object', root({ order, userErrors: [] }, { message: 'Something broke' }), /Something broke/],
+      ['nothing named', root({ order: null, userErrors: [] }), unknown],
+      ['no result at all', root(null), unknown],
+      ['the reason as one object', root({ order: null, userErrors: { message: 'Note is too long' } }), /rejected the request.*Note is too long/s],
+      ['a failure inside the result', root(null, [{ message: 'Access denied', extensions: { code: 'ACCESS_DENIED' }, path: ['orderUpdate', 'order', 'name'] }]), unknown],
+      ['refused before it ran', root(null, [{ message: 'Access denied', extensions: { code: 'ACCESS_DENIED' }, path: ['orderUpdate'] }]), /do not allow this/],
+      ['refused for being too many', { errors: throttled }, /The change was not made/],
+      ['lists within lists', `{"data":{"orderUpdate":${deep}}}`, unknown],
+    ];
+    for (const [name, answer, words] of cases) {
+      shop.nextAnswer = answer;
+      const result = await rig(approveOnce).execute('assistant', 'shopify__set_order_note', { id: order.id, note: order.note });
+      expect(result.ok, name).toBe(false);
+      expect(result.modelText, name).toMatch(words);
+      expect(result.modelText, name).not.toContain('internal error');
+    }
+    shop.nextAnswer = root({ order, userErrors: [] });
+    expect((await rig(approveOnce).execute('assistant', 'shopify__set_order_note', { id: order.id, note: order.note })).ok).toBe(true);
+  });
+
+  it('two changes at the one address of the shop do not look alike in the line that names them', async () => {
+    const r = rig();
+    await r.execute('assistant', 'shopify__set_price', { product_id: 'gid://shopify/Product/1', variant_id: 'gid://shopify/ProductVariant/1', price: '0.01' });
+    await r.execute('assistant', 'shopify__set_order_note', { id: 'gid://shopify/Order/1', note: `Ring\n${'x'.repeat(400)}` });
+    const [price, note] = r.requests.map((request) => request.summary);
+    expect(price).toMatch(/^Shopify: set price, POST http\S+\/graphql\.json with \{.*"0\.01"/);
+    expect(note).toMatch(/^Shopify: set order note, POST http\S+\/graphql\.json with \{"id":"gid:\/\/shopify\/Order\/1","note":"Ring\\nx+…$/);
+  });
+
+  it('nothing after a "?" in the address of the connection goes along: it could hold a second question', async () => {
+    await enter();
+    const connector = setUp(false, { baseUrl: `${shop.origin}/admin/api/2026-10?query=mutation{orderDelete}` });
+    const plan = planRequest(connector, connector.operations.find((entry) => entry.name === 'shop')!, {});
+    expect(plan.ok && plan.request.url).toBe(`${shop.origin}/admin/api/2026-10/graphql.json`);
+  });
+
+  it('the owner\'s test shows no status the shop did not send', async () => {
+    await enter();
+    shop.nextAnswer = { data: null, errors: [{ message: 'Access denied', extensions: { code: 'ACCESS_DENIED' } }] };
+    const result = await rig().service.testCall({ connectorId: 'shopify', botId: 'assistant', tool: 'shopify__shop', args: {} });
+    expect([result.ok, result.message, result.response?.status]).toEqual([false, 'The service did not accept the sign-in details.', 200]);
   });
 
   it('an id of another kind is not sent', async () => {

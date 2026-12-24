@@ -188,6 +188,8 @@ export function planRequest(connector: HttpApiConnector, operation: HttpOperatio
   const prefix = base.pathname.replace(/\/+$/, '');
   const url = new URL(base.href);
   url.hash = '';
+  // Some services take a question from the address before the one in the body, and only the body's was looked at.
+  if (operation.graphql !== undefined) url.search = '';
   url.pathname = `${prefix}${path}`;
   // Whatever the template held, the address stays under the base address.
   if (url.origin !== base.origin || !(url.pathname === prefix || url.pathname.startsWith(`${prefix}/`))) return { ok: false, reason: 'host', url: url.href };

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { listedExactly } from '../../agent-host/connectors/http/request';
 import type { HttpApiConnector } from '../../shared/connectors';
+import { UnencryptedError } from './guardedFetch';
 
 /**
  * Exchanges a client id and its secret for a short-lived token at the
@@ -9,8 +10,11 @@ import type { HttpApiConnector } from '../../shared/connectors';
  * else: what the agent host gets for a call is a stand-in for the token.
  */
 
-/** A token address that does not answer in this time is treated as down. */
-const REQUEST_TIMEOUT_MS = 20_000;
+/**
+ * A token address that does not answer in this time is treated as down. Shorter than the 10 seconds the agent host
+ * waits for a secret (`DEFAULT_CONTROL_TIMEOUT_MS`), so that a bot hears "not answering" and not "nothing is saved".
+ */
+export const REQUEST_TIMEOUT_MS = 8_000;
 const MAX_REPLY_BYTES = 64 * 1024;
 
 const TokenReply = z.object({
@@ -26,8 +30,8 @@ export type TokenRefusal = (typeof KNOWN_REFUSALS)[number] | 'refused' | 'unreac
 export type TokenAnswer = { ok: true; token: string; expiresInMs: number; /** The rights the token carries, where the service says. */ scopes?: string[] } | { ok: false; why: TokenRefusal };
 
 export interface TokenFetchers {
-  /** For an address on the owner's own network, which they listed by name and port. */
-  fetch: typeof fetch;
+  /** For an address the owner listed by name and port: one inside their network is open, one outside it only with https. */
+  listedFetch: typeof fetch;
   /** For every other: the name is resolved once and an address inside the owner's network is refused. */
   guardedFetch: typeof fetch;
 }
@@ -69,7 +73,7 @@ export async function requestToken(connector: HttpApiConnector, client: { id: st
   let status: number;
   let text: string | null;
   try {
-    const res = await (at.listed ? fetchers.fetch : fetchers.guardedFetch)(at.url, {
+    const res = await (at.listed ? fetchers.listedFetch : fetchers.guardedFetch)(at.url, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
       body: new URLSearchParams({ grant_type: 'client_credentials', client_id: client.id, client_secret: client.secret }).toString(),
@@ -79,8 +83,8 @@ export async function requestToken(connector: HttpApiConnector, client: { id: st
     });
     status = res.status;
     text = await textOf(res);
-  } catch {
-    return { ok: false, why: 'unreachable' };
+  } catch (err) {
+    return { ok: false, why: err instanceof UnencryptedError ? 'not-allowed' : 'unreachable' };
   }
   if (status === 429 || status >= 500) return { ok: false, why: 'unreachable' };
   if (status >= 200 && status < 300 && text !== null) {

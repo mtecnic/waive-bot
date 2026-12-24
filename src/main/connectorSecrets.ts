@@ -137,13 +137,9 @@ export class ConnectorSecrets {
       });
       return { value: null, reason };
     };
-    const { connector, binding } = this.locate(connectorId, botId, settings);
-    if (connector === undefined || !connector.enabled || binding === null) return refuse('unknown', 'no-such-connector');
-    const bot = findBot(settings, botId);
-    if (bot === undefined) return refuse('not-granted', 'unknown-bot');
-    // The bot's tool allowlist is the one place a connector is switched on for a bot.
-    const names = new Set(connectorToolNames(connector));
-    if (!bot.tools.some((tool) => names.has(tool))) return refuse('not-granted', 'no-tool-allowed');
+    const given = this.given(connectorId, botId, settings);
+    if (!given.ok) return refuse(given.reason, given.detail);
+    const { connector, binding } = given;
 
     let stored: StoredConnectorSecret | null;
     try {
@@ -158,7 +154,10 @@ export class ConnectorSecrets {
       delete value.basic;
       const made = await this.tokenFor(connector, typed.basic);
       if (made === null) return refuse('needs-sign-in', 'nothing-entered');
-      if (!made.ok) return refuse(made.why === 'unreachable' ? 'unknown' : 'needs-sign-in', `token-${made.why}`);
+      if (!made.ok) return refuse(made.why === 'unreachable' ? 'not-answering' : 'needs-sign-in', `token-${made.why}`);
+      // The exchange can take seconds. What the owner took away in the meantime is not handed out at the end of it.
+      const still = this.given(connectorId, botId, this.options.settings());
+      if (!still.ok || still.binding !== binding || !(await this.vault.hasScopedSecret('connector', secretKey(connectorId, botId), binding))) return refuse('not-granted', 'withdrawn-meanwhile');
       value.apiKey = made.token;
     }
     if (connector.kind === 'http-api' && connector.auth.type === 'oauth2') {
@@ -193,8 +192,9 @@ export class ConnectorSecrets {
    * is set up. The token itself is not returned.
    */
   async checkToken(connectorId: string, botId: string, settings: Settings = this.options.settings()): Promise<{ problem: TokenRefusal } | { scopes?: string[] } | null> {
-    const { connector, binding } = this.locate(connectorId, botId, settings);
-    if (connector?.kind !== 'http-api' || connector.auth.type !== 'client-credentials' || binding === null) return null;
+    const given = this.given(connectorId, botId, settings);
+    if (!given.ok || given.connector.kind !== 'http-api' || given.connector.auth.type !== 'client-credentials') return null;
+    const { connector, binding } = given;
     const typed = (await this.read(connectorId, botId, binding).catch(() => null))?.basic;
     this.forgetTokens(connectorId);
     const made = await this.tokenFor(connector, typed);
@@ -234,6 +234,7 @@ export class ConnectorSecrets {
     try {
       const connectors = new Set(settings.connectors.map((connector) => connector.id));
       const bots = new Set(settings.bots.map((bot) => bot.id));
+      for (const [key, entry] of this.tokens) if (!connectors.has(entry.connectorId)) this.tokens.delete(key);
       for (const key of await this.vault.scopedSecretKeys('connector')) {
         const [connectorId = '', botId = ''] = key.split(':');
         if (connectors.has(connectorId) && bots.has(botId)) continue;
@@ -245,6 +246,18 @@ export class ConnectorSecrets {
       console.error('[connector-secrets] could not clear old sign-in details', err instanceof Error ? err.name : typeof err);
     }
     return removed;
+  }
+
+  /** Whether a bot may use a connector right now, and if so which one it is and what its credential is bound to. */
+  private given(connectorId: string, botId: string, settings: Settings): { ok: true; connector: ConnectorConfig; binding: string } | { ok: false; reason: SecretRefusal; detail: string } {
+    const { connector, binding } = this.locate(connectorId, botId, settings);
+    if (connector === undefined || !connector.enabled || binding === null) return { ok: false, reason: 'unknown', detail: 'no-such-connector' };
+    const bot = findBot(settings, botId);
+    if (bot === undefined) return { ok: false, reason: 'not-granted', detail: 'unknown-bot' };
+    // The bot's tool allowlist is the one place a connector is switched on for a bot.
+    const names = new Set(connectorToolNames(connector));
+    if (!bot.tools.some((tool) => names.has(tool))) return { ok: false, reason: 'not-granted', detail: 'no-tool-allowed' };
+    return { ok: true, connector, binding };
   }
 
   private locate(connectorId: string, botId: string, settings: Settings): { connector: ConnectorConfig | undefined; binding: string | null } {

@@ -107,14 +107,20 @@ export function graphqlReads(document: string): boolean {
   if (bare.includes('"')) return false;
   const open: string[] = [];
   const words: string[] = [];
+  // Between two definitions a word has to come first; a bracket there would begin an operation without one.
+  let between = true;
   for (const [token] of bare.matchAll(/[A-Za-z_][A-Za-z0-9_]*|[{}()[\]]/g)) {
     if (token === '{' || token === '(' || token === '[') {
       // An operation without a word before it: allowed by the language, not used here.
-      if (open.length === 0 && words.length === 0) return false;
+      if (open.length === 0 && between) return false;
       open.push(token);
     } else if (token === '}' || token === ')' || token === ']') {
       if (open.pop() !== (token === '}' ? '{' : token === ')' ? '(' : '[')) return false;
-    } else if (open.length === 0) words.push(token);
+      if (open.length === 0 && token === '}') between = true;
+    } else if (open.length === 0) {
+      words.push(token);
+      between = false;
+    }
   }
   return open.length === 0 && words[0] === 'query' && words.filter((word) => word === 'query').length === 1 && !words.includes('mutation') && !words.includes('subscription');
 }
