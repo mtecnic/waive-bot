@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { defaultBot } from '../../src/shared/bots';
-import { botsWithOpenNetwork, egressDestinations } from '../../src/shared/egress';
+import { botsWithOpenNetwork, egressDestinations, egressNotes, OLLAMA_LIBRARY_NOTE } from '../../src/shared/egress';
 import { Settings } from '../../src/shared/settings';
 
 const hosts = (settings: Settings): string[] => egressDestinations(settings).map((destination) => destination.host);
@@ -29,6 +29,18 @@ describe('where the app connects (D11)', () => {
       { host: '127.0.0.1:11434', why: 'Model provider "Ollama"', local: true },
       { host: '127.0.0.1:8123', why: 'The built-in model runner on this computer', local: true },
     ]);
+  });
+
+  it('says that Ollama fetches models itself while an Ollama on this computer is connected, and lists no host for it', () => {
+    const ollama = { id: 'ollama', preset: 'ollama', label: 'Ollama', adapter: 'openai-chat', baseUrl: 'http://127.0.0.1:11434/v1', auth: 'none', local: true };
+    const withOne = (over: Record<string, unknown> = {}): Settings => Settings.parse({ providers: [{ ...ollama, ...over }] });
+    expect(egressNotes(withOne())).toContain(OLLAMA_LIBRARY_NOTE);
+    expect(OLLAMA_LIBRARY_NOTE).toMatch(/connection of Ollama, not of waivebot[^]*only when you press the button/);
+    expect(hosts(withOne())).toEqual(['127.0.0.1:11434']);
+    // Not for one that is off, on another computer, or not Ollama: the app downloads nothing through those.
+    expect(egressNotes(withOne({ enabled: false }))).not.toContain(OLLAMA_LIBRARY_NOTE);
+    expect(egressNotes(withOne({ baseUrl: 'http://192.168.1.20:11434/v1' }))).not.toContain(OLLAMA_LIBRARY_NOTE);
+    expect(egressNotes(withOne({ preset: 'lmstudio' }))).not.toContain(OLLAMA_LIBRARY_NOTE);
   });
 
   it('lists a mailbox\'s servers, or its service and where it signs in', () => {

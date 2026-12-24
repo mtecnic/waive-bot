@@ -1,6 +1,6 @@
 import type { CustomServerInput } from './customServer';
 import type { DetectedRuntime, HealthReport, ModelInfo } from '../../../../shared/models';
-import { rankModelIds, runtimeLabel, sameEndpoint } from '../../../../shared/presets';
+import { providerFromDetected, rankModelIds, runtimeLabel, sameEndpoint } from '../../../../shared/presets';
 import { providerLocation } from '../../../../shared/settings';
 import { GOALS_BUILT, watchHostOf } from '../../../../shared/workflows';
 import type { WorkflowId, WorkflowParams } from '../../../../shared/workflows';
@@ -153,7 +153,8 @@ export interface Candidate {
 export type KeyFailure = 'rejected' | 'unreachable' | 'no-models' | 'not-saved' | 'no-vault';
 
 export type GuideState =
-  | { step: 'detecting' }
+  /** `wanted`: the model Ollama has just downloaded for the owner. It is taken as soon as the look finds it. */
+  | { step: 'detecting'; wanted?: string }
   | {
       step: 'found';
       candidates: Candidate[];
@@ -163,9 +164,10 @@ export type GuideState =
       showEvery?: boolean;
       error?: 'could-not-save';
     }
-  | { step: 'nothing-found'; emptyRuntimes: string[]; current?: ModelRef; downloadOpened?: boolean }
-  | { step: 'scanning' }
-  | { step: 'scan-none'; failed: boolean; downloadOpened?: boolean }
+  /** `ollamaHere`, here and in the two steps after it: Ollama runs on this PC and has no model, so it can be asked to download one. */
+  | { step: 'nothing-found'; emptyRuntimes: string[]; ollamaHere?: true; current?: ModelRef; downloadOpened?: boolean }
+  | { step: 'scanning'; ollamaHere?: true }
+  | { step: 'scan-none'; failed: boolean; ollamaHere?: true; downloadOpened?: boolean }
   | { step: 'online-pick' }
   | { step: 'online-key'; presetId: string; phase: 'enter' | 'testing' | 'failed'; reason?: KeyFailure }
   /** A server the app has no entry of its own for: its address, how it is signed in to, and a key when it wants one. */
@@ -208,6 +210,8 @@ export type GuideEvent =
   | { type: 'show-all' }
   | { type: 'show-every' }
   | { type: 'get-model' }
+  /** Ollama has finished downloading a model the owner asked for; `tag` is its name there. */
+  | { type: 'model-downloaded'; tag: string }
   | { type: 'choose'; key: string }
   | { type: 'keep-current' }
   | { type: 'scan-network' }
@@ -255,8 +259,8 @@ export type GuideEvent =
   | { type: 'skip' };
 
 export type GuideEffect =
-  /** Probe this PC, then send 'detected' or 'detect-failed'. */
-  | { type: 'detect' }
+  /** Probe this PC, then send 'detected' or 'detect-failed'. `again`: a probe that is under way may have started too early to count. */
+  | { type: 'detect'; again?: true }
   /** Scan the local network, then send 'scan-finished' or 'scan-failed'. */
   | { type: 'scan' }
   /**
@@ -510,6 +514,16 @@ function afterSearch(runtimes: readonly DetectedRuntime[], ctx: GuideContext, wh
   return candidates.length > 0 ? { step: 'found', candidates, showAll: false } : whenEmpty;
 }
 
+/** Whether an Ollama on this PC is among them that has no model at all. One on the network is somebody else's to fill. */
+function emptyOllamaHere(runtimes: readonly DetectedRuntime[]): { ollamaHere?: true } {
+  return runtimes.some((rt) => rt.kind === 'ollama' && rt.location === 'this-pc' && rt.models.length === 0) ? { ollamaHere: true } : {};
+}
+
+/** What the look at this PC found about Ollama, carried through the look on the network. */
+function keptOllama(state: GuideState): { ollamaHere?: true } {
+  return 'ollamaHere' in state && state.ollamaHere === true ? { ollamaHere: true } : {};
+}
+
 /** Steps where the user is still deciding where the model comes from. */
 function isChoosing(state: GuideState): boolean {
   switch (state.step) {
@@ -540,6 +554,12 @@ export function transition(state: GuideState, event: GuideEvent, ctx: GuideConte
     case 'detected': {
       if (state.step !== 'detecting') return stay(state);
       const current = usableMain(ctx);
+      if (state.wanted !== undefined) {
+        // The owner asked for this one by name a moment ago: there is nothing left to choose.
+        const candidates = candidatesFromRuntimes(event.runtimes, ctx.providers);
+        const got = candidates.find((c) => c.modelId === state.wanted && c.location === 'this-pc');
+        if (got !== undefined) return connect(got, candidates);
+      }
       return stay(
         afterSearch(event.runtimes, ctx, {
           step: 'nothing-found',
@@ -550,6 +570,7 @@ export function transition(state: GuideState, event: GuideEvent, ctx: GuideConte
                 .map((rt) => (rt.kind === 'openai-compatible' ? '' : runtimeLabel(rt.kind))),
             ),
           ],
+          ...emptyOllamaHere(event.runtimes),
           ...(current !== undefined ? { current } : {}),
         }),
       );
@@ -567,6 +588,10 @@ export function transition(state: GuideState, event: GuideEvent, ctx: GuideConte
       // For someone with no model anywhere: the download page opens, and "Look again" finds what they install.
       if (state.step !== 'nothing-found' && state.step !== 'scan-none') return stay(state);
       return { state: { ...state, downloadOpened: true }, effects: [{ type: 'open-link', url: MODEL_DOWNLOAD_URL }] };
+    case 'model-downloaded':
+      // Only where the guide still waits for a model. Someone who has gone on with another one is not pulled back.
+      if (state.step !== 'nothing-found' && state.step !== 'scan-none') return stay(state);
+      return { state: { step: 'detecting', wanted: event.tag }, effects: [{ type: 'detect', again: true }] };
     case 'choose': {
       if (state.step !== 'found') return stay(state);
       const candidate = state.candidates.find((c) => c.key === event.key);
@@ -584,12 +609,12 @@ export function transition(state: GuideState, event: GuideEvent, ctx: GuideConte
     }
     case 'scan-network':
       // Only ever from a tap: the network is not touched until the user asks.
-      return isChoosing(state) ? { state: { step: 'scanning' }, effects: [{ type: 'scan' }] } : stay(state);
+      return isChoosing(state) ? { state: { step: 'scanning', ...keptOllama(state) }, effects: [{ type: 'scan' }] } : stay(state);
     case 'scan-finished':
       if (state.step !== 'scanning') return stay(state);
-      return stay(afterSearch(event.runtimes, ctx, { step: 'scan-none', failed: false }));
+      return stay(afterSearch(event.runtimes, ctx, { step: 'scan-none', failed: false, ...keptOllama(state), ...emptyOllamaHere(event.runtimes) }));
     case 'scan-failed':
-      return state.step === 'scanning' ? stay({ step: 'scan-none', failed: true }) : stay(state);
+      return state.step === 'scanning' ? stay({ step: 'scan-none', failed: true, ...keptOllama(state) }) : stay(state);
     case 'online':
       return isChoosing(state) ? stay({ step: 'online-pick' }) : stay(state);
     case 'pick-provider':
@@ -818,6 +843,36 @@ export function transition(state: GuideState, event: GuideEvent, ctx: GuideConte
     case 'restart':
       return isChoosing(state) ? DETECT : stay(state);
   }
+}
+
+/**
+ * Settings with `candidate` as the everyday model. The runtime it was found on becomes a provider when it is not
+ * one yet, and a provider that was switched off is switched on: it would leave the chosen model unusable. Null
+ * when no provider can be made for it.
+ */
+export function withCandidate(settings: Settings, candidate: Candidate): { settings: Settings; model: ModelRef } | null {
+  let providers = settings.providers;
+  let id = candidate.providerId;
+  if (id === undefined && candidate.runtime !== undefined) {
+    const rt = candidate.runtime;
+    id = providers.find((p) => sameEndpoint(p.baseUrl, rt.openaiBaseUrl))?.id;
+    if (id === undefined) {
+      try {
+        const added = providerFromDetected(
+          rt,
+          providers.map((p) => p.id),
+          { plain: settings.ui.simpleMode, existingLabels: providers.map((p) => p.label) },
+        );
+        providers = [...providers, added];
+        id = added.id;
+      } catch {
+        return null;
+      }
+    }
+  }
+  if (id === undefined) return null;
+  const model = `${id}/${candidate.modelId}`;
+  return { settings: { ...settings, providers: providers.map((p) => (p.id === id && !p.enabled ? { ...p, enabled: true } : p)), roles: { ...settings.roles, main: model } }, model };
 }
 
 /** Settings with every job that used `from` now using `to`. Bots that named the model keep it: that was the owner's own choice. */

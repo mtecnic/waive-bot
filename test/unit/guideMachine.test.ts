@@ -27,6 +27,7 @@ import {
   shortList,
   stepsLeft,
   transition,
+  withCandidate,
   withModelSwitched,
 } from '../../src/renderer/src/features/onboarding/guideMachine';
 import type {
@@ -251,7 +252,8 @@ describe('nothing on this PC', () => {
 
   it('names a runtime that is running without any model', () => {
     const { state } = run({ step: 'detecting' }, [{ type: 'detected', runtimes: [runtime({ models: [] })] }]);
-    expect(state).toEqual({ step: 'nothing-found', emptyRuntimes: ['Ollama'] });
+    // It is Ollama on this PC, so the guide can also have it download one (see "having Ollama download a model").
+    expect(state).toEqual({ step: 'nothing-found', emptyRuntimes: ['Ollama'], ollamaHere: true });
   });
 
   it('offers to keep a model that is already set up, and checks it', () => {
@@ -269,6 +271,92 @@ describe('nothing on this PC', () => {
       state: { step: 'detecting' },
       effects: [{ type: 'detect' }],
     });
+  });
+});
+
+describe('having Ollama download a model', () => {
+  const emptyOllama = runtime({ models: [] });
+  const here = run({ step: 'detecting' }, [{ type: 'detected', runtimes: [emptyOllama] }]).state;
+  const TAG = 'qwen3.5:9b';
+
+  it('is possible only with an empty Ollama on this PC', () => {
+    expect(here).toMatchObject({ step: 'nothing-found', ollamaHere: true });
+    const without = (runtimes: DetectedRuntime[]): void => {
+      const { state } = run({ step: 'detecting' }, [{ type: 'detected', runtimes }]);
+      expect(state.step).toBe('nothing-found');
+      expect(state).not.toHaveProperty('ollamaHere');
+    };
+    without([]);
+    // Another model app, and an Ollama on somebody else's computer: neither is this PC's Ollama.
+    without([lan('127.0.0.1', { location: 'this-pc', models: [] })]);
+    without([runtime({ host: '192.168.1.20', rootUrl: 'http://192.168.1.20:11434', location: 'network', models: [] })]);
+  });
+
+  it('stays possible after a look on the network that found nothing or failed', () => {
+    const scanning = run(here, [{ type: 'scan-network' }]);
+    expect(scanning.state).toEqual({ step: 'scanning', ollamaHere: true });
+    expect(run(scanning.state, [{ type: 'scan-finished', runtimes: [] }]).state).toEqual({ step: 'scan-none', failed: false, ollamaHere: true });
+    expect(run(scanning.state, [{ type: 'scan-failed' }]).state).toEqual({ step: 'scan-none', failed: true, ollamaHere: true });
+  });
+
+  it('never starts a download itself: no effect of the guide asks for one', () => {
+    const kinds = new Set<string>();
+    const events: GuideEvent[] = [{ type: 'scan-network' }, { type: 'get-model' }, { type: 'restart' }, { type: 'online' }, { type: 'model-downloaded', tag: TAG }];
+    for (const event of events) for (const effect of transition(here, event, EMPTY).effects) kinds.add(effect.type);
+    expect([...kinds].sort()).toEqual(['detect', 'open-link', 'scan']);
+  });
+
+  it('looks again when it has arrived, and takes that model without asking once more', () => {
+    for (const start of [here, { step: 'scan-none', failed: false, ollamaHere: true }] satisfies GuideState[]) {
+      const looking = transition(start, { type: 'model-downloaded', tag: TAG }, EMPTY);
+      expect(looking).toEqual({ state: { step: 'detecting', wanted: TAG }, effects: [{ type: 'detect', again: true }] });
+      const found = run(looking.state, [{ type: 'detected', runtimes: [runtime({ models: [{ id: 'other:1b', loaded: true }, { id: TAG }] })] }]);
+      expect(found.state).toMatchObject({ step: 'connecting', candidate: { modelId: TAG, location: 'this-pc' } });
+      expect(found.effects).toEqual([{ type: 'use-model', candidate: expect.objectContaining({ modelId: TAG }) as Candidate }]);
+      // From here on it is the ordinary way: chosen, then checked.
+      const checked = run(found.state, [{ type: 'model-ready', model: `ollama/${TAG}` }]);
+      expect(checked.state).toMatchObject({ step: 'health', phase: 'running', model: `ollama/${TAG}` });
+    }
+  });
+
+  it('falls back to the ordinary answer when the look does not show it', () => {
+    const looking: GuideState = { step: 'detecting', wanted: TAG };
+    // The same name on another computer is not the one that was downloaded.
+    const elsewhere = run(looking, [{ type: 'detected', runtimes: [lan('192.168.1.9', { models: [{ id: TAG }] })] }]);
+    expect(elsewhere.state.step).toBe('found');
+    expect(run(looking, [{ type: 'detected', runtimes: [emptyOllama] }]).state).toEqual({ step: 'nothing-found', emptyRuntimes: ['Ollama'], ollamaHere: true });
+    expect(run(looking, [{ type: 'detect-failed' }]).state.step).toBe('nothing-found');
+  });
+
+  it('does not pull back someone who has gone on meanwhile', () => {
+    for (const state of [{ step: 'goals' }, { step: 'online-pick' }, { step: 'scanning' }, { step: 'detecting' }] satisfies GuideState[]) {
+      expect(transition(state, { type: 'model-downloaded', tag: TAG }, EMPTY)).toEqual({ state, effects: [] });
+    }
+  });
+});
+
+describe('making a found model the everyday one', () => {
+  const settings = Settings.parse({ providers: [] });
+  const [candidate] = candidatesFromRuntimes([runtime()], []);
+
+  it('adds the server it was found on, once', () => {
+    const first = withCandidate(settings, candidate!);
+    expect(first?.settings.providers).toHaveLength(1);
+    expect(first?.settings.roles.main).toBe(first?.model);
+    expect(first?.model).toMatch(/\/qwen3:14b$/);
+    const again = withCandidate(first!.settings, candidate!);
+    expect(again?.settings.providers).toHaveLength(1);
+    expect(again?.model).toBe(first?.model);
+  });
+
+  it('switches on a provider that was off, and leaves the others alone', () => {
+    const off = Settings.parse({ providers: [provider({ enabled: false }), provider({ id: 'other', label: 'Other', baseUrl: 'http://127.0.0.1:1234/v1', enabled: false })] });
+    const chosen = withCandidate(off, candidate!);
+    expect(chosen?.settings.providers.map((p) => p.enabled)).toEqual([true, false]);
+  });
+
+  it('is nothing without a provider and without a server', () => {
+    expect(withCandidate(settings, { key: 'x', modelId: 'm', location: 'online', sourceLabel: 'x', loaded: false })).toBeNull();
   });
 });
 

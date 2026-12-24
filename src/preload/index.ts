@@ -108,6 +108,10 @@ const IPC: typeof SharedIpc = {
   chatHostDown: 'chat:hostDown',
   providersContextFixOffer: 'providers:contextFixOffer',
   providersApplyContextFix: 'providers:applyContextFix',
+  providersModelDownload: 'providers:modelDownload',
+  providersStartModelDownload: 'providers:startModelDownload',
+  providersCancelModelDownload: 'providers:cancelModelDownload',
+  providersModelDownloadChanged: 'providers:modelDownloadChanged',
   mailStatus: 'mail:status',
   mailStatusChanged: 'mail:statusChanged',
   mailChanged: 'mail:changed',
@@ -349,6 +353,12 @@ const api: WaivebotApi = {
     identify: (input) => ipcRenderer.invoke(IPC.providersIdentify, { input }),
     contextFixOffer: (model) => ipcRenderer.invoke(IPC.providersContextFixOffer, { model }),
     applyContextFix: (model) => ipcRenderer.invoke(IPC.providersApplyContextFix, { model }),
+    modelDownload: () => ipcRenderer.invoke(IPC.providersModelDownload),
+    startModelDownload: (req) => ipcRenderer.invoke(IPC.providersStartModelDownload, req),
+    cancelModelDownload: async () => {
+      await ipcRenderer.invoke(IPC.providersCancelModelDownload);
+    },
+    onModelDownload: (cb) => subscribe(IPC.providersModelDownloadChanged, cb),
   },
   app: {
     openExternal: (url) => ipcRenderer.invoke(IPC.appOpenExternal, { url }),
