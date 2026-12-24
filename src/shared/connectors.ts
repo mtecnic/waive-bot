@@ -48,7 +48,8 @@ const JsonSchemaObject = z.record(z.string(), z.unknown());
 
 export const HttpParameter = z.object({
   name: z.string().min(1).max(100),
-  in: z.enum(['path', 'query', 'header', 'body']),
+  /** 'answer': not sent. The app keeps only what fits it of the answer (see `answer` of an operation). */
+  in: z.enum(['path', 'query', 'header', 'body', 'answer']),
   required: z.boolean(),
   /** JSON Schema of the value. */
   schema: JsonSchemaObject,
@@ -92,7 +93,10 @@ export const HttpOperation = z.object({
    * parameters, all of them sent in the body) and never the question. See `operationAccess` for what makes it a read.
    */
   graphql: z.string().min(1).max(4000).optional(),
+  /** The answer is what Home Assistant says about devices, or about their past: written out in a line each (agent-host/connectors/http/home.ts). */
+  answer: z.enum(['home-states', 'home-history']).optional(),
 })
+  .refine((operation) => operation.answer !== undefined || operation.parameters.every((parameter) => parameter.in !== 'answer'), 'Only an action whose answer the app reads can have a parameter for the answer.')
   .refine(
     (operation) =>
       operation.graphql === undefined ||
@@ -125,8 +129,8 @@ export const HttpApiConnector = z.object({
   auth: ConnectorAuth.default({ type: 'none' }),
   operations: z.array(HttpOperation).max(100).default([]),
   tunnel: SshTunnelConfig.optional(),
-  /** Set up from a ready-made connection (./shopPresets). Decides which form the page shows and nothing else. */
-  preset: z.enum(['woocommerce', 'shopify', 'stripe']).optional(),
+  /** Set up from a ready-made connection (./shopPresets). Decides which form the page shows, and for a smart home that its actions are judged by stricter rules of their own (./homeAssistant). */
+  preset: z.enum(['woocommerce', 'shopify', 'stripe', 'home-assistant']).optional(),
 });
 export type HttpApiConnector = z.infer<typeof HttpApiConnector>;
 

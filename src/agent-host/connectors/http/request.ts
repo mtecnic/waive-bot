@@ -1,6 +1,7 @@
 import { isBrokerHandle } from '../../../shared/broker';
 import type { ConnectorCredential, HttpApiConnector, HttpOperation, HttpParameter } from '../../../shared/connectors';
 import { hostAllowed } from '../../../shared/connectorTools';
+import { HOME_DEVICE } from '../../../shared/homeAssistant';
 import { SECRET_MASK, secretForms } from '../framing';
 import { pathPlaceholders } from './schema';
 
@@ -31,6 +32,8 @@ export type PlanFailure =
   /** A date that is not written as a day (2026-03-14) or as a full date and time. */
   | { ok: false; reason: 'date-value'; parameter: string }
   | { ok: false; reason: 'start-value'; parameter: string; startsWith: string }
+  /** Not the id of one device of a smart home. */
+  | { ok: false; reason: 'device-value'; parameter: string }
   /** A form body holds names and plain values only; `parameter` is the field that was a list or had fields of its own. */
   | { ok: false; reason: 'form-value'; parameter: string }
   /** The address is not one this connector may call. */
@@ -179,8 +182,13 @@ export function planRequest(connector: HttpApiConnector, operation: HttpOperatio
 
   let path = operation.path;
   for (const name of pathPlaceholders(operation.path)) {
-    const raw = args[name];
+    let raw = args[name];
     if (raw === undefined || raw === null) return { ok: false, reason: 'missing', parameter: name };
+    const dateAs = operation.parameters.find((parameter) => parameter.name === name && parameter.in === 'path')?.dateAs;
+    if (dateAs !== undefined) {
+      raw = dateForWire(raw, dateAs);
+      if (raw === null) return { ok: false, reason: 'date-value', parameter: name };
+    }
     const text = scalarText(raw);
     if (text === null || !pathValueOk(text)) return { ok: false, reason: 'path-value', parameter: name };
     path = path.split(`{${name}}`).join(encodeURIComponent(text));
@@ -205,7 +213,10 @@ export function planRequest(connector: HttpApiConnector, operation: HttpOperatio
     if (parameter.startsWith !== undefined && value !== undefined && value !== null && !(typeof value === 'string' && value.startsWith(parameter.startsWith))) {
       return { ok: false, reason: 'start-value', parameter: parameter.name, startsWith: parameter.startsWith };
     }
-    if (parameter.in === 'path') continue;
+    // One device per call, by its whole id: what is approved, and what "Always" is given for, names exactly that one.
+    if (connector.preset === 'home-assistant' && parameter.name === 'entity_id' && value !== undefined && value !== null && !(typeof value === 'string' && HOME_DEVICE.test(value))) return { ok: false, reason: 'device-value', parameter: parameter.name };
+    // Used on the answer (./home) and never sent.
+    if (parameter.in === 'path' || parameter.in === 'answer') continue;
     if (value === undefined || value === null) {
       if (parameter.required) return { ok: false, reason: 'missing', parameter: parameter.name };
       continue;

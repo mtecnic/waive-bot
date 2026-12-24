@@ -445,6 +445,9 @@ describe('approvals page: what the user is shown (P-221, P-236, X-28)', () => {
     expect(describeSource({ unattended: true }, titles)).toBe('a scheduled task');
     expect(describeExpiry(item())).toMatch(/^Waiting for your answer until .*skipped and nothing is done\.$/);
     expect(describeExpiry(item({ state: 'queued' }))).toMatch(/nothing is done/);
+    // The owner's setting says how long requests wait; for a lock the card says that the app decides.
+    expect(describeExpiry(item())).not.toContain('five minutes');
+    expect(describeExpiry(item({ action: 'home-secure' }))).toMatch(/^Waiting for your answer until .*: a request for a lock, a door, an alarm or a script waits five minutes at most\. With no answer, it is skipped and nothing is done\.$/);
   });
 
   it('describes a standing permission by exactly what it covers', () => {

@@ -1,5 +1,6 @@
 import { isDeferredKind } from '../../../../shared/approvals';
 import type { ApprovalItem, Grant } from '../../../../shared/approvals';
+import { HOME_SECURE_WAIT_WORDS } from '../../../../shared/homeAssistant';
 import { describeAtoms, describeProgress } from '../../../../shared/learnedTrust';
 import type { RunnerCapabilities } from '../../../../shared/sandbox';
 import { kindOfSessionId } from '../chat/sessionKinds';
@@ -60,10 +61,12 @@ export function formatWhen(iso: string | undefined): string {
   return Number.isNaN(at.getTime()) ? '' : at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
-/** One sentence about how long the request waits. */
-export function describeExpiry(item: Pick<ApprovalItem, 'expiresAt' | 'state'>): string {
+/** How long the request waits, in a sentence or two. */
+export function describeExpiry(item: Pick<ApprovalItem, 'expiresAt' | 'state'> & { action?: ApprovalItem['action'] }): string {
   const when = formatWhen(item.expiresAt);
   if (when === '') return item.state === 'queued' ? 'This stays here until you decide.' : 'This waits until you answer.';
+  // The owner set how long requests wait. For a lock or a door the app decides otherwise, so the card says it.
+  if (item.action === 'home-secure') return `Waiting for your answer until ${when}: a request for a lock, a door, an alarm or a script waits ${HOME_SECURE_WAIT_WORDS}. With no answer, it is skipped and nothing is done.`;
   return item.state === 'queued' ? `This stays here until ${when}. After that it is removed and nothing is done.` : `Waiting for your answer until ${when}. With no answer, it is skipped and nothing is done.`;
 }
 

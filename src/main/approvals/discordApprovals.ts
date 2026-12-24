@@ -97,7 +97,7 @@ interface Sent {
   /** The line that says how the request ended, once it has. */
   ended: string | null;
   /** Whether a run was waiting on the request, or it had been left for later, and what it is: for the words it ends with. */
-  item: Pick<ApprovalItem, 'state' | 'kind' | 'sessionId'>;
+  item: Pick<ApprovalItem, 'state' | 'kind' | 'action' | 'sessionId'>;
   /** Set while a press is being decided for a background task's request: its last line waits for the restart. */
   restarting: boolean;
   /** Set in motion by other people (left for later by a turn that answered somebody on a platform): counted against their smaller allowance. */
@@ -538,7 +538,7 @@ export class DiscordApprovals {
       place: null,
       taken: null,
       ended: null,
-      item: { state: item.state, kind: item.kind, ...(item.sessionId !== undefined ? { sessionId: item.sessionId } : {}) },
+      item: { state: item.state, kind: item.kind, action: item.action, ...(item.sessionId !== undefined ? { sessionId: item.sessionId } : {}) },
       restarting: false,
       others: fromOthers(item),
       payloadHash: item.payloadHash,
@@ -682,8 +682,8 @@ function outcomeWords(how: Settled, sent: Pick<Sent, 'taken' | 'item'>): string 
   const { taken, item } = sent;
   if (how.origin === 'app') return DISCORD_WORDS.inApp;
   if (how.origin === 'discord' && item.state === 'queued') return how.outcome === 'denied' ? DISCORD_WORDS.dismissed : queuedApprovedWords(item);
-  // The owner's own direct-message turn waited as long as such a turn waits.
-  if (how.outcome === 'expired' && item.state === 'pending' && isMessagingSession(item.sessionId)) return DISCORD_WORDS.timeUp;
+  // The owner's own direct-message turn waited as long as such a turn waits, and a lock or a door as long as those do.
+  if (how.outcome === 'expired' && item.state === 'pending' && (isMessagingSession(item.sessionId) || item.action === 'home-secure')) return DISCORD_WORDS.timeUp;
   if (how.origin === 'discord') {
     if (how.outcome === 'denied') return DISCORD_WORDS.declined;
     // Without an answer of its own it was covered by a "for this task" given under another message.

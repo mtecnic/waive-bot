@@ -131,7 +131,8 @@ export function argsSchemaFor(operation: Pick<HttpOperation, 'path' | 'parameter
   for (const parameter of operation.parameters) {
     if (Object.hasOwn(shape, parameter.name)) continue;
     const isPath = parameter.in === 'path';
-    let field: z.ZodType = isPath ? Scalar : zodFromJsonSchema(parameter.schema);
+    // One of a few named values stays that also in an address; anything else there is one plain value.
+    let field: z.ZodType = isPath && !Array.isArray(parameter.schema['enum']) ? Scalar : zodFromJsonSchema(parameter.schema);
     const text = (parameter.description ?? (typeof parameter.schema['description'] === 'string' ? parameter.schema['description'] : '')).replace(/\s+/g, ' ').trim().slice(0, 500);
     if (text !== '') field = field.describe(text);
     shape[parameter.name] = parameter.required || (isPath && inPath.has(parameter.name)) ? field : field.optional();

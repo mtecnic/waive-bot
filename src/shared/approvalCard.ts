@@ -29,8 +29,8 @@ export const FINDING_LABELS: Record<ShellFinding, string> = {
 export const OUTSIDE_CONTAINER_LABEL = 'This runs outside the protective container, so it can read and change whatever your account can';
 
 /** Whether a request is asked about every single time, with no "for this task" and no "always": the main process honours neither for it. */
-export function askedEveryTime(item: Pick<ApprovalItem, 'kind' | 'facts'>): boolean {
-  return item.kind === 'engine-run' || item.kind === 'desktop' || item.facts?.outsideContainer === true;
+export function askedEveryTime(item: Pick<ApprovalItem, 'kind' | 'facts'> & { action?: ApprovalItem['action'] }): boolean {
+  return item.kind === 'engine-run' || item.kind === 'desktop' || item.action === 'home-secure' || item.facts?.outsideContainer === true;
 }
 
 const MANY_FILES = 200;
@@ -162,6 +162,9 @@ export function grantWords(ruleKey: string): string {
   if (key.startsWith('shell:')) return `Run the command “${key.slice(6)}”`;
   if (key.startsWith('net:')) return `Open pages on ${key.slice(4)}`;
   if (key.startsWith('mcp:')) return `Use the connected tool “${key.slice(4)}”`;
+  // Only given for a smart home: for a kind of action, or for one device or scene (homeRuleKey in ./homeAssistant).
+  const [, connection, action, device] = /^connector:([^:]+):([^:]+)(?::([^:]+))?$/.exec(key) ?? [];
+  if (connection !== undefined && action !== undefined) return `Do “${action.replace(/_/g, ' ')}” through the connection “${connection}”, ${device !== undefined ? `for “${device}” only` : 'for every device of that kind'}`;
   return `Do “${key}”`;
 }
 

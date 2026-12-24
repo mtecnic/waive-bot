@@ -62,6 +62,7 @@ Every line below is built. What kind of test stands behind it, and on which mach
 
 ### Your data
 
+- A smart home that runs on Home Assistant is connected with its address and a token: bots look up devices, sensors and what happened when, and may work lights, music, plugs, heating and scenes if you allow it. Locks, doors, garages, blinds, alarms and scripts ask every single time, at every level, wait five minutes at most for the answer, and only work from a chat with you, not from a goal, a workflow or a scheduled task.
 - Shopify is connected with the client ID and secret of a small app you make there: bots look up orders, products, stock and customers, and may ask to write an order's note, tag an order, set a price or adjust the stock if you allow it. Shopify gives the orders of the last 60 days.
 - WooCommerce and Stripe are connected with an address and a key: bots look up orders, stock, customers, payments and payouts, and in WooCommerce may ask to change an order's state, a stock figure or a price if you allow it.
 - Any other web service is connected from its OpenAPI description or a form, and can reach only the addresses listed for it.

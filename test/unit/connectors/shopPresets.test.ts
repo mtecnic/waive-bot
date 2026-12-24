@@ -46,8 +46,8 @@ describe('ready-made connections: what is in them', () => {
     for (const operation of preset.operations) {
       expect(connectorToolName(`${preset.id}-99`, operation.name)).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
       for (const name of Object.keys(operationParametersSchema(operation).properties as object)) expect(name, operation.name).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
-      // Every action says which parts of an answer a bot is given: in a list, or in the question itself.
-      expect((operation.keep?.length ?? 0) > 0 || operation.graphql !== undefined, operation.name).toBe(true);
+      // Every action says which parts of an answer a bot is given: in a list, in the question itself, or by the reader made for it.
+      expect((operation.keep?.length ?? 0) > 0 || operation.graphql !== undefined || operation.answer !== undefined, operation.name).toBe(true);
       // What is stored agrees with what is decided from the method and the question.
       expect(operation.access, operation.name).toBe(operationAccess(operation));
       if (operation.graphql === undefined) expect(operation.access, operation.name).toBe(operation.method === 'GET' ? 'read' : 'write');

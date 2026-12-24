@@ -2,6 +2,7 @@ import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { forgetWithConnections } from '../../src/main/approvals/connectionGrants';
 import { payloadHash } from '../../src/main/approvals/hash';
 import { ApprovalInbox, QUEUED_LIFETIME_MS, TOKEN_LIFETIME_MS } from '../../src/main/approvals/inbox';
 import type { ApprovalInboxDeps } from '../../src/main/approvals/inbox';
@@ -10,6 +11,7 @@ import { OWNER_DM_WAIT_MS } from '../../src/shared/discordApprovals';
 import type { ApprovalItem, ApprovalToken } from '../../src/shared/approvals';
 import type { AuditInput } from '../../src/shared/audit';
 import { defaultBot } from '../../src/shared/bots';
+import { HOME_SECURE_WAIT_MS } from '../../src/shared/homeAssistant';
 import { Settings } from '../../src/shared/settings';
 import { removeTempDirAsync } from '../fixtures/platform';
 import { WAIT, WAIT_MS } from '../fixtures/waits';
@@ -254,6 +256,205 @@ describe('ApprovalInbox', () => {
       // A message still waits for the owner, and a command outside the container is refused, not left waiting.
       expect(await inbox.request(request({ ...night, kind: 'mail-send', action: 'send', ruleKey: 'mail:send:shop', alwaysAllowOffered: false }), 'e')).toMatchObject({ outcome: 'queued' });
       expect(await inbox.request(clean({ ...night, ruleKey: 'shell:outside-container:git push', facts: { outsideContainer: true } }), 'f')).toEqual({ outcome: 'denied', by: 'policy', reasonCode: 'outside-container-unattended' });
+    });
+
+    describe('the owner\'s home', () => {
+      const act = (action: 'home-control' | 'home-switch' | 'home-secure', over: Partial<ApprovalRequestInput> = {}): ApprovalRequestInput => {
+        const [ruleKey, id] = { 'home-control': ['connector:home:set_light', 'light.hall'], 'home-switch': ['connector:home:set_switch:switch.heater', 'switch.heater'], 'home-secure': ['connector:home:set_lock', 'lock.front_door'] }[action] as [string, string];
+        return request({ kind: 'connector-call', action, ruleKey, summary: id, payload: { body: { entity_id: id } }, alwaysAllowOffered: action !== 'home-secure', ...over });
+      };
+
+      it('lights run from "Trusted" on, a plug asks at every level, and a lock asks at every level', async () => {
+        const { inbox, state } = await rig(dir);
+        const seen: Record<string, boolean[]> = {};
+        for (const level of ['ask', 'auto', 'trusted', 'full']) {
+          state.settings = at(level);
+          seen[level] = [await runs(inbox, act('home-control')), await runs(inbox, act('home-switch')), await runs(inbox, act('home-secure'))];
+        }
+        expect(seen).toEqual({ ask: [false, false, false], auto: [false, false, false], trusted: [true, false, false], full: [true, false, false] });
+        state.settings = at('locked');
+        for (const action of ['home-control', 'home-switch', 'home-secure'] as const) expect(await inbox.request(act(action), action)).toMatchObject({ outcome: 'denied' });
+      });
+
+      it('"always" for one plug covers that plug and no other, also at night; a lock takes no "always" and no "for this task"', async () => {
+        const { inbox, state } = await rig(dir);
+        state.settings = at('full');
+        expect((await ask(inbox, act('home-switch'), { decision: 'allow', scope: 'always-allow' })).decision).toMatchObject({ outcome: 'approved', token: { scope: 'always-allow' } });
+        const night = { unattended: true, runId: 'routine-run-1' } as const;
+        expect(await inbox.request(act('home-switch', night), 'same')).toMatchObject({ outcome: 'approved', via: 'grant' });
+        expect(await inbox.request(act('home-switch', { ...night, ruleKey: 'connector:home:set_switch:switch.pump' }), 'other')).toMatchObject({ outcome: 'queued' });
+        for (const scope of ['always-allow', 'allow-for-task'] as const) {
+          await ask(inbox, act('home-secure'), { decision: 'allow', scope }, scope);
+          expect(await runs(inbox, act('home-secure'))).toBe(false);
+        }
+      });
+
+      it('a lock is never left waiting for later: with nobody there it is refused', async () => {
+        const { inbox, state, audit } = await rig(dir, { ownerAtMessaging: () => false });
+        state.settings = at('full');
+        expect(await inbox.request(act('home-secure', { unattended: true }), 'night')).toEqual({ outcome: 'denied', by: 'policy', reasonCode: 'home-secure-unattended' });
+        expect(await inbox.request(act('home-secure', { sessionId: 'discord-123' }), 'chat')).toEqual({ outcome: 'denied', by: 'policy', reasonCode: 'home-secure-unattended' });
+        expect(inbox.list()).toEqual([]);
+        expect(audit.at(-1)).toMatchObject({ status: 'denied-by-policy', detail: 'home-secure-unattended', resource: 'connector:home:set_lock' });
+      });
+
+      it('people on a messaging platform cannot use the owner\'s "always"; the owner in their own messages can, and is asked about a lock there', async () => {
+        let owner = false;
+        const { inbox, state } = await rig(dir, { ownerAtMessaging: () => owner });
+        state.settings = at('trusted');
+        await ask(inbox, act('home-switch'), { decision: 'allow', scope: 'always-allow' });
+        const chat = { sessionId: 'discord-123', runId: 'run-chat' } as const;
+        expect(await inbox.request(act('home-switch', chat), 'stranger')).toMatchObject({ outcome: 'queued' });
+        expect(await inbox.request(act('home-control', chat), 'stranger-light')).toMatchObject({ outcome: 'queued' });
+        owner = true;
+        expect(await inbox.request(act('home-switch', chat), 'owner')).toMatchObject({ outcome: 'approved', via: 'grant' });
+        expect(await runs(inbox, act('home-secure', chat))).toBe(false);
+      });
+
+      it('a lock is asked about in an ordinary chat and in the owner\'s own direct messages only, whatever the asker says about somebody being there', async () => {
+        const { inbox, state, audit } = await rig(dir, { ownerAtMessaging: () => true });
+        state.settings = at('full');
+        // A goal says for days that somebody is there, and so do its helpers and a helper of any other work.
+        const away: Partial<ApprovalRequestInput>[] = [
+          { sessionId: 'task-goal-1' },
+          { sessionId: 'sub-goal-1-2' },
+          { sessionId: 'sub-helper-1' },
+          { sessionId: 'routine-morning-1' },
+          { sessionId: 'flow-run-1' },
+          { sessionId: 'group-1' },
+          { sessionId: undefined },
+          { delegated: { goalId: 'goal-1', goalTitle: 'Close up', chain: [] } as unknown as ApprovalRequestInput['delegated'] },
+        ];
+        for (const from of away) {
+          expect(await inbox.request(act('home-secure', from), 'away'), JSON.stringify(from)).toEqual({ outcome: 'denied', by: 'policy', reasonCode: 'home-secure-unattended' });
+        }
+        expect(inbox.list()).toEqual([]);
+        expect(audit.filter((entry) => entry.status === 'asked')).toEqual([]);
+        // Everything else a goal asks about is still waited for, a plug among it.
+        void inbox.request(act('home-switch', { sessionId: 'task-goal-1' }), 'plug');
+        expect((await waiting(inbox, 1))[0]?.state).toBe('pending');
+        for (const sessionId of ['chat-1', '3f0c1a', 'discord-123']) {
+          void inbox.request(act('home-secure', { sessionId, runId: `run-${sessionId}` }), sessionId);
+        }
+        expect((await waiting(inbox, 4)).filter((item) => item.action === 'home-secure').map((item) => item.state)).toEqual(['pending', 'pending', 'pending']);
+      });
+
+      it('a lock waits five minutes at most, whatever the owner set, in a chat and in their own messages; other requests keep the setting', async () => {
+        const lasts = (item: ApprovalItem | undefined): number => Date.parse(item?.expiresAt ?? '') - Date.parse(item?.createdAt ?? '');
+        const { inbox, state } = await rig(dir, { ownerAtMessaging: () => true });
+        state.settings = Settings.parse({ ...at('full'), approvals: { expiryMinutes: 7 * 24 * 60 } });
+        const answer = inbox.request(act('home-secure'), 'lock');
+        const [lock] = await waiting(inbox, 1);
+        expect(HOME_SECURE_WAIT_MS).toBe(5 * 60_000);
+        expect(lasts(lock)).toBe(HOME_SECURE_WAIT_MS);
+        void inbox.request(act('home-secure', { sessionId: 'discord-123' }), 'message');
+        expect(lasts((await waiting(inbox, 2)).find((item) => item.sessionId === 'discord-123'))).toBe(HOME_SECURE_WAIT_MS);
+        void inbox.request(act('home-switch'), 'plug');
+        expect(lasts((await waiting(inbox, 3)).find((item) => item.action === 'home-switch'))).toBe(7 * 24 * 60 * 60_000);
+        // A yes that comes a moment too late opens nothing.
+        clock.now += HOME_SECURE_WAIT_MS;
+        expect(await inbox.decide(lock?.id ?? '', { decision: 'allow' })).toBe(false);
+        expect(await answer).toEqual({ outcome: 'expired' });
+      });
+
+      it('while the rule on risky combinations holds the bot, no "always" works the home, and none is offered', async () => {
+        const { inbox, state, audit } = await rig(dir);
+        // Reads the web and its own files, so it has all three; the same bot offline has not.
+        const online = (preset: string): Settings => at(preset, { network: { mode: 'unrestricted' }, tools: ['web_fetch', 'read_file'] });
+        const offline = (preset: string): Settings => at(preset, { network: { mode: 'off' }, tools: ['web_fetch', 'read_file'] });
+        state.settings = offline('ask');
+        for (const action of ['home-control', 'home-switch'] as const) {
+          await ask(inbox, act(action), { decision: 'allow', scope: 'always-allow' }, action);
+          expect(await inbox.request(act(action), 'again')).toMatchObject({ outcome: 'approved', via: 'grant' });
+        }
+        for (const preset of ['ask', 'auto', 'trusted', 'full']) {
+          state.settings = online(preset);
+          for (const action of ['home-control', 'home-switch'] as const) {
+            const pending = inbox.request(act(action), `held-${preset}-${action}`);
+            const [item] = await waiting(inbox, 1);
+            expect(item, `${preset} ${action}`).toMatchObject({ alwaysAllowOffered: false, facts: { safetyGate: true } });
+            expect(await inbox.decide(item?.id ?? '', { decision: 'allow', scope: 'always-allow' })).toBe(true);
+            expect(await pending).toMatchObject({ outcome: 'approved', via: 'user', token: { scope: 'allow-once' } });
+          }
+        }
+        expect(audit.filter((entry) => entry.status === 'asked').at(-1)?.detail).toContain('held by the rule on risky combinations');
+        // A lock asks every time as it is: the card does not name the rule as the reason.
+        void inbox.request(act('home-secure'), 'lock');
+        expect((await waiting(inbox, 1))[0]?.facts?.safetyGate).toBeUndefined();
+        inbox.cancel('lock');
+        await waiting(inbox, 0);
+        // The permissions are not gone: they answer again once the rule no longer holds the bot.
+        state.settings = offline('ask');
+        expect(await inbox.request(act('home-switch'), 'free')).toMatchObject({ outcome: 'approved', via: 'grant' });
+      });
+
+      describe('when the connection is removed or its address changes', () => {
+        const home = (over: Record<string, unknown> = {}): Record<string, unknown> => ({ kind: 'http-api', id: 'home', name: 'Home', baseUrl: 'http://home.lan:8123/api', allowedHosts: ['home.lan:8123'], preset: 'home-assistant', ...over });
+        /** A settings store as the inbox's listener sees it. */
+        const store = (first: Settings): { get(): Settings; onChange(cb: (settings: Settings) => void): () => void; save(next: Settings): void } => {
+          let current = first;
+          const listeners = new Set<(settings: Settings) => void>();
+          return { get: () => current, onChange: (cb) => (listeners.add(cb), () => void listeners.delete(cb)), save: (next) => ((current = next), listeners.forEach((cb) => cb(next))) };
+        };
+        const withHomes = (...connectors: Record<string, unknown>[]): Settings => Settings.parse({ ...at('ask'), connectors });
+
+        const prepared = async (): Promise<{ made: Rig; saved: ReturnType<typeof store>; waits: Promise<unknown> }> => {
+          const made = await rig(dir);
+          made.state.settings = withHomes(home(), home({ id: 'home-2', name: 'Cabin' }));
+          const saved = store(made.state.settings);
+          forgetWithConnections(saved, made.inbox);
+          await ask(made.inbox, act('home-switch'), { decision: 'allow', scope: 'always-allow' }, 'always');
+          await ask(made.inbox, act('home-control'), { decision: 'allow', scope: 'allow-for-task' }, 'task');
+          await ask(made.inbox, act('home-switch', { ruleKey: 'connector:home-2:set_switch:switch.heater' }), { decision: 'allow', scope: 'always-allow' }, 'cabin');
+          await made.inbox.request(act('home-switch', { unattended: true, ruleKey: 'connector:home:set_switch:switch.pump' }), 'night');
+          expect(await made.inbox.decide(made.inbox.list()[0]?.id ?? '', { decision: 'allow', scope: 'allow-once' })).toBe(true);
+          expect(made.inbox.grants().map((grant) => grant.scope).sort()).toEqual(['allow-for-task', 'always-allow', 'always-allow', 'next-run']);
+          await made.inbox.request(act('home-switch', { unattended: true, ruleKey: 'connector:home:set_switch:switch.fridge' }), 'queued');
+          const waits = made.inbox.request(act('home-secure'), 'lock');
+          await waiting(made.inbox, 2);
+          return { made, saved, waits };
+        };
+
+        it.each([
+          ['removed', 'connection-removed', [home({ id: 'home-2', name: 'Cabin' })]],
+          ['pointed at another address', 'connection-moved', [home({ baseUrl: 'http://other.lan:8123/api', allowedHosts: ['other.lan:8123'] }), home({ id: 'home-2', name: 'Cabin' })]],
+        ])('%s: every permission for it goes, what waits is closed, and the other home keeps its own', async (_how, why, left) => {
+          const { made, saved, waits } = await prepared();
+          const { inbox, audit } = made;
+          made.state.settings = withHomes(...left);
+          saved.save(made.state.settings);
+          await inbox.settled();
+          expect(inbox.grants().map((grant) => grant.ruleKey)).toEqual(['connector:home-2:set_switch:switch.heater']);
+          expect(inbox.list()).toEqual([]);
+          expect(await waits).toEqual({ outcome: 'denied', by: 'policy', reasonCode: why });
+          expect(audit.filter((entry) => entry.status === 'revoked').map((entry) => entry.detail?.split('; ')[1])).toEqual([why, why, why]);
+          expect(audit.filter((entry) => entry.status === 'cancelled' && entry.detail?.includes(why) === true)).toHaveLength(2);
+          // Gone from the file as well: the next start of the app does not bring them back.
+          expect(await readFile(join(dir, 'grants.json'), 'utf8')).not.toContain('connector:home:');
+          // The next connection gets the freed id, and starts with nothing allowed.
+          made.state.settings = withHomes(home({ baseUrl: 'https://elsewhere.example.com/api' }));
+          saved.save(made.state.settings);
+          expect(await runs(inbox, act('home-switch'))).toBe(false);
+        });
+
+        it('a change that leaves it where it is takes nothing away', async () => {
+          const { made, saved } = await prepared();
+          saved.save(withHomes(home({ name: 'Our house', enabled: false }), home({ id: 'home-2', name: 'Cabin' })));
+          await made.inbox.settled();
+          expect(made.inbox.grants()).toHaveLength(4);
+          expect(made.inbox.list()).toHaveLength(2);
+        });
+
+        it('what an earlier start left behind for a connection that is gone is dropped at the next one', async () => {
+          const { made } = await prepared();
+          await made.inbox.settled();
+          const next = await rig(dir);
+          expect(next.inbox.grants()).toHaveLength(3);
+          forgetWithConnections(store(withHomes(home({ id: 'home-2', name: 'Cabin' }))), next.inbox);
+          await next.inbox.settled();
+          expect(next.inbox.grants().map((grant) => grant.ruleKey)).toEqual(['connector:home-2:set_switch:switch.heater']);
+        });
+      });
     });
 
     it('a level gives a turn on a messaging platform nothing it did not have before', async () => {

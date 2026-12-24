@@ -3,6 +3,7 @@ import { MAX_CALL_ID_CHARS } from '../../shared/approvals';
 import type { ApprovalDecision, ApprovalRequestInput, ApprovalToken } from '../../shared/approvals';
 import type { AuditInput } from '../../shared/audit';
 import { canonicalJson } from '../../shared/canonical';
+import { HOME_SECURE_WAIT_WORDS } from '../../shared/homeAssistant';
 import type { RunnerCapabilities } from '../../shared/sandbox';
 import { ToolUiPayload } from '../../shared/tools';
 import type { ToolResultStatus } from '../../shared/tools';
@@ -28,7 +29,7 @@ import { configuredFor } from './offer';
 import { shouldSpill } from '../context/spillStore';
 import { checkOutward, clipLines, contentCapChars, dataNote, hasStatusLine, scrubSecrets, statusLine, trimResult, truncateBytes } from './guardrails';
 import type { RefusalKey } from './refusals';
-import { RefusedBeforeAsking, refusalText, WAITING_WHEN_CLOSED } from './refusals';
+import { HOME_NEEDS_OWNER_SUMMARY, RefusedBeforeAsking, refusalText, WAITING_WHEN_CLOSED } from './refusals';
 
 export interface ToolExecutorOptions {
   registry: ToolRegistry;
@@ -64,6 +65,13 @@ const NO_RUNNER: RunnerCapabilities = {
 
 /** Reason codes of a policy denial that mean "the user could not be asked", not "the settings say no". */
 const APPROVAL_UNAVAILABLE_CODES = new Set(['no-answer', 'malformed-decision', 'inbox-error', 'approval-unavailable', 'not-built']);
+
+/** Reason codes of a policy denial that are not about the bot's settings: the model is told the real cause, and so is the owner. */
+const DENIED_BECAUSE: ReadonlyMap<string, readonly [key: RefusalKey, summary: string]> = new Map([
+  ['home-secure-unattended', ['homeNeedsOwner', HOME_NEEDS_OWNER_SUMMARY]],
+  ['connection-removed', ['connectionChanged', 'Not done: the connection was removed']],
+  ['connection-moved', ['connectionChanged', 'Not done: the address of the connection was changed']],
+]);
 
 /**
  * Which call a request belongs to, for the page to put the question beside it. Never part of what is approved.
@@ -613,10 +621,13 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
             if (decision.by === 'user') return notRun(refused('approvalDenied', 'denied', 'Not done: you said no', detail));
             // One status, several causes: the model is told the real one.
             if (APPROVAL_UNAVAILABLE_CODES.has(decision.reasonCode)) return notRun(refused('approvalUnavailable', 'policy_refused', 'Not done: the approval could not be asked for'));
+            const because = DENIED_BECAUSE.get(decision.reasonCode);
+            if (because !== undefined) return notRun(refused(because[0], 'policy_refused', because[1], detail));
             return notRun(refused('policyRefused', 'policy_refused', 'Not done: the settings for this bot do not allow it', detail));
           }
           case 'expired':
-            return notRun(refused('approvalNoAnswer', 'skipped', 'Skipped: nobody answered'));
+            // A lock or a door waits a few minutes only, whatever the owner set: said, so that the bot does not tell them otherwise.
+            return notRun(refused('approvalNoAnswer', 'skipped', 'Skipped: nobody answered', descriptor.action === 'home-secure' ? `A request for a lock, a door, an alarm or a script waits ${HOME_SECURE_WAIT_WORDS}.` : ''));
           case 'cancelled':
             // The request was withdrawn while it waited. Which of the two it was is kept with the result, so
             // the conversation still says so after a restart.

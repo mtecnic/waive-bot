@@ -47,6 +47,9 @@ export const PRESET_RULES: Record<PermissionPreset, Record<ActionClass, RuleOutc
     'mail-organise': 'deny',
     'calendar-write': 'deny',
     'connector-write': 'deny',
+    'home-control': 'deny',
+    'home-switch': 'deny',
+    'home-secure': 'deny',
     'db-write': 'deny',
     // Nothing is opened, typed, called or handed over; a tool the owner marked as only looking is still looking.
     'browser-navigate': 'deny',
@@ -82,6 +85,10 @@ export const PRESET_RULES: Record<PermissionPreset, Record<ActionClass, RuleOutc
     'mail-organise': 'ask',
     'calendar-write': 'ask',
     'connector-write': 'ask',
+    // The owner's home: a light, a plug or scene, a lock or door (shared/homeAssistant.ts).
+    'home-control': 'ask',
+    'home-switch': 'ask',
+    'home-secure': 'ask',
     'db-write': 'ask',
     // A site off the owner's list, anything typed into a page, and an add-on's tool each ask.
     'browser-navigate': 'ask',
@@ -123,6 +130,9 @@ export const PRESET_RULES: Record<PermissionPreset, Record<ActionClass, RuleOutc
     'mail-organise': 'allow',
     'calendar-write': 'ask',
     'connector-write': 'ask',
+    'home-control': 'ask',
+    'home-switch': 'ask',
+    'home-secure': 'ask',
     'db-write': 'ask',
     // Nothing here can be undone from the app, so this level does not wave it through: a site or an add-on tool
     // runs unasked only once the owner allowed exactly that site or that tool, and typing into a page always asks.
@@ -162,6 +172,11 @@ export const PRESET_RULES: Record<PermissionPreset, Record<ActionClass, RuleOutc
     // An entry in the owner's own calendar. One that invites people sends mail in their name: mustAlwaysAsk.
     'calendar-write': 'allow',
     'connector-write': 'ask',
+    // A light, music, a fan or the vacuum does no harm and is put back in a moment. What hangs on a plug, what a
+    // scene sets off and how cold the house may get only the owner knows: each asks until it was allowed for good.
+    'home-control': 'allow',
+    'home-switch': 'ask',
+    'home-secure': 'ask',
     'db-write': 'ask',
     // Opening and reading a page runs; typing into one or sending a form does not.
     'browser-navigate': 'allow',
@@ -195,6 +210,11 @@ export const PRESET_RULES: Record<PermissionPreset, Record<ActionClass, RuleOutc
     'mail-organise': 'allow',
     'calendar-write': 'allow',
     'connector-write': 'allow',
+    // Also here: "Full auto" was never meant to open the front door. A lock, a door, the alarm and everything the
+    // app does not know asks every single time (mustAlwaysAsk); a plug or a scene until it was allowed for good.
+    'home-control': 'allow',
+    'home-switch': 'ask',
+    'home-secure': 'ask',
     'db-write': 'allow',
     'browser-navigate': 'allow',
     'browser-act': 'allow',
@@ -212,7 +232,8 @@ export const PRESET_RULES: Record<PermissionPreset, Record<ActionClass, RuleOutc
  * without asking. While the rule on risky combinations (SEC5) holds a bot back, each of them is judged by the
  * row of "Auto inside its folder" instead, whatever the bot's level: the two loosest levels then add nothing
  * that reaches outside. (A web request and an add-on tool marked as only reading are held more strictly still,
- * as they always were: asked every time, with no standing answer. That part is in the inbox.)
+ * as they always were: asked every time, with no standing answer. For the owner's home no "always" answers
+ * either. Both parts are in the inbox.)
  */
 export const GATE_HELD_CLASSES: ReadonlySet<ActionClass> = new Set<ActionClass>([
   'network',
@@ -221,6 +242,8 @@ export const GATE_HELD_CLASSES: ReadonlySet<ActionClass> = new Set<ActionClass>(
   'browser-navigate',
   'browser-act',
   'connector-write',
+  // Nothing leaves the computer with a light. It is held all the same: a stranger's text should not work the house either.
+  'home-control',
   'db-write',
   'engine-run',
   'desktop-act',
@@ -250,6 +273,18 @@ export function ruleFor(level: PermissionPreset, action: ActionClass, messaging 
   const capped = levelForMessaging(level);
   const outcome = PRESET_RULES[capped][action];
   return outcome === 'allow' && (action === 'shell' || action === 'delete') ? 'ask' : outcome;
+}
+
+/** The kinds of action on the owner's home (shared/homeAssistant.ts). */
+export const HOME_CLASSES: ReadonlySet<ActionClass> = new Set<ActionClass>(['home-control', 'home-switch', 'home-secure']);
+
+/**
+ * The connection a rule key belongs to, by the id the owner's settings have for it, or null for any other key:
+ * a web service or a home (`connector:<id>:…`), a database (`database:<id>`) or shared folders (`files:<id>`).
+ * An id holds no colon (shared/ids.ts), so the first two parts are never one id cut in two.
+ */
+export function connectionOfRuleKey(ruleKey: string): string | null {
+  return (/^connector:([^:]+):/.exec(ruleKey) ?? /^(?:database|files):([^:]+)$/.exec(ruleKey))?.[1] ?? null;
 }
 
 /** Rule keys of requests that copy a mail attachment out of safekeeping into a bot's folder. */
@@ -345,6 +380,8 @@ export const LEARNED_TRUST_REASONS: readonly string[] = ['send-needs-approval', 
  *   inbox refuses one that is asked with nobody present;
  * - a message being sent. A send has one more way: a send rule, which is
  *   evaluated by the inbox, not here;
+ * - a lock, a door, the alarm or a script in the owner's home. Like the
+ *   command above, it is refused when it is asked with nobody present;
  * - the original of a file a stranger sent being copied into a bot's folder;
  * - a question one of the owner's coding programs puts while it works: the
  *   program asked a person, and a level is not one.
@@ -373,6 +410,8 @@ export function mustAlwaysAsk(request: ApprovalRequestInput, level?: PermissionP
   if (runsOutsideContainer(request)) return 'outside-container';
   if (request.findings !== undefined && request.findings.length > 0) return 'command-finding';
   if (request.action === 'send' || request.kind === 'mail-send') return 'send-needs-approval';
+  // A lock, a door, a garage, the alarm, a script: no earlier yes is a yes to opening it now.
+  if (request.action === 'home-secure') return 'home-secure';
   // Filed as a write, but "writes run without asking" was never meant to hand a bot a stranger's file. The rule key
   // is checked as well as the fact, so a request that forgot the fact is still caught.
   if (facts?.releasesOutsideFile === true || request.ruleKey.startsWith(ATTACHMENT_RELEASE_RULE_PREFIX)) return 'attachment-release';
@@ -463,7 +502,8 @@ export interface ResolveInput extends RuleInput {
  *    lift a refusal, so switching a bot to Read only stops it at once,
  *    whatever was allowed earlier.
  * 2. A grant for exactly this payload (the user saw it in the inbox and
- *    allowed it for the next run).
+ *    allowed it for the next run). It answers neither for a command outside
+ *    the container nor for a lock, a door or a script of the owner's home.
  * 3. `mustAlwaysAsk` at the level in force: nothing below this line can
  *    answer for the user.
  * 4. A grant for this task, for a request made while the owner is there.
@@ -483,8 +523,10 @@ export function resolveRequest(input: ResolveInput): Resolution {
   const presetOutcome = ruleFor(preset, request.action, messaging);
   if (presetOutcome === 'deny') return { outcome: 'deny', reasonCode: `preset-${level}` };
 
-  // Not for a command that would leave the container: its yes is given by a person who is there, at that moment.
-  const nextRun = runsOutsideContainer(request) ? undefined : grants.find((grant) => grant.scope === 'next-run' && grantCovers(grant, request, nowMs));
+  // Not for a command that would leave the container, and not for a lock or a door of the owner's home: the yes to
+  // either is given by a person who is there, at that moment. No such permission is made today; one that an older
+  // file still holds, or that comes about some other way, must not open the door at night.
+  const nextRun = runsOutsideContainer(request) || request.action === 'home-secure' ? undefined : grants.find((grant) => grant.scope === 'next-run' && grantCovers(grant, request, nowMs));
   if (nextRun !== undefined) return { outcome: 'allow', via: 'grant', grant: nextRun };
 
   const mustAsk = mustAlwaysAsk(request, level);
