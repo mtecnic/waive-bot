@@ -5,6 +5,8 @@ import type { AnyToolSpec, ApprovalDescriptor, ExecutedCall, PendingCall, SpillS
 import { LOCAL_PROFILE, STANDARD_PROFILE } from '../../src/agent-host/profile';
 import { memoryTurnStateHandle, TurnState } from '../../src/agent-host/runs/turnState';
 import { createToolExecutor, reshapedCount, useResultLimits } from '../../src/agent-host/tools/executor';
+import { createFolderTurns } from '../../src/agent-host/tools/folderTurns';
+import type { FolderTurns } from '../../src/agent-host/tools/folderTurns';
 import { createConcurrencyGate, createRateLimiter } from '../../src/agent-host/tools/guardrails';
 import type { ConcurrencyGate } from '../../src/agent-host/tools/guardrails';
 import { LIST_IT_NOTE, NO_OTHER_WAY_NOTE, RefusedBeforeAsking, refusalText } from '../../src/agent-host/tools/refusals';
@@ -83,7 +85,8 @@ function harness(
     slots?: number;
     window?: number;
     grace?: number;
-    folderWaits?: { asking: number; starting: number };
+    folderWaits?: Partial<{ asking: number; starting: number; writing: number }>;
+    folders?: FolderTurns;
     spillFails?: boolean;
     redeem?: (token: ApprovalToken, payload: unknown) => boolean;
     /** The main process puts the request to a person, under this id, before it answers. Absent: it answers at once. */
@@ -119,7 +122,8 @@ function harness(
     profile: STANDARD_PROFILE,
     log: (message) => logs.push(message),
     settleGraceMs: options.grace ?? 20,
-    folderWaits: options.folderWaits ?? { asking: 0, starting: 0 },
+    folderWaits: { asking: 0, starting: 0, writing: 60_000, ...options.folderWaits },
+    ...(options.folders !== undefined ? { folders: options.folders } : {}),
   });
   const bot: BotDefinition = { ...defaultBot(), tools: specs.map((s) => s.name), ...options.bot };
   const services = {
@@ -1335,6 +1339,73 @@ describe('executor: a Git command that goes by a learned rule has its folder to 
     command.end();
     helper.end();
     expect([(await nested).status, (await work).status]).toEqual(['ok', 'ok']);
+  });
+
+  it('a call that waits for a folder takes no slot from bots that work elsewhere, and it does not wait without end', async () => {
+    const [writer, command, reader] = [held('writer'), held('command', { approval: () => Promise.resolve(git) }), held('looker', { effect: 'read', approval: () => Promise.resolve(null) })];
+    const h = harness([writer.spec, command.spec, reader.spec], { decide: byRule, slots: 2, folderWaits: { writing: 300 } });
+    const first = h.execute('command');
+    await until(() => command.began() === 1);
+    const waiting = [h.execute('writer'), h.execute('writer'), h.execute('writer')];
+    const look = h.execute('looker');
+    await until(() => reader.began() === 1);
+    reader.end();
+    expect((await look).status).toBe('ok');
+    for (const r of await Promise.all(waiting)) {
+      expect(r).toMatchObject({ ok: false, status: 'policy_refused', summary: 'Not done: a Git command has had this folder for too long' });
+      expect(r.modelText).toContain('send the call again later');
+    }
+    expect([writer.began(), h.gate.inFlight()]).toEqual([0, 1]);
+    command.end();
+    expect((await first).status).toBe('ok');
+  });
+
+  it('counts what can write in a folder: a tool that says it saves files does, one that works in a web page does not; and nobody waits where no rule could answer', async () => {
+    const save = held('save', { effect: 'read', writesFiles: true, approval: () => Promise.resolve(null) });
+    const click = held('click', { category: 'browser' });
+    const command = held('command', { approval: () => Promise.resolve(git) });
+    const push = held('push', { approval: () => Promise.resolve({ ...git, facts: { outsideContainer: true, folderQuiet: false } }) });
+    const h = harness([save.spec, click.spec, command.spec, push.spec], { decide: byRule });
+    const saving = h.execute('save');
+    await until(() => save.began() === 1);
+    expect((await h.execute('command')).summary).toBe('Not run: something else is at work in this folder');
+    save.end();
+    await saving;
+    const clicking = h.execute('click');
+    await until(() => click.began() === 1);
+    const beside = h.execute('command');
+    await until(() => command.began() === 1);
+    command.end();
+    click.end();
+    expect([(await beside).status, (await clicking).status]).toEqual(['ok', 'ok']);
+
+    const own = harness([save.spec, push.spec], { decide: approve('user'), folderWaits: WAITS });
+    const again = own.execute('save');
+    await until(() => save.began() === 2);
+    const pushing = own.execute('push');
+    await until(() => push.began() === 1);
+    expect(own.requests[0]?.facts).toEqual({ outsideContainer: true, folderQuiet: false });
+    push.end();
+    save.end();
+    expect([(await pushing).status, (await again).status]).toEqual(['ok', 'ok']);
+  });
+
+  it('holds the repository by the name the main process has for it, also when the run knows other folders', async () => {
+    const folders = createFolderTurns((path) => Promise.resolve(path));
+    const command = held('command', { approval: () => Promise.resolve(git) });
+    const mine = harness([command.spec], { folders, decide: (input, signal) => ({ ...(byRule(input, signal) as Extract<ApprovalDecision, { outcome: 'approved' }>), repository: '/elsewhere/shop' }) });
+    const first = mine.execute('command');
+    await until(() => command.began() === 1);
+    const writer = held('writer');
+    const other = harness([writer.spec], { folders, bot: { id: 'other' }, ctx: { policy: { botId: 'other', workspaceRoot: '/elsewhere/shop/src', writablePaths: [], scratchDir: '/scratch/other' } }, decide: approve('user') });
+    const second = other.execute('writer');
+    await quiet();
+    expect(writer.began()).toBe(0);
+    command.end();
+    await first;
+    await until(() => writer.began() === 1);
+    writer.end();
+    expect((await second).status).toBe('ok');
   });
 
   it('a tool that is no longer waited for still counts as being at work until it really ends', async () => {

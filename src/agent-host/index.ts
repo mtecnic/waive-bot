@@ -208,6 +208,8 @@ const HEALTH_CONTEXT_LOOKUP_TIMEOUT_MS = 5_000;
 /** Below main's own limit for the call. */
 const SELF_CHECK_TIMEOUT_MS = 110_000;
 const SCHEDULER_TICK_MS = 30_000;
+/** How long a workflow's check command waits for a Git command that has its folder to itself. */
+const CHECK_WAIT_MS = 270_000;
 /** How long "ready" and "stopped" wait for the model runner's provider entry to follow in the settings before they are said anyway. */
 const RUNNER_ENTRY_WAIT_MS = 5_000;
 /** Below main's own limits for these calls. */
@@ -1322,7 +1324,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         if (decision.outcome !== 'approved') return { ok: false, message: 'The check command was not allowed.' };
         if (!(await services.approvals.redeem(decision.token, payload).catch(() => false))) return { ok: false, message: 'The approval for the check command could not be used.' };
         // Stopped while it waited: the command is then not started either, and says so itself.
-        const leave = await folderTurns.writing({ botId, folders: botWritableRoots(policy) }, signal).catch(() => undefined);
+        const leave = await folderTurns.writing({ botId, folders: botWritableRoots(policy) }, CHECK_WAIT_MS, signal).catch(() => undefined);
+        if (leave === null) return { ok: false, message: 'The check command was not run: a Git command has had this folder for too long.' };
         try {
           return { ok: true, result: await runner.run(request, policy, signal) };
         } finally {

@@ -295,6 +295,18 @@ describe('run_command: a Git command where the Windows container may not open NU
     expect(byRule).toEqual([{ repository: 'C:\\ws\\shop' }, undefined]);
     expect(await run({ via: 'rule' })).toMatchObject({ ok: false, status: 'policy_refused', modelText: SHELL_REFUSALS.outsideChanged });
     expect(outside).toHaveLength(2);
+    // By rule it may take four minutes at most, because other calls wait for it. One the owner allowed keeps its time.
+    const long = (allowed: ToolRunContext['allowed']): Promise<ToolOutput> => psTool.run(parse({ command: 'git fetch', timeout_seconds: 600 }), { ...ctx, allowed });
+    await long({ via: 'rule', repository: 'C:\\ws\\shop' });
+    await long({ via: 'user' });
+    expect(outside.slice(2).map((request) => request.timeoutMs)).toEqual([240_000, 600_000]);
+  });
+
+  it('says for which commands a rule could answer, so that nobody waits for the others', async () => {
+    const { ctx } = fixture('could', WINDOWS_NUL_CLOSED);
+    const facts = async (command: string): Promise<unknown> => (await psTool.approval?.(parse({ command }), ctx))?.facts;
+    for (const command of ['git status', 'git pull origin main', 'git commit -m "x"']) expect(await facts(command), command).toEqual({ outsideContainer: true });
+    for (const command of ['git push', 'git reset --hard', 'git status; git log', 'git add $x']) expect(await facts(command), command).toEqual({ outsideContainer: true, folderQuiet: false });
   });
 
   it('M2: what a command printed outside the container is marked as content from outside, whatever the bot\'s network setting; inside it is not', async () => {
@@ -316,7 +328,8 @@ describe('run_command: a Git command where the Windows container may not open NU
     const { ctx, inside, outside } = fixture('mixed', WINDOWS_NUL_CLOSED);
     const args = parse({ command: 'Get-ChildItem | Out-Null; git status' });
     const descriptor = await psTool.approval?.(args, ctx);
-    expect(descriptor?.facts).toEqual({ outsideContainer: true });
+    // No rule can answer such a line, so nothing waits for the folder either.
+    expect(descriptor?.facts).toEqual({ outsideContainer: true, folderQuiet: false });
     expect(descriptor?.reason).toMatch(/every part of the command line, not only for Git/);
     await psTool.run(args, ctx);
     expect(inside).toEqual([]);

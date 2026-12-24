@@ -434,6 +434,11 @@ export interface ToolSpec<A = unknown> {
   category: ToolCategory;
   /** 'write' tools change something; they run one at a time and are never run from a cut-off call. */
   effect: 'read' | 'write';
+  /**
+   * A tool that saves files in a folder of the bot's although its `effect` is 'read', or its category is one that works
+   * elsewhere (mail): it waits its turn like any other that writes there (folderTurns.ts).
+   */
+  writesFiles?: true;
   /** The tool only keeps the model's own notes (todo list, notes): it is not progress and is not counted as work. */
   bookkeeping?: boolean;
   schema: z.ZodType<A>;

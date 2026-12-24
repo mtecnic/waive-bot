@@ -44,8 +44,8 @@ export interface ToolExecutorOptions {
   spill: SpillStore;
   profile: LoopProfile;
   log: Log;
-  /** How long a Git command waits for the folder to itself: before the owner would be asked, and once its turn has come. Changed in tests. */
-  folderWaits?: { asking: number; starting: number };
+  /** How long a Git command waits for the folder to itself, before the owner would be asked and once its turn has come; and how long any other call waits for such a command. Changed in tests. */
+  folderWaits?: { asking: number; starting: number; writing: number };
   /** How long a tool is given to return after it was told to stop, before the executor stops waiting for it. */
   settleGraceMs?: number;
 }
@@ -91,7 +91,14 @@ function callLabel(call: PendingCall): { callId: string } | Record<string, never
   return call.id !== '' && call.id.length <= MAX_CALL_ID_CHARS ? { callId: call.id } : {};
 }
 
-const FOLDER_WAITS = { asking: 3000, starting: 10_000 } as const;
+// `writing` is a little more than such a command may take (RULE_GIT_TIMEOUT_MS, builtin/shell.ts), and less than an approval lasts (5 minutes).
+const FOLDER_WAITS = { asking: 3000, starting: 10_000, writing: 270_000 } as const;
+
+/** Kinds of tools that change something elsewhere than in a folder of the bot's. `fleet` starts helpers, whose own calls count. */
+const NOT_IN_FOLDERS: ReadonlySet<string> = new Set(['fleet', 'browser', 'mail', 'calendar']);
+function writesInFolders(spec: AnyToolSpec): boolean {
+  return spec.writesFiles === true || (spec.effect === 'write' && !NOT_IN_FOLDERS.has(spec.category));
+}
 
 /** The folders a call may write in, or null where the policy does not say: that counts as everywhere. */
 function foldersOf(policy: ToolRunContext['policy']): string[] | null {
@@ -224,7 +231,7 @@ interface AuditFacts {
  * The one path every tool call takes, in a fixed order:
  *
  *   lookup, enabled and granted, input size, coerce, validate, outward
- *   content policy, approval, rate limit, concurrency slot, run (under the
+ *   content policy, approval, rate limit, folder turn, concurrency slot, run (under the
  *   tool's time limit and the run's stop signal), bound output, post-check,
  *   audit.
  *
@@ -616,9 +623,10 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
         facts.resource = scrubSecrets(descriptor.ruleKey, secrets).slice(0, 2048);
         facts.payloadHash = askedHash;
         // A command that would run outside the container goes by a rule only when nothing else is at work in its
-        // folders. A call that is just ending is waited for; anything longer, and the owner is asked.
+        // folders. A call that is just ending is waited for; anything longer, and the owner is asked. The tool says
+        // `false` itself where no rule could answer, and then nobody waits.
         let folderQuiet = false;
-        if (descriptor.facts?.outsideContainer === true) {
+        if (descriptor.facts?.outsideContainer === true && descriptor.facts.folderQuiet !== false) {
           try {
             const free = await folders.alone(user, folderWaits.asking, ctx.signal);
             free?.();
@@ -720,37 +728,44 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
       if (paused !== null) return paused;
     }
 
-    // 8. Concurrency slot: queued, never refused. A tool that starts a helper takes none itself, because the
+    // 8. Its turn. First the folders: a call that can write in them starts only while no command has them for itself.
+    //    A Git command that a learned rule answered is the one that gets them for itself: nobody sees it, it runs
+    //    outside the container, and what the main process finds in the repository when the approval goes back to it
+    //    (step 9) has to stay as it is until the command has ended. Taken before the slot, so that a call waiting
+    //    for a folder takes no slot from bots that work elsewhere.
+    let leave: (() => void) | undefined;
+    try {
+      if (allowed?.via === 'rule' && allowed.repository !== undefined) {
+        // The repository by its name too: the main process found it by the settings as they are now, the run may have begun under others.
+        const held = await folders.alone({ ...user, folders: user.folders === null ? null : [...user.folders, allowed.repository] }, folderWaits.starting, ctx.signal);
+        if (held === null) {
+          facts.gate = 'folder-busy';
+          return refused('folderBusy', 'policy_refused', 'Not run: something else is at work in this folder');
+        }
+        leave = held;
+      } else if (writesInFolders(spec)) {
+        const at = await folders.writing(user, folderWaits.writing, ctx.signal);
+        if (at === null) {
+          facts.gate = 'folder-held';
+          return refused('folderHeld', 'policy_refused', 'Not done: a Git command has had this folder for too long');
+        }
+        leave = at;
+      }
+    } catch {
+      facts.gate = 'stopped';
+      return refused('cancelled', 'cancelled', 'Stopped');
+    }
+    //    Then the concurrency slot: queued, never refused. A tool that starts a helper takes none itself, because the
     //    helper's own calls need slots and a parent holding one while it waits for them could wedge the host.
     let release: (() => void) | undefined;
     if (spec.category !== 'fleet') {
       try {
         release = await gate.acquire(ctx.signal);
       } catch {
+        leave?.();
         facts.gate = 'stopped';
         return refused('cancelled', 'cancelled', 'Stopped');
       }
-    }
-
-    // And the folders. A call that changes something may start only while no command has them for itself. A Git
-    // command that a learned rule answered is the one that gets them for itself: nobody sees it, it runs outside
-    // the container, and what the main process finds in the repository when the approval goes back to it (below) has to
-    // stay as it is until the command has ended.
-    let leave: (() => void) | undefined;
-    try {
-      if (allowed?.via === 'rule' && allowed.repository !== undefined) {
-        const held = await folders.alone(user, folderWaits.starting, ctx.signal);
-        if (held === null) {
-          release?.();
-          facts.gate = 'folder-busy';
-          return refused('folderBusy', 'policy_refused', 'Not run: something else is at work in this folder');
-        }
-        leave = held;
-      } else if (spec.effect === 'write' && spec.category !== 'fleet') leave = await folders.writing(user, ctx.signal);
-    } catch {
-      release?.();
-      facts.gate = 'stopped';
-      return refused('cancelled', 'cancelled', 'Stopped');
     }
 
     // 9. Run. First the approval goes back to the process that gave it, with the payload about to be acted

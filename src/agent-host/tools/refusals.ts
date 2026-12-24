@@ -129,9 +129,14 @@ export const REFUSALS = {
     alternative: 'Send the call again so the user can be asked about the action as it now stands.',
   },
   folderBusy: {
-    text: 'Something else of a bot\'s is at work in this folder, and this command goes without asking only when it has the folder to itself, so it was not run.',
+    text: 'Something else this bot is doing, or another bot in this folder, is not finished, and this command goes without asking only when it has the folder to itself, so it was not run.',
     permanent: false,
     alternative: 'Send the call again when that has finished; if it is still going on then, the user is asked.',
+  },
+  folderHeld: {
+    text: 'A Git command has had this folder to itself for several minutes, and nothing else may change something there until it has ended, so this was not done.',
+    permanent: false,
+    alternative: 'Tell the user, and send the call again later.',
   },
   policyRefused: {
     text: 'The settings for this bot do not allow that.',

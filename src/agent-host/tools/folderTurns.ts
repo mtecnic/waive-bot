@@ -11,10 +11,12 @@ import { basename, dirname, join, posix, win32 } from 'node:path';
  * command has the folder for itself: it begins when nothing else of a bot's is at work there, and nothing else
  * begins until it has ended.
  *
- * What counts as being at work is a tool call that changes something, for as long as it runs. On Windows, the only
- * system with such commands, a program a bot started ends with the call that started it: the container's helper
- * holds everything in one job object that is closed with it (native/waivebot-run). An add-on program goes on
- * running, but in a folder of its own.
+ * What counts as being at work is a tool call that can write in a folder, for as long as it runs. On Windows, the only
+ * system with such commands, a program in the container ends with the call that started it: the container's helper
+ * holds everything in one job object that is closed with it (native/waivebot-run). An add-on program in the container
+ * goes on running, but in a folder of its own. Not seen from here: what runs outside the container and goes on after
+ * its call (a coding program or a command line the owner allowed by hand can leave something running), an add-on
+ * without the container, and what the owner does in the app or with programs of their own.
  */
 export interface FolderUser {
   /** Two calls of one bot always count as being in the same place: they share its private home folder. */
@@ -24,8 +26,8 @@ export interface FolderUser {
 }
 
 export interface FolderTurns {
-  /** Before a call that may write: waits while a command has one of the folders for itself. Rejects when `signal` fires first. Returns what ends it. */
-  writing(user: FolderUser, signal: AbortSignal): Promise<() => void>;
+  /** Before a call that may write: waits while a command has one of the folders for itself. Returns what ends it, or null when that took longer than `waitMs`. Rejects when `signal` fires first. */
+  writing(user: FolderUser, waitMs: number, signal: AbortSignal): Promise<(() => void) | null>;
   /**
    * Waits until nobody else is at work in the folders and then holds them. Null when that took longer than
    * `waitMs`. Rejects when `signal` fires first.
@@ -85,36 +87,32 @@ export function createFolderTurns(realpath: (path: string) => Promise<string> = 
     };
   };
   /** Resolves at the next leaving (true) or when the time is up (false). */
-  const change = (waitMs: number | null, signal: AbortSignal): Promise<boolean> =>
+  const change = (waitMs: number, signal: AbortSignal): Promise<boolean> =>
     new Promise((resolve, reject) => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
       const done = (): void => {
-        if (timer !== undefined) clearTimeout(timer);
+        clearTimeout(timer);
         signal.removeEventListener('abort', onAbort);
         waiting = waiting.filter((other) => other !== wake);
       };
       const wake = (): void => (done(), resolve(true));
       const onAbort = (): void => (done(), reject(new Error('stopped while waiting for a folder')));
-      if (waitMs !== null) timer = setTimeout(() => (done(), resolve(false)), Math.max(0, waitMs));
+      const timer = setTimeout(() => (done(), resolve(false)), Math.max(0, waitMs));
       signal.addEventListener('abort', onAbort, { once: true });
       waiting.push(wake);
       if (signal.aborted) onAbort();
     });
 
+  const take = async (user: FolderUser, alone: boolean, waitMs: number, signal: AbortSignal): Promise<(() => void) | null> => {
+    const entry = await entryOf(user, alone);
+    const until = performance.now() + waitMs;
+    while ([...at].some((other) => (alone || other.alone) && meet(other, entry))) {
+      const left = until - performance.now();
+      if (left <= 0 || !(await change(left, signal))) return null;
+    }
+    return enter(entry);
+  };
   return {
-    async writing(user, signal) {
-      const entry = await entryOf(user, false);
-      while ([...at].some((other) => other.alone && meet(other, entry))) await change(null, signal);
-      return enter(entry);
-    },
-    async alone(user, waitMs, signal) {
-      const entry = await entryOf(user, true);
-      const until = performance.now() + waitMs;
-      while ([...at].some((other) => meet(other, entry))) {
-        const left = until - performance.now();
-        if (left <= 0 || !(await change(left, signal))) return null;
-      }
-      return enter(entry);
-    },
+    writing: (user, waitMs, signal) => take(user, false, waitMs, signal),
+    alone: (user, waitMs, signal) => take(user, true, waitMs, signal),
   };
 }

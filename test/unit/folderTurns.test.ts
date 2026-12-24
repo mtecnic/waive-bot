@@ -23,23 +23,23 @@ async function settled(work: Promise<unknown>): Promise<boolean> {
 describe('who is at work in which folders', () => {
   it('any number of calls work side by side, and a command that needs the folder to itself waits for the last of them', async () => {
     const t = turns();
-    const [one, two] = [await t.writing(user('a', '/shop'), never), await t.writing(user('b', '/shop'), never)];
+    const [one, two] = [await t.writing(user('a', '/shop'), 60_000, never), await t.writing(user('b', '/shop'), 60_000, never)];
     const alone = t.alone(user('c', '/shop'), 60_000, never);
-    one();
+    one?.();
     expect(await settled(alone)).toBe(false);
-    two();
+    two?.();
     expect(await settled(alone)).toBe(true);
   });
 
   it('while a command has it, nothing else begins there: no call that writes, and no second such command', async () => {
     const t = turns();
     const leave = await t.alone(user('a', '/shop'), 0, never);
-    const writing = t.writing(user('b', '/shop/src'), never);
+    const writing = t.writing(user('b', '/shop/src'), 60_000, never);
     const second = t.alone(user('c', '/shop'), 60_000, never);
     expect(await settled(writing)).toBe(false);
     expect(await settled(second)).toBe(false);
     leave?.();
-    (await writing)();
+    (await writing)?.();
     expect(await settled(second)).toBe(true);
     // Leaving twice frees nobody else's place.
     leave?.();
@@ -48,17 +48,17 @@ describe('who is at work in which folders', () => {
 
   it('gives up after the time it was given, and stops with the run', async () => {
     const t = turns();
-    const leave = await t.writing(user('a', '/shop'), never);
+    const leave = await t.writing(user('a', '/shop'), 60_000, never);
     expect(await t.alone(user('b', '/shop'), 20, never)).toBeNull();
     const stop = new AbortController();
     const waiting = t.alone(user('b', '/shop'), 60_000, stop.signal);
     stop.abort();
     await expect(waiting).rejects.toThrow('stopped');
-    leave();
+    leave?.();
     const held = await t.alone(user('b', '/shop'), 0, never);
     const stopped = new AbortController();
     stopped.abort();
-    await expect(t.writing(user('c', '/shop'), stopped.signal)).rejects.toThrow('stopped');
+    await expect(t.writing(user('c', '/shop'), 60_000, stopped.signal)).rejects.toThrow('stopped');
     held?.();
     expect(await t.alone(user('d', '/shop'), 0, never)).not.toBeNull();
   });
@@ -79,7 +79,7 @@ describe('who is at work in which folders', () => {
     ];
     for (const [first, second] of same) {
       const t = turns();
-      await t.writing(first, never);
+      await t.writing(first, 60_000, never);
       expect(await t.alone(second, 0, never), `${JSON.stringify(first)} ${JSON.stringify(second)}`).toBeNull();
     }
     const other: [ReturnType<typeof user>, ReturnType<typeof user>][] = [
@@ -90,7 +90,7 @@ describe('who is at work in which folders', () => {
     ];
     for (const [first, second] of other) {
       const t = turns();
-      await t.writing(first, never);
+      await t.writing(first, 60_000, never);
       expect(await t.alone(second, 0, never), `${JSON.stringify(first)} ${JSON.stringify(second)}`).not.toBeNull();
     }
   });
