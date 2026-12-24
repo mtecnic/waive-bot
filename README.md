@@ -539,7 +539,7 @@ Workflows and Power tools (coding programs, desktop control, Sign in with ChatGP
 | Worktree review | A bot set to "review its changes first" works in a Git worktree (a second working copy of a Git project) of its folder. You accept or reject each file and can undo. Needs Git and a Git project. Ran with real Git on Linux and, in the end-to-end tests, on the hosted Windows runner; not on a Windows desktop. | Works (tested here) |
 | Workflow mode | A list of steps as data: ask, the same job for each item, check, repeat until a check passes, report. Limits on turns, tokens, cost and time. Stop and resume. Two ready-made workflows. | Works (tested here) |
 | External engines | Hand one task to your own Claude Code, Codex CLI or GitHub Copilot CLI. Every run asks first, at every level but Full auto. Such a program is not contained by waivebot (on Windows with the command container in force it is started inside it, where it is expected to fail for lack of its own sign-in until you switch on "Run without the container" for it). Only stand-in programs were run. On Windows, where npm installs these as `.cmd` files, they can now be started (checked on the Windows CI job with stand-ins only); a task for such a program has to fit on one line. | Off until you supply the coding program |
-| Voice | Hold a button to talk; the words land in the message box for you to send. Replies can be read aloud. | Off until you supply a speech service |
+| Voice | Replies are read aloud by a voice of your own computer, when you press a button or, if you choose so, each time one is finished; nothing leaves the computer for that. With a speech service: hold a button to talk, and the words land in the message box for you to send. | Read aloud: off until you switch it on. Talking: off until you supply a speech service |
 | Sign in with ChatGPT | Meant to let you use a ChatGPT subscription as the model without an API key. The standard sign-in flow, with nothing built in. | Off until you supply your own enrolment in OpenAI's programme |
 | Relay client | A relay would pass approvals and messages between this PC and a phone. Pairing, sealed messages and plan limits exist. No relay service exists and the build has no address for one. | Interface only |
 | Desktop control | Per-app access levels and, below Full auto, an approval for every click and key. No driver exists for any system, so the tools are never offered. | Interface only |
@@ -645,7 +645,7 @@ This is the single reference for the state of every feature. The tour sections a
 | Worktree review | Works (tested here) | Git on Windows: on the CI job only, never on a desktop |
 | Workflow mode | Works (tested here) | One ready-made workflow needs contained commands |
 | External engines | Off until you supply the coding program | Real programs never run; not contained; on Windows a `.cmd` program takes a one-line task only |
-| Voice | Off until you supply a speech service | No real microphone, speaker or service |
+| Voice | Read aloud works with the computer's own voice; talking is off until you supply a speech service | The voice of Windows spoke on the hosted Windows runner, which has no speaker to listen to; no real microphone or speech service |
 | Sign in with ChatGPT | Off until you supply your own programme enrolment | Never met the real programme |
 | Relay client | Interface only | No relay service exists |
 | Desktop control | Interface only | No driver for any system |

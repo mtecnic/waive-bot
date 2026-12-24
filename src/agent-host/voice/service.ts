@@ -2,8 +2,9 @@ import { randomBytes } from 'node:crypto';
 import { isBrokerHandle } from '../../shared/broker';
 import type { OkMessage } from '../../shared/ipc';
 import type { Settings } from '../../shared/settings';
+import { speechParts } from '../../shared/speechText';
 import { isLoopbackUrl } from '../../shared/url';
-import { MAX_TRANSCRIPT_CHARS, MAX_TTS_CHARS, MAX_TTS_PARTS, MAX_VOICE_AUDIO_BYTES } from '../../shared/voice';
+import { MAX_TRANSCRIPT_CHARS, MAX_TTS_CHARS, MAX_VOICE_AUDIO_BYTES } from '../../shared/voice';
 import type { VoiceEndpoint, VoiceKind, VoiceSpeech, VoiceStatus, VoiceTranscript } from '../../shared/voice';
 import type { Log } from '../contracts';
 
@@ -62,7 +63,6 @@ export const STT_TIMEOUT_MS = 60_000;
 export const TTS_TIMEOUT_MS = 30_000;
 export const PROBE_TIMEOUT_MS = 4_000;
 export const PROBE_TTL_MS = 10 * 60 * 1000;
-export const MAX_TTS_SENTENCES = MAX_TTS_PARTS;
 /** A spoken reply longer than this is refused rather than held in memory: a few minutes of uncompressed sound. */
 export const MAX_SPEECH_BYTES = 64 * 1024 * 1024;
 /** A WAV header alone is 44 bytes; anything shorter is not sound. */
@@ -107,49 +107,6 @@ export function audioExtension(mime: string): string {
   if (mime.includes('mp4') || mime.includes('m4a') || mime.includes('aac')) return 'm4a';
   if (mime.includes('mpeg') || mime.includes('mp3')) return 'mp3';
   return 'wav';
-}
-
-/** Markdown, code and links are noise when spoken. */
-export function cleanForSpeech(text: string): string {
-  let t = text;
-  t = t.replace(/```[\s\S]*?```/g, '');
-  t = t.replace(/\*\*([^*]+)\*\*/g, '$1');
-  t = t.replace(/\*([^*]+)\*/g, '$1');
-  t = t.replace(/`([^`]+)`/g, '$1');
-  t = t.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
-  t = t.replace(/^#{1,6}\s+/gm, '');
-  t = t.replace(/^\s*[-*+]\s+/gm, '');
-  t = t.replace(/^\s*\d+\.\s+/gm, '');
-  t = t.replace(/https?:\/\/\S+/g, '');
-  t = t.replace(/\n{3,}/g, '\n\n');
-  t = t.replace(/ {2,}/g, ' ');
-  return t.trim();
-}
-
-/** Split after . ! ?, drop fragments of one character, keep at most twenty. Falls back to the text itself. */
-export function splitSentences(text: string): string[] {
-  const sentences = text
-    .split(/(?<=[.!?])\s+/)
-    .map((part) => part.trim())
-    .filter((part) => part.length > 1)
-    .slice(0, MAX_TTS_SENTENCES);
-  return sentences.length > 0 ? sentences : [text];
-}
-
-/**
- * What is actually sent to be spoken, one entry per request: cleaned, at most twenty sentences.
- *
- * The earlier project's caller synthesised sentence by sentence, and its thirty-second limit was sized for
- * one sentence. A whole reply in one request under that limit fails on exactly the long replies an owner
- * wants read out, with a local speech program that works at about the speed of speech; and nothing would
- * play until all of it was made.
- */
-export function speechParts(text: string): string[] {
-  const cleaned = cleanForSpeech(text.slice(0, MAX_TTS_CHARS));
-  if (cleaned === '') return [];
-  return splitSentences(cleaned)
-    .map((part) => part.trim())
-    .filter((part) => part !== '');
 }
 
 /**

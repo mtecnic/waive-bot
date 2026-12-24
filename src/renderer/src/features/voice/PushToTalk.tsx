@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Settings } from '../../../../shared/settings';
 import { browserCaptureEnv } from './browserAudio';
+import { stopReading } from './reading';
 import { CAPTURE_COPY, createMediaRecorderCapture, createTalkController, matchesKey } from './capture';
 import type { AudioCapture, TalkState } from './capture';
 import './voice.css';
@@ -38,6 +39,8 @@ export function PushToTalk({ settings, disabled, onText, capture }: PushToTalkPr
         transcribe: (recording) => window.waivebot.voice.transcribe({ mime: recording.mime, bytes: recording.bytes }),
         onText: (text) => onTextRef.current(text),
         onChange: (next, text, error) => {
+          // Before the microphone opens, or it would hear the reply that is being read.
+          if (next === 'starting') stopReading();
           setState(next);
           setMessage({ text, error });
         },
