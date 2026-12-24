@@ -88,7 +88,8 @@ test('the owner writes one on the form and has them sent to their direct message
   await expect(page.getByTestId('reminders-to-discord-needs')).toContainText('Discord is not connected');
   await page.evaluate(`window.waivebot.discord.connect(${JSON.stringify(MOCK_DISCORD_TOKEN)})`);
   await mock.waitForConnected();
-  await page.getByTestId('reminders-to-discord').check();
+  // The box shows what the main process has kept, a moment after the click.
+  await page.getByTestId('reminders-to-discord').click();
   await expect(page.getByTestId('reminders-to-discord')).toBeChecked();
   await page.getByTestId('routine-save').click();
   await expect(page.getByTestId('routines-error')).toHaveText('Write what you want to be reminded of.');
