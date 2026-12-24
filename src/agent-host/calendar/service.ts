@@ -2,19 +2,22 @@ import { z } from 'zod';
 import type { ApprovalRequestInput } from '../../shared/approvals';
 import { CalendarChangeInput, CalendarEventInput } from '../../shared/calendar';
 import type { CalendarEvent, CalendarEventPatch, CalendarQuery } from '../../shared/calendar';
+import { davCalendars, hasCalendar } from '../../shared/dav';
 import type { ApprovalResolved } from '../../shared/ipc';
 import { EmailAddress } from '../../shared/mail';
 import type { MailboxConfig, MailboxCredential, MailUse } from '../../shared/mail';
 import { grantFor, mailboxesFor } from '../../shared/mailAccess';
 import type { Settings } from '../../shared/settings';
 import type { AnyToolSpec, ApprovalDescriptor, HostServices, Log, ScopedSecret, ToolOutput, ToolSpec } from '../contracts';
+import { calendarForNew, NO_CALENDAR_FOR_NEW_TEXT, PEOPLE_TEXT } from '../dav/caldav';
+import { davCalendarOf } from '../dav/connect';
 import { MailConnectorError } from '../mail/types';
 import { PERMANENT_NOTE, REFUSAL_PREFIX, RETRY_NOTE, RefusedBeforeAsking } from '../tools/refusals';
 import { createGoogleCalendar, GOOGLE_CALENDAR_API_BASE } from './google';
 import { createMicrosoftCalendar } from './microsoft';
 import { apiBaseOf, createRestClient } from './restClient';
 import { eventTimes } from './times';
-import { CalendarChangedError } from './types';
+import { CalendarCannotError, CalendarChangedError } from './types';
 import type { CalendarConnector, CalendarService } from './types';
 
 export interface CalendarServiceDeps {
@@ -34,6 +37,11 @@ export interface CalendarServiceDeps {
   /** Test builds only: mock Google Calendar and Graph servers on loopback. */
   apiBases?: { googleCalendar?: string; graph?: string };
   fetch?: typeof fetch;
+  /**
+   * The fetch whose requests the main process makes (`HostServices.brokerFetch`): the only one on which the
+   * stand-in for the password of a password mailbox's calendar means anything. Without it those have no calendar.
+   */
+  brokerFetch?: typeof fetch;
   now(): Date;
   log: Log;
 }
@@ -104,6 +112,8 @@ const refusal = (text: string, summary: string, permanent = false): ToolOutput =
 export function calendarFailure(err: unknown, doing: 'read' | 'add' | 'change' | 'cancel'): ToolOutput {
   const what = { read: 'The calendar could not be read', add: 'The entry was NOT added', change: 'The entry was NOT changed', cancel: 'The entry was NOT cancelled' }[doing];
   if (!(err instanceof MailConnectorError)) return { ok: false, modelText: `FAILED: ${what}: something went wrong inside the app. ${RETRY_NOTE}`, summary: `${what}` };
+  // Its own words say what is the matter and what the owner can do; trying again changes nothing.
+  if (err instanceof CalendarCannotError) return { ok: false, modelText: `FAILED: ${what}: ${err.message} ${PERMANENT_NOTE} Tell the user.`, summary: what };
   const wait = err.retryAfterMs !== undefined ? ` Wait about ${Math.max(1, Math.ceil(err.retryAfterMs / 1000))} seconds before trying again.` : '';
   switch (err.kind) {
     case 'rate-limit':
@@ -140,10 +150,12 @@ export function formatEvents(events: readonly CalendarEvent[]): string {
       const parts = [
         event.allDay ? `${event.start.slice(0, 10)} (all day, until ${event.end.slice(0, 10)})` : `${event.start} to ${event.end}`,
         `title: ${clip(event.title, 300) || '(no title)'}`,
+        ...(event.calendar !== undefined ? [`calendar: ${clip(event.calendar, 100)}`] : []),
         ...(event.location !== undefined ? [`where: ${clip(event.location, 200)}`] : []),
         ...(event.organizer !== undefined ? [`organiser: ${clip(event.organizer, 320)}`] : []),
         ...(event.attendees.length > 0 ? [`with: ${event.attendees.slice(0, 20).map((a) => clip(a, 320)).join(', ')}${event.attendees.length > 20 ? ` and ${event.attendees.length - 20} more` : ''}`] : []),
         ...(event.description !== undefined ? [`notes: ${clip(event.description, MAX_DESCRIPTION_CHARS)}`] : []),
+        ...(event.repeats !== undefined ? [`note: ${event.repeats}`] : []),
         // Last, so the lines read the same as before; this is what a change or a cancellation names the entry by.
         `id: ${clip(event.id, 1024)}`,
       ];
@@ -206,8 +218,13 @@ export function calendarChangeSummary(change: CalendarChangeInput, address: stri
 }
 
 /**
- * Calendars of signed-in Google and Microsoft mailboxes: reading entries,
- * and adding, changing or cancelling one with the owner's yes.
+ * Calendars of signed-in Google and Microsoft mailboxes, and those the owner
+ * chose for a password mailbox (dav/caldav.ts): reading entries, and adding,
+ * changing or cancelling one with the owner's yes.
+ *
+ * Through a password mailbox's calendar nobody can be invited, told or taken
+ * off, so an entry with other people on it is refused before the owner is
+ * asked anything.
  *
  * A change or a cancellation is described from the entry as the calendar
  * itself holds it (never from a model's account of it), that description is
@@ -227,6 +244,10 @@ export function createCalendarService(deps: CalendarServiceDeps): CalendarServic
   const carriedOut = new Set<string>();
 
   const connectorFor = (mailbox: MailboxConfig, botId: string, use: 'calendar-read' | 'calendar-write'): CalendarConnector => {
+    if (mailbox.provider === 'imap') {
+      if (deps.brokerFetch === undefined) throw new MailConnectorError('unavailable', 'The calendar of this mailbox could not be reached.');
+      return davCalendarOf({ resolveCredential: deps.resolveCredential, brokerFetch: deps.brokerFetch }, mailbox, botId, use, deps.now);
+    }
     const credential = async (opts?: { fresh?: boolean }): Promise<MailboxCredential> => {
       const released = await deps.resolveCredential(mailbox.id, botId, use, opts?.fresh);
       if (released.ok) return released.value;
@@ -243,8 +264,8 @@ export function createCalendarService(deps: CalendarServiceDeps): CalendarServic
 
   /** The mailbox a call means, among those whose calendar this bot may use for `need`. */
   const pick = (botId: string, named: string | undefined, need: 'calendar-read' | 'calendar-write', act: 'add to' | 'change' = 'add to'): MailboxConfig | ToolOutput => {
-    // A password mailbox has no calendar the app can reach.
-    const allowed = mailboxesFor(deps.settings(), botId, need).filter((mailbox) => mailbox.provider !== 'imap');
+    // A password mailbox has a calendar only where the owner chose one for it; `mailboxesFor` sees to that.
+    const allowed = mailboxesFor(deps.settings(), botId, need);
     const doing = need === 'calendar-read' ? 'look at' : act;
     if (allowed.length === 0) return refusal(`The owner has not allowed this bot to ${doing} any calendar.`, 'Not done: no calendar is allowed for this bot', true);
     if (named === undefined || named === '') {
@@ -268,6 +289,10 @@ export function createCalendarService(deps: CalendarServiceDeps): CalendarServic
       if (!attendees.includes(address.data)) attendees.push(address.data);
     }
     attendees.sort();
+    if (mailbox.provider === 'imap') {
+      if (attendees.length > 0) return refusal(PEOPLE_TEXT, 'Not done: nobody can be invited through this calendar', true);
+      if (calendarForNew(davCalendars(mailbox), mailbox.dav?.newEntriesIn) === null) return refusal(NO_CALENDAR_FOR_NEW_TEXT, 'Not done: no calendar was chosen for new entries', true);
+    }
     const parsed = CalendarEventInput.safeParse({
       mailboxId: mailbox.id,
       title: args.title.trim(),
@@ -350,6 +375,7 @@ export function createCalendarService(deps: CalendarServiceDeps): CalendarServic
         }
         patch.attendees = attendees.sort();
       }
+      if (patch.attendees !== undefined && mailbox.provider === 'imap') return refusal(PEOPLE_TEXT, 'Not done: nobody can be invited through this calendar', true);
       if (Object.keys(patch).length === 0) return refusal('Nothing to change was given. Say what should be different: the title, the times, the place, the notes or the guests.', 'Not done: nothing to change was given');
     }
     let current: (CalendarEvent & { etag?: string }) | null;
@@ -366,6 +392,8 @@ export function createCalendarService(deps: CalendarServiceDeps): CalendarServic
       return refusal(`That entry was set up by someone else, so it cannot be ${not} from here.`, 'Not done: the entry belongs to someone else', true);
     }
     const before = snapshotOf(current);
+    // Before the owner is asked: they are not to say yes to something that then cannot be done properly.
+    if (mailbox.provider === 'imap' && peopleTold(before, patch, mailbox.address).length > 0) return refusal(PEOPLE_TEXT, 'Not done: there are other people on the entry', true);
     const parsed = CalendarChangeInput.safeParse({
       op,
       mailboxId: mailbox.id,
@@ -637,7 +665,7 @@ export function createCalendarService(deps: CalendarServiceDeps): CalendarServic
     const mailbox = deps.settings().mail.mailboxes.find((entry) => entry.id === change.mailboxId);
     const note = (status: string, detail: string): Promise<void> =>
       deps.audit.append({ kind: 'calendar', botId: event.botId, tool, action: 'calendar-write', status, resource: `mailbox ${change.mailboxId}`, detail, payloadHash: event.payloadHash }).catch(() => undefined);
-    if (mailbox === undefined || mailbox.provider === 'imap' || grantFor(deps.settings(), event.botId, change.mailboxId).calendar !== 'write') {
+    if (mailbox === undefined || !hasCalendar(mailbox) || grantFor(deps.settings(), event.botId, change.mailboxId).calendar !== 'write') {
       return note('not-changed', 'the bot may no longer change this calendar');
     }
     if (approvals === undefined) {
@@ -714,7 +742,7 @@ export function createCalendarService(deps: CalendarServiceDeps): CalendarServic
     const note = (status: string, detail: string): Promise<void> =>
       deps.audit.append({ kind: 'calendar', botId: event.botId, tool: 'calendar_create', action: 'calendar-write', status, resource: `mailbox ${input.mailboxId}`, detail, payloadHash: event.payloadHash }).catch(() => undefined);
     // The grant may have been taken away between the request and the yes.
-    if (mailbox === undefined || mailbox.provider === 'imap' || grantFor(deps.settings(), event.botId, input.mailboxId).calendar !== 'write') {
+    if (mailbox === undefined || !hasCalendar(mailbox) || grantFor(deps.settings(), event.botId, input.mailboxId).calendar !== 'write') {
       return note('not-created', 'the bot may no longer add to this calendar');
     }
     if (approvals === undefined) {

@@ -35,7 +35,7 @@ const NEVER_FOR_TASKS: readonly string[] = ['schedule_task', 'remind_me', 'deleg
 
 const MEMORY_TOOLS: readonly string[] = ['memory_search', 'remember', 'daily_note'];
 
-/** The mail and calendar tools by what they need of a mailbox. */
+/** The mail, calendar and contacts tools by what they need of a mailbox. */
 const MAIL_TOOLS: readonly { need: MailNeed; tools: readonly string[]; what: string }[] = [
   { need: 'read', tools: ['mail_search', 'mail_read', 'mail_attachment'], what: 'reading mail' },
   { need: 'draft', tools: ['mail_draft', 'mail_attach'], what: 'writing drafts' },
@@ -43,6 +43,7 @@ const MAIL_TOOLS: readonly { need: MailNeed; tools: readonly string[]; what: str
   { need: 'send', tools: ['mail_send'], what: 'sending mail' },
   { need: 'calendar-read', tools: ['calendar_events'], what: 'reading the calendar' },
   { need: 'calendar-write', tools: ['calendar_create', 'calendar_update', 'calendar_cancel'], what: 'changing the calendar' },
+  { need: 'contacts-read', tools: ['contacts_search'], what: 'looking people up in the address book' },
 ];
 
 /** Tools that are of no use without the internet. */
