@@ -1537,8 +1537,8 @@ export const POWERSHELL_ALIASES: Record<string, string> = {
   popd: 'pop-location',
   cls: 'clear-host',
   clear: 'clear-host',
-  man: 'get-help',
-  help: 'get-help',
+  // Not `Get-Help`: a function that hands the text to a program to page through it, and `$env:PAGER` can say which one.
+  man: 'help',
   history: 'get-history',
   h: 'get-history',
   clhy: 'clear-history',
@@ -2360,7 +2360,7 @@ function classifySegment(segment: Segment, raw: string, scope: Scope, depth: num
     rule = (bare ? CMDLETS[program] : undefined) ?? PROGRAMS[program];
     if (bare && program === 'sc') labels.push('opaque-shell');
     const ofLine = scope.defines?.has(program) === true;
-    // Without a program of that name, `command x` is `Get-Command x`.
+    // Without a program of that name, `command x` is `Get-Command x`. `help` starts a program (see `man` above).
     if (bare && !ofLine && /^(?:command|help|module|variable)$/.test(program)) labels.push('opaque-shell');
     if (segment.known === true && bare && (ofLine || isCmdletName(program))) {
       use = useOf(program, args, { rule: rule !== undefined, ofLine, unknownInput: segment.unknownInput === true, piped: segment.piped === true });
@@ -2514,7 +2514,7 @@ const NAMES_INSIDE = /^(?:[\w.]+\\)?(?:function|alias|variable)::?[^\s:]/i;
 /** PowerShell: whether a line gives a name that means something already another meaning. */
 function redefines(name: string): boolean {
   const program = POWERSHELL_ALIASES[name] ?? name;
-  return Object.hasOwn(POWERSHELL_ALIASES, name) || Object.hasOwn(CMDLETS, program) || Object.hasOwn(PROGRAMS, program) || isKnownCmdlet(program) || /^(?:prompt|tabexpansion2?|pscmdlet.*|psconsolehostreadline)$/.test(name);
+  return Object.hasOwn(POWERSHELL_ALIASES, name) || Object.hasOwn(CMDLETS, program) || Object.hasOwn(PROGRAMS, program) || isKnownCmdlet(program) || /^(?:help|prompt|tabexpansion2?|pscmdlet.*|psconsolehostreadline)$/.test(name);
 }
 
 /** PowerShell: the part, or the parts, for one thing a line does that was read to the end. `calm`: nothing inside it runs a command. */

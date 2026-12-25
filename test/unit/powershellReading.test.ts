@@ -244,8 +244,7 @@ for (const name of ['pwsh', 'powershell'] as const) {
       const short = (await shell.tell('Get-Alias | ForEach-Object { "$($_.Name) $($_.Definition)" }')).split(/\r?\n/).filter((line) => line !== '').map((line) => line.toLowerCase().split(' ') as [string, string]);
       expect(short.length).toBeGreaterThan(80);
       // `md` is a function of its own there and makes a folder; `ise` starts the editor; `sc` is a program as well, and asks.
-      const wrong = short.filter(([from, to]) => POWERSHELL_ALIASES[from] !== to && !(from === 'md' && to === 'mkdir'));
-      expect(wrong.filter(([from]) => from !== 'ise' && from !== 'sc'), shell.version).toEqual([]);
+      const names = short.filter(([from, to]) => POWERSHELL_ALIASES[from] !== to && !(from === 'md' && to === 'mkdir') && from !== 'ise' && from !== 'sc');
 
       const ask = `foreach ($n in ${Object.keys(WRITERS).map((one) => `'${one}'`).join(',')}) { foreach ($p in (Get-Command $n).Parameters.Values) { $at = @($p.ParameterSets.Values | ForEach-Object { $_.Position } | Where-Object { $_ -ge 0 }); "$n $($p.Name) $($p.SwitchParameter) $(if ($at.Count) { $at[0] } else { '-' }) $($p.Aliases -join ',')" } }`;
       const theirs = (await shell.tell(ask)).split(/\r?\n/).filter((line) => line !== '');
@@ -257,7 +256,8 @@ for (const name of ['pwsh', 'powershell'] as const) {
         const same = ours !== undefined && (ours.use === 'switch') === (isSwitch === 'true') && (ours.at === undefined ? '-' : String(ours.at)) === at && others.split(',').every((other) => other === '' || of?.get(other) === ours);
         return same ? [] : [line];
       });
-      expect(odd, shell.version).toEqual([]);
+      // Both at once: a version found on one system only is then told whole.
+      expect({ names, parameters: odd }, shell.version).toEqual({ names: [], parameters: [] });
     }, LONG);
 
     it('thousands of lines put together at random, only taken apart', async (context) => {

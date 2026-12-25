@@ -189,11 +189,11 @@ describe('labels from an exact reading', () => {
     };
     asks(['Trace-Command x { a }', 'Import-LocalizedData', 'Update-TypeData a', 'Update-FormatData a', 'Add-PSSnapin a', 'Invoke-DscResource a', 'icim a', 'iwmi a', 'Set-MpPreference -a 1', 'Add-LocalGroupMember a b', 'Start-Transcript', 'Export-Alias a', 'Get-Foo', 'Import-PowerShellDataFile a.psd1', 'Set-Clipboard x']);
     // A name that is looked up starts the module it is in, and a file is one.
-    asks(['Get-Command ./x.ps1', "gcm 'evil\\Foo'", 'help ./evil\\Foo', 'gcm $x', "'x' | gcm", 'gcm @a', 'gmo ./x.psd1 -ListAvailable', 'gcm a, ./b']);
+    asks(['Get-Command ./x.ps1', "gcm 'evil\\Foo'", 'help ./evil\\Foo', 'help Get-Item', 'man Get-Item', 'gcm $x', "'x' | gcm", 'gcm @a', 'gmo ./x.psd1 -ListAvailable', 'gcm a, ./b']);
     // The table of what commands are given unasked, by whatever name it is reached.
     asks(["$p = 'variable:PSDefaultParameterValues'", "gi a -OutVariable PSDefaultParameterValues", 'gi a -ov:PSx', 'gi a -ov $n', 'gi a -PipelineVariable PSx', "Tee-Object -Variable 'PSx'", 'iwr https://example.com -SessionVariable PSx', 'iwr https://example.com -sv PSx', "Set-Content a.txt,function:Get-Foo 'x'", "Set-Content 'a','alias:git' x", "@{ a = 'function:x' }", "Set-Content -OutVariable PSx a b"]);
     // Another meaning for a name that has one.
-    asks(['function git { a }', 'function gci { a }', 'function Import-Csv { gi a }', 'function Set-Content { }', 'function prompt { a }', 'function Get-Command { }']);
+    asks(['function git { a }', 'function gci { a }', 'function Import-Csv { gi a }', 'function Set-Content { }', 'function prompt { a }', 'function help { a }', 'function Get-Command { }']);
     for (const line of ['function Get-Total { 1 }; Get-Total $x', 'function deploy { 1 }; deploy', 'gcm git -ErrorAction SilentlyContinue', 'Get-Help Get-Item -Full', 'gi a -OutVariable x', 'gi a -ea SilentlyContinue -ErrorVariable e', 'Write-Host "Function: a"', "'a: b'", 'sleep 1', 'compare $a $b']) expect(ps(line).findings, line).toEqual([]);
     expect(labels('gcim Win32_Process -ComputerName x')).toEqual(['network']);
     asks(['function f { 1 }; f -OutVariable PSDefaultParameterValues', "function f { 1 }; $h = @{ OutVariable = 'PSx' }; f @h", 'command ./x.ps1', 'variable PSx', 'irm @h']);
