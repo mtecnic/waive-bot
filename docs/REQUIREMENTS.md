@@ -1526,7 +1526,7 @@ Until now, moving to a new PC meant starting over: the data folder cannot simply
 - The backup's own tests: no folder is ticked beforehand, files go into new folders, and a level above "Auto inside its folder" comes back as that. The end-to-end test about folders became two. Since names from the file stand in quotes, `copy.test.ts` and `backup.spec.ts` expect them there; where nothing is offered the page now says "Not on this PC, or a place bots are kept out of".
 - The rigs for connections (`connectorsDb`, `connectorsFiles`, `connectors`, `placeholders1c`), for reminders and for the scorecard (`test/evals/runner.ts`) answer the new questions, which places are protected and whether the bots are paused. No expectation in them changed.
 
-**Runs on 2026-12-25,** on one Linux machine, after the third review: both type checks, lint and `npm run build` clean; 10,783 unit tests passed, 86 skipped, 2 marked to do; end to end `backup`, `contract`, `gateway`, `plugins` and `reminders`, 35 passed, and `connectors`, 8 passed. Before that review `telegramOwner`, `discord`, `mcp`, `discordApprovals` and `resultsToYou` had passed too, and `updates`, `background` and `bots` before what is off after a restore was added; they were not run again. The rest of the end-to-end suite was not run.
+**Runs on 2026-12-25,** on one Linux machine, after the third review and together with finding memory by meaning: both type checks, lint and `npm run build` clean; 11,054 unit tests passed, 90 skipped, 2 marked to do; 11 of 11 evals; the whole end-to-end suite, 316 passed, 14 skipped.
 
 ## Finding memory by meaning (2026-12-25)
 
