@@ -31,6 +31,17 @@ describe('where the app connects (D11)', () => {
     ]);
   });
 
+  it('names the service the memory is sent to, once a model for finding by meaning is chosen', () => {
+    const providers = [
+      { id: 'openai', label: 'OpenAI', adapter: 'openai-chat', baseUrl: 'https://api.openai.com/v1', auth: 'bearer', local: false },
+      { id: 'other', label: 'Other', adapter: 'openai-chat', baseUrl: 'https://other.example/v1', auth: 'bearer', local: false },
+    ];
+    expect(why(Settings.parse({ providers }), 'api.openai.com')).toBe('Model provider "OpenAI"');
+    const chosen = Settings.parse({ providers, roles: { memory: 'openai/text-embedding-3-small' } });
+    expect(why(chosen, 'api.openai.com')).toMatch(/Model provider "OpenAI"[^]*lines of memory and what is searched for/);
+    expect(why(chosen, 'other.example')).toBe('Model provider "Other"');
+  });
+
   it('says that Ollama fetches models itself while an Ollama on this computer is connected, and lists no host for it', () => {
     const ollama = { id: 'ollama', preset: 'ollama', label: 'Ollama', adapter: 'openai-chat', baseUrl: 'http://127.0.0.1:11434/v1', auth: 'none', local: true };
     const withOne = (over: Record<string, unknown> = {}): Settings => Settings.parse({ providers: [{ ...ollama, ...over }] });

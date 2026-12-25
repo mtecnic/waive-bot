@@ -1,0 +1,151 @@
+import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { mockEmbeddings } from '../fixtures/mockEmbeddings';
+import type { MockEmbeddings, MockModel } from '../fixtures/mockEmbeddings';
+import { startMockLlmServer } from '../fixtures/mockLlmServer';
+import { closeCurrent, launch, mockProvider, onClose, scanTargets } from './harness';
+import type { Harness } from './harness';
+import { chatBodies, openPlace, readSettings, send, stillFor, turnOver, waitForPicker, wireText } from './helpers';
+
+// "Find by meaning", against a stand-in with fixed vectors. No real embedding model is part of this.
+
+test.afterEach(closeCurrent);
+
+const QUESTION = 'What did the customer in Bern complain about?';
+const MEANT = 'Mrs. Keller was unhappy with a late delivery';
+const WORDS = 'Mr. Aydin runs a bakery in Bern';
+const search = { toolCalls: [{ name: 'memory_search', args: { query: QUESTION } }] };
+
+async function start(options: { models?: MockModel[]; service?: Record<string, unknown>; turns?: number } = {}): Promise<Harness & { service: MockEmbeddings; port: number }> {
+  const service = mockEmbeddings({ models: options.models ?? [{ id: 'nomic-embed-text:latest' }] });
+  const { root, port } = await service.listen();
+  onClose(() => service.close());
+  const server = await startMockLlmServer({ script: Array.from({ length: options.turns ?? 0 }, (_, i) => [search, { text: `Answer ${i + 1}.` }]).flat() });
+  const h = await launch({
+    env: scanTargets({ localPorts: [port] }),
+    hostOverrides: { memoryMeaning: { startMs: 0, changeMs: 20, retryMs: 300 }, modelDownload: { memoryBytes: 16 * 1024 ** 3, freeBytes: 500_000_000_000 } },
+    settings: { providers: [mockProvider('mock', server, 'none'), { id: 'ollama', label: 'Ollama', adapter: 'ollama-chat', baseUrl: options.service === undefined ? root : `${root}/v1`, auth: 'none', local: true, enabled: true, ...options.service }] },
+  });
+  onClose(() => server.close());
+  const folder = join(h.dir, 'memory', 'assistant');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'MEMORY.md'), `# What I know\n\n## Customers\n- ${MEANT}\n- ${WORDS}\n`);
+  return { ...h, server, service, port };
+}
+
+const model = (page: Page) => page.getByTestId('memory-meaning-model');
+const status = (page: Page) => page.getByTestId('memory-meaning-status');
+const memoryRole = (dir: string): string | undefined => (readSettings(dir).roles as { memory?: string }).memory;
+
+/** Asks the bot, and gives back what its search told the model. */
+async function ask(h: Harness, answer: string): Promise<string> {
+  await openPlace(h.page, 'chat');
+  await send(h.page, QUESTION);
+  await expect(h.page.getByTestId('message-assistant').last()).toContainText(answer);
+  await turnOver(h.page);
+  return wireText(chatBodies(h.server).at(-1)?.messages.findLast((message) => message.role === 'tool'));
+}
+
+test('a bot finds a line that shares no word with the question, and with the service gone still finds by words while the page says why', async () => {
+  const h = await start({ turns: 3 });
+  const { page, dir, service, port } = h;
+  await waitForPicker(page, 'mock/mock-model');
+
+  // Off to begin with: words only, and nothing was asked of the service.
+  const before = await ask(h, 'Answer 1.');
+  expect(before).toContain(WORDS);
+  expect(before).not.toContain(MEANT);
+  expect(service.calls).toEqual([]);
+
+  await openPlace(page, 'memory');
+  await expect(model(page)).toHaveValue('');
+  await expect(status(page)).toHaveCount(0);
+  // It runs on this PC, so there is nothing to ask first.
+  await model(page).selectOption('ollama/nomic-embed-text:latest');
+  await expect(status(page)).toHaveAttribute('data-ready', 'true');
+  expect(memoryRole(dir)).toBe('ollama/nomic-embed-text:latest');
+  await expect(status(page)).toContainText('lines of memory are found by meaning too');
+
+  const found = await ask(h, 'Answer 2.');
+  expect(found).toContain(MEANT);
+  expect(found).toContain(WORDS);
+  // Framed for the model as before.
+  expect(found).toContain('saved memory notes');
+  // The page's own search finds it too.
+  await openPlace(page, 'memory');
+  await page.getByTestId('memory-scope').selectOption('assistant');
+  await page.getByTestId('memory-search').fill('complaint');
+  await page.getByTestId('memory-search-go').click();
+  await expect(page.getByTestId('memory-hit').first()).toContainText(MEANT);
+
+  await service.close();
+  const without = await ask(h, 'Answer 3.');
+  expect(without).toContain(WORDS);
+  expect(without).not.toContain(MEANT);
+  expect(without).not.toMatch(/error|not working|unreachable/i);
+  await openPlace(page, 'memory');
+  await expect(status(page)).toHaveAttribute('data-trouble', 'unreachable');
+  await expect(status(page)).toContainText('Finding by meaning is not working: the service does not answer.');
+  await expect(page.getByTestId('memory-meaning-silent')).toContainText('No answer from Ollama');
+
+  // It is back without anybody pressing anything.
+  await service.listen(port);
+  await expect(status(page)).toHaveAttribute('data-trouble', 'none', { timeout: 15_000 });
+  await expect(model(page).locator('option:checked')).toHaveText('nomic-embed-text:latest');
+
+  await model(page).selectOption('');
+  await expect(status(page)).toHaveCount(0);
+  expect(memoryRole(dir)).toBeUndefined();
+});
+
+test('a model somewhere else is used only after the page named the service and the owner said yes', async () => {
+  const { page, dir, service } = await start({ models: [{ id: 'text-embedding-3-small' }, { id: 'gpt-5-mini' }], service: { id: 'hosted', label: 'Hosted AI', adapter: 'openai-chat', local: false, location: 'online' } });
+  await openPlace(page, 'memory');
+  await expect(page.getByTestId('memory-meaning-silent')).toHaveCount(0);
+  await expect(model(page).locator('option')).toHaveText(['Off', 'text-embedding-3-small, on the internet']);
+  await model(page).selectOption('hosted/text-embedding-3-small');
+  const question = page.getByTestId('memory-meaning-ask');
+  await expect(question).toContainText('Send the memory to Hosted AI?');
+  await expect(question).toContainText('every line of memory, of all your bots, to Hosted AI (127.0.0.1');
+  await stillFor(page, 300);
+  expect(service.calls).toEqual([]);
+  expect(memoryRole(dir)).toBeUndefined();
+  await page.getByTestId('memory-meaning-no').click();
+  await expect(question).toHaveCount(0);
+  await expect(model(page)).toHaveValue('');
+
+  await model(page).selectOption('hosted/text-embedding-3-small');
+  await page.getByTestId('memory-meaning-yes').click();
+  await expect(status(page)).toHaveAttribute('data-ready', 'true');
+  expect(memoryRole(dir)).toBe('hosted/text-embedding-3-small');
+  expect(service.calls.every((call) => call.format === 'openai')).toBe(true);
+  expect(service.texts()).toContain(`Customers: ${MEANT}`);
+  // What this used is the app's, not a bot's: the bar about the bot one talks to does not appear for it.
+  await expect(page.getByTestId('meters-bar')).toHaveCount(0);
+});
+
+test('without such a model, one press has Ollama download a small one, and one more puts it to use', async () => {
+  const { page, dir, service } = await start({ models: [{ id: 'qwen3.5:9b', capabilities: ['completion'] }] });
+  await openPlace(page, 'memory');
+  await expect(model(page)).toHaveCount(0);
+  const offer = page.getByTestId('model-offer-embeddinggemma-2-270m');
+  await expect(offer).toBeVisible();
+  await expect(page.getByTestId('memory-meaning')).toContainText('have not tried it');
+  expect(service.models).toHaveLength(1);
+  await offer.click();
+  await expect(page.getByTestId('model-download-done')).toBeVisible({ timeout: 15_000 });
+  // Seen from another page, the line below leads back here and not to Settings.
+  await openPlace(page, 'chat');
+  await expect(page.getByTestId('model-download-bar')).toContainText('EmbeddingGemma 2 (270M) is on this PC now.');
+  await page.getByTestId('model-download-bar-show').click();
+  await expect(page.getByTestId('memory-view')).toBeVisible();
+  await page.getByTestId('memory-meaning-use').click();
+  await expect(status(page)).toHaveAttribute('data-ready', 'true');
+  expect(memoryRole(dir)).toBe('ollama/embeddinggemma-2:270m');
+  await expect(page.getByTestId('model-download-bar')).toHaveCount(0);
+  // It is none to talk to, and is not offered as one.
+  await openPlace(page, 'chat');
+  await expect(page.getByTestId('model-picker').locator('option', { hasText: 'embeddinggemma' })).toHaveCount(0);
+});

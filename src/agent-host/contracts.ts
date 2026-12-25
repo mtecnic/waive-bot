@@ -19,6 +19,8 @@
  * | memory/<scope>/daily/YYYY-MM-DD.md           | host       | Daily log                                                     |
  * | memory/proposals.json                        | host       | Memory changes waiting for review                             |
  * | memory/index.sqlite                          | host       | Full-text index; can be deleted, it is rebuilt from the files |
+ * | memory/vectors.sqlite                        | host       | Only with "Find by meaning" on: numbers a model made from each |
+ * |                                              |            | line of memory, no text. Can be deleted, it is filled again   |
  * | scheduler/scheduler.sqlite                   | host       | Routines and their run history                                |
  * | scratch/<sessionId>/                         | host       | Spill files and a private HOME/TEMP for commands. The only    |
  * |                                              |            | part of the profile a bot may read                            |
@@ -662,12 +664,22 @@ export interface MemoryProposalInput {
   proposedBy: MemoryProposal['proposedBy'];
 }
 
+/** Whose search it is: a model used for it is counted for that task, and held to its limits. */
+export interface MemorySearchBy {
+  botId: string;
+  runId: string;
+  taskId: string;
+  /** The conversation, or the helper's own part of one. */
+  sessionId: string;
+}
+
 /** The single writer of memory files. Curated files change only through `write` (the user) or `apply` (a reviewed proposal). */
 export interface MemoryStore {
   list(scope: MemoryScopeId): Promise<MemoryEntry[]>;
   read(scope: MemoryScopeId, path: string): Promise<MemoryEntry | null>;
   write(scope: MemoryScopeId, path: string, content: string, expectedHash?: string): Promise<MemoryWriteResult>;
-  search(scope: MemoryScopeId, query: string, limit?: number): Promise<MemorySearchHit[]>;
+  /** What a scope and the shared memory say about `query`, best first. Without `by`, the owner is looking. */
+  search(scope: MemoryScopeId, query: string, limit?: number, by?: MemorySearchBy): Promise<MemorySearchHit[]>;
   propose(input: MemoryProposalInput): Promise<MemoryProposal>;
   proposals(): Promise<MemoryProposal[]>;
   apply(id: string, facts?: string[]): Promise<boolean>;

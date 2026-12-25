@@ -18,6 +18,7 @@ import {
 import { ROLE_COPY, settingsCopy, USE_MAIN } from '../../src/renderer/src/features/settings/settingsUi';
 import { UNTITLED } from '../../src/renderer/src/features/sessions/model';
 import { contextFixOffer } from '../../src/providers/local/contextFix';
+import { words as meaningWords } from '../../src/renderer/src/features/memory/meaningWords';
 import { copy as downloadCopy } from '../../src/renderer/src/features/modelDownload/copy';
 import { MODEL_OFFERS } from '../../src/shared/modelOffers';
 import { WORKFLOW_TEMPLATES } from '../../src/shared/workflows';
@@ -78,6 +79,25 @@ allStrings(
     tooLarge: [downloadCopy.tooLarge(1, '16 GB'), downloadCopy.tooLarge(3, '16 GB')],
   },
   'download',
+  strings,
+);
+// "Find by meaning" on the Memory page. Its templates take a model or a status.
+const MODEL = { ref: 'hosted/embed', name: 'embed', service: 'Hosted AI', where: 'online', host: 'api.example.com' } as const;
+const STATUS = { model: 'hosted/embed', looked: true, lines: 1200, ready: 300, leftOut: 0, skipped: 0, trouble: null } as const;
+allStrings(
+  {
+    ...meaningWords,
+    silent: [meaningWords.silent(['One']), meaningWords.silent(['One', 'Two'])],
+    place: [MODEL, { ...MODEL, where: 'network' as const }, { ...MODEL, where: 'this-pc' as const }].map(meaningWords.place),
+    askTitle: meaningWords.askTitle(MODEL),
+    ask: [MODEL, { ...MODEL, where: 'network' as const }, { ...MODEL, passedOn: true as const }].map(meaningWords.ask),
+    yes: meaningWords.yes(MODEL),
+    working: meaningWords.working(STATUS),
+    ready: [0, 1, 5].map((n) => meaningWords.ready({ ...STATUS, lines: n, ready: n })),
+    leftOut: [meaningWords.leftOut(1), meaningWords.leftOut(3)],
+    skipped: [meaningWords.skipped(1), meaningWords.skipped(3)],
+  },
+  'meaning',
   strings,
 );
 for (const kind of ['ollama', 'lmstudio'] as const) {

@@ -1437,3 +1437,42 @@ On Windows a bot's commands run in a container, and a folder is opened to it by 
 **Requirement whose status changed:** none.
 
 **Tests.** `winContainer.test.ts` with a made-up disk and a helper that writes down what it is asked, `worktreePolicy.test.ts` (a review copy's folders), and `winContainerReal.test.ts` with the real helper, which only the Windows job runs: a bot writes in an extra folder, then may only read it, then may not enter it, and the entries go while another command of the same bot is running; the same for a folder that becomes another bot's; and with the turn held by another program, a start that has nothing to change runs, and one that has waits. **Existing tests changed:** the calls of `containerNameFor` name the further folders, and those of `reconcile` the rules of the bots.
+
+## Finding memory by meaning (2026-12-25)
+
+A bot that was asked "What did the customer in Bern complain about?" did not find the note "Mrs. Keller was unhappy with the late delivery" when the two share no word. Now the owner can pick a model for it on the Memory page, and a search finds such lines as well. It adds to M10. Tested against a stand-in with fixed vectors only: **no real embedding model has been tried, so how well it finds things is not known.**
+
+**What it does.**
+
+- *Off until a model is picked.* The Memory page has a section "Find by meaning" with the fitting models of the connected services and "Off". The choice is `roles.memory`. Without it a search is what it was, nothing is asked of any service and no file is made.
+- *On this computer or elsewhere.* Ollama's own interface and the OpenAI-compatible one. A service with neither is not in the list. Before a model that runs elsewhere is used, the page says that every line of memory and every search goes there, names the service and its address, and waits for a yes. If there is no such model and Ollama is on this computer, one press downloads a small one (`embeddinggemma-2:270m`: the smallest for many languages in Ollama's library that day).
+- *Words stay.* Both searches run and their lists are merged by rank, each line once. If the model's service is off, slower than three seconds, refuses or answers nonsense, the answer is what the words found. The bot hears nothing of it. The page says in one sentence what is wrong.
+- *The index* is a file of its own (`memory/vectors.sqlite`) with numbers and fingerprints and no text. A line is sent once and again only when it changed. Another model starts afresh. At most 20,000 lines; beyond that the oldest daily logs are found by words only, and the page says so.
+- *In the background,* in small batches behind every chat turn, with longer and longer waits after errors, not while all bots are paused, and ended when the app closes.
+- *It counts* in the meters and against the limits: for the bot that searched, or for the app. With a limit used up, only words are searched.
+- *Bots stay apart.* The numbers of another bot's memory are not read, let alone compared.
+
+**Decided while building, for the owner to look at.**
+
+- The limit of 20,000 lines, and which lines come first (lasting notes of all bots, then the newest days).
+- A line with a similarity under 0.2 does not count. This is an assumption.
+- No fixed instruction is put in front of the texts, although some models are said to work better with one: the pages read do not give the wording.
+- A question that comes too late is not broken off but may finish within a minute, so that an Ollama that is loading the model gets done.
+- The tokens of a model on this computer count towards the token limits, as in chat. A first indexing of a very large memory can reach the limit of a day.
+- When only one bot's or one task's limit is used up, the page does not call that a fault.
+- Embedding models are no longer listed in the model picker above the chat and in the guide, because they cannot answer.
+- Not offered: services one signs in to with an account, and the built-in runner.
+
+**What it costs.** No new dependency. One more file in the profile. New connections only to the service the owner picked, listed in Settings under where the app connects. 20,000 lines of 768 numbers are about 60 MB on the disk.
+
+**Left out.** Searching conversations or mail by meaning, models that sort results again, further interfaces.
+
+**Left open, and risks that remain.** No real model, Ollama or hosted service was tried. The first question after a break can take a real Ollama longer than three seconds; it is then answered by words, and the page says so until the next try works. If the owner changes the address of the chosen service in Settings, the memory goes to the new address without a second question. Hosted embedding models with unusual names are missing from the list. The numbers in the index can give away roughly what a line was about; the file is not encrypted, like the memory beside it.
+
+**Requirement whose status changed:** none.
+
+**Existing tests changed.** The pinned list of what the page can reach (`BRIDGE_MEMBERS` in `test/e2e/helpers.ts`) gained `memory.meaning`, `memory.meaningModels` and `memory.onMeaning`, and the count of refused payloads in `contract.spec.ts` went from 104 to 106. Other existing test files only gained tests. None was skipped or removed.
+
+**Tests.** Unit: `test/unit/memoryMeaning/` (seven files, one of them with 20,000 lines) and additions to `contracts`, `testOverrides`, `egress`, `presets`, `modelOffers`, `guideMachine`, `onboardingCopy` and `memoryTools`. End to end: `memoryMeaning.spec.ts`, three tests (a bot finds a line without a common word, then the service goes away and comes back; a hosted model asks first; the download). For 66 single changes that take one promise out of the code, a test was seen to fail (62 in unit tests, 4 in the built app).
+
+**Runs on 2026-12-25**, on the build machine (a Linux container, as root), without the database test servers: both type checks and `npx eslint src test` clean; `npm run build` clean; the unit suite once in full, 422 files, 10,447 tests passed, 86 skipped, 2 marked to do, and 1 failed: `agentHost.test.ts` found that the app announced "off" at every start to a page that had not asked. That was corrected, and the four files that start the agent host (with all of `memoryMeaning/`) were run again and passed; the full suite was not run a second time. End to end the specs `memoryMeaning`, `memory`, `modelDownload`, `contract`, `onboarding`, `firstWeek` and `localProfile`, 52 passed. The rest of the end-to-end suite and `npm run evals` were not run, and the picture of the Memory page in the README was not taken again. None of it ran on Windows.

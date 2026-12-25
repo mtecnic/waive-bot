@@ -6,7 +6,7 @@ import { pullOllamaModel } from '../providers/local/ollamaPull';
 import type { PullOutcome, PullProgress } from '../providers/local/ollamaPull';
 import type { DetectedRuntime } from '../shared/models';
 import { findOffer, fitsMemory } from '../shared/modelOffers';
-import type { ModelDownloadStatus, ModelOffer, StartModelDownloadReq, StartModelDownloadResult } from '../shared/modelOffers';
+import type { DownloadRow, ModelDownloadStatus, StartModelDownloadReq, StartModelDownloadResult } from '../shared/modelOffers';
 import { isLoopbackUrl } from '../shared/url';
 
 /**
@@ -100,10 +100,10 @@ export function createModelDownloads(deps: ModelDownloadDeps): ModelDownloads {
   };
 
   /** What an earlier try in this run of the app already fetched of the same model. */
-  const kept = (row: ModelOffer): number =>
+  const kept = (row: DownloadRow): number =>
     (status.state === 'failed' || status.state === 'cancelled') && status.offerId === row.id ? status.doneBytes : 0;
 
-  function launch(row: ModelOffer, rootUrl: string): void {
+  function launch(row: DownloadRow, rootUrl: string): void {
     const run = randomUUID();
     const controller = new AbortController();
     const about = { run, offerId: row.id };

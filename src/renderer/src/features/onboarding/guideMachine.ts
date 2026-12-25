@@ -1,6 +1,6 @@
 import type { CustomServerInput } from './customServer';
 import type { DetectedRuntime, HealthReport, ModelInfo } from '../../../../shared/models';
-import { providerFromDetected, rankModelIds, runtimeLabel, sameEndpoint } from '../../../../shared/presets';
+import { isEmbeddingModelId, providerFromDetected, rankModelIds, runtimeLabel, sameEndpoint } from '../../../../shared/presets';
 import { providerLocation } from '../../../../shared/settings';
 import { GOALS_BUILT, watchHostOf } from '../../../../shared/workflows';
 import type { WorkflowId, WorkflowParams } from '../../../../shared/workflows';
@@ -367,6 +367,8 @@ export function candidatesFromRuntimes(
   for (const rt of runtimes) {
     const existing = providers.find((p) => sameEndpoint(p.baseUrl, rt.openaiBaseUrl));
     for (const model of rt.models) {
+      // Such a model turns text into numbers and answers nobody ("Find by meaning" on the Memory page has one downloaded).
+      if (isEmbeddingModelId(model.id)) continue;
       const loaded = model.loaded === true;
       // A loaded model really has the runtime's loaded context, whatever the model could support.
       const context = loaded ? (rt.loadedContext ?? model.contextLength) : model.contextLength;

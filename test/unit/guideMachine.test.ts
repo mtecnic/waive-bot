@@ -130,6 +130,8 @@ describe('ranking what was found', () => {
   });
 
   it('lists every model of every runtime and reuses a provider that is already saved', () => {
+    // A model that only finds memory by meaning is none to talk to, and is not offered as one.
+    expect(candidatesFromRuntimes([runtime({ models: [{ id: 'embeddinggemma-2:270m' }] })], [])).toEqual([]);
     const list = candidatesFromRuntimes(
       [
         lan('192.168.1.20'),

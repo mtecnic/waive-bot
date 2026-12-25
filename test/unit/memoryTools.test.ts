@@ -60,6 +60,16 @@ describe('the three memory tools', () => {
     expect(memoryScopeOf(bot({ memoryScope: 'none' }))).toBeNull();
   });
 
+  it('says whose search it is, so that a model used for it counts for that bot and its task', async () => {
+    const asked: unknown[][] = [];
+    const search = (...args: unknown[]): Promise<[]> => {
+      asked.push(args);
+      return Promise.resolve([]);
+    };
+    await memorySearchTool.run({ query: 'late deliveries' }, { ...context(), taskId: 'task-9', services: { memory: { search } } } as unknown as ToolRunContext);
+    expect(asked).toEqual([['books', 'late deliveries', 8, { botId: 'books', runId: 'run-1', taskId: 'task-9', sessionId: 's1' }]]);
+  });
+
   it('refuse, with the fixed text, when run for a bot without memory', async () => {
     const ctx = context(bot({ memoryScope: 'none' }));
     for (const out of [await memorySearchTool.run({ query: 'x' }, ctx), await rememberTool.run({ facts: ['The till is new.'] }, ctx), await dailyNoteTool.run({ facts: ['The till is new.'] }, ctx)]) {

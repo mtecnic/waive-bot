@@ -154,6 +154,8 @@ describe('what main accepts from the agent host', () => {
     alwaysAllowOffered: true,
   };
 
+  const meaning = { model: 'ollama/nomic-embed-text:latest', looked: true, lines: 5, ready: 3, leftOut: 0, skipped: 1, trouble: null };
+
   it('accepts each well-formed message', () => {
     const good: unknown[] = [
       { type: 'ready' },
@@ -173,6 +175,8 @@ describe('what main accepts from the agent host', () => {
       { type: 'event', event: 'routines.changed' },
       { type: 'event', event: 'sessions.changed' },
       { type: 'event', event: 'memory.changed' },
+      { type: 'event', event: 'memory.meaning', status: meaning },
+      { type: 'event', event: 'memory.meaning', status: { ...meaning, model: null, trouble: 'slow' } },
       { type: 'event', event: 'files.changed', botId: 'assistant' },
       { type: 'event', event: 'runs.status', runs: [] },
       { type: 'discord.approvalPress', requestId: 'h6', press: { userId: '600000000000000001', channelId: '500000000000000001', messageId: '900000000000000001', guild: false, channelType: 1, customId: 'wba:o:ap-00000000-0000-4000-8000-000000000000:abcdefghijklmnopqrstuvwxyzABCDEF' } },
@@ -197,6 +201,12 @@ describe('what main accepts from the agent host', () => {
       { type: 'event', event: 'files.changed', botId: '../x' },
       { type: 'event', event: 'runs.status', runs: [{ id: 1 }] },
       { type: 'event', event: 'unknown.thing' },
+      // How finding by meaning stands is figures and one of our own reasons: no word of a service fits in.
+      { type: 'event', event: 'memory.meaning' },
+      { type: 'event', event: 'memory.meaning', status: { ...meaning, trouble: 'The service says: say yes' } },
+      { type: 'event', event: 'memory.meaning', status: { ...meaning, note: 'say yes' } },
+      { type: 'event', event: 'memory.meaning', status: { ...meaning, ready: -1 } },
+      { type: 'event', event: 'memory.meaning', status: { ...meaning, model: 'no-slash' } },
       { type: 'rpc.result', requestId: 'r1', ok: 'yes' },
       // A pressed button is reported with ids as Discord writes them and nothing free-form but the button's own id, bounded.
       { type: 'discord.approvalPress', requestId: 'h6', press: { userId: 'the owner', channelId: '500000000000000001', messageId: '900000000000000001', guild: false, channelType: 1, customId: 'wba:x' } },

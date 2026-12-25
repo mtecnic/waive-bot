@@ -170,6 +170,13 @@ export const ModelRoles = z.object({
   planner: ModelRef.optional(),
   fast: ModelRef.optional(),
   vision: ModelRef.optional(),
+  /**
+   * The model that finds memory by meaning (docs/ARCHITECTURE.md, section 28). Absent: off, the default. It is no
+   * `ModelRole`, because those fall back to the everyday model and this one never may: a chat model cannot do its
+   * work, and lines of memory would go to a service the owner did not choose for them. Added later and without a
+   * version step: a file without it means exactly what it meant before.
+   */
+  memory: ModelRef.optional(),
 });
 export type ModelRoles = z.infer<typeof ModelRoles>;
 

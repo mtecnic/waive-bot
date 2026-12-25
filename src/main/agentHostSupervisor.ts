@@ -79,6 +79,8 @@ const SLOW_RPC_TIMEOUT_MS: Partial<Record<HostRpcMethod, number>> = {
   'providers.selfCheck': 120_000,
   'providers.identify': 30_000,
   'memory.exportTo': 60_000,
+  // Each connected service is asked for its models.
+  'memory.meaningModels': 30_000,
   // It first ends what still works in the conversation, which can be a program that has to be stopped.
   'sessions.remove': 60_000,
   // It only starts the run; the outcome arrives as an event.
@@ -618,6 +620,9 @@ export class AgentHostSupervisor {
         return;
       case 'memory.changed':
         this.broadcast(IPC.memoryChanged, null);
+        return;
+      case 'memory.meaning':
+        this.broadcast(IPC.memoryMeaningChanged, message.status);
         return;
       case 'meter.update':
         this.broadcast(IPC.usageMeter, message.snapshot);

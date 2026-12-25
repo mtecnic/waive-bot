@@ -47,7 +47,7 @@ export interface HealthState {
 export type SettingsFocus = 'runtimes' | 'add-provider' | 'model-download' | null;
 
 /** The places that show a model download in full. While one of them is on screen, the line below every page is not needed. */
-export type DownloadPlace = 'guide' | 'settings';
+export type DownloadPlace = 'guide' | 'settings' | 'memory';
 
 /** The app's main places, one per entry of the left rail. */
 export type { AppView };
@@ -196,7 +196,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   scan: { status: 'idle', progress: null, runtimes: [] },
   modelDownload: { state: 'none' },
   modelDownloadSeen: null,
-  downloadShown: { guide: false, settings: false },
+  downloadShown: { guide: false, settings: false, memory: false },
   health: {},
   systemInfo: null,
   discord: null,

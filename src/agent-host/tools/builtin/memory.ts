@@ -57,7 +57,8 @@ export const memorySearchTool: ToolSpec<SearchArgs> = {
   async run(args, ctx) {
     const scope = memoryScopeOf(ctx.bot);
     if (scope === null) return memoryOff();
-    const hits = await ctx.services.memory.search(scope, args.query, args.limit ?? 8);
+    const { runId, sessionId } = ctx;
+    const hits = await ctx.services.memory.search(scope, args.query, args.limit ?? 8, { botId: ctx.botId, runId, taskId: ctx.taskId, sessionId });
     if (hits.length === 0) {
       return { ok: true, modelText: `${statusLine(true, 'nothing in memory matches')}\nTry other words, or ask the owner.`, summary: 'Memory searched: nothing found' };
     }

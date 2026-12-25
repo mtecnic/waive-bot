@@ -79,7 +79,8 @@ export interface UsageEvent {
   taskId: string;
   botId: string;
   sessionId: string;
-  role: ModelRole;
+  /** 'memory': the model that finds memory by meaning (section 28), which is no `ModelRole`. */
+  role: ModelRole | 'memory';
   provider: string;
   model: string;
   input: number;

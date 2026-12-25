@@ -29,6 +29,8 @@ export interface MemoryStoreOptions {
 export interface MemoryStoreHandle extends MemoryStore {
   /** Which index answered the last search: FTS5 in SQLite, or the in-memory fallback. */
   indexKind(): 'fts' | 'inverted' | 'not-opened';
+  /** Every memory file of every scope as it is on disk now: exactly what the word search looks through. */
+  snapshot(): Promise<IndexedFile[]>;
   close(): void;
 }
 
@@ -40,6 +42,8 @@ const MAX_PENDING = 200;
 const DAILY_CAP_CHARS = 200_000;
 const MAX_DAILY_LISTED = 400;
 const DEFAULT_SEARCH_LIMIT = 8;
+/** How many matches a search returns when asked for `limit`. */
+export const searchLimit = (limit: number | undefined): number => Math.max(1, Math.min(50, Math.floor(limit ?? DEFAULT_SEARCH_LIMIT)));
 /** A tidy-up aims well under the point where the next one would be offered. */
 const TIDY_TARGET_CHARS = Math.floor(MEMORY_LIMITS.consolidateAtChars * 0.75);
 
@@ -327,7 +331,7 @@ export function createMemoryStore(dir: string, options: MemoryStoreOptions): Mem
 
     async search(scope, query, limit) {
       if (scopeDir(scope) === null || query.trim() === '') return [];
-      const max = Math.max(1, Math.min(50, Math.floor(limit ?? DEFAULT_SEARCH_LIMIT)));
+      const max = searchLimit(limit);
       const files = await scan();
       let active = await openIndex();
       try {
@@ -513,6 +517,7 @@ export function createMemoryStore(dir: string, options: MemoryStoreOptions): Mem
     },
 
     indexKind: () => kind,
+    snapshot: scan,
 
     close() {
       try {
