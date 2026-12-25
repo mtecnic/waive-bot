@@ -99,7 +99,8 @@ describe('what it does not know', () => {
   });
 
   it('it never takes a line apart differently for being long, and never takes long', () => {
-    const times = (piece: string): string => piece.repeat(Math.ceil(100_000 / piece.length));
+    // With what stands around it just under the length at which nothing is read any more.
+    const times = (piece: string): string => piece.repeat(Math.floor(99_500 / piece.length));
     const lines = [
       ...['[', '(', '{', '$(', '@{a=', "'", '"', '\u201c', '`\n', '<#', '<##>', '#', ' ', '\n', '1,', '1+', '-', '-not ', '!', 'a;', 'a|', '[int]', '$x=', '$x ', '1.', 'if(1){};', 'a ', 'a,', '-a:', '2>&1 '].map(times),
       `echo ${times("'a',")}'b'`, `function f([Parameter(${times('a, ')}a = 'b')]$b){}`, `function f([Parameter(${times('a')} = 'b')]$b){}`, `$x = @{}; ${times('$x.a = 1; ')}`,
@@ -108,11 +109,12 @@ describe('what it does not know', () => {
       `${times('[')}]::`, `if (1)${times(' ')}{}`, `'x'${times(' ')}y`, `$x${times('.a')}`, `$x${times('[0]')}`, `"${times('$x')}"`, `@'\n${times("\n'")}`, `echo ${times("('a'+'b') ")}`, `function f(${times('$a,')}$b){}`, `function f([Parameter(${times('a, ')})]$b){}`, `git ${times('a ')}`,
     ];
     for (const line of lines) {
+      expect(line.length).toBeLessThan(100_000);
       const from = performance.now();
       ps(line);
       expect(performance.now() - from, `${line.slice(0, 20)} … (${String(line.length)} characters)`).toBeLessThan(5000);
     }
-    expect(commands(`git ${times('a ')}`)?.[0]).toHaveLength(50_001);
+    expect(commands(`git ${times('a ')}`)?.[0]).toHaveLength(1 + 99_500 / 2);
     // Once it took a minute for this one.
     const from = performance.now();
     ps("function Get-X { param([Parameter(Mandatory=$true, ValueFromPipeline=$true, ParameterSetName='a')][string]$Name) $Name }");
