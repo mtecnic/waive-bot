@@ -96,6 +96,9 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
       return made.filter((at) => at >= asked && at <= back).sort((a, b) => a - b)[0];
     });
     tell('rights given', () => statSync(fileInWorkspace).ctimeMs);
+    // Near the end of the folder Node is installed in, which the container gets to read, file by file, unless every
+    // container may (Program Files).
+    tell('tool folder opened', () => statSync(join(dirname(process.execPath), 'npx.cmd')).ctimeMs);
     tell('shell started', () => Number(/wb-diag clock: started=(\d+)/.exec(stdout)?.[1]));
     tell('shell done', () => Number(/wb-diag clock: .*ended=(\d+)/.exec(stdout)?.[1]));
     tell('back', () => back);
@@ -246,7 +249,7 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
       writeFileSync(join(policy.workspaceRoot, 'seen.txt'), 'x');
       // Commands that live in modules (nearly all of them do), a file written by a name without a folder, and
       // the version, so the log shows that it really was 5.1.
-      // Between them, where its time goes: this step has taken from one second to sixteen on the same kind of
+      // Between them, where its time goes: this step has taken from one second to twenty-one on the same kind of
       // runner, and the next command in the same container always about half a second.
       const step = (name: string): string => `$wbSteps += ' ${name}=' + [string]$wbSw.ElapsedMilliseconds;`;
       const command = [
@@ -272,7 +275,12 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
       expect(result.exitCode, `${told(result)}\n${lines.join('\n')}`).toBe(0);
       // Commands that were loaded by name of file need no look through the module folders. The first real run
       // took 25 seconds here and then failed; the third took half a second for a command of this kind.
-      expect(result.durationMs, told(result)).toBeLessThan(15_000);
+      // That is the shell's own time, by its own clock. What comes before it is this container's first start:
+      // every file in the folder Node is installed in gets an entry, which took the runner up to 20 seconds
+      // in runs where the shell itself took about half a second. It happens once per container, and has a limit of its own.
+      const clock = /wb-diag clock: started=(\d+) ended=(\d+)/.exec(result.stdout);
+      expect(Number(clock?.[2]) - Number(clock?.[1]), told(result)).toBeLessThan(15_000);
+      expect(result.durationMs, told(result)).toBeLessThan(60_000);
       expect(result.stdout, told(result)).toContain('edition=5');
       expect(result.stdout, told(result)).toContain('seen.txt');
       expect(result.stdout, told(result)).toContain('made by 5.1');
