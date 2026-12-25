@@ -625,7 +625,10 @@ export function surplusContainers(data: GrantRegistryData, bots: ReadonlyMap<str
     const more = moreFolders(now, folders, disk);
     if (name === containerNameFor(dataDir, record.owner, now.workspaceRoot, more)) continue;
     const had = record.more;
-    const less = had !== undefined && among([now.workspaceRoot], record.workspaceRoot) && had.write.every((path) => among(more.write, path)) && had.read.every((path) => among([...more.write, ...more.read], path));
+    // A folder that is not there at the moment (a disk that was taken out, a build that makes it anew) is missing in
+    // the rules too. It says nothing about what the bot may use, and there is nothing to take off it.
+    const still = (paths: readonly string[], path: string): boolean => among(paths, path) || !disk.exists(path);
+    const less = had !== undefined && among([now.workspaceRoot], record.workspaceRoot) && had.write.every((path) => still(more.write, path)) && had.read.every((path) => still([...more.write, ...more.read], path));
     (less ? out.unused : out.tooMuch).push(name);
   }
   return out;
@@ -1069,9 +1072,15 @@ export interface WindowsContainer {
 }
 
 /** Waits for `work`, or until Stop. */
-async function untilStopped(work: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
-  if (signal === undefined) return work;
-  if (signal.aborted) return;
+async function untilStopped(work: Promise<unknown>, signal: AbortSignal | undefined): Promise<void> {
+  if (signal === undefined) {
+    await work;
+    return;
+  }
+  if (signal.aborted) {
+    void work.catch(() => undefined);
+    return;
+  }
   let stop: () => void = () => undefined;
   const stopped = new Promise<void>((resolve) => {
     stop = resolve;
@@ -1204,8 +1213,10 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
   const inUse = new Map<string, number>();
   /** Containers whose rights are just being taken away. A start by the same name waits for the end of it. */
   const revoking = new Map<string, Promise<void>>();
-  /** What held when it was last asked, and how to ask again. Null until the first clean-up. */
-  let holds: { ask: () => Promise<CurrentRules>; rules: CurrentRules } | null = null;
+  /** What held when it was last asked, and how to ask again. `known`: with what was known before about a bot the last answer says nothing of. Null until the first clean-up. */
+  let holds: { ask: () => Promise<CurrentRules>; rules: CurrentRules; known: CurrentRules } | null = null;
+  /** The clean-up that is waiting for its turn, if there is one. */
+  let waiting: { ask: () => Promise<CurrentRules>; unused: boolean; done: Promise<void> } | null = null;
   let questions = 0;
   let answered = 0;
   const askAgain = async (ask: () => Promise<CurrentRules>): Promise<CurrentRules> => {
@@ -1215,7 +1226,8 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
     // An answer that took long says less than one that was asked for after it.
     if (holds !== null && question < answered) return holds.rules;
     answered = question;
-    holds = { ask, rules };
+    const before = [...(holds?.known.bots ?? [])].filter(([bot]) => rules.owners.has(bot) && !rules.bots.has(bot));
+    holds = { ask, rules, known: before.length === 0 ? rules : { owners: rules.owners, bots: new Map([...before, ...rules.bots]) } };
     return rules;
   };
 
@@ -1323,10 +1335,17 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
     const container = containerNameFor(dataDir, start.owner, start.grants.workspaceRoot, more);
     // The folders of a turn are settled when it begins. One that was taken from the bot since is closed all the same.
     const own: GrantRegistryData = { version: 1, containers: { [container]: { owner: start.owner, workspaceRoot: start.grants.workspaceRoot, paths: [], more } } };
-    const tooMuch = (rules: CurrentRules): boolean => surplusContainers(own, rules.bots, dataDir, folders, disk).tooMuch.length > 0;
-    if (holds !== null && tooMuch(holds.rules) && tooMuch(await askAgain(holds.ask))) return { ok: false, reason: NOT_PREPARED.rulesChanged };
-    while (revoking.has(container)) {
-      await untilStopped(revoking.get(container) as Promise<void>, start.signal);
+    const tooMuch = (): boolean => holds !== null && surplusContainers(own, holds.known.bots, dataDir, folders, disk).tooMuch.length > 0;
+    for (;;) {
+      if (holds !== null && tooMuch()) {
+        // It may have been given back since. Without an answer it stays with what was known.
+        await untilStopped(askAgain(holds.ask).catch(() => undefined), start.signal);
+        if (start.signal?.aborted === true) return { ok: false, reason: NOT_PREPARED.stopped };
+        if (tooMuch()) return { ok: false, reason: NOT_PREPARED.rulesChanged };
+      }
+      const going = revoking.get(container);
+      if (going === undefined) break;
+      await untilStopped(going, start.signal);
       if (start.signal?.aborted === true) return { ok: false, reason: NOT_PREPARED.stopped };
     }
     const release = use(container, own);
@@ -1354,7 +1373,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
         return;
       }
       inUse.delete(container);
-      if (holds === null || unwanted(own, holds.rules).get(container) !== false) return;
+      if (holds === null || unwanted(own, holds.known).get(container) !== false) return;
       const { ask } = holds;
       void exclusive(() => tidy(container, ask, false)).catch((err: unknown) => log('windows container: old access rights could not be tidied', err));
     };
@@ -1768,11 +1787,21 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
     async reconcile(ask, { unused = false } = {}) {
       // At once, for the starts of now, and again when it is this one's turn: that can take minutes.
       await askAgain(ask);
-      await exclusive(async () => {
-        const rules = await askAgain(ask);
+      // One that is still waiting for its turn does for all that were asked for since.
+      if (waiting !== null) {
+        waiting.unused ||= unused;
+        waiting.ask = ask;
+        return waiting.done;
+      }
+      const mine = { ask, unused, done: Promise.resolve() };
+      waiting = mine;
+      mine.done = exclusive(async () => {
+        waiting = null;
+        const rules = await askAgain(mine.ask);
         await registryQueue;
-        for (const [name, idleOnly] of unwanted(await readRegistry(), rules)) if (!idleOnly || unused) await tidy(name, ask, unused);
+        for (const [name, idleOnly] of unwanted(await readRegistry(), rules)) if (!idleOnly || mine.unused) await tidy(name, mine.ask, mine.unused);
       });
+      return mine.done;
     },
   };
 }
