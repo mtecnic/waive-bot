@@ -29,7 +29,9 @@ export function MeaningSection() {
 
   const read = useCallback(() => {
     const mine = ++request.current;
-    setListing((before) => (before.state === 'ready' ? before : { state: 'reading' }));
+    // Where the memory would go can be another place by now. What the list and an open question say of it was read before.
+    setAsked(null);
+    setListing({ state: 'reading' });
     window.waivebot.memory.meaningModels().then(
       (models) => {
         if (mine === request.current) setListing({ state: 'ready', ...models });
@@ -44,11 +46,6 @@ export function MeaningSection() {
   // An Ollama that passes the chosen model on by now has another place for it in the list, too.
   const passedOnBy = status?.passedOnBy ?? null;
   useEffect(read, [read, services, arrived, passedOnBy]);
-  // What the list and an open question say about where the memory would go was true of the services as they were.
-  useEffect(() => {
-    setAsked(null);
-    setListing({ state: 'reading' });
-  }, [services, passedOnBy]);
 
   // And so does a service that is back: what it has was missing from the list.
   const trouble = status?.trouble ?? null;

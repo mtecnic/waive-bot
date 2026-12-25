@@ -18,7 +18,7 @@ const MEANT = 'Mrs. Keller was unhappy with a late delivery';
 const WORDS = 'Mr. Aydin runs a bakery in Bern';
 const search = { toolCalls: [{ name: 'memory_search', args: { query: QUESTION } }] };
 
-async function start(options: { models?: MockModel[]; service?: Record<string, unknown>; turns?: number; memory?: string } = {}): Promise<Harness & { service: MockEmbeddings; port: number }> {
+async function start(options: { models?: MockModel[]; service?: Record<string, unknown>; more?: Record<string, unknown>[]; turns?: number; memory?: string } = {}): Promise<Harness & { service: MockEmbeddings; port: number }> {
   const service = mockEmbeddings({ models: options.models ?? [{ id: 'nomic-embed-text:latest' }] });
   const { root, port } = await service.listen();
   onClose(() => service.close());
@@ -26,7 +26,7 @@ async function start(options: { models?: MockModel[]; service?: Record<string, u
   const h = await launch({
     env: scanTargets({ localPorts: [port] }),
     hostOverrides: { memoryMeaning: { startMs: 0, changeMs: 20, retryMs: 300 }, modelDownload: { memoryBytes: 16 * 1024 ** 3, freeBytes: 500_000_000_000 } },
-    settings: { ...(options.memory !== undefined ? { roles: { memory: options.memory } } : {}), providers: [mockProvider('mock', server, 'none'), { id: 'ollama', label: 'Ollama', adapter: 'ollama-chat', baseUrl: options.service === undefined ? root : `${root}/v1`, auth: 'none', local: true, enabled: true, ...options.service }] },
+    settings: { ...(options.memory !== undefined ? { roles: { memory: options.memory } } : {}), providers: [mockProvider('mock', server, 'none'), { id: 'ollama', label: 'Ollama', adapter: 'ollama-chat', baseUrl: options.service === undefined ? root : `${root}/v1`, auth: 'none', local: true, enabled: true, ...options.service }, ...(options.more ?? [])] },
   });
   onClose(() => server.close());
   const folder = join(h.dir, 'memory', 'assistant');
@@ -98,6 +98,26 @@ test('a bot finds a line that shares no word with the question, and with the ser
   await model(page).selectOption('');
   await expect(status(page)).toHaveCount(0);
   expect(memoryRole(dir)).toBeUndefined();
+});
+
+test('a question about a model elsewhere goes when the list of models is read again', async () => {
+  const { page, dir, service } = await start({
+    models: [{ id: 'text-embedding-3-small' }],
+    service: { id: 'hosted', label: 'Hosted AI', adapter: 'openai-chat', local: false, location: 'online' },
+    // A second service that does not answer, so that the page offers to look again.
+    more: [{ id: 'silent', label: 'Silent', adapter: 'ollama-chat', baseUrl: 'http://127.0.0.1:9', auth: 'none', local: true, enabled: true }],
+  });
+  await openPlace(page, 'memory');
+  await model(page).selectOption('hosted/text-embedding-3-small');
+  const question = page.getByTestId('memory-meaning-ask');
+  await expect(question).toBeVisible();
+  // Where it said the memory would go was true of the list as it was.
+  await page.getByTestId('memory-meaning-again').click();
+  await expect(question).toHaveCount(0);
+  await expect(model(page)).toHaveValue('');
+  await expect(model(page).locator('option')).toHaveText(['Off', 'text-embedding-3-small, on the internet']);
+  expect(memoryRole(dir)).toBeUndefined();
+  expect(service.calls).toEqual([]);
 });
 
 test('a model somewhere else is used only after the page named the service and the owner said yes', async () => {

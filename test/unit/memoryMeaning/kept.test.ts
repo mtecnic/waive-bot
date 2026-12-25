@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import type * as fsPromises from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createFtsIndex } from '../../../src/agent-host/memory/ftsIndex';
 import { openSqlite, SqliteUnavailableError } from '../../../src/agent-host/storage/sqlite';
 import type { SqliteDb } from '../../../src/agent-host/storage/sqlite';
 import { HOSTED_MODEL, LOCAL_MODEL, rig } from './rig';
@@ -81,7 +82,17 @@ describe('a deleted line leaves the files, not only the index', () => {
     expect(rows(r).map((row) => row['scope'])).toEqual(['shared', 'shared']);
   });
 
-  it('what an index file of an earlier layout still held of deleted lines is gone once it is opened', async () => {
+  it('also when it was deleted before the index was opened, and the app is closed again', async () => {
+    const r = await open({ files: { 'books/MEMORY.md': notes(3), 'shared/MEMORY.md': notes(2, 100) }, model: HOSTED_MODEL });
+    await r.restart({ waits: { startMs: 60_000 } });
+    await r.store.reset('books');
+    await r.meaning.stop();
+    r.meaning.close();
+    expect(rows(r).map((row) => row['scope'])).toEqual(['shared', 'shared']);
+  });
+
+  /** An index file made before what is deleted was overwritten. `stamp`: the number of its layout; there was one before they had any. */
+  const oldFile = async (stamp: number): Promise<{ r: Rig; file: string }> => {
     const r = await open({ files: { 'books/MEMORY.md': notes(3) } });
     const file = join(r.dir, 'index.sqlite');
     const old = openSqlite(file);
@@ -92,10 +103,30 @@ describe('a deleted line leaves the files, not only the index', () => {
     const put = old.prepare('INSERT INTO memory_lines (scope, path, line, body) VALUES (?, ?, ?, ?)');
     for (let i = 0; i < 500; i += 1) put.run('books', 'MEMORY.md', i, `${SECRET} ${i}`);
     old.exec('DELETE FROM memory_lines');
-    old.exec('PRAGMA user_version = 1');
+    old.exec(`PRAGMA user_version = ${stamp}`);
     old.close();
     expect(holds(file, 'Zephyrine')).toBe(true);
+    return { r, file };
+  };
+  it.each([0, 1])('what an index file of an earlier layout still held of deleted lines is gone once it is opened: %i', async (stamp) => {
+    const { r, file } = await oldFile(stamp);
     expect(await r.store.search('books', 'number')).toHaveLength(3);
+    for (const word of ['Zephyrine', 'zephyrine']) expect(holds(file, word)).toBe(false);
+  });
+
+  it('and if there was no room for that, it is done at the next start', async () => {
+    const { file } = await oldFile(1);
+    const db = openSqlite(file);
+    const full = (sql: string): void => {
+      if (sql === 'VACUUM') throw Object.assign(new Error('database or disk is full'), { errcode: 13 });
+      db.exec(sql);
+    };
+    expect(() => createFtsIndex({ ...db, exec: full })).toThrow('full');
+    db.close();
+    expect(holds(file, 'Zephyrine')).toBe(true);
+    const next = openSqlite(file);
+    createFtsIndex(next);
+    next.close();
     for (const word of ['Zephyrine', 'zephyrine']) expect(holds(file, word)).toBe(false);
   });
 });
@@ -262,6 +293,26 @@ describe('an index that cannot be kept on the disk at all', () => {
     // What is new on that day is sent as usual.
     await r.put('books', 'USER.md', '- One more\n');
     expect(r.service.texts()).toHaveLength(101);
+  });
+
+  it.each([['there is no room for it', 13], ['opening it fails for lack of room', 10]])('while the disk is full nothing is sent, however often the app starts: %s', async (_what, errcode) => {
+    let full = true;
+    const openDb = (file: string): SqliteDb => {
+      if (full) throw new SqliteUnavailableError('The database could not be opened.', { cause: Object.assign(new Error('no room'), { errcode }) });
+      return openSqlite(file);
+    };
+    const r = await open({ files: { 'books/MEMORY.md': notes(50) }, model: HOSTED_MODEL, openDb, waits: { retryMs: [10] } });
+    for (let start = 0; start < 3; start += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(r.meaning.status()).toMatchObject({ trouble: 'not-saved', ready: 0 });
+      // What was used cannot be written down either.
+      r.used.length = 0;
+      await r.restart();
+    }
+    expect(r.service.texts()).toEqual([]);
+    full = false;
+    await vi.waitFor(() => expect(r.meaning.status()).toMatchObject({ trouble: null, ready: 50, saved: true }));
+    expect(r.service.texts()).toHaveLength(50);
   });
 
   it('a model on this PC does it again at every start', async () => {

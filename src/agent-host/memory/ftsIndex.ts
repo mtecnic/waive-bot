@@ -28,6 +28,8 @@ export function migrateFtsIndex(db: SqliteDb): number {
   db.exec('PRAGMA secure_delete = ON');
   const found = userVersion(db);
   if (found === FTS_SCHEMA_VERSION) return found;
+  const isNew = db.prepare('SELECT 1 FROM sqlite_schema LIMIT 1').get() === undefined;
+  const stamp = (): void => db.exec(`PRAGMA user_version = ${FTS_SCHEMA_VERSION}`);
   db.transaction(() => {
     db.exec('DROP TABLE IF EXISTS memory_lines');
     db.exec('DROP TABLE IF EXISTS memory_files');
@@ -43,11 +45,13 @@ export function migrateFtsIndex(db: SqliteDb): number {
     } catch {
       // An SQLite from before that option.
     }
-    db.exec(`PRAGMA user_version = ${FTS_SCHEMA_VERSION}`);
+    if (isNew) stamp();
   });
-  if (found !== 0) {
-    // Whatever an earlier layout left in pages that are not in use.
+  if (!isNew) {
+    // Whatever an earlier layout left in pages that are not in use. Stamped only when that worked: if there is no
+    // room for it now, the next start does all of this again, and until then the store searches without this file.
     db.exec('VACUUM');
+    stamp();
     emptyWal(db);
   }
   return found;
@@ -62,6 +66,8 @@ export function createFtsIndex(db: SqliteDb): MemoryIndex {
   migrateFtsIndex(db);
   const allFiles = db.prepare('SELECT scope, path, hash FROM memory_files');
   const dropLines = db.prepare('DELETE FROM memory_lines WHERE scope = ? AND path = ?');
+  const linesOf = db.prepare('SELECT rowid AS id, line, body FROM memory_lines WHERE scope = ? AND path = ?');
+  const dropLine = db.prepare('DELETE FROM memory_lines WHERE rowid = ?');
   const dropFile = db.prepare('DELETE FROM memory_files WHERE scope = ? AND path = ?');
   const putFile = db.prepare('INSERT INTO memory_files (scope, path, hash) VALUES (?, ?, ?)');
   const putLine = db.prepare('INSERT INTO memory_lines (scope, path, line, body) VALUES (?, ?, ?, ?)');
@@ -83,13 +89,17 @@ export function createFtsIndex(db: SqliteDb): MemoryIndex {
       if (changed.length === 0 && gone.length === 0) return;
       const deletes = gone.length > 0 || changed.some((file) => known.has(fileKey(file.scope, file.path)));
       db.transaction(() => {
-        for (const file of [...gone, ...changed]) {
-          dropLines.run(file.scope, file.path);
-          dropFile.run(file.scope, file.path);
-        }
+        for (const file of gone) dropLines.run(file.scope, file.path);
+        for (const file of [...gone, ...changed]) dropFile.run(file.scope, file.path);
         for (const file of changed) {
           putFile.run(file.scope, file.path, file.hash);
-          for (const { line, text } of indexableLines(file.content)) putLine.run(file.scope, file.path, line, text);
+          // Overwriting what is deleted takes time, so in a long file only the lines that are not as they were go.
+          const now = new Map(indexableLines(file.content).map(({ line, text }) => [line, text]));
+          for (const row of known.has(fileKey(file.scope, file.path)) ? linesOf.all(file.scope, file.path) : []) {
+            if (now.get(Number(row['line'])) === row['body']) now.delete(Number(row['line']));
+            else dropLine.run(row['id'] as number);
+          }
+          for (const [line, text] of now) putLine.run(file.scope, file.path, line, text);
         }
       });
       if (deletes) emptyWal(db);

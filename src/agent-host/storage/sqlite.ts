@@ -26,7 +26,7 @@ export class SqliteUnavailableError extends Error {
   }
 }
 
-/** What an error of a database says about its file: there is no SQLite, another program holds the file, the file is damaged, or something else (no room, no right, no such place). */
+/** What an error of a database says about its file: there is no SQLite, the file cannot be used for the moment (another program holds it, the disk is full), it is damaged, or something else (no right, no such place). */
 export type SqliteTrouble = 'missing' | 'held' | 'damaged' | 'other';
 
 /** By SQLite's own number for the error (sqlite.org/rescode.html), never by its words. */
@@ -37,6 +37,8 @@ export function sqliteTrouble(err: unknown): SqliteTrouble {
   switch (typeof code === 'number' ? code & 0xff : undefined) {
     case 5: // SQLITE_BUSY
     case 6: // SQLITE_LOCKED
+    case 10: // SQLITE_IOERR: with a full disk, what opening a file that is there ends in
+    case 13: // SQLITE_FULL
       return 'held';
     case 1: // SQLITE_ERROR: the tables are not those the version of the layout promises
     case 11: // SQLITE_CORRUPT

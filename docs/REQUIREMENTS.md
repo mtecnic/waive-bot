@@ -1483,6 +1483,8 @@ A bot that was asked "What did the customer in Bern complain about?" did not fin
 11. An answer that broke off was not counted, "Pause all bots" did not stop a question under way, and "come back in an hour" did not hold for searches. All three do now.
 12. Ollama's answers about models could be without end, and a missing address was guessed. Now they have a limit, and no name is made up.
 
+The same reviewer looked at the result, found all twelve gone, and named five smaller ones, which are changed as well: with a full disk a hosted service got the whole memory at every start; the clean-up of an older word index was not done again when it had failed once; a memory deleted in the first seconds after a start stayed in the index of vectors until the next one; a change in a very long file held up the bots for half a second (now 18 ms); and a question about where the memory would go stayed open while the list of models was read again.
+
 And one thing the review had left open: a model that ran on this computer when it was picked, and that Ollama passes on to the internet later. Ollama is asked at every start and once an hour before anything is sent; if so, finding by meaning is switched off as after a new address, and the page says why.
 
 **Decided while building, for the owner to look at.**

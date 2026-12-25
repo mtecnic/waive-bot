@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { rmSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { embedTexts } from '../../providers/embeddings';
 import type { EmbedFailure, EmbedResult } from '../../providers/embeddings';
@@ -455,10 +455,12 @@ export function createMeaningSearch(deps: MeaningDeps): MeaningSearch {
 
   /** The owner deleted this memory. What the index has of it goes now, and not only with the next look at the files: the app may be closed before that. */
   const dropAtOnce = (scope: MemoryScopeId): void => {
-    if (index === null) return;
+    // Not opened yet in the first seconds after a start.
+    if (index === null && (target?.key === undefined || !existsSync(indexFile))) return;
     try {
-      for (const file of index.vectors.files()) if (file.scope === scope) index.vectors.dropFile(file.scope, file.path);
-      index.vectors.sweep();
+      const { vectors } = index ?? { vectors: vectorsFor(target?.key as string) };
+      for (const file of vectors.files()) if (file.scope === scope) vectors.dropFile(file.scope, file.path);
+      vectors.sweep();
     } catch (err) {
       log('the index for finding memory by meaning could not be emptied right now', err);
     }
