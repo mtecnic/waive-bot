@@ -1634,9 +1634,9 @@ export const HostControlRequest = z.union([
   /**
    * With `worktreeId` the answer is the bot's policy with its writes moved to that review worktree and its real
    * folder made read-only. Main checks that the worktree exists under that bot's own folder; the host cannot
-   * name a path.
+   * name a path. Main makes the bot's folder if it is not there, unless `look` says that nothing is about to run.
    */
-  z.object({ type: z.literal('policy.sandbox'), requestId: RequestId, botId: BotId, worktreeId: WorktreeId.optional() }),
+  z.object({ type: z.literal('policy.sandbox'), requestId: RequestId, botId: BotId, worktreeId: WorktreeId.optional(), look: z.literal(true).optional() }),
   /** No reply. Main merges it into settings: the host never writes settings. */
   z.object({
     type: z.literal('compat.learned'),

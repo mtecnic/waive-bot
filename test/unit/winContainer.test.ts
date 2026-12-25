@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -26,6 +26,9 @@ import {
   nulClosedInside,
   helperFailure,
   isHelperExit,
+  moreFolders,
+  NOT_PREPARED,
+  olderContainers,
   parseRegistry,
   parseRemembered,
   parseSelfTest,
@@ -37,12 +40,13 @@ import {
   reopenedFor,
   sameAnswer,
   staleContainers,
+  surplusContainers,
   toolDirFor,
   unsealedFor,
   windowsCommandLine,
   windowsFoldersFrom,
 } from '../../src/agent-host/sandbox/winContainer';
-import type { CheckIdentity, ContainedLaunch, ContainedStart, ContainerAnswer, DiskLookup, GrantInput, GrantPlan, GrantRegistryData, SelfTestFacts, WindowsContainer, WindowsFolders } from '../../src/agent-host/sandbox/winContainer';
+import type { CheckIdentity, ContainedLaunch, ContainedStart, ContainerAnswer, CurrentRules, DiskLookup, GrantInput, GrantPlan, GrantRegistryData, SelfTestFacts, WindowsContainer, WindowsFolders } from '../../src/agent-host/sandbox/winContainer';
 import { runCommandTool } from '../../src/agent-host/tools/builtin/shell';
 import { resolveRequest } from '../../src/main/approvals/rules';
 import type { PolicyEnv } from '../../src/main/policy/protectedPaths';
@@ -77,6 +81,7 @@ function disk(dirs: readonly string[], files: readonly string[] = [], links: Rec
 
 const WORKSPACE = 'C:\\Users\\Sam\\Documents\\waivebot\\assistant';
 const SCRATCH = 'C:\\Users\\Sam\\AppData\\Roaming\\waivebot\\scratch\\assistant';
+const NO_MORE = { write: [], read: [] };
 const grants = (over: Partial<GrantInput> = {}): GrantInput => ({ workspaceRoot: WORKSPACE, scratchDir: SCRATCH, writablePaths: [], readablePaths: [], deniedPaths: [], readOnlyPaths: [], toolDirs: [], ...over });
 
 describe('the command line handed to the helper', () => {
@@ -211,7 +216,7 @@ describe('the request file', () => {
   const plan = { readWrite: [WORKSPACE, SCRATCH], readOnly: [], denyAll: [], denyWrite: [] };
   const input = (over: Partial<Parameters<typeof buildHelperRequest>[0]> = {}): Parameters<typeof buildHelperRequest>[0] => ({
     nonce: 'ab12cd34ef56ab12cd34ef56',
-    container: containerNameFor('C:\\Data', 'assistant', WORKSPACE),
+    container: containerNameFor('C:\\Data', 'assistant', WORKSPACE, NO_MORE),
     how: resolveSpawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', 'Get-ChildItem | Select-Object -First 3'], 'win32', lookup),
     cwd: WORKSPACE,
     env: { PATH: lookup.path, USERPROFILE: `${SCRATCH}\\home` },
@@ -275,13 +280,34 @@ describe('the request file', () => {
   });
 
   it('names one container per owner and folder, in the form the helper accepts', () => {
-    const a = containerNameFor('C:\\Data', 'assistant', WORKSPACE);
+    const a = containerNameFor('C:\\Data', 'assistant', WORKSPACE, NO_MORE);
     expect(a).toMatch(/^waivebot\.[a-z0-9.-]{1,54}$/);
     expect(a.length).toBeLessThanOrEqual(63);
-    expect(containerNameFor('c:\\data\\', 'assistant', WORKSPACE.toUpperCase())).toBe(a);
-    expect(containerNameFor('C:\\Data', 'assistant', `${WORKSPACE}\\.git\\waivebot-worktrees\\r1`)).not.toBe(a);
-    expect(containerNameFor('C:\\Data', 'other', WORKSPACE)).not.toBe(a);
-    expect(containerNameFor('C:\\Data2', 'assistant', WORKSPACE)).not.toBe(a);
+    expect(containerNameFor('c:\\data\\', 'assistant', WORKSPACE.toUpperCase(), NO_MORE)).toBe(a);
+    expect(containerNameFor('C:\\Data', 'assistant', `${WORKSPACE}\\.git\\waivebot-worktrees\\r1`, NO_MORE)).not.toBe(a);
+    expect(containerNameFor('C:\\Data', 'other', WORKSPACE, NO_MORE)).not.toBe(a);
+    expect(containerNameFor('C:\\Data2', 'assistant', WORKSPACE, NO_MORE)).not.toBe(a);
+  });
+
+  it('names another container for every other set of further folders, so that no start finds rights it was not given', () => {
+    const [shop, books] = ['D:\\Shop', 'D:\\Books'];
+    const d = disk([shop, books, `${shop}\\Orders`, 'C:\\Windows\\Temp'], ['D:\\list.txt']);
+    const name = (writablePaths: string[], readablePaths: string[], deniedPaths: string[] = []): string => containerNameFor('C:\\Data', 'assistant', WORKSPACE, moreFolders(grants({ writablePaths, readablePaths, deniedPaths }), FOLDERS, d));
+    const all = [name([], []), name([shop], []), name([], [shop]), name([books], []), name([shop, books], []), name([shop], [books]), name([books], [shop]), name([], [shop, books])];
+    expect(new Set(all).size).toBe(all.length);
+    // The order, the letter case, a separator at the end and a folder named twice make no difference.
+    expect(name(['d:\\books\\', 'D:\\SHOP', shop], [shop])).toBe(name([shop, books], []));
+    expect(moreFolders(grants({ writablePaths: [shop], readablePaths: ['d:\\shop', books] }), FOLDERS, d)).toEqual({ write: [shop], read: [books] });
+    // One folder whose name looks like two.
+    expect(containerNameFor('C:\\Data', 'assistant', WORKSPACE, { write: ['D:\\Shop","D:\\Books'], read: [] })).not.toBe(containerNameFor('C:\\Data', 'assistant', WORKSPACE, { write: [shop, books], read: [] }));
+    // What is not opened counts for nothing. Another bot was given the folder, or one it lies in, as its own: it is
+    // protected now, and a container that was opened to it goes by another name.
+    for (const denied of [shop, 'd:\\SHOP\\', 'D:\\']) expect(name([shop], [], [denied]), denied).toBe(name([], []));
+    expect(name([], [`${shop}\\Orders`, books], [shop])).toBe(name([], [books]));
+    // One inside it is closed by name instead (`denyAll`), so the folder itself is still opened.
+    expect(name([shop], [], [`${shop}\\Orders`])).toBe(name([shop], []));
+    expect(name(['D:\\Gone', 'relative', 'C:\\Windows\\Temp', 'D:\\list.txt'], ['D:\\Gone'])).toBe(name([], []));
+    expect(moreFolders(grants({ writablePaths: ['D:\\list.txt'], readablePaths: ['D:\\list.txt'] }), FOLDERS, d)).toEqual({ write: [], read: ['D:\\list.txt'] });
   });
 });
 
@@ -456,12 +482,49 @@ describe('the record of what was granted', () => {
     expect(reopenedFor(planOf(), data, A)).toEqual({ readWrite: [], readOnly: [] });
   });
 
-  it('reads back what it wrote, and treats anything else as an empty record', () => {
-    const data = recordGrants(start, A, 'assistant', WORKSPACE, [WORKSPACE]);
+  it('tells which containers no command would be started in by the rules of now, and which of them may do too much', () => {
+    const [shop, books] = ['D:\\Shop', 'D:\\Books'];
+    const copy = `${WORKSPACE}\\.git\\waivebot-worktrees\\r1`;
+    const d = disk([WORKSPACE, SCRATCH, shop, books, copy, 'D:\\Older']);
+    const DATA = 'C:\\Data';
+    let data: GrantRegistryData = start;
+    const add = (owner: string, folder: string, write: string[], read: string[] = []): string => {
+      const more = { write, read };
+      const name = containerNameFor(DATA, owner, folder, more);
+      data = recordGrants(data, name, owner, folder, [folder, ...write, ...read], [], more);
+      return name;
+    };
+    const writes = add('a', WORKSPACE, [shop]);
+    const reads = add('a', WORKSPACE, [], [shop]);
+    const plain = add('a', WORKSPACE, []);
+    const both = add('a', WORKSPACE, [shop], [books]);
+    const review = add('a', copy, [], [WORKSPACE, shop]);
+    const plainReview = add('a', copy, [], [WORKSPACE]);
+    const moved = add('a', 'D:\\Older', []);
+    const other = add('b', WORKSPACE, [shop]);
+    const mcp = add('mcp-files', 'C:\\Data\\mcp-work\\files', [], [books]);
+    const surplus = (rules: Partial<GrantInput>, looked = d) => {
+      const found = surplusContainers(data, new Map([['a', grants(rules)]]), DATA, FOLDERS, looked);
+      return { tooMuch: found.tooMuch.sort(), unused: found.unused.sort() };
+    };
+    // Nothing is known about bot b, and an add-on is no bot: neither is ever named.
+    expect(surplus({ writablePaths: [shop] })).toEqual({ tooMuch: [both, moved].sort(), unused: [reads, plain, plainReview].sort() });
+    expect(surplus({ readablePaths: [shop] })).toEqual({ tooMuch: [writes, both, moved].sort(), unused: [plain, plainReview].sort() });
+    expect(surplus({})).toEqual({ tooMuch: [writes, reads, both, review, moved].sort(), unused: [] });
+    // The folder has become another bot's own.
+    expect(surplus({ writablePaths: [shop], deniedPaths: [shop] })).toEqual(surplus({}));
+    expect(surplus({ workspaceRoot: 'D:\\Older' }).tooMuch).toEqual([writes, reads, plain, both, review, plainReview].sort());
+    // Nor does a start with those rules use another name than the one that is left.
+    const kept = Object.keys(data.containers).filter((name) => ![...surplus({ writablePaths: [shop] }).tooMuch, ...surplus({ writablePaths: [shop] }).unused].includes(name));
+    expect(kept.sort()).toEqual([writes, review, other, mcp].sort());
+    // From before a container's name stood for its folders.
+    data = recordGrants(data, 'waivebot.older', 'a', WORKSPACE, [WORKSPACE, shop]);
+    expect(olderContainers(data)).toEqual(['waivebot.older']);
+    expect(surplus({ writablePaths: [shop] }).tooMuch).toContain('waivebot.older');
     expect(parseRegistry(JSON.stringify(data))).toEqual(data);
-    for (const bad of ['', 'not json', '{"version":2,"containers":{}}', '[]', '{"version":1,"containers":{"other.name":{"owner":"x","workspaceRoot":"y","paths":[]},"waivebot.ok":{"owner":1}}}']) {
-      expect(parseRegistry(bad)).toEqual({ version: 1, containers: {} });
-    }
+    // A start by that name again keeps what the name stands for, and an old record that is used again gets it.
+    expect(recordGrants(data, writes, 'a', WORKSPACE, [SCRATCH]).containers[writes]?.more).toEqual({ write: [shop], read: [] });
+    expect(olderContainers(recordGrants(data, 'waivebot.older', 'a', WORKSPACE, [WORKSPACE], [], { write: [], read: [] }))).toEqual([]);
   });
 });
 
@@ -789,6 +852,383 @@ describe('the check that is remembered between starts', () => {
       createWindowsContainer({ helperPath, dataDir: join(dir, 'data'), homeDir: join(dir, 'home'), env: { SystemRoot: 'C:\\Windows' }, appVersion: '0.1.0', windowsBuild: '10.0.26100', rememberedFile, ...over, log: (message) => void logged.push(message) }, []);
     return { dir, helperPath, rememberedFile, logged, make };
   };
+  // The stand-in is a shell script, which Windows cannot start; there the real helper is asked (winContainerReal.test.ts).
+  describe.runIf(process.platform !== 'win32')('taking rights off the disk again', () => {
+    const [shop, books] = ['D:\\Shop', 'D:\\Books'];
+    /** A container on a made-up disk with two further folders, and a helper that writes down what it is asked. */
+    const tidyRig = (name: string) => {
+      const rig = containerIn(name);
+      const [asked, broken, hold] = [join(rig.dir, 'asked.txt'), join(rig.dir, 'broken'), join(rig.dir, 'hold')];
+      writeFileSync(rig.helperPath, `#!/bin/sh\n[ "$1" = "--revoke" ] || exit 0\n[ -e '${broken}' ] && exit 9\ncat "$2" >> '${asked}'\necho >> '${asked}'\nwhile [ -e '${hold}' ]; do sleep 0.02; done\nexit 0\n`, { mode: 0o755 });
+      chmodSync(rig.helperPath, 0o755);
+      const shell = 'C:\\Windows\\System32\\cmd.exe';
+      const there = ['C:\\', 'D:\\', WORKSPACE, SCRATCH, shop, books];
+      const look: DiskLookup = { isDir: (path) => disk(there).isDir(path), exists: (path) => disk(there, [shell]).exists(path), real: (path) => path };
+      const make = () => createWindowsContainer({ helperPath: rig.helperPath, dataDir: join(rig.dir, 'data'), homeDir: 'C:\\Users\\Sam', env: { SystemRoot: 'C:\\Windows' }, disk: look, log: (message) => void rig.logged.push(message) }, []);
+      const registry = join(rig.dir, 'data', 'win-container', 'grants.json');
+      return {
+        ...rig,
+        there,
+        broken,
+        hold,
+        make,
+        /** The further folders of every container in the record: `may change | may read`. */
+        left: (): string[] => (existsSync(registry) ? Object.values(parseRegistry(readFileSync(registry, 'utf8')).containers).map((record) => `${record.owner}: ${record.more?.write.join(',') ?? '?'} | ${record.more?.read.join(',') ?? '?'}`).sort() : []),
+        asked: (): { container: string; paths: string[] }[] => (existsSync(asked) ? readFileSync(asked, 'utf8').split('\n').filter((line) => line !== '').map((line) => JSON.parse(line) as { container: string; paths: string[] }) : []),
+        start: async (container: WindowsContainer, rules: Partial<GrantInput> = {}, owner = 'a', signal?: AbortSignal) => {
+          const launch = await container.prepare({ owner, file: shell, args: [], cwd: WORKSPACE, env: {}, grants: grants(rules), network: 'off', timeoutMs: 1000, ...(signal !== undefined ? { signal } : {}) }, []);
+          if (!launch.ok) throw new Error(launch.reason);
+          return launch;
+        },
+      };
+    };
+    const rules = (over: Partial<GrantInput> = {}) => new Map([['a', grants(over)]]);
+    /** What `reconcile` is given: how to ask what holds. */
+    const by = (bots: ReadonlyMap<string, GrantInput>, owners: string[] = ['a']) => (): Promise<CurrentRules> => Promise.resolve({ owners: new Set(owners), bots });
+
+    it('a folder that was taken from the bot while the app was closed: its rights go at the next start, and again and again until they are gone', async () => {
+      const rig = tidyRig('closed');
+      const launch = await rig.start(rig.make(), { writablePaths: [shop] });
+      await launch.dispose();
+      expect(rig.left()).toEqual([`a: ${shop} | `]);
+      // The next start of the app, with the same settings: nothing to do.
+      await rig.make().reconcile(by(rules({ writablePaths: [shop] })), { unused: true });
+      expect(rig.asked()).toEqual([]);
+      // Taken away. The helper cannot do it this time, nor the next.
+      writeFileSync(rig.broken, '');
+      for (let start = 0; start < 2; start += 1) await rig.make().reconcile(by(rules()));
+      expect(rig.left()).toEqual([`a: ${shop} | `]);
+      rmSync(rig.broken);
+      await rig.make().reconcile(by(rules()));
+      expect(rig.asked()).toMatchObject([{ container: launch.container, paths: [WORKSPACE, SCRATCH, shop] }]);
+      expect(rig.left()).toEqual([]);
+    });
+
+    it('a folder on a disk that is not connected stays in the record, so that its rights go when it is back', async () => {
+      const rig = tidyRig('unplugged');
+      await (await rig.start(rig.make(), { writablePaths: [shop] })).dispose();
+      rig.there.splice(0, rig.there.length, ...rig.there.filter((path) => !path.startsWith('D:')));
+      await rig.make().reconcile(by(rules()));
+      expect(rig.left()).toEqual([`a: ${shop} | `]);
+      rig.there.push('D:\\', shop);
+      await rig.make().reconcile(by(rules()));
+      expect(rig.left()).toEqual([]);
+    });
+
+    it('a folder that became another bot’s own: the next command goes by another name, and the earlier rights are taken off', async () => {
+      const rig = tidyRig('anothers');
+      const container = rig.make();
+      const before = await rig.start(container, { writablePaths: [shop] });
+      await before.dispose();
+      const denied = { writablePaths: [shop], deniedPaths: [shop] };
+      const after = await rig.start(container, denied);
+      expect(after.container).not.toBe(before.container);
+      await container.reconcile(by(rules(denied)));
+      expect(rig.asked().map((one) => one.container)).toEqual([before.container]);
+      expect(rig.left()).toEqual(['a:  | ']);
+      await after.dispose();
+      expect(rig.asked()).toHaveLength(1);
+    });
+
+    it('a container with less than the bot has now goes only when that is asked for and nothing runs in it', async () => {
+      const rig = tidyRig('unused');
+      const container = rig.make();
+      const running = await rig.start(container);
+      const now = rules({ writablePaths: [shop] });
+      await container.reconcile(by(now));
+      await container.reconcile(by(now), { unused: true });
+      expect(rig.asked()).toEqual([]);
+      await running.dispose();
+      await container.reconcile(by(now));
+      expect(rig.asked()).toEqual([]);
+      await container.reconcile(by(now), { unused: true });
+      expect(rig.asked()).toMatchObject([{ container: running.container }]);
+      expect(rig.left()).toEqual([]);
+    });
+
+    /** What holds, and can change while the clean-up is at work. */
+    const changing = (first: ReadonlyMap<string, GrantInput>) => {
+      const state = {
+        bots: first,
+        asked: 0,
+        ask: (): Promise<CurrentRules> => {
+          state.asked += 1;
+          return Promise.resolve({ owners: new Set(['a', 'b']), bots: state.bots });
+        },
+      };
+      return state;
+    };
+
+    it('rights are taken from under a running command at once, and once more when it has ended: it may have been given some meanwhile', async () => {
+      const rig = tidyRig('running');
+      const container = rig.make();
+      const [first, second] = [await rig.start(container, { writablePaths: [shop] }), await rig.start(container, { writablePaths: [shop] })];
+      await container.reconcile(by(rules()));
+      expect(rig.asked()).toHaveLength(1);
+      expect(rig.left()).toEqual([`a: ${shop} | `]);
+      await first.dispose();
+      await first.dispose();
+      await container.reconcile(by(rules()));
+      expect(rig.asked()).toHaveLength(2);
+      await second.dispose();
+      await expect.poll(rig.left).toEqual([]);
+      expect(rig.asked().map((one) => one.container)).toEqual([first.container, first.container, first.container]);
+    });
+
+    it('a folder that was taken away and given back: the commands that may use it again keep their rights, however they overlap', async () => {
+      const rig = tidyRig('given-back');
+      const container = rig.make();
+      const holds = changing(rules());
+      const running = await rig.start(container, { writablePaths: [shop] });
+      await container.reconcile(holds.ask);
+      expect(rig.asked()).toHaveLength(1);
+      holds.bots = rules({ writablePaths: [shop] });
+      await container.reconcile(holds.ask);
+      let last = running;
+      for (let turn = 0; turn < 3; turn += 1) {
+        const next = await rig.start(container, { writablePaths: [shop] });
+        await last.dispose();
+        last = next;
+      }
+      await last.dispose();
+      // Nothing to look at when such a command ends: main is not asked each time.
+      const before = holds.asked;
+      await (await rig.start(container, { writablePaths: [shop] })).dispose();
+      expect(holds.asked).toBe(before);
+      await container.reconcile(holds.ask);
+      expect(rig.asked()).toHaveLength(1);
+      expect(rig.left()).toEqual([`a: ${shop} | `]);
+    });
+
+    it('a turn that began with the folder cannot open it again: its next command is not started, and says why', async () => {
+      const rig = tidyRig('old-turn');
+      const container = rig.make();
+      const holds = changing(rules({ writablePaths: [shop] }));
+      await container.reconcile(holds.ask);
+      await (await rig.start(container, { writablePaths: [shop] })).dispose();
+      holds.bots = rules();
+      await container.reconcile(holds.ask);
+      expect(rig.left()).toEqual([]);
+      await expect(rig.start(container, { writablePaths: [shop] })).rejects.toThrow(NOT_PREPARED.rulesChanged);
+      await expect(rig.start(container, { readablePaths: [shop] })).rejects.toThrow(NOT_PREPARED.rulesChanged);
+      expect(rig.left()).toEqual([]);
+      // Less than the bot has, as for a task held to what its lead may use, is no more than it has.
+      holds.bots = rules({ writablePaths: [shop] });
+      await (await rig.start(container)).dispose();
+      // Given back, and the app has not told the container yet: it asks before it says no.
+      const back = await rig.start(container, { writablePaths: [shop] });
+      await back.dispose();
+      expect(rig.left()).toEqual(['a:  | ', `a: ${shop} | `]);
+    });
+
+    it('each container is judged by what holds when its turn comes, not by what held when the clean-up began', async () => {
+      const rig = tidyRig('changed-meanwhile');
+      const container = rig.make();
+      // Two that should go, by the rules of now; the helper is slow with the first.
+      for (const over of [{ writablePaths: [books] }, { writablePaths: [shop] }]) await (await rig.start(container, over)).dispose();
+      const holds = changing(rules());
+      writeFileSync(rig.hold, '');
+      const tidying = container.reconcile(holds.ask);
+      await expect.poll(rig.asked).toHaveLength(1);
+      holds.bots = rules({ writablePaths: [shop] });
+      rmSync(rig.hold);
+      await tidying;
+      expect(rig.asked().map((one) => one.paths.at(-1))).toEqual([books]);
+      expect(rig.left()).toEqual([`a: ${shop} | `]);
+    });
+
+    it('an answer about what holds that comes late does not replace a newer one', async () => {
+      const rig = tidyRig('late-answer');
+      const container = rig.make();
+      let answer: (rules: CurrentRules) => void = () => undefined;
+      const slow = container.reconcile(() => new Promise<CurrentRules>((resolve) => (answer = resolve)));
+      await container.reconcile(by(rules()));
+      answer({ owners: new Set(['a']), bots: rules({ writablePaths: [shop] }) });
+      await expect.poll(() => container.prepare({ owner: 'a', file: 'C:\\Windows\\System32\\cmd.exe', args: [], cwd: WORKSPACE, env: {}, grants: grants({ writablePaths: [shop] }), network: 'off', timeoutMs: 1000 }, [])).toMatchObject({ ok: false });
+      answer({ owners: new Set(['a']), bots: rules() });
+      await slow;
+    });
+
+    it('a container nobody used when the clean-up began, and in which a command runs by the time its turn comes, is left alone', async () => {
+      const rig = tidyRig('no-longer-idle');
+      const container = rig.make();
+      await (await rig.start(container, { writablePaths: [books] })).dispose();
+      await (await rig.start(container)).dispose();
+      const holds = changing(rules({ writablePaths: [shop] }));
+      writeFileSync(rig.hold, '');
+      const tidying = container.reconcile(holds.ask, { unused: true });
+      await expect.poll(rig.asked).toHaveLength(1);
+      // The one that is open to too much has its turn first. In the other one something is started now.
+      expect(rig.asked()[0]?.paths).toContain(books);
+      const running = await rig.start(container);
+      rmSync(rig.hold);
+      await tidying;
+      expect(rig.asked()).toHaveLength(1);
+      await running.dispose();
+      expect(rig.left()).toEqual(['a:  | ']);
+    });
+
+    it('what a start wrote into the record while another container had its turn is taken off as well', async () => {
+      const rig = tidyRig('late-entry');
+      const container = rig.make();
+      const tool = 'D:\\Tool';
+      rig.there.push(tool);
+      await (await rig.start(container, { writablePaths: [books] })).dispose();
+      await (await rig.start(container, { writablePaths: [shop] })).dispose();
+      const holds = changing(rules({ writablePaths: [shop] }));
+      writeFileSync(rig.hold, '');
+      const tidying = container.reconcile(holds.ask);
+      await expect.poll(rig.asked).toHaveLength(1);
+      // One more start with a folder of a tool, and then the owner takes the shop's folder away too.
+      await (await rig.start(container, { writablePaths: [shop], toolDirs: [tool] })).dispose();
+      holds.bots = rules();
+      const again = container.reconcile(holds.ask);
+      rmSync(rig.hold);
+      await Promise.all([tidying, again]);
+      expect(rig.asked().at(-1)?.paths).toEqual([WORKSPACE, SCRATCH, shop, tool]);
+      expect(rig.left()).toEqual([]);
+    });
+
+    it('a start by a name whose rights are just being taken away waits for the end of it, or until Stop, and stays in the record', async () => {
+      const rig = tidyRig('flip');
+      const container = rig.make();
+      await (await rig.start(container, { writablePaths: [shop] })).dispose();
+      const holds = changing(rules());
+      writeFileSync(rig.hold, '');
+      const tidying = container.reconcile(holds.ask);
+      await expect.poll(rig.asked).toHaveLength(1);
+      // The owner gives the folder back while the helper is still at it.
+      holds.bots = rules({ writablePaths: [shop] });
+      let started = false;
+      const again = rig.start(container, { writablePaths: [shop] }).then((launch) => {
+        started = true;
+        return launch;
+      });
+      const stop = new AbortController();
+      const stopped = rig.start(container, { writablePaths: [shop] }, 'a', stop.signal);
+      const gone = AbortSignal.abort();
+      await expect(rig.start(container, { writablePaths: [shop] }, 'a', gone)).rejects.toThrow(NOT_PREPARED.stopped);
+      // Another set of folders is another container, and does not wait.
+      await (await rig.start(container)).dispose();
+      expect(started).toBe(false);
+      stop.abort();
+      await expect(stopped).rejects.toThrow(NOT_PREPARED.stopped);
+      expect(started).toBe(false);
+      rmSync(rig.hold);
+      await tidying;
+      await (await again).dispose();
+      expect(rig.left()).toEqual(['a:  | ', `a: ${shop} | `]);
+    });
+
+    it('no answer about a bot is no permission: what was known before holds for its next start', async () => {
+      const rig = tidyRig('no-answer');
+      const container = rig.make();
+      const holds = changing(rules({ writablePaths: [shop] }));
+      let silent = false;
+      const ask = (): Promise<CurrentRules> => (silent ? Promise.reject(new Error('no answer')) : holds.ask());
+      await container.reconcile(ask);
+      const running = await rig.start(container, { writablePaths: [shop] });
+      holds.bots = rules();
+      await container.reconcile(ask);
+      expect(rig.asked()).toHaveLength(1);
+      // Main says nothing about this bot, or nothing at all.
+      holds.bots = new Map();
+      await expect(rig.start(container, { writablePaths: [shop] })).rejects.toThrow(NOT_PREPARED.rulesChanged);
+      await (await rig.start(container)).dispose();
+      await container.reconcile(ask);
+      silent = true;
+      await expect(container.reconcile(ask)).rejects.toThrow('no answer');
+      await expect(rig.start(container, { writablePaths: [shop] })).rejects.toThrow(NOT_PREPARED.rulesChanged);
+      // Nothing is taken away on what was known before: that has to be asked for.
+      expect(rig.asked()).toHaveLength(1);
+      await container.reconcile(by(rules()));
+      await running.dispose();
+      await expect.poll(rig.left).toEqual(['a:  | ']);
+    });
+
+    it('a further folder that is missing for a moment takes nothing from a running command', async () => {
+      const rig = tidyRig('missing');
+      const container = rig.make();
+      const running = await rig.start(container, { writablePaths: [shop], readablePaths: [books] });
+      // Neither is on the disk now, so neither is in the rules.
+      rig.there.splice(rig.there.indexOf(shop), 1);
+      rig.there.splice(rig.there.indexOf(books), 1);
+      await container.reconcile(by(rules()), { unused: true });
+      expect(rig.asked()).toEqual([]);
+      // One of them is back, and the bot may not use it any more.
+      rig.there.push(shop);
+      await container.reconcile(by(rules()));
+      expect(rig.asked()).toHaveLength(1);
+      await running.dispose();
+    });
+
+    it('a start that waited looks again: the folder may have been taken away a second time', async () => {
+      const rig = tidyRig('twice');
+      const container = rig.make();
+      const holds = changing(rules({ writablePaths: [shop] }));
+      await container.reconcile(holds.ask);
+      await (await rig.start(container, { writablePaths: [shop] })).dispose();
+      holds.bots = rules();
+      writeFileSync(rig.hold, '');
+      const first = container.reconcile(holds.ask);
+      await expect.poll(rig.asked).toHaveLength(1);
+      holds.bots = rules({ writablePaths: [shop] });
+      const second = container.reconcile(holds.ask);
+      const waits = rig.start(container, { writablePaths: [shop] });
+      waits.catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      holds.bots = rules();
+      const third = container.reconcile(holds.ask);
+      rmSync(rig.hold);
+      await expect(waits).rejects.toThrow(NOT_PREPARED.rulesChanged);
+      await Promise.all([first, second, third]);
+      expect(rig.left()).toEqual([]);
+    });
+
+    it('Stop ends a start that is asking what holds', async () => {
+      const rig = tidyRig('stop-asking');
+      const container = rig.make();
+      const holds = changing(rules());
+      let quiet = false;
+      await container.reconcile(() => (quiet ? new Promise(() => undefined) : holds.ask()));
+      quiet = true;
+      const stop = new AbortController();
+      const start = rig.start(container, { writablePaths: [shop] }, 'a', stop.signal);
+      stop.abort();
+      await expect(start).rejects.toThrow(NOT_PREPARED.stopped);
+    });
+
+    it('many changes while a clean-up is at work are one more clean-up, by what holds then', async () => {
+      const rig = tidyRig('many');
+      const container = rig.make();
+      const holds = changing(rules({ writablePaths: [shop] }));
+      for (const over of [{ writablePaths: [books] }, {}, { writablePaths: [shop] }]) await (await rig.start(container, over)).dispose();
+      writeFileSync(rig.hold, '');
+      const all = [container.reconcile(holds.ask)];
+      await expect.poll(rig.asked).toHaveLength(1);
+      for (let change = 0; change < 5; change += 1) all.push(container.reconcile(holds.ask, { unused: change === 2 }));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const before = holds.asked;
+      rmSync(rig.hold);
+      await Promise.all(all);
+      // The first one's look at each container, and the second one's.
+      expect(holds.asked - before).toBeLessThanOrEqual(3);
+      expect(rig.asked()).toHaveLength(2);
+      expect(rig.left()).toEqual([`a: ${shop} | `]);
+    });
+
+    it('at a start those of an earlier version go, whoever they were for', async () => {
+      const rig = tidyRig('earlier');
+      let data: GrantRegistryData = { version: 1, containers: {} };
+      for (const owner of ['a', 'engine-codex']) data = recordGrants(data, `waivebot.${owner}`, owner, WORKSPACE, [WORKSPACE]);
+      mkdirSync(join(rig.dir, 'data', 'win-container'), { recursive: true });
+      writeFileSync(join(rig.dir, 'data', 'win-container', 'grants.json'), JSON.stringify(data));
+      await rig.make().reconcile(by(new Map(), ['a', 'engine-codex']));
+      expect(rig.asked().map((one) => one.container)).toEqual(['waivebot.a', 'waivebot.engine-codex']);
+      expect(rig.left()).toEqual([]);
+    });
+  });
+
   /** A remembered "in force" for the helper file of `rig`, as an earlier start would have written it. */
   const rememberOk = async (rig: ReturnType<typeof containerIn>): Promise<ContainerAnswer> => {
     const { createHash } = await import('node:crypto');

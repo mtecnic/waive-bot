@@ -752,7 +752,7 @@ export class AgentHostSupervisor {
         try {
           const resolved = resolveSandboxPolicy(this.options.store.get(), message.botId, this.options.policyEnv);
           // A default workspace does not exist until a bot first needs it.
-          if (resolved !== null) await mkdir(resolved.workspaceRoot, { recursive: true });
+          if (resolved !== null && message.look !== true) await mkdir(resolved.workspaceRoot, { recursive: true });
           // With a worktree named, the answer is the rules moved onto that review copy, or nothing at all: a copy
           // that does not exist under this bot's own folder never falls back to the folder itself.
           policy = resolved === null || message.worktreeId === undefined ? resolved : forWorktree(resolved, message.worktreeId, this.options.policyEnv);
