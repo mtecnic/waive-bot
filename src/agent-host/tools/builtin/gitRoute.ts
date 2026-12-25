@@ -1,6 +1,7 @@
 import { realpath as fsRealpath } from 'node:fs/promises';
 import { posix, win32 } from 'node:path';
 import type { CommandRequest, RunnerCapabilities, SandboxPolicy } from '../../../shared/sandbox';
+import type { Settings } from '../../../shared/settings';
 import { classifyCommand } from './shellClassifier';
 import type { CommandClassification, CommandPart } from './shellClassifier';
 
@@ -10,8 +11,10 @@ import type { CommandClassification, CommandPart } from './shellClassifier';
  * Inside the Windows container a program cannot open the NUL device (measured on the PC: `nulDeviceClosed`),
  * and Git for Windows opens it at every start, so Git cannot run there at all. The owner decided what happens
  * instead: a command that starts Git is put to them every single time, and on their yes it runs OUTSIDE the
- * container, as every Windows command did before the container existed. Nothing is remembered for it, nothing
- * of the kind runs with nobody present, and nothing falls back to this route by itself.
+ * container, as every Windows command did before the container existed. A rule learned from the owner's own
+ * answers can give that yes (main/approvals/learnedGate.ts), decided by the main process alone. Nothing of the
+ * kind runs with nobody present unless the owner switched on that such a rule also answers then
+ * (`gitMayRunAlone`), and nothing falls back to this route by itself.
  *
  * What counts as "starts Git" is decided here, narrowly, from what the command classifier read:
  *
@@ -37,6 +40,20 @@ const GIT = 'git';
 /** Whether the container in force is one Git cannot start in, so that a Git command has to ask and run outside it. */
 export function gitNeedsOutside(capabilities: RunnerCapabilities): boolean {
   return capabilities.kind === 'windows-sandbox' && capabilities.available && capabilities.fsWriteConfined && capabilities.nulDeviceClosed === true;
+}
+
+/**
+ * Whether the owner switched on that a learned Git rule also answers with nobody present. Only then is a Git
+ * command of unattended work put to the main process at all, which lets it run where such a rule covers it and
+ * refuses it otherwise. Settings that cannot be read are "no".
+ */
+export function gitMayRunAlone(settings: () => Settings): boolean {
+  try {
+    const { enabled, gitAlone } = settings().approvals.learning;
+    return enabled && gitAlone;
+  } catch {
+    return false;
+  }
 }
 
 function isFullPath(path: string): boolean {
@@ -101,7 +118,7 @@ export async function commandUsesGit(classification: Pick<CommandClassification,
 
 /** What a workflow is told when its check command is a Git command on a PC where Git only runs outside the container. */
 export const GIT_CHECK_REFUSED =
-  'The check command was not run: it is a Git command, and on this PC Git cannot start inside the protective container. Outside it a Git command runs only after you approve it while you are there, so it is never run by a workflow. Use a check that does not need Git.';
+  'The check command was not run: it is a Git command, and on this PC Git cannot start inside the protective container. Outside it, only a Git command a bot asked for can run, never the check command of a workflow. Use a check that does not need Git.';
 
 /**
  * The same question for a command line that has not been classified yet (a workflow's check command). A line

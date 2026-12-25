@@ -23,7 +23,7 @@ import type { TickedRows } from '../sheetTicks';
 import { payloadHash } from './hash';
 import { SheetRowCount } from './sheetRowCount';
 import type { LearnedAtom, LearnedNotice, LearnedRule, LearnProgress } from '../../shared/learnedTrust';
-import { patternKey } from './learnedGate';
+import { isPush, ownClickOnly, patternKey } from './learnedGate';
 import type { Judged, LearnedGate, LearnPlace } from './learnedGate';
 import type { ConnectionGone } from './rules';
 import { connectionOfRuleKey, GATE_HELD_CLASSES, grantCovers, HOME_CLASSES, LEARNED_TRUST_REASONS, levelUnderGate, mustAlwaysAsk, resolveRequest, ruleFor, runsOutsideContainer } from './rules';
@@ -480,10 +480,13 @@ export class ApprovalInbox {
       }
 
       // A command that would run outside the protective container is never left waiting for later: by the time
-      // somebody answered, it would run with nobody watching. Nor does a learned rule answer for it: a rule
-      // answers for a Git command only while the owner is at the app. The host refuses it before asking; this
-      // is the same rule held here, where the decision is made.
-      if (request.unattended && runsOutsideContainer(request)) return this.refuse(request, hash, 'outside-container-unattended');
+      // somebody answered, it would run with nobody watching. Nor does a learned rule answer for it, unless the
+      // owner switched on that Git rules also answer while they are away (off unless they do); then it is refused
+      // a few lines down where no rule covers it. The host refuses it before asking; this is the same rule held
+      // here, where the decision is made.
+      const outsideAlone = request.unattended && runsOutsideContainer(request);
+      const learning = settings.approvals.learning;
+      if (outsideAlone && !(learning.enabled && learning.gitAlone && !messaging)) return this.refuse(request, hash, 'outside-container-unattended');
       // Nor is a lock, a door or a script of the owner's home: a yes given hours later would open it hours later.
       // Here it is not enough that the asker says somebody is there. A goal says so for as long as it runs, and so
       // do its helpers, while the owner has long gone; so what counts is the kind of conversation (`homeSecureMayAsk`).
@@ -520,7 +523,7 @@ export class ApprovalInbox {
         }
         if (judged !== null) {
           const rules = this.deps.learned.store.covering(bot.id, judged.atoms);
-          if (rules !== null && judged.held === null && this.deps.learned.admit(request, place, now)) {
+          if (rules !== null && judged.held === null && (await this.deps.learned.admit(request, place, now, judged))) {
             const approvalId = newId();
             const recorded = await this.recordStrict({
               ...auditBase(request, hash),
@@ -533,11 +536,14 @@ export class ApprovalInbox {
             const token = this.issueToken(approvalId, hash, 'allow-once', request, now);
             const issued = this.tokens.get(approvalId);
             if (git !== undefined && issued !== undefined) issued.git = git;
-            return { outcome: 'approved', token, via: 'rule', ...(git !== undefined ? { repository: git.repo } : {}) };
+            return { outcome: 'approved', token, via: 'rule', ...(git !== undefined ? { repository: git.repo } : {}), ...(judged.ownWords === true ? { ownWords: true as const } : {}) };
           }
           learn = this.deps.learned.progress(bot.id, judged, place);
         }
       }
+
+      // Nobody is there and no rule answered: such a command is refused, never left waiting.
+      if (outsideAlone) return this.refuse(request, hash, 'outside-container-unattended');
 
       // Only a person can answer from here.
       const open = [...this.items.values()];
@@ -830,7 +836,7 @@ export class ApprovalInbox {
     const { git, request } = issued;
     let holds = false;
     try {
-      const found = await this.judgeItem(request, this.deps.now());
+      const found = await this.judgeItem(request, this.deps.now(), undefined, true);
       holds = found !== null && found.judged.held === null && patternKey(found.judged.atoms) === patternKey([git]) && this.deps.learned?.store.covering(request.botId, [git]) != null;
     } catch (err) {
       logFault(err);
@@ -968,12 +974,16 @@ export class ApprovalInbox {
         // rule may run under just now, learning is switched off, a file is not the bot's own), everything of
         // this bot the request could have matched. That last, wider step is taken only for a request learned
         // trust is about in the first place: not one the rule on risky combinations holds, not one from a turn
-        // on a messaging platform, and not a Git command of a kind that is never learned (`couldHaveMatched`).
+        // on a messaging platform (a push in the owner's own conversation there excepted), and not a Git command of
+        // a kind that is never learned (`couldHaveMatched`).
         if (found !== null) await gate.store.noteDenied(item.botId, found.judged.atoms);
         if (shown !== undefined && (found === null || patternKey(shown) !== patternKey(found.judged.atoms))) await gate.store.noteDenied(item.botId, shown);
-        if (found === null && this.learnable(item)) {
-          const matches = gate.couldHaveMatched(asked, inspected);
-          if (matches !== null) await gate.store.forget(item.botId, matches);
+        // A no to one push is a no to sending from that repository: whatever branch, address or form it had. Where the
+        // app cannot say which repository it was about, it is a no to sending from any. It holds for every bot that
+        // works in that folder.
+        if ((found === null || isPush(inspected)) && this.learnable(item)) {
+          const matches = await gate.couldHaveMatched(asked, inspected, this.inOwnersConversation(asked));
+          if (matches !== null) await gate.store.forget(item.botId, matches, await gate.pushesOfOtherBots(asked, inspected));
         }
       } else if (found !== null && shown !== undefined && patternKey(shown) === patternKey(found.judged.atoms)) {
         // A yes counts only when the request still has the very pattern the card showed. Something changed in
@@ -990,7 +1000,7 @@ export class ApprovalInbox {
         }
         if (made.length === 0) {
           const count = await gate.store.noteAllowed(botId, judged.atoms);
-          if (count >= needed && place.level === 'full') {
+          if (count >= needed && place.level === 'full' && !judged.atoms.some(ownClickOnly)) {
             made = await gate.store.create(botId, judged.atoms, 'full-auto');
             if (made.length > 0) {
               try {
@@ -1009,6 +1019,16 @@ export class ApprovalInbox {
     }
   }
 
+  /** Whether a request comes from the owner's own conversation with the bot on a messaging platform, as this process sees it. */
+  private inOwnersConversation(request: ApprovalRequestInput): boolean {
+    try {
+      return request.sessionId !== undefined && isMessagingSession(request.sessionId) && !request.unattended && this.deps.ownerAtMessaging?.(request) === true;
+    } catch (err) {
+      logFault(err);
+      return false;
+    }
+  }
+
   /** Whether a request is one of the two kinds learned trust is about at all (the same check as when it came in). */
   private learnable(item: ApprovalRequestInput): boolean {
     const reason = mustAlwaysAsk(item);
@@ -1016,12 +1036,12 @@ export class ApprovalInbox {
   }
 
   /** The pattern of a stored request and where it stands, worked out from the request itself; null when it has none. */
-  private async judgeItem(item: ApprovalRequestInput, now: Date, inspected?: Awaited<ReturnType<LearnedGate['inspectGit']>>): Promise<{ judged: Judged; place: LearnPlace } | null> {
+  private async judgeItem(item: ApprovalRequestInput, now: Date, inspected?: Awaited<ReturnType<LearnedGate['inspectGit']>>, admitted = false): Promise<{ judged: Judged; place: LearnPlace } | null> {
     const gate = this.deps.learned;
     if (gate === undefined) return null;
     const place = this.placeOfItem(item);
     if (place === null) return null;
-    const judged = await gate.judge(requestOf(item), place, now, inspected);
+    const judged = await gate.judge(requestOf(item), place, now, inspected, admitted);
     return judged === null ? null : { judged, place };
   }
 

@@ -66,8 +66,8 @@ export function LearnedRules() {
       )}
       {rules.length === 0 ? (
         <p className="muted" data-testid="learned-empty">
-          Nothing yet. Sending mail, and on Windows a Git command, ask every time. After you have allowed the same thing several times in a row, the request offers “Allow and stop asking for this”, and what you choose there is listed here. A Git push, and
-          a Git command that can throw work away, always ask.
+          Nothing yet. Sending mail, and on Windows a Git command, ask every time. After you have allowed the same thing several times in a row, the request offers “Allow and stop asking for this”, and what you choose there is listed here. A Git command
+          that can throw work away always asks, and so does a Git push, unless you switched on in Settings that it can stop asking.
         </p>
       ) : (
         <>
@@ -76,8 +76,8 @@ export function LearnedRules() {
           </p>
           <p className="muted">
             Each address stands by itself: a message you allowed to several people is listed once for each of them, and a later message to just one of them goes without asking too. A message still asks when the bot has read things other people wrote
-            earlier in the same conversation or task (unless the bot is at Full auto), when it carries a file that came from outside, and after the daily limit. A Git command goes without asking only while you are at the app (never in a scheduled
-            task), never for a push, and asks again whenever the app finds something in the folder it does not know to be harmless.
+            earlier in the same conversation or task (unless the bot is at Full auto), when it carries a file that came from outside, and after the daily limit. Unless you switched it on in Settings, a Git command goes without asking only while you
+            are at the app (never in a scheduled task), and never for a push. It asks again whenever the app finds something in the folder it does not know to be harmless.
           </p>
           <ul className="approvals-grant-list">
             {rules.map((rule) => (
