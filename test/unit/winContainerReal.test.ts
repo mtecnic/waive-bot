@@ -930,7 +930,15 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     // Another program holds the turn, as a helper does that is opening a folder with very many files.
     const holding = join(base, 'holding.txt');
     const letGo = join(base, 'let-go.txt');
-    const hold = `$m = New-Object System.Threading.Mutex($false, 'waivebot-run-rights'); $null = $m.WaitOne(); Set-Content -Path '${holding}' -Value 'x'; while (-not (Test-Path '${letGo}')) { Start-Sleep -Milliseconds 100 }; $m.ReleaseMutex()`;
+    // Only .NET, no command. This shell gets next to no environment, so for the first command it is given, New-Object
+    // too, it goes through every module on the computer: on the CI machine that alone could take a minute.
+    const hold = [
+      "$zero = [DateTime]::new(1970, 1, 1, 0, 0, 0, [DateTimeKind]::Utc); $running = [int64]([DateTime]::UtcNow - $zero).TotalMilliseconds;",
+      "$m = [System.Threading.Mutex]::new($false, 'waivebot-run-rights'); try { $null = $m.WaitOne() } catch [System.Threading.AbandonedMutexException] { };",
+      "[Console]::Out.WriteLine('running=' + [string]$running + ' turn=' + [string][int64]([DateTime]::UtcNow - $zero).TotalMilliseconds);",
+      `[System.IO.File]::WriteAllText('${holding}', 'x'); while (-not [System.IO.File]::Exists('${letGo}')) { [System.Threading.Thread]::Sleep(100) }; $m.ReleaseMutex()`,
+    ].join(' ');
+    const asked = Date.now();
     const holder = runHostProgram({ file: join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), args: ['-NoProfile', '-NonInteractive', '-Command', hold], cwd: base, env: hostEnvForTools, timeoutMs: 100_000 });
     try {
       await expect.poll(() => existsSync(holding), { timeout: 60_000 }).toBe(true);
@@ -949,7 +957,9 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
       expect(result.stdout, told(result)).toContain('my turn');
     } finally {
       writeFileSync(letGo, 'x');
-      await holder;
+      const { stdout, stderr, exitCode } = await holder;
+      const [running, turn] = [/running=(\d+)/, /turn=(\d+)/].map((part) => Number(part.exec(stdout)?.[1]) - asked);
+      console.log(`[winContainerReal.test] the program that holds the turn: running after ${String(running)} ms, had the turn after ${String(turn)} ms, exit ${String(exitCode)}, error output: ${stderr.trim() || '(none)'}`);
     }
     for (const policy of [known, fresh]) await container.revokeOwner(policy.botId);
   });
