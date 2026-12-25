@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { METHODS, PLAIN_FUNCTIONS, PLAIN_TYPES, readPowershell, VALUE_TYPES } from '../../src/agent-host/tools/builtin/psReader';
-import { classifyCommand } from '../../src/agent-host/tools/builtin/shellClassifier';
+import { WRITERS } from '../../src/agent-host/tools/builtin/psCommands';
+import { classifyCommand, POWERSHELL_ALIASES } from '../../src/agent-host/tools/builtin/shellClassifier';
 import { plainGitWords } from '../../src/main/approvals/gitCheck';
 import { makeTempDir, removeTempDir, WINDOWS } from '../fixtures/platform';
 import { EVERYDAY_POWERSHELL } from '../fixtures/everydayPowershell';
@@ -227,6 +228,34 @@ for (const name of ['pwsh', 'powershell'] as const) {
       expect(differences(lines, told), shell.version).toEqual([]);
       // Nearly all of them are lines PowerShell takes as well, so they do show something.
       expect(told.filter((one) => one.refused).length).toBeLessThan(lines.length / 20);
+    }, LONG);
+
+    it('the short names of commands, and every parameter of the commands that write, are the ones PowerShell has', async (context) => {
+      const dir = makeTempDir('wb-powershell-');
+      dirs.push(dir);
+      const shell = await realPowershell(name, dir);
+      if (shell === null) {
+        expect(ON_CI, `${name} was not found, and on CI it has to be there`).toBe(false);
+        context.skip();
+        return;
+      }
+      const short = (await shell.tell('Get-Alias | ForEach-Object { "$($_.Name) $($_.Definition)" }')).split(/\r?\n/).filter((line) => line !== '').map((line) => line.toLowerCase().split(' ') as [string, string]);
+      expect(short.length).toBeGreaterThan(80);
+      // `md` is a function of its own there and makes a folder; `ise` starts the editor; `sc` is a program as well, and asks.
+      const wrong = short.filter(([from, to]) => POWERSHELL_ALIASES[from] !== to && !(from === 'md' && to === 'mkdir'));
+      expect(wrong.filter(([from]) => from !== 'ise' && from !== 'sc'), shell.version).toEqual([]);
+
+      const ask = `foreach ($n in ${Object.keys(WRITERS).map((one) => `'${one}'`).join(',')}) { foreach ($p in (Get-Command $n).Parameters.Values) { $at = @($p.ParameterSets.Values | ForEach-Object { $_.Position } | Where-Object { $_ -ge 0 }); "$n $($p.Name) $($p.SwitchParameter) $(if ($at.Count) { $at[0] } else { '-' }) $($p.Aliases -join ',')" } }`;
+      const theirs = (await shell.tell(ask)).split(/\r?\n/).filter((line) => line !== '');
+      expect(theirs.length).toBeGreaterThan(300);
+      const odd = theirs.flatMap((line) => {
+        const [command = '', parameter = '', isSwitch, at = '-', others = ''] = line.toLowerCase().split(' ');
+        const of = WRITERS[command]?.byName;
+        const ours = of?.get(parameter);
+        const same = ours !== undefined && (ours.use === 'switch') === (isSwitch === 'true') && (ours.at === undefined ? '-' : String(ours.at)) === at && others.split(',').every((other) => other === '' || of?.get(other) === ours);
+        return same ? [] : [line];
+      });
+      expect(odd, shell.version).toEqual([]);
     }, LONG);
 
     it('thousands of lines put together at random, only taken apart', async (context) => {

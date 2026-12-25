@@ -140,7 +140,8 @@ export const POWERSHELL_CORPUS: readonly CorpusEntry[] = [
   ['Remove-Item -Recurse -Force .\\build', 'D'],
   ['rm temp.log', 'D', ['shell:remove-item']],
   ['del *.bak', 'D', ['shell:remove-item']],
-  ['rd /s /q cache', 'D', ['shell:remove-item']],
+  // The way of cmd. PowerShell takes `/s` and `/q` for places and gives an error.
+  ['rd /s /q cache', 'DO', ['shell:remove-item']],
   ['ri -Force notes.txt', 'D'],
   ['rmdir drafts', 'D'],
   ['Clear-Content log.txt', 'D'],

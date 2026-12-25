@@ -46,15 +46,15 @@ export type PsDoing = Placed &
     | { kind: 'assign'; names: string[]; environment: boolean }
     /** Something is worked out or just stands there, and is printed. */
     | { kind: 'value'; literal: boolean; writes: PsWord[] }
-    /** `if`, a loop, a function: what is in it is on the list before it. */
-    | { kind: 'flow'; word: string }
+    /** `if`, a loop, a function: what is in it is on the list before it. `defines`: the name of the function. */
+    | { kind: 'flow'; word: string; defines?: string }
   );
 
 type Node = (
   | { kind: 'literal'; word: PsWord }
   | { kind: 'variable'; name: string; drive: string }
-  /** `$x.a`, `$x[0]`: a place in what a variable holds. */
-  | { kind: 'member'; name: string }
+  /** `$x.a`, `$x[0]`: a place in what a variable holds, and how many steps in. `index`: the last step is in square brackets. */
+  | { kind: 'member'; name: string; steps: number; index: boolean }
   | { kind: 'static'; type: string; name: string }
   | { kind: 'cast'; of: Node }
   | { kind: 'list'; of: Node[] }
@@ -62,14 +62,30 @@ type Node = (
 ) & {
   /** Certain to be a text, and not a file or anything else that has methods of the same names. */
   text?: true;
+  /** Made by this line: a table, a list, or rows read from a file. */
+  made?: Made;
 };
+/** `rows` are what `Import-Csv` and `ConvertFrom-Json` give: fresh ones, with nothing in them but texts, numbers and more of the same. */
+type Made = 'table' | 'list' | 'rows';
+/** Where the rows that go through a pipe or a loop come from: straight from one of these commands, from a variable of this name, or from anywhere (null). */
+type Rows = { from: string } | true | null;
+/** What a pipeline gives: rows, or a new thing of a type that holds values (`New-Object System.Collections.ArrayList`). */
+type Gives = Rows | 'new';
+/** What a variable is given somewhere in the line. */
+type Given = Made | { row: Rows } | null;
 
 const OTHER: Node = { kind: 'other' };
 const TEXT: Node = { kind: 'other', text: true };
+const LIST: Node = { kind: 'other', made: 'list' };
+const ROWS: Node = { kind: 'other', made: 'rows' };
 
 class NotKnown extends Error {}
 
 const words = (text: string): ReadonlySet<string> => new Set(text.split(' '));
+
+/** Commands that give fresh rows, and those that hand on the ones they get. */
+const GIVES_ROWS = words('import-csv ipcsv convertfrom-csv convertfrom-json');
+const PASSES_ROWS = words('where-object where ? sort-object sort');
 
 /** Methods that give a new value and change nothing outside the script, whatever they are called on. The last few change a list or a text the script itself made. */
 export const METHODS = words(
@@ -77,6 +93,8 @@ export const METHODS = words(
     'gethashcode gettype tochararray adddays addhours addminutes addseconds addmonths addyears tolocaltime touniversaltime toshortdatestring tolongdatestring toshorttimestring subtract containskey ' +
     'containsvalue ismatch match matches getenumerator toarray add addrange append appendline insert',
 );
+/** Those that change what they are called on. */
+const FILLS = words('add addrange append appendline insert');
 /** What gives back a text, whatever it is called on. */
 const TEXT_METHODS = words('tostring trim trimstart trimend tolower toupper tolowerinvariant toupperinvariant substring padleft padright toshortdatestring tolongdatestring toshorttimestring');
 /** Types that hold a value and do nothing by being made. */
@@ -88,11 +106,20 @@ export const VALUE_TYPES = words(
 export const PLAIN_TYPES = words('math string char int int32 int64 long double decimal single float bool boolean byte datetime datetimeoffset timespan guid regex version convert uri io.path bitconverter');
 /** Functions of other types that only look something up, or read a file like `Get-Content` does. */
 export const PLAIN_FUNCTIONS = words('environment::getfolderpath environment::getenvironmentvariable io.file::exists io.file::readalltext io.file::readalllines io.directory::exists text.encoding::getencoding');
+/** Variables that hold a folder of Windows or of the owner's. */
+const WINDOWS_FOLDERS = words('userprofile home appdata localappdata programdata allusersprofile programfiles programfiles(x86) programw6432 commonprogramfiles systemroot windir systemdrive homedrive homepath public temp tmp onedrive onedriveconsumer onedrivecommercial');
+const OWN_FOLDERS = words('home pshome profile');
 /** Places a type holds that may be given a value. */
 const TYPE_PLACES = words('console::outputencoding console::inputencoding');
 /** What steers PowerShell itself: how commands are found, and what they are given unasked. */
-const STEERING = words(
+export const STEERING = words(
   'executioncontext psdefaultparametervalues psnativecommandargumentpassing psnativecommanduseerroractionpreference psmoduleautoloadingpreference pscmdlet psscriptroot pscommandpath psboundparameters psitem myinvocation host home pwd args input this _',
+);
+/** Variables PowerShell has by itself. Giving some of them a value fails, and what they hold stays. */
+const BUILT_IN = words(
+  'confirmpreference debugpreference enabledexperimentalfeatures error erroractionpreference errorview event eventargs eventsubscriber false foreach formatenumerationlimit informationpreference iscoreclr islinux ismacos iswindows lastexitcode ' +
+    'matches maximumhistorycount nestedpromptlevel null outputencoding pid profile progresspreference psculture psedition psemailserver pshome pssessionapplicationname pssessionconfigurationname pssessionoption psstyle psuiculture ' +
+    'psversiontable sender shellid sourceargs sourceeventargs stacktrace switch true verbosepreference warningpreference whatifpreference',
 );
 /** Words a statement can begin with that are no commands. Those without a form of their own below are not known. */
 const KEYWORDS = words(
@@ -106,7 +133,8 @@ const STEERING_INSIDE = words('psdefaultparametervalues host myinvocation psboun
 /** Behind a word, a text or a bracket: what ends it. */
 const END = /(?=[\s;|)}]|$)/y;
 const NUMBER = /(?:0x[\da-f]{1,16}(?=[\s;|)}\],]|$)|(?:\d{1,30}(?:\.\d{1,30})?|\.\d{1,30})(?:e[+-]?\d{1,3})?[ld]?(?:[kmgtp]b)?(?=[\s;|)}\],]|\.\.|[-+*/%][\d$(]|$))/iy;
-const VARIABLE = /\$(?:(env|global|script|local|private|using):)?([\p{L}_][\p{L}\p{N}_]*|\?)/iuy;
+/** A `?` belongs to the name: `"$HOME?\\x"` is not in the home folder. */
+const VARIABLE = /\$(?:(env|global|script|local|private|using):)?([\p{L}_][\p{L}\p{N}_?]*|\?)/iuy;
 const BRACED = /\$\{(?:(env):)?([\p{L}_][\p{L}\p{N}_]*(?:\(x86\))?)\}/iuy;
 const WORD_OPERATOR = /-(?:[ic]?(?:eq|ne|gt|ge|lt|le|like|notlike|match|notmatch|contains|notcontains|in|notin|replace|split)|join|and|or|xor|band|bor|bxor|shl|shr|f)(?=[\s('"$@[\d])/iy;
 const TYPE_OPERATOR = /-(is|isnot|as)(?=[\s[])/iy;
@@ -143,6 +171,12 @@ class Reader {
   private readonly loose: { at: number; word: PsWord }[] = [];
   private replacing = 0;
   private readonly doings: PsDoing[] = [];
+  /** For every variable, what it is given anywhere in the line. */
+  private readonly given = new Map<string, Given[]>();
+  /** Every property that is given a value: of which variable, how far in, and whether the value is written down. */
+  private readonly placed: { name: string; row: Rows; steps: number; index: boolean; plain: boolean }[] = [];
+  /** What `$_` is here, as far as it is a row. */
+  private row: Rows = null;
 
   constructor(
     private readonly text: string,
@@ -151,7 +185,47 @@ class Reader {
 
   all(): PsDoing[] {
     this.statements('');
+    // Letters that are an `s`, an `i` or a `k` to PowerShell where a name is concerned.
+    if (this.placed.length > 0 && (/[\u017f\u0130\u0131\u212a]/.test(this.text) || !this.placed.every((one) => this.ownThing(one)))) this.no();
     return this.doings;
+  }
+
+  /**
+   * Whether a property that is given a value belongs to something this line made. On anything else it can reach what
+   * PowerShell itself works with (`$command.Module.SessionState…`, `$drive.CurrentLocation`), or change a file.
+   *
+   * Asked at the end, because a loop comes back to where a variable was given something else further down.
+   */
+  private ownThing(one: { name: string; row: Rows; steps: number }): boolean {
+    const every = (name: string, right: (given: Given) => boolean): boolean => {
+      const all = this.given.get(name) ?? [];
+      return all.length > 0 && all.every(right) && !this.namedInACommand(name);
+    };
+    const pure = (name: string): boolean => every(name, (given) => given === 'rows');
+    // A list stays what it is as long as nothing is put at a place in it. A table is no list, whatever is put in it.
+    const rows = (from: Rows): boolean => from !== null && (from === true || pure(from.from)) && this.placed.every((put) => !put.index || every(put.name, (given) => given === 'table'));
+    if (one.name === '_') return one.steps === 1 && rows(one.row) && !this.namedInACommand('_') && !this.namedInACommand('psitem');
+    if (STEERING.has(one.name) || BUILT_IN.has(one.name)) return false;
+    if (one.steps === 1) return every(one.name, (given) => typeof given === 'string' || (given !== null && rows(given.row)));
+    return pure(one.name) && this.placed.every((put) => put.plain) && !this.doings.some((doing) => doing.kind === 'command' && doing.name.text.toLowerCase() === 'add-member');
+  }
+
+  /** `-OutVariable x`, `Set-Variable x`: a command that may give this variable something. */
+  private namedInACommand(name: string): boolean {
+    return this.doings.some((doing) => doing.kind === 'command' && doing.args.some((word) => word.text.toLowerCase().split(/[,:+]/).includes(name)));
+  }
+
+  private gives(name: string, what: Given): void {
+    this.given.set(name, [...(this.given.get(name) ?? []), what]);
+  }
+
+  /** Reads something in which `$_` is this. */
+  private withRow<T>(row: Rows, read: () => T): T {
+    const before = this.row;
+    this.row = row;
+    const out = read();
+    this.row = before;
+    return out;
   }
 
   // ---------------------------------------------------------------- the smallest steps
@@ -265,7 +339,8 @@ class Reader {
         const item = this.take(VARIABLE);
         if (item === null || item[1] !== undefined || STEERING.has((item[2] as string).toLowerCase()) || !this.blanks() || this.take(/in(?=[\s($'"@])/iy) === null) this.no();
         this.blanks(true);
-        this.inside(() => this.pipeline(true));
+        const rows = this.inside(() => this.pipeline(true));
+        this.gives((item[2] as string).toLowerCase(), { row: rows === 'new' ? null : rows });
         this.blanks(true);
         this.want(')');
         this.block();
@@ -289,16 +364,18 @@ class Reader {
         this.condition();
         this.blanks(true);
         this.want('{');
-        this.inside(() => {
-          for (;;) {
-            while (this.blanks(true) || this.take(/;/y) !== null);
-            if (this.is('}')) break;
-            if (this.is('{')) this.block();
-            else if (this.here(/['"]/y)) this.string();
-            else if (this.take(/[\w.*?-]+(?=[\s{])/y) === null) this.no();
-            this.block();
-          }
-        });
+        this.inside(() =>
+          this.withRow(null, () => {
+            for (;;) {
+              while (this.blanks(true) || this.take(/;/y) !== null);
+              if (this.is('}')) break;
+              if (this.is('{')) this.block();
+              else if (this.here(/['"]/y)) this.string();
+              else if (this.take(/[\w.*?-]+(?=[\s{])/y) === null) this.no();
+              this.block();
+            }
+          }),
+        );
         this.want('}');
         break;
       case 'try': {
@@ -310,19 +387,24 @@ class Reader {
             this.blanks();
             if (this.take(/,/y) !== null) this.blanks();
           }
-          this.block();
+          this.withRow(null, () => this.block());
           handled = true;
         }
         if (this.follows(/finally(?![\w-])/iy)) this.block();
         else if (!handled) this.no();
         break;
       }
-      case 'function':
-        if (!this.blanks() || this.take(/[a-z][\w-]*(?=[\s({])/iy) === null) this.no();
+      case 'function': {
+        const defines = this.blanks() ? this.take(/[a-z][\w-]*(?=[\s({])/iy)?.[0].toLowerCase() : undefined;
+        if (defines === undefined) this.no();
         this.blanks();
-        if (this.is('(')) this.parameters();
-        this.block();
-        break;
+        this.withRow(null, () => {
+          if (this.is('(')) this.parameters();
+          this.block();
+        });
+        this.tell({ kind: 'flow', word, defines }, from, true);
+        return;
+      }
       default:
         this.no();
     }
@@ -372,7 +454,7 @@ class Reader {
       const node = this.assignmentOrChain(true);
       this.blanks(true);
       this.want(')');
-      return node.kind === 'literal' ? node : node.text === true ? TEXT : OTHER;
+      return node.kind === 'literal' ? node : node.text === true ? TEXT : { kind: 'other', ...(node.made !== undefined ? { made: node.made } : {}) };
     });
   }
 
@@ -406,7 +488,7 @@ class Reader {
       this.blanks(true);
       if (this.is(')')) return;
       for (;;) {
-        while (this.take(/\[Parameter\((?:[a-z]+(?: ?= ?(?:\$true|\$false|\d+))?(?:, ?)?)*\)\]/iy) !== null) this.blanks(true);
+        while (this.take(/\[Parameter\((?:[a-z]+(?: ?= ?(?:\$true|\$false|\d+))?(?:, ?[a-z]+(?: ?= ?(?:\$true|\$false|\d+))?)*)?\)\]/iy) !== null) this.blanks(true);
         const type = this.take(TYPE);
         if (type !== null) {
           if (!valueType(type)) this.no();
@@ -414,6 +496,7 @@ class Reader {
         }
         const name = this.take(VARIABLE);
         if (name === null || name[1] !== undefined || STEERING.has((name[2] as string).toLowerCase())) this.no();
+        this.gives((name[2] as string).toLowerCase(), null);
         this.blanks(true);
         if (this.take(/=(?!=)/y) !== null) {
           this.blanks(true);
@@ -431,26 +514,42 @@ class Reader {
   private assignmentOrChain(quiet: boolean): Node {
     const from = this.at;
     if (!this.beginsValue()) {
-      this.pipeline(quiet);
-      this.chained(quiet);
-      return OTHER;
+      const gives = this.pipeline(quiet);
+      if (this.chained(quiet)) return OTHER;
+      return gives === 'new' ? { kind: 'other', made: 'table' } : gives === true ? ROWS : OTHER;
     }
     const node = this.expression();
     this.blanks();
     if (this.here(ASSIGN)) {
       const target = this.target(node);
-      this.take(ASSIGN);
+      const adds = (this.take(ASSIGN) as RegExpExecArray)[0] !== '=';
       this.blanks(true);
       const word = this.keyword();
-      if (word === null) this.inside(() => this.assignmentOrChain(true));
+      let value = OTHER;
+      if (word === null) value = this.inside(() => this.assignmentOrChain(true));
       else if (/^(?:if|switch|foreach|for|while|do|try)$/.test(word)) this.inside(() => this.statement());
       else this.no();
+      this.gave(node, value, adds);
       this.tell({ kind: 'assign', ...target }, from, target.environment);
       return OTHER;
     }
-    const more = this.behindValue(node, from, quiet);
+    const through = this.behindValue(node, from, quiet);
     const chained = this.chained(quiet);
-    return more || chained ? OTHER : node;
+    return chained || (through !== undefined && through !== true) ? OTHER : through === undefined ? node : ROWS;
+  }
+
+  /** Keeps what a variable, or a place in one, is given. */
+  private gave(node: Node, value: Node, adds: boolean): void {
+    if (node.kind === 'member') {
+      const plain = value.kind === 'literal' || value.text === true;
+      this.placed.push({ name: node.name === 'psitem' ? '_' : node.name, row: this.row, steps: node.steps, index: node.index, plain });
+      return;
+    }
+    const inner = node.kind === 'cast' ? node.of : node;
+    if (inner.kind === 'variable') {
+      // `$x += …` on a variable that was nothing before gives it the thing itself.
+      if (inner.drive !== 'env') this.gives(inner.name, value.kind === 'literal' || value.text === true ? 'table' : adds && value.made !== 'table' ? null : (value.made ?? null));
+    } else if (node.kind === 'list') for (const one of node.of) this.gave(one.kind === 'cast' ? one.of : one, OTHER, false);
   }
 
   /** `&& …` and `|| …`. True when there was one. */
@@ -484,20 +583,22 @@ class Reader {
 
   // ---------------------------------------------------------------- pipelines
 
-  private pipeline(quiet: boolean): void {
+  private pipeline(quiet: boolean): Gives {
     if (this.beginsValue()) {
       const from = this.at;
-      this.behindValue(this.expression(), from, quiet);
-      return;
+      const node = this.expression();
+      const through = this.behindValue(node, from, quiet);
+      return through === undefined ? rowsOf(node) : through;
     }
     this.pipelines += 1;
     const id = this.pipelines;
-    this.command(id, false);
-    this.piped(id);
+    const gives = this.command(id, false, null);
+    const through = this.piped(id, gives === 'new' ? null : gives);
+    return through === undefined ? gives : through;
   }
 
-  /** What may follow a value: a file it is written to, and commands behind a `|`. True when there was something. */
-  private behindValue(node: Node, from: number, quiet: boolean): boolean {
+  /** What may follow a value: a file it is written to, and commands behind a `|`. What comes out of these, and undefined when nothing followed. */
+  private behindValue(node: Node, from: number, quiet: boolean): Rows | undefined {
     const writes: PsWord[] = [];
     for (;;) {
       this.blanks();
@@ -507,19 +608,22 @@ class Reader {
     }
     if (!quiet || writes.length > 0) this.tell({ kind: 'value', literal: node.kind === 'literal', writes }, from, writes.length > 0);
     this.pipelines += 1;
-    return this.piped(this.pipelines) || writes.length > 0;
+    const through = this.piped(this.pipelines, writes.length > 0 ? null : rowsOf(node));
+    return through === undefined && writes.length > 0 ? null : through;
   }
 
-  private piped(id: number): boolean {
+  private piped(id: number, into: Rows): Rows | undefined {
+    let rows = into;
     let some = false;
     for (;;) {
       this.blanks();
-      if (!this.is('|') || this.is('||')) return some;
+      if (!this.is('|') || this.is('||')) return some ? rows : undefined;
       some = true;
       this.at += 1;
       this.blanks(true);
       if (this.beginsValue()) this.no();
-      this.command(id, true);
+      const gives = this.command(id, true, rows);
+      rows = gives === 'new' ? null : gives;
     }
   }
 
@@ -531,16 +635,17 @@ class Reader {
     if (!this.here(END)) this.no();
   }
 
-  private command(pipeline: number, piped: boolean): void {
+  /** One command. `into`: the rows that come to it through the pipe. */
+  private command(pipeline: number, piped: boolean, into: Rows): Gives {
     const from = this.at;
     const call = this.take(/&(?!&)/y) !== null;
     if (call) this.blanks();
     if (call && this.is('{')) {
-      this.block();
+      this.withRow(piped ? null : this.row, () => this.block());
       this.blanks();
       if (!this.here(/[;|)}]|\r?\n|$/y)) this.no();
       this.tell({ kind: 'flow', word: 'block' }, from, true);
-      return;
+      return null;
     }
     let name: PsWord;
     if (call && this.here(/['"]/y)) {
@@ -554,15 +659,34 @@ class Reader {
     }
     const args: PsWord[] = [];
     const writes: PsWord[] = [];
+    let ended = false;
+    const loops = /^(?:foreach-object|foreach|%|where-object|where|\?)$/i.test(name.text);
+    const placed = this.placed.length;
     for (;;) {
       const apart = this.blanks();
       if (this.here(/[;|)}]|\r?\n|&&|$/y)) break;
       // `%{ … }`
       if (!apart && !this.is('{')) this.no();
       if (this.here(/[1-6*]?>/y)) this.redirection(writes);
-      else args.push(this.argument());
+      else {
+        const first = args.length === 0 || (args.length === 1 && /^-(?:process|filterscript)$/i.test((args[0] as PsWord).text));
+        const word = this.withRow(loops && first ? into : null, () => this.argument());
+        // Behind a `--` no word is a parameter any more, and `-a:b` is two of them.
+        if (word.parameter !== undefined && ended) this.no();
+        ended ||= word.text === '--' && word.quotes.length === 0;
+        args.push(word);
+      }
     }
+    // Of two blocks the first runs before any row has come: `$_` is that of the command around it.
+    if (loops && args.filter((word) => word.block === true).length > 1 && this.placed.slice(placed).some((one) => one.name === '_')) this.no();
     this.tell({ kind: 'command', name, call, args, writes, pipeline, piped }, from, true);
+    if (writes.length > 0) return null;
+    if (GIVES_ROWS.has(name.text.toLowerCase())) return true;
+    if (name.text.toLowerCase() === 'new-object' && args.length === 1 && (args[0] as PsWord).known) {
+      const type = /^\[([a-z][\w.]*)((?:\[[\w., ]*\])?)\]$/i.exec(`[${(args[0] as PsWord).text}]`);
+      return type !== null && valueType(type) ? 'new' : null;
+    }
+    return PASSES_ROWS.has(name.text.toLowerCase()) ? into : null;
   }
 
   // ---------------------------------------------------------------- the words of a command
@@ -598,18 +722,23 @@ class Reader {
 
   /** `a, b, 'c'`: one word for a command of PowerShell's, whatever is in it. */
   private list(): PsWord {
-    let word = this.item();
+    const first = this.item();
+    let { text, known } = first;
+    let quotes: [number, number][] | null = null;
     for (;;) {
       const back = this.at;
       this.blanks();
       if (this.take(/,/y) === null) {
         this.at = back;
-        return word;
+        return quotes === null ? first : { text, quotes, known, exact: false };
       }
       this.blanks(true);
       const next = this.item();
-      const by = word.text.length + 1;
-      word = { text: `${word.text},${next.text}`, quotes: [...word.quotes, ...next.quotes.map(([from, to]): [number, number] => [from + by, to + by])], known: word.known && next.known, exact: false };
+      const by = text.length + 1;
+      quotes ??= [...first.quotes];
+      for (const [from, to] of next.quotes) quotes.push([from + by, to + by]);
+      text += `,${next.text}`;
+      known &&= next.known;
     }
   }
 
@@ -763,33 +892,49 @@ class Reader {
         const member = this.take(/[a-z_]\w*/iy)?.[0].toLowerCase();
         if (member === undefined) this.no();
         if (!this.is('(')) return this.behind({ kind: 'static', type: name, name: member });
-        // One of these writes a file, and the other is how a command is hidden.
-        const works = member === 'new' ? valueType(type) : PLAIN_TYPES.has(name) && type[2] === '' && member !== 'gettempfilename' && member !== 'frombase64string';
+        // Two of these write a file, and the third is how a command is hidden.
+        const works = member === 'new' ? valueType(type) : PLAIN_TYPES.has(name) && type[2] === '' && !/^(?:gettempfilename|frombase64string|compiletoassembly)$/.test(member);
         if (!works && !PLAIN_FUNCTIONS.has(`${name}::${member}`)) this.no();
+        const at = this.at;
         this.handed();
-        return this.behind(OTHER);
+        // The owner's desktop, documents and so on.
+        if (member === 'getfolderpath') this.loose.push({ at, word: { text: '~\\', quotes: [], known: true, exact: false } });
+        return this.behind(member === 'new' ? { kind: 'other', made: 'table' } : OTHER);
       }
       if (this.here(TYPE_ALONE)) return OTHER;
       if (!valueType(type)) this.no();
       this.blanks();
-      return { kind: 'cast', of: this.inside(() => this.operand()), ...(name === 'string' && type[2] === '' ? { text: true as const } : {}) };
+      const of = this.inside(() => this.operand());
+      // `[pscustomobject]$x` is the same thing as `$x`. A table, or a value that is written down, becomes a new one.
+      const made = of.made === 'table' && /^(?:pscustomobject|ordered|hashtable|psobject|object)$/.test(name);
+      return { kind: 'cast', of, ...(name === 'string' && type[2] === '' ? { text: true as const } : {}), ...(made ? { made: 'table' as const } : {}) };
     }
     return this.behind(this.primary());
   }
 
   private primary(): Node {
     if (this.is('$(') || this.is('@(')) {
+      const list = this.is('@(');
       this.at += 2;
       this.inside(() => this.statements(')'));
       this.want(')');
-      return OTHER;
+      return list ? LIST : OTHER;
     }
-    if (this.is('$')) return this.variable();
+    if (this.is('$')) {
+      const at = this.at;
+      const node = this.variable();
+      // `$p = $env:APPDATA`: the same as the place written down.
+      if (node.kind === 'variable' && (node.drive === 'env' ? WINDOWS_FOLDERS : OWN_FOLDERS).has(node.name) && !this.here(/\s*=(?!=)/y)) {
+        const [text, known] = this.told(node);
+        this.loose.push({ at, word: { text: `${text}\\`, quotes: [], known, exact: false } });
+      }
+      return node;
+    }
     if (this.here(/@?['"]/y)) return { kind: 'literal', word: this.string() };
     if (this.is('@{')) return this.table();
     if (this.is('(')) return this.bracket();
     if (this.is('{')) {
-      this.block();
+      this.withRow(null, () => this.block());
       return OTHER;
     }
     const number = this.take(NUMBER)?.[0];
@@ -802,21 +947,28 @@ class Reader {
     let node = before;
     for (;;) {
       if (this.is('..')) return node;
-      const root = node.kind === 'variable' && node.drive !== 'env' ? node.name : node.kind === 'member' ? node.name : null;
+      const root = node.kind === 'variable' && node.drive !== 'env' ? { name: node.name, steps: 1 } : node.kind === 'member' ? { name: node.name, steps: node.steps + 1 } : null;
       if (this.is('.')) {
         const name = this.take(/\.([a-z_]\w*)/iy)?.[1]?.toLowerCase();
         if (name !== undefined && this.is('(')) {
           if (name === 'where' || name === 'foreach') this.handedBlock();
           else if (METHODS.has(name)) {
-            const known = this.handed();
-            if (name === 'replace' && node.kind !== 'literal' && node.text !== true && !known) this.replacing += 1;
+            const text = node.kind === 'literal' || node.text === true;
+            const [known, place] = this.handed();
+            // On a file it puts another file in its place.
+            if (name === 'replace' && !text && (!known || place)) this.replacing += 1;
+            // Changes what it is called on: a list or a table this line made, or something PowerShell works with.
+            if (FILLS.has(name) && !text) {
+              if (node.kind !== 'member' && (node.kind !== 'variable' || node.drive !== '')) this.no();
+              this.placed.push({ name: node.name === 'psitem' ? '_' : node.name, row: this.row, steps: node.kind === 'member' ? node.steps + 1 : 1, index: true, plain: known });
+            }
           } else this.no();
           node = TEXT_METHODS.has(name) || (name === 'replace' && (node.kind === 'literal' || node.text === true)) ? TEXT : OTHER;
           continue;
         }
         // `$row.$column`
         if (name === undefined && (this.take(/\.\$[a-z_]\w*/iy) === null || this.is('(') || this.is(':'))) this.no();
-        node = root === null ? OTHER : { kind: 'member', name: root };
+        node = root === null ? OTHER : { kind: 'member', ...root, index: false };
         continue;
       }
       if (this.is('[')) {
@@ -827,7 +979,7 @@ class Reader {
           this.blanks(true);
         });
         this.want(']');
-        node = root === null ? OTHER : { kind: 'member', name: root };
+        node = root === null ? OTHER : { kind: 'member', ...root, index: true };
         continue;
       }
       if (node.kind === 'variable' && node.drive === '' && this.take(/(?:\+\+|--)(?=[\s;|)}]|$)/y) !== null) return OTHER;
@@ -836,25 +988,27 @@ class Reader {
     }
   }
 
-  /** `( … )` behind the name of a method: values only. True when all of them are fixed texts or numbers. */
-  private handed(): boolean {
+  /** `( … )` behind the name of a method: values only. Whether all of them are fixed texts or numbers, and whether the first is a place that begins at a root or climbs out of its folder. */
+  private handed(): [boolean, boolean] {
     this.want('(');
-    const known = this.inside(() => {
+    const found = this.inside((): [boolean, boolean] => {
       this.blanks(true);
-      if (this.is(')')) return true;
+      if (this.is(')')) return [true, false];
       const node = this.expression();
       this.blanks(true);
-      return (node.kind === 'list' ? node.of : [node]).every((one) => one.kind === 'literal' && one.word.known);
+      const all = node.kind === 'list' ? node.of : [node];
+      const first = all[0];
+      return [all.every((one) => one.kind === 'literal' && one.word.known), first?.kind === 'literal' && /^[\\/]+[^\\/]|(?:^|[\\/])\.\.[\\/]/.test(first.word.text)];
     });
     this.want(')');
-    return known;
+    return found;
   }
 
   /** `.Where({ … })`: with anything but a block it can call a method by its name. */
   private handedBlock(): void {
     this.want('(');
     this.blanks(true);
-    this.block();
+    this.withRow(null, () => this.block());
     this.blanks(true);
     this.want(')');
   }
@@ -886,7 +1040,7 @@ class Reader {
       }
     });
     this.want('}');
-    return OTHER;
+    return { kind: 'other', made: 'table' };
   }
 
   // ---------------------------------------------------------------- texts
@@ -1008,7 +1162,15 @@ class Reader {
 
   // ----------------------------------------------------------------
 
-  private tell(what: { kind: 'command'; name: PsWord; call: boolean; args: PsWord[]; writes: PsWord[]; pipeline: number; piped: boolean } | { kind: 'assign'; names: string[]; environment: boolean } | { kind: 'value'; literal: boolean; writes: PsWord[] } | { kind: 'flow'; word: string }, from: number, always = false): void {
+  private tell(
+    what:
+      | { kind: 'command'; name: PsWord; call: boolean; args: PsWord[]; writes: PsWord[]; pipeline: number; piped: boolean }
+      | { kind: 'assign'; names: string[]; environment: boolean }
+      | { kind: 'value'; literal: boolean; writes: PsWord[] }
+      | { kind: 'flow'; word: string; defines?: string },
+    from: number,
+    always = false,
+  ): void {
     // Inside something else only what acts is told: a command, a file that is written, the environment.
     if (!always && this.depth > 0) return;
     // Those of a command inside have been taken by it.
@@ -1017,6 +1179,12 @@ class Reader {
     this.doings.push({ ...what, from, to: this.at, texts: texts.map((text) => text.word), replaces: this.replacing > 0 });
     this.replacing = 0;
   }
+}
+
+/** The rows a value stands for when it is sent through a pipe or a loop. */
+function rowsOf(node: Node): Rows {
+  if (node.made === 'rows') return true;
+  return node.kind === 'variable' && node.drive === '' ? { from: node.name } : null;
 }
 
 /** A type's name as it is written in the lists above. */

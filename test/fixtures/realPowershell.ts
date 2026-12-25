@@ -137,6 +137,8 @@ export interface RealPowershell {
   version: string;
   /** Has every line taken apart; with `run`, carries each one out as well. The answers are in the order of the lines. */
   read(lines: readonly string[], options?: { run?: boolean }): Promise<Reading[]>;
+  /** Runs one command of the test's own and gives back what it prints. */
+  tell(command: string): Promise<string>;
 }
 
 /** One PowerShell by name, or null when this computer does not have it. `dir` is an empty folder of the test's own. */
@@ -165,6 +167,7 @@ export async function realPowershell(name: 'pwsh' | 'powershell', dir: string): 
   let count = 0;
   return {
     version,
+    tell: (command) => start(['-Command', command]),
     async read(lines, options = {}) {
       count += 1;
       const input = join(dir, `in${String(count)}`);

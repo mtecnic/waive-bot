@@ -305,7 +305,8 @@ describe('programs and wrappers', () => {
       ['md x', 'shell:new-item'],
       ['ren a b', 'shell:rename-item'],
       ['rni a b', 'shell:rename-item'],
-      ['sc a b', 'shell:set-content'],
+      // `Set-Content` in one PowerShell, and the program that changes services in the other.
+      ['sc a b', 'shell:sc'],
       ['ac a b', 'shell:add-content'],
       ['tee a', 'shell:tee-object'],
       ['chdir x', 'shell:set-location'],
@@ -1065,16 +1066,16 @@ describe('the exact words of a part (for whoever must know what a command really
       expect(ps(line).findings, line).toContain('destructive');
     }
     // A pair of brackets in the name is worked out first, and what is in it is on the list too.
-    expect(gits('$x,$y=$x[(1)]=git push')).toEqual([['push']]);
-    expect(ps('$x[(rm x)]=git push').findings).toEqual(['destructive', 'publishes', 'network']);
+    expect(gits('$x=@{};$y=$x[(1)]=git push')).toEqual([['push']]);
+    expect(ps('$x=@{};$x[(rm y)]=git push').findings).toEqual(['destructive', 'publishes', 'network']);
     // A quoted value is a value, and so is a number. `7z` is neither.
-    for (const line of ["$h['k']='rm x'", '$x = "rm x"', '$x = 5', '$x = 0x1F', '$x = 10mb', '$x = 1..5', '$x = .5', '$x = 1e3', '$x = -1', '$x = @(1)', '$x = [int]5', '$x = 5 + 3']) expect(ps(line).findings, line).toEqual([]);
+    for (const line of ["$h=@{};$h['k']='rm x'", '$x = "rm x"', '$x = 5', '$x = 0x1F', '$x = 10mb', '$x = 1..5', '$x = .5', '$x = 1e3', '$x = -1', '$x = @(1)', '$x = [int]5', '$x = 5 + 3']) expect(ps(line).findings, line).toEqual([]);
     expect(ps('$x = 7z a C:\\Windows\\k').findings).toContain('outside-workspace');
     expect(keys(ps('$x = 7z a k'))).toContain('shell:7z');
     // Neither is anything else that only begins like a number, and what holds a variable is not known.
     for (const [line, program] of [['$x=1e a', '1e'], ['$x=1\\evil', 'evil'], ['$x=1kbb', '1kbb'], ['$x=1u a', '1u']] as const) expect(ps(line).parts.map((part) => part.program), line).toContain(program);
     for (const line of ['$x=1$a', '$x=1$a+2', '$x=1:a', '$x=1\u00e9', "$x=0x'a'"]) expect(ps(line).opaque, line).toBe(true);
-    for (const line of ['$x=5+$y', '$x=2*$y', '$x=1..$n', '$a[$i]=0']) expect(ps(line).findings, line).toEqual([]);
+    for (const line of ['$x=5+$y', '$x=2*$y', '$x=1..$n', '$a=@{};$a[$i]=0']) expect(ps(line).findings, line).toEqual([]);
   });
 
   it('PowerShell: "&" behind "=" or "return" is the call operator, so what it runs is not known', () => {
@@ -1122,7 +1123,7 @@ describe('the exact words of a part (for whoever must know what a command really
     for (const line of ['$s.Delete()', '$null = $s.Delete()', 'echo $s.Delete()', 'echo a,$s.Delete()', "echo 'a'.Delete()", '$x = (1).Delete()', '$x = $s[0].Delete()', "$x = [IO.File]::Delete('a')", "echo [IO.File]::Delete('a')", "[Diagnostics.Process]::Start('a')", '$x = $s.$m()', '$x = $s."Delete"()', '$x = $s.Trim().Delete()', '$x = $s.Delete().Trim()', '$x = $s::Join()', 'return $s.Kill()', 'if (1) {} $s.Kill()']) {
       expect(ps(line).opaque, line).toBe(true);
     }
-    for (const line of ['$x = $s.Trim()', "$x = $s.Split(',')", "$x = $s.Replace('a','b').Trim()", '$x = [math]::Round($y, 2)', "$x = [IO.Path]::Combine('a','b')", 'echo $s.ToUpper()', '$null = $list.Add(1)', 'echo $s.Length']) {
+    for (const line of ['$x = $s.Trim()', "$x = $s.Split(',')", "$x = $s.Replace('a','b').Trim()", '$x = [math]::Round($y, 2)', "$x = [IO.Path]::Combine('a','b')", 'echo $s.ToUpper()', '$list = @{}; $null = $list.Add(1)', 'echo $s.Length']) {
       expect(ps(line).findings, line).toEqual([]);
     }
   });

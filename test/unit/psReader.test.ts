@@ -53,7 +53,7 @@ describe('what it does not know', () => {
       // A thing of a type that does something by being made.
       "'f' -as 'IO.StreamWriter'", "'f' -as $t", "[IO.StreamWriter]'f'", "1 -is [IO.StreamWriter]'f'", "$x[[IO.StreamWriter]'f']", "[Collections.Generic.List[IO.StreamWriter]]'f'", "[int][IO.StreamWriter]'f'", "[IO.StreamWriter] -join 'f'", "$x -is [IO.StreamWriter] -join 'f'", "[IO.StreamWriter]::new('f')", '[scriptblock]::Create($x)', "[ref]$x", "[IO.Path]::GetTempFileName()",
       // A word that begins or ends somewhere else than it looks.
-      "'x'.a=../bin/calc", "git push 'origin'--force", "git log a'b c'd", 'git log a`;calc', 'git log a`tb', 'git log $x=', 'git log $x..', "git log .$x", 'git log a#b', "git log 'a'#b", "git log $(1)#'\n; calc #'", 'git log a>b', 'git log>b', 'git log 7>b', 'echo $x$y', '$x.y(1)#z',
+      "'x'.a=../bin/calc", "git push 'origin'--force", "git log a'b c'd", 'git log a`;calc', 'git log a`tb', 'git log $x=', 'git log $x..', "git log .$x", 'git log a#b', "git log 'a'#b", "git log $(1)#'\n; calc #'", 'git log a>b', 'git log>b', 'git log 7>b', 'echo $x$y', 'git log -- -a:b', '$x.y(1)#z',
       // Another character for a quote, a blank, a dash or the end of a line.
       "git log 'x\u2019; calc; \u2018y'", 'git log "x\u201d; calc; \u201ey"', 'git log \u201cx\u201d', 'git log\u00a0x', 'git status\rcalc', "git status # x\rcalc", 'git status # x\u2028calc', 'git status # x\u0085calc', 'git push \u2013force', "'a\rb'",
       // A block, and something behind it on the same line or in front of the next one.
@@ -62,6 +62,14 @@ describe('what it does not know', () => {
       '!0x1/calc', '!1/calc', '1e', '1kbb', '1\\calc', '-a/calc', '!calc', '1u',
       // Giving a new meaning to something.
       "$function:git = 'x'", "$alias:git = 'x'", "$x,$alias:git = 1,'x'", 'foreach ($alias:git in 1) {}', '++$alias:git', '$alias:git++', '$PSDefaultParameterValues = @{}', "$PSDefaultParameterValues.Add('a:b', 1)", "$PSDefaultParameterValues['a:b'] = 1", '$ExecutionContext.InvokeCommand', '$PSNativeCommandArgumentPassing = 1', '$HOME = 1', '$_ = 1', '$variable:x = 1', '${function:git} = 1', "${a`}b} = 1",
+      // Another value for something the line did not make itself: a file, a drive, what PowerShell works with.
+      "(gi a).LastWriteTime = '1'", "$x = gi a; $x.LastWriteTime = '1'", 'gci | % { $_.IsReadOnly = $false }', "$i = gcm x; $i.Module.SessionState.InvokeCommand.PreCommandLookupAction = { a }", "$e = Get-PSDrive C; $e.CurrentLocation = '..\\..'", '$x.a = 1', "$x = @{}; $x = gi a; $x.b = '1'",
+      '$x = @{}; $y = $x; $y.a = 1', '$x += gi a; $x.b = 1', "$error = Import-Csv a; $error[0].InvocationInfo.MyCommand = 1", '$x = Import-Csv a; $x[0] = gi b; foreach ($r in $x) { $r.c = 1 }', '$x = Import-Csv a; gi b -OutVariable x; $x.c = 1', '$x = Import-Csv a; gi b -ov:+x; $x.c = 1',
+      'gi b | % { Import-Csv a | % -Begin { $_.c = 1 } -Process { } }', 'gi b | % { Import-Csv a | % { $_.c = 1 } { } }', 'Import-Csv a | % { gi b -OutVariable _; $_.c = 1 }', 'Import-Csv a | % { gi b | & { $_.c = 1 } }', "$j = '{}' | ConvertFrom-Json; $j.a = gi b; $j.a.c = 1", "$j = '{}' | ConvertFrom-Json; $j | Add-Member a (gi b); $j.a.c = 1",
+      '$t = @{ a = gi b }; $t.a.c = 1', 'function f($x) { $x.c = 1 }; $x = @{}; f (gi b)', '$s = @{}; $\u017f = gi b; $s.c = 1', '$x = @{}, (gi b); $x[1].c = 1', '$x = @(gi b); foreach ($r in $x) { $r.c = 1 }', 'Import-Csv a | % { try { b } catch { $_.c = 1 } }', 'Import-Csv a | % { switch (gi b) { 1 { $_.c = 1 } } }', '$j = Import-Csv a; $j.b = 1 | gi; $j.b.c = 1',
+      'Import-Csv a | Select-Object b | % { $_.c = 1 }', "Import-Csv a | % { $b = { $_.c = 1 }; gi d | % $b }", 'Import-Csv a > b | % { $_.c = 1 }', '$x = [pscustomobject]$y; $x.a = 1', '$env:x.a = 1', 'Import-Csv a | % -Parallel { $_.c = 1 }', "$x = Import-Csv a && gi b; $x.c = 1", '$x = Import-Csv a; $x.b.c = gi d; $x.b.c = 1',
+      // The same through a method that puts something in.
+      "(gi $p).Value.Add('a', 1)", '[Diagnostics.Trace]::Listeners.Add(1)', '$x = gi a; $x.Value.Add(1)', '$x.Add(1)', '$x = gi a; $x.Insert(0, 1)', '$x = New-Object IO.FileInfo a; $x.a = 1', "$x = New-Object 'IO.FileInfo'; $x.Add(1)", '$x = New-Object $t; $x.Add(1)', "$j = '{}' | ConvertFrom-Json; $j.a.Add((gi b)); $j.a.c = 1", "[regex]::CompileToAssembly(@(), 'a')", '[Diagnostics.Trace]::Listeners.a = 1',
       // Forms of the language that are rare, and each of which runs something in its own way.
       'trap { calc }', 'class A { A() { calc } }', 'enum A { b }', 'data { calc }', 'filter f { calc }', 'begin { calc }', 'param($x)', 'using module x', ':a while (1) { }', 'workflow w { }', 'switch -File f { a { } }', 'function f { process { calc } }', '. ./x.ps1', ". { calc }", '& $x', '& (gcm git)', '&', 'git --% x', "git log --% 'x", 'calc <x', 'calc >&2', 'calc 1>&2', 'calc &', '| calc', 'return return calc', 'a && return calc', 'a || throw calc', 'break a', '1 | return',
       '[ValidateScript({ calc })]$x = 1', 'function f([ValidateScript({ calc })]$x) { }', '#requires -Module x\r', "@'\nx\n '@", '@"\nx"@', '"', "'", '(', '{', '$(', '@{', '[', '<#', '"$(', '$x[', 'a |', 'a &&', '$x =', '`',
@@ -89,6 +97,7 @@ describe('what it does not know', () => {
     const times = (piece: string): string => piece.repeat(Math.ceil(100_000 / piece.length));
     const lines = [
       ...['[', '(', '{', '$(', '@{a=', "'", '"', '\u201c', '`\n', '<#', '<##>', '#', ' ', '\n', '1,', '1+', '-', '-not ', '!', 'a;', 'a|', '[int]', '$x=', '$x ', '1.', 'if(1){};', 'a ', 'a,', '-a:', '2>&1 '].map(times),
+      `echo ${times("'a',")}'b'`, `function f([Parameter(${times('a, ')}a = 'b')]$b){}`, `function f([Parameter(${times('a')} = 'b')]$b){}`, `$x = @{}; ${times('$x.a = 1; ')}`,
       `${times('[')}]::`, `if (1)${times(' ')}{}`, `'x'${times(' ')}y`, `$x${times('.a')}`, `$x${times('[0]')}`, `"${times('$x')}"`, `@'\n${times("\n'")}`, `echo ${times("('a'+'b') ")}`, `function f(${times('$a,')}$b){}`, `function f([Parameter(${times('a, ')})]$b){}`, `git ${times('a ')}`,
     ];
     for (const line of lines) {
@@ -97,6 +106,10 @@ describe('what it does not know', () => {
       expect(performance.now() - from, `${line.slice(0, 20)} … (${String(line.length)} characters)`).toBeLessThan(5000);
     }
     expect(commands(`git ${times('a ')}`)?.[0]).toHaveLength(50_001);
+    // Once it took a minute for this one.
+    const from = performance.now();
+    ps("function Get-X { param([Parameter(Mandatory=$true, ValueFromPipeline=$true, ParameterSetName='a')][string]$Name) $Name }");
+    expect(performance.now() - from).toBeLessThan(1000);
   }, 120_000);
 
   it('whatever it is given, it answers', () => {
@@ -124,23 +137,100 @@ describe('labels from an exact reading', () => {
   });
 
   it('a target that is worked out, taken from a table or given through the pipe counts as outside', () => {
-    for (const line of ['Set-Content $p x', 'Set-Content @h', 'Set-Content ($a + $b) x', 'Copy-Item -Destination $p a', 'Copy-Item -Dest:$p a', "Set-Content (Join-Path $a 'b') x", '$o | Set-Content', "'x' | si -Value 'y'", '$x > $p', "'x' > \"$p\"", 'gci *.a | Rename-Item -NewName { $_.Name }']) expect(labels(line), line).toEqual(['outside-workspace']);
+    for (const line of ['Set-Content $p x', 'Set-Content ($a + $b) x', 'Copy-Item -Destination $p a', 'Copy-Item -Dest:$p a', "Set-Content (Join-Path $a 'b') x", '$o | Set-Content', "'x' | si -Value 'y'", '$x > $p', "'x' > \"$p\""]) expect(labels(line), line).toEqual(['outside-workspace']);
     for (const line of ['$x | Remove-Item', 'gci $p | ri', "'a' | ri", 'gci C:\\elsewhere | ri', 'gci | % { $_ } | ri']) expect(labels(line), line).toEqual(expect.arrayContaining(['destructive', 'outside-workspace']));
     for (const line of ['gci build | Remove-Item', 'gci *.tmp | ? Length -gt 5 | sort Name | Remove-Item']) expect(labels(line), line).toEqual(['destructive']);
     // The other file is a place like any other, and the first one is not.
     expect(labels('Copy-Item -Destination a -Path b')).toEqual([]);
+    // Only a name is taken there: PowerShell refuses a place.
+    expect(labels('gci *.a | Rename-Item -NewName { $_.Name }')).toEqual([]);
     expect(labels("git status > 'C:\\elsewhere\\f'")).toEqual(['outside-workspace']);
   });
 
+  it('which word is the place that is written is known by PowerShell’s own parameters, however they are given', () => {
+    const outside = (lines: readonly string[]): void => {
+      for (const line of lines) expect(labels(line), line).toContain('outside-workspace');
+    };
+    // Something behind the place, its name cut short, or two of them.
+    outside(['Copy-Item a.txt "$env:APPDATA/x.bat" -ea 0', 'Copy-Item a.txt "$env:APPDATA/x.bat" -ErrorVariable e', 'cp a.txt -Des "$env:APPDATA"', 'cp a.txt -d:"$env:APPDATA"', 'cp -Force a.txt C:\\elsewhere -Recurse', "Set-Content a.txt,C:\\elsewhere\\x 'y'", "Set-Content -Value C:\\a -LiteralPath C:\\elsewhere", 'Set-Content -PSPath $p x']);
+    // The place, or the other one, comes through the pipe, by its name in a table too.
+    outside(['gi "$env:APPDATA/x" | Move-Item -Destination sub', 'gi $p | Rename-Item -NewName b', "[pscustomobject]@{ PSPath = $p } | Set-Content -Value x -ErrorVariable e", "$o | Copy-Item a.txt", '$o | New-Item a', '$o | cd', '$o | Tee-Object', "$o | Clear-Content -Force"]);
+    // A folder is made or gone to that the line does not name, or only half.
+    outside(['New-Item -Name "$n/out/x"', 'New-Item -Name ../x', "New-Item sub -Name '..\\..\\x'", 'New-Item -ItemType SymbolicLink -Path a -Value $p', 'ni -Type Junction a -Target C:\\elsewhere', 'cd', 'cd ..', 'cd..', 'sl -PassThru', 'Set-Location $p']);
+    // What stands in front of the part that is not known is.
+    outside(['Test-Path "\\\\host\\$secret"', '[IO.File]::Exists("\\\\host\\$secret")', 'gc C:\\Users\\$u\\a', 'gc "..\\..\\$u"']);
+    for (const line of ['Copy-Item a.txt b.txt -ea 0', 'cp a.txt -Des sub -Recurse', "Set-Content a.txt,b.txt 'y'", 'New-Item -Name x -Path sub', 'mkdir a -Force', "'x' | Set-Content a.txt", '$x | Tee-Object a.txt', '$x | Tee-Object -Variable y', 'ni a.txt -Value $x', 'cd sub', 'Compress-Archive a, b x.zip', 'gc "sub\\$u"', '$x | Copy-Item -Path a -Destination b']) expect(labels(line), line).toEqual([]);
+    // What PowerShell would have to guess, or gets from a table, is not known.
+    for (const line of ['Set-Content @h', 'Copy-Item @h', 'Copy-Item a b c', 'Remove-Item -f a', 'Copy-Item a -Destination b -Dest c', 'Copy-Item a -ToSession $s -Destination b', 'New-Item a -ItemType $t', 'ni a -Type Alias', 'Remove-Item -zz a', 'Copy-Item a -Destination', 'Copy-Item a -- b']) expect(ps(line).opaque, line).toBe(true);
+  });
+
+  it('a command of PowerShell’s that is not on any list asks', () => {
+    const asks = (lines: readonly string[]): void => {
+      for (const line of lines) expect(ps(line).opaque, line).toBe(true);
+    };
+    asks(['Trace-Command x { a }', 'Import-LocalizedData', 'Update-TypeData a', 'Update-FormatData a', 'Add-PSSnapin a', 'Invoke-DscResource a', 'icim a', 'iwmi a', 'Set-MpPreference -a 1', 'Add-LocalGroupMember a b', 'Start-Transcript', 'Export-Alias a', 'Get-Foo', 'Import-PowerShellDataFile a.psd1', 'Set-Clipboard x']);
+    // A name that is looked up starts the module it is in, and a file is one.
+    asks(['Get-Command ./x.ps1', "gcm 'evil\\Foo'", 'help ./evil\\Foo', 'gcm $x', "'x' | gcm", 'gcm @a', 'gmo ./x.psd1 -ListAvailable', 'gcm a, ./b']);
+    // The table of what commands are given unasked, by whatever name it is reached.
+    asks(["$p = 'variable:PSDefaultParameterValues'", "gi a -OutVariable PSDefaultParameterValues", 'gi a -ov:PSx', 'gi a -ov $n', 'gi a -PipelineVariable PSx', "Tee-Object -Variable 'PSx'", 'iwr https://example.com -SessionVariable PSx', 'iwr https://example.com -sv PSx', "Set-Content a.txt,function:Get-Foo 'x'", "Set-Content 'a','alias:git' x", "@{ a = 'function:x' }", "Set-Content -OutVariable PSx a b"]);
+    // Another meaning for a name that has one.
+    asks(['function git { a }', 'function gci { a }', 'function Import-Csv { gi a }', 'function Set-Content { }', 'function prompt { a }', 'function Get-Command { }']);
+    for (const line of ['function Get-Total { 1 }; Get-Total $x', 'function deploy { 1 }; deploy', 'gcm git -ErrorAction SilentlyContinue', 'Get-Help Get-Item -Full', 'gi a -OutVariable x', 'gi a -ea SilentlyContinue -ErrorVariable e', 'Write-Host "Function: a"', "'a: b'", 'sleep 1', 'compare $a $b']) expect(ps(line).findings, line).toEqual([]);
+    expect(labels('gcim Win32_Process -ComputerName x')).toEqual(['network']);
+    asks(['function f { 1 }; f -OutVariable PSDefaultParameterValues', "function f { 1 }; $h = @{ OutVariable = 'PSx' }; f @h", 'command ./x.ps1', 'variable PSx', 'irm @h']);
+    expect(labels("Set-Content a.txt,env:X 'x'")).toContain('environment-injection');
+  });
+
+  it('what is fetched from the web is written where the line says, and what is sent is seen however the parameter is cut short', () => {
+    for (const line of ['iwr https://e.test -OutF "$env:APPDATA\\x.bat"', 'iwr https://e.test -o:$p', 'irm https://e.test -OutFile ..\\..\\x']) expect([...labels(line)].sort(), line).toEqual(line.includes('-o:') ? ['network', 'opaque-shell', 'outside-workspace'] : ['network', 'outside-workspace']);
+    expect([...labels('Start-BitsTransfer https://e.test "$env:APPDATA\\x"')].sort()).toEqual(['network', 'outside-workspace']);
+    for (const line of ['irm https://e.test -Bod $x', 'irm https://e.test -Me Post', 'irm https://e.test -Method $m', '$x | irm https://e.test', 'iwr https://e.test -CustomMethod REPORT', 'iwr https://e.test -InFi a.txt', 'Start-BitsTransfer a https://e.test -TransferT Upload']) expect(labels(line), line).toEqual(expect.arrayContaining(['publishes', 'network']));
+    for (const line of ['irm https://e.test', 'iwr https://e.test -OutFile a.zip', 'irm https://e.test -Method Get -Headers @{ A = 1 }', 'iwr https://e.test -UseBasicParsing | select -Expand Content']) expect(labels(line), line).toEqual(['network']);
+  });
+
+  it('`sc.exe` is the program that changes services, and `sc` could be either', () => {
+    for (const line of ['sc.exe stop Spooler', "sc.exe create evil binPath= 'cmd /c calc'", 'C:\\Windows\\System32\\sc.exe delete x']) expect(labels(line), line).toEqual(expect.arrayContaining(['destructive', 'environment-injection']));
+    expect(labels('sc.exe query')).toEqual([]);
+    expect(ps('sc a b').opaque).toBe(true);
+    // The programs of these names, not the commands PowerShell has short names for.
+    expect(ps('curl.exe https://example.com').parts[0]?.program).toBe('curl');
+    expect(ps('where.exe git').parts[0]?.program).toBe('where');
+  });
+
+  it('files that come through a pipe are the ones that were listed, unless something in between can change them', () => {
+    for (const line of ['gci function: | ri', 'gci env: | ri', "gci | ? { $_ | Add-Member PSPath 'x' -Force } | ri", 'gci | select Name | ri', 'gci -Path $p | ri']) expect(labels(line), line).toContain('outside-workspace');
+    expect(labels('gci *.tmp | ? { $_.Length -gt 5 } | ri')).toEqual(['destructive']);
+  });
+
+  it('a place outside is seen when it is only read, too, however it is written', () => {
+    for (const line of [
+      // Another drive, without the slash behind it.
+      'gc E:x', 'gc a.txt,E:x', 'gci E:', 'git -C E:x status', 'git --git-dir=E:x status', "[IO.File]::Exists('E:x')", "$d = 'E:'; gc $d\\x", 'gc "C:$x"', 'Join-Path E: x | gc',
+      // The name PowerShell has for the disks in front of it.
+      'gc FileSystem::C:\\Windows\\x', 'gc Microsoft.PowerShell.Core\\FileSystem::E:x', 'gc "FileSystem::C:\\Users\\$x"',
+      // Through what Windows itself, PowerShell or .NET calls it.
+      'gc "$env:APPDATA\\x"', 'gc ${env:ProgramData}/x', 'gci $env:TEMP', 'gc $PSHOME\\x', 'git -C $env:SystemDrive\\x status', "$p = $env:LOCALAPPDATA; gc $p\\x", '$p = $HOME; gc $p\\x', '$p = ${env:ProgramFiles(x86)}; gci $p', "gci ([Environment]::GetFolderPath('Desktop'))",
+      // Rooted on the drive, or climbing.
+      "$x = '\\Users\\me\\a'; gc $x", "$x = '/Users/me/a'; gc $x", '$x = "/Users/$env:USERNAME/a"', "$x = '/Windows/a'", 'gc $PWD\\..\\x', 'gc "$x/../y"',
+    ])
+      expect(labels(line), line).toContain('outside-workspace');
+    for (const line of ['gc C:x', "Get-Date -Format 'H:mm'", "$t = 'H:mm'; Get-Date -Format $t", 'Write-Output "C:$free"', "'a: b'", '$t = $env:API_TOKEN', "$env:PATH -split ';'", '"$env:COMPUTERNAME is up"', '$r = "/users/$id"', "$r = '/users/5'", 'gc $x', 'gc $PWD\\a', "$x = '\\d+'"]) expect(labels(line), line).toEqual([]);
+  });
+
+  it('a drive that is no disk is outside: the registry, certificates, what a module hangs in', () => {
+    for (const line of ['gci HKCU:\\Software', 'gp HKLM:\\Software\\x', 'gci cert:', 'gci function:', 'gc Temp:\\a', 'gci registry::HKEY_CURRENT_USER', 'Test-Path WSMan:\\x', "sls a 'HKCU:\\x'", 'gc SQLSERVER:\\x', "'x' > Temp:\\a", 'cd HKCU:', 'gi Microsoft.PowerShell.Core\\Registry::HKEY_USERS']) expect(labels(line), line).toContain('outside-workspace');
+    for (const line of ['gci env:', "sls 'TODO:' a.txt", "Write-Output 'a:b'", 'gi FileSystem::a.txt']) expect(labels(line), line).toEqual([]);
+  });
+
   it('`.Replace(…)` on what may be a file puts another file in its place', () => {
-    for (const line of ['(gi f).Replace($p, $q)', "$f.Replace('a', $q)", '$f.Replace("$p", \'b\')', "gi f | % { $_.Replace($p, 'b') }"]) expect(labels(line), line).toEqual(['outside-workspace']);
+    for (const line of ['(gi f).Replace($p, $q)', "$f.Replace('a', $q)", '$f.Replace("$p", \'b\')', "(gi f).Replace('\\\\Users\\\\me\\\\x', 'b')", "(gi f).Replace('sub\\\\..\\\\..\\\\x', 'b')", "gi f | % { $_.Replace($p, 'b') }"]) expect(labels(line), line).toEqual(['outside-workspace']);
     for (const line of ["$t.Replace('a', 'b')", "'a b'.Replace($p, $q)", '"a $x".Replace($p, $q)', '$x.ToString().Replace($p, $q)', '($a -join $b).Replace($p, $q)', '([string]$x).Replace($p, $q)', "$x.Trim().Replace('a', 'b').Replace($p, $q)"]) expect(labels(line), line).toEqual([]);
   });
 
   it('names that steer PowerShell itself, and other names for commands, are not passed over', () => {
     for (const line of ["Set-Variable PSDefaultParameterValues @{}", 'sv $n 1', 'sv @x', 'Set-Variable -Value 1 x', 'nv -Name PSx 1', 'gv PSDef*', 'gv', '(gi variable:x).Value', 'gci variable:', 'cd variable:', 'Set-Alias git calc', 'nal git calc', 'ipal a.csv', 'ndr q alias x', 'New-Module { calc }', 'r 5', 'gi f | % Delete', "gi f | % ('Delete')", 'gi f | % $m', 'gi f | % @x', "si ('function:git') x", 'si -Path:function:git x', "Set-Item -LiteralPath:'alias:git' x"])
       expect(ps(line).opaque, line).toBe(true);
-    for (const line of ['Set-Variable total 5', 'Set-Variable -Name total -Value $x', 'gv total -ValueOnly', 'gci env:', '$path = $x', '$shell = 1', 'gi f | % Name', 'gci function:']) expect(labels(line), line).toEqual([]);
+    for (const line of ['Set-Variable total 5', 'Set-Variable -Name total -Value $x', 'gv total -ValueOnly', 'gci env:', '$path = $x', '$shell = 1', 'gi f | % Name']) expect(labels(line), line).toEqual([]);
     for (const line of ['$env:PATH = 1', '$x, $env:Y = 1, 2', 'si -Path:env:X 1', '${env:X} = 1', '$global:PSModulePath = 1']) expect(labels(line), line).toEqual(['environment-injection']);
   });
 });

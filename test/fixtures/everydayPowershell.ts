@@ -162,7 +162,19 @@ throw "No $x found"
 return -not $x
 & { Get-Date }
 (git status) > status.txt
-git push 2>&1`.split('\n').concat([
+git push 2>&1
+$j = Get-Content package.json -Raw | ConvertFrom-Json; $j.version = '1.2.0'; $j | ConvertTo-Json -Depth 10 | Set-Content package.json
+$j = Get-Content a.json -Raw | ConvertFrom-Json; $j.scripts.build = 'vite build'; $j | ConvertTo-Json | Set-Content a.json
+Import-Csv prices.csv | ForEach-Object { $_.Price = [decimal]$_.Price * 1.05; $_ } | Export-Csv new.csv -NoTypeInformation
+$rows = Import-Csv a.csv; foreach ($r in $rows) { $r.Total = [int]$r.Count * 2 }; $rows | Export-Csv b.csv
+$rows = Import-Csv a.csv; $rows | Where-Object { $_.City -eq 'Bern' } | % { $_.Zip = '3000' }
+$t = @{}; foreach ($f in Get-ChildItem) { $t[$f.Extension] = $f.Length }; $t
+$o = [pscustomobject]@{ A = 1 }; $o.A = 2; $o
+$t = [ordered]@{}; $t.a = 1; $t['b'] = 2
+$t = @{}; Import-Csv a.csv | % { $t[$_.Name] += [int]$_.Count }
+$list = [System.Collections.Generic.List[string]]::new(); foreach ($f in Get-ChildItem) { $list.Add($f.Name) }; $list.Count
+Get-ChildItem *.txt | Rename-Item -NewName { $_.Name -replace '\.txt$', '.bak' }
+function Get-Total { param([Parameter(Mandatory=$true, ValueFromPipeline=$true)][string]$File) (Import-Csv $File | Measure-Object Total -Sum).Sum }; Get-Total a.csv`.split('\n').concat([
   '$text.Replace("`r`n", "`n")',
   "$text = @'\nline 1\nline 2 $x\n'@\nSet-Content -Path a.txt -Value $text",
   '@\'\n<html>\n  <p class="x">it\'s</p>\n</html>\n\'@ | Set-Content index.html -Encoding utf8',
