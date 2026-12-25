@@ -64,11 +64,16 @@ describe('forWorktree', () => {
   it('gives a command in the copy the folders that the clean-up of access rights expects', async () => {
     const moved = forWorktree(policy, 'review-1', env);
     const [own, copy] = [await commandGrants(policy), moved === null ? null : await commandGrants(moved)];
-    if (own === null || copy === null) throw new Error('no folders');
+    if (copy === null) throw new Error('no folders');
     const expected = reviewCopyGrants(own, worktree('review-1'));
     expect(copy.workspaceRoot).toBe(expected.workspaceRoot);
     expect(copy.writablePaths).toEqual(expected.writablePaths);
     expect(new Set(copy.readablePaths)).toEqual(new Set(expected.readablePaths));
+  });
+
+  it('says what commands may use while the bot’s folder is not there yet: its rights in the one before are taken off by this', async () => {
+    const later = join(root, 'not', 'made', 'yet');
+    expect(await commandGrants({ ...policy, workspaceRoot: later })).toMatchObject({ workspaceRoot: later, writablePaths: [extra] });
   });
 
   it('as the file tools see it: writes land in the copy, and the real folder can be read but not changed', async () => {

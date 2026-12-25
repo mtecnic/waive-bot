@@ -1815,10 +1815,10 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
   async function currentRules(): Promise<CurrentRules> {
     const bots = new Map<string, GrantInput>();
     for (const bot of settings?.bots ?? []) {
-      // Only a look: a bot that has not run yet, or whose folder is gone, gets none made for this.
+      // Only a look: a bot that has not run yet, or whose folder is gone, gets none made for this. Without an answer
+      // the bot is left out, which says that its rules are not known.
       const policy = await link.sandboxPolicy(bot.id, { look: true }).catch(() => null);
-      const grants = policy === null ? null : await commandGrants(policy);
-      if (grants !== null) bots.set(bot.id, grants);
+      if (policy !== null) bots.set(bot.id, await commandGrants(policy));
     }
     // Last, so that a bot that was made in the meantime is among them.
     const now = settings as Settings | null;

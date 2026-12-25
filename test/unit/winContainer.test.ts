@@ -1120,6 +1120,103 @@ describe('the check that is remembered between starts', () => {
       expect(rig.left()).toEqual(['a:  | ', `a: ${shop} | `]);
     });
 
+    it('no answer about a bot is no permission: what was known before holds for its next start', async () => {
+      const rig = tidyRig('no-answer');
+      const container = rig.make();
+      const holds = changing(rules({ writablePaths: [shop] }));
+      let silent = false;
+      const ask = (): Promise<CurrentRules> => (silent ? Promise.reject(new Error('no answer')) : holds.ask());
+      await container.reconcile(ask);
+      const running = await rig.start(container, { writablePaths: [shop] });
+      holds.bots = rules();
+      await container.reconcile(ask);
+      expect(rig.asked()).toHaveLength(1);
+      // Main says nothing about this bot, or nothing at all.
+      holds.bots = new Map();
+      await expect(rig.start(container, { writablePaths: [shop] })).rejects.toThrow(NOT_PREPARED.rulesChanged);
+      await (await rig.start(container)).dispose();
+      await container.reconcile(ask);
+      silent = true;
+      await expect(container.reconcile(ask)).rejects.toThrow('no answer');
+      await expect(rig.start(container, { writablePaths: [shop] })).rejects.toThrow(NOT_PREPARED.rulesChanged);
+      // Nothing is taken away on what was known before: that has to be asked for.
+      expect(rig.asked()).toHaveLength(1);
+      await container.reconcile(by(rules()));
+      await running.dispose();
+      await expect.poll(rig.left).toEqual(['a:  | ']);
+    });
+
+    it('a further folder that is missing for a moment takes nothing from a running command', async () => {
+      const rig = tidyRig('missing');
+      const container = rig.make();
+      const running = await rig.start(container, { writablePaths: [shop], readablePaths: [books] });
+      // Neither is on the disk now, so neither is in the rules.
+      rig.there.splice(rig.there.indexOf(shop), 1);
+      rig.there.splice(rig.there.indexOf(books), 1);
+      await container.reconcile(by(rules()), { unused: true });
+      expect(rig.asked()).toEqual([]);
+      // One of them is back, and the bot may not use it any more.
+      rig.there.push(shop);
+      await container.reconcile(by(rules()));
+      expect(rig.asked()).toHaveLength(1);
+      await running.dispose();
+    });
+
+    it('a start that waited looks again: the folder may have been taken away a second time', async () => {
+      const rig = tidyRig('twice');
+      const container = rig.make();
+      const holds = changing(rules({ writablePaths: [shop] }));
+      await container.reconcile(holds.ask);
+      await (await rig.start(container, { writablePaths: [shop] })).dispose();
+      holds.bots = rules();
+      writeFileSync(rig.hold, '');
+      const first = container.reconcile(holds.ask);
+      await expect.poll(rig.asked).toHaveLength(1);
+      holds.bots = rules({ writablePaths: [shop] });
+      const second = container.reconcile(holds.ask);
+      const waits = rig.start(container, { writablePaths: [shop] });
+      waits.catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      holds.bots = rules();
+      const third = container.reconcile(holds.ask);
+      rmSync(rig.hold);
+      await expect(waits).rejects.toThrow(NOT_PREPARED.rulesChanged);
+      await Promise.all([first, second, third]);
+      expect(rig.left()).toEqual([]);
+    });
+
+    it('Stop ends a start that is asking what holds', async () => {
+      const rig = tidyRig('stop-asking');
+      const container = rig.make();
+      const holds = changing(rules());
+      let quiet = false;
+      await container.reconcile(() => (quiet ? new Promise(() => undefined) : holds.ask()));
+      quiet = true;
+      const stop = new AbortController();
+      const start = rig.start(container, { writablePaths: [shop] }, 'a', stop.signal);
+      stop.abort();
+      await expect(start).rejects.toThrow(NOT_PREPARED.stopped);
+    });
+
+    it('many changes while a clean-up is at work are one more clean-up, by what holds then', async () => {
+      const rig = tidyRig('many');
+      const container = rig.make();
+      const holds = changing(rules({ writablePaths: [shop] }));
+      for (const over of [{ writablePaths: [books] }, {}, { writablePaths: [shop] }]) await (await rig.start(container, over)).dispose();
+      writeFileSync(rig.hold, '');
+      const all = [container.reconcile(holds.ask)];
+      await expect.poll(rig.asked).toHaveLength(1);
+      for (let change = 0; change < 5; change += 1) all.push(container.reconcile(holds.ask, { unused: change === 2 }));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const before = holds.asked;
+      rmSync(rig.hold);
+      await Promise.all(all);
+      // The first one's look at each container, and the second one's.
+      expect(holds.asked - before).toBeLessThanOrEqual(3);
+      expect(rig.asked()).toHaveLength(2);
+      expect(rig.left()).toEqual([`a: ${shop} | `]);
+    });
+
     it('at a start those of an earlier version go, whoever they were for', async () => {
       const rig = tidyRig('earlier');
       let data: GrantRegistryData = { version: 1, containers: {} };

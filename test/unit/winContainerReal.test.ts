@@ -855,7 +855,6 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     // At the same moment as a command of the same bot in the same folder: the two do not undo each other.
     const policy = policyIn('took-away');
     const rules = await commandGrants(policy);
-    if (rules === null) throw new Error('the bot’s folder is not there');
     const [, beside] = await Promise.all([container.reconcile(holding([policy.botId, rules])), ps("Set-Content -Path 'beside.txt' -Value 'ok' -ErrorAction Stop; Write-Output 'done'", policy)]);
     expect(beside.stdout, told(beside)).toContain('done');
     const after = await icacls(shop);
@@ -876,7 +875,6 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     const after = await ps(command, now);
     expect(after.stdout, told(after)).toContain('WRITE-REFUSED');
     const rules = await commandGrants(now);
-    if (rules === null) throw new Error('the bot’s folder is not there');
     await container.reconcile(holding([now.botId, rules]));
     const list = await icacls(theirs);
     expect(list, `icacls of the other bot’s folder:\n${list}${told()}`).not.toMatch(CONTAINER_MARK);
