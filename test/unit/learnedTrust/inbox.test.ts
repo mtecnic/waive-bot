@@ -1436,12 +1436,13 @@ describe('a Git push by learned rule, where the owner switched that on', () => {
     expect(store.rules()).toEqual([]);
   });
 
-  it('the form of the line does not save a push rule from a no: another command beside it, a setting given along, a word the app cannot know, text to read, or a start in another folder that leads back here', async () => {
+  // On Windows the app hands every line to PowerShell, and folders there are only followed in a line read as such.
+  it.each(process.platform === 'win32' ? (['powershell'] as const) : (['sh', 'powershell'] as const))('the form of the line does not save a push rule from a no: another command beside it, a setting given along, a word the app cannot know, text to read, or a start in another folder that leads back here (%s)', async (shell) => {
     on();
     await learn(() => git('git status'));
     await mkdir(join(work, 'elsewhere'), { recursive: true });
     const back = `../${basename(repo)}`;
-    const plain = { tool: 'run_command', shell: 'sh', cwd: repo, stdin: null, timeoutMs: 120000, network: { mode: 'off' }, outsideContainer: true };
+    const plain = { tool: 'run_command', shell, cwd: repo, stdin: null, timeoutMs: 120000, network: { mode: 'off' }, outsideContainer: true };
     for (const [command, payload] of [
       ['git add . && git push origin main', {}],
       ['git push origin main && echo done', {}],
