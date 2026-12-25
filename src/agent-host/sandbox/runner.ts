@@ -650,6 +650,15 @@ function windowsToolFiles(): Promise<string[]> {
     .catch(() => []));
 }
 
+/** The same for a bot's commands, whatever they start. Null when its folder is not there. */
+export async function commandGrants(policy: SandboxPolicy): Promise<GrantInput | null> {
+  try {
+    return await grantsFor(policy, await realpath(policy.workspaceRoot), await realpath(policy.scratchDir).catch(() => policy.scratchDir));
+  } catch {
+    return null;
+  }
+}
+
 /** What a policy lets a contained program reach, with every folder resolved and the missing ones left out. */
 async function grantsFor(policy: SandboxPolicy, workspaceRoot: string, scratchDir: string, extraReadable: readonly string[] = []): Promise<GrantInput> {
   return {

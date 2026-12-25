@@ -598,7 +598,6 @@ function fakeContainer(capabilities: RunnerCapabilities): WindowsContainer {
     onChange: () => () => undefined,
     prepare: () => Promise.resolve({ ok: false, reason: 'not in this test' }),
     revokeOwner: () => Promise.resolve(),
-    takeBack: () => Promise.resolve(),
     reconcile: () => Promise.resolve(),
   };
 }

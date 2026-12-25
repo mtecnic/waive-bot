@@ -147,8 +147,9 @@ import { createSearchService } from './web/search/index';
 import { createTurnStateStore } from './runs/turnState';
 import { detectTools } from './sandbox/interpreters';
 import { commandLineUsesGit, GIT_CHECK_REFUSED, gitNeedsOutside } from './tools/builtin/gitRoute';
-import { containProgram, createCommandRunner, createHostProbe, createHostWindowsContainer, RUNNER_TEXTS } from './sandbox/runner';
-import { containerOwners, lostFolders, setWindowsContainer, windowsContainer } from './sandbox/winContainer';
+import { commandGrants, containProgram, createCommandRunner, createHostProbe, createHostWindowsContainer, RUNNER_TEXTS } from './sandbox/runner';
+import { containerOwners, setWindowsContainer, windowsContainer } from './sandbox/winContainer';
+import type { GrantInput, WindowsContainer } from './sandbox/winContainer';
 import { createScheduler } from './scheduler/engine';
 import { routineOutcome } from './scheduler/outcome';
 import { openSchedulerStore } from './scheduler/store';
@@ -597,14 +598,11 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
             : null;
         setWindowsContainer(container);
         if (container !== null) {
-          // Access rights a container was given stay on the disk. Those of a bot or add-on that is no longer in
-          // the app, or of a folder that is gone, are taken off again at each start.
-          const live = containerOwners(settings);
           // The self-test is started now, not at the first question: on a first start every turn waits for its
           // answer, and the seconds it takes are better spent while the window is still opening. (A test that
           // forces another runner never asks for it, and does not pay for it.)
           if (testOverrides.forceRunner === undefined) void container.probe().catch(() => undefined);
-          void container.reconcile(live).catch((err: unknown) => log('windows container: old access rights could not be tidied', err));
+          void tidyRights(container, settings, { unused: true }).catch((err: unknown) => log('windows container: old access rights could not be tidied', err));
         }
         store = new TranscriptStore(init.userDataDir);
         parts = buildParts(init.userDataDir);
@@ -636,14 +634,11 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         settings = withTestEndpoints(next);
         const container = windowsContainer();
         if (container !== null) {
-          // A bot that was deleted, or given another folder, keeps no rights in the old one; nor does one in a further folder the owner took from it.
+          // A bot that was deleted, or given another folder, keeps no rights in the old one.
           const moved = before === null ? [] : before.bots.filter((bot) => next.bots.some((now) => now.id === bot.id && now.workspaceRoot !== bot.workspaceRoot)).map((bot) => bot.id);
-          const lost = before === null ? [] : lostFolders(before.bots, next.bots);
-          const live = containerOwners(next);
           void (async () => {
-            await container.takeBack(lost);
             for (const owner of moved) await container.revokeOwner(owner);
-            await container.reconcile(live);
+            await tidyRights(container, next);
           })().catch((err: unknown) => log('windows container: old access rights could not be tidied', err));
         }
         discord?.onSettingsChanged(settings);
@@ -1798,6 +1793,23 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       const status = err instanceof ProviderFailure ? err.status : undefined;
       return status !== undefined && status < 500;
     }
+  }
+
+  /**
+   * Access rights a container was given stay on the disk. Those of a bot or add-on that is no longer in the app, of
+   * a folder that is gone, and of a folder a bot may not use any more or may only read now, are taken off again: at
+   * each start, because the settings may have changed while the app was closed or a folder could not be reached the
+   * last time, and whenever the settings change. What a bot may use is what main says now, as for its commands.
+   */
+  async function tidyRights(container: WindowsContainer, now: Settings, options?: { unused?: boolean }): Promise<void> {
+    const rules = new Map<string, GrantInput>();
+    for (const bot of now.bots) {
+      // Only a look: a bot that has not run yet, or whose folder is gone, gets none made for this.
+      const policy = await link.sandboxPolicy(bot.id, { look: true }).catch(() => null);
+      const grants = policy === null ? null : await commandGrants(policy);
+      if (grants !== null) rules.set(bot.id, grants);
+    }
+    await container.reconcile(containerOwners(now), rules, options);
   }
 
   /** The bot's containment rules as main resolved them, or null when the bot is unknown. */
