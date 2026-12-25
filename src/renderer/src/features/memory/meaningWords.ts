@@ -1,5 +1,5 @@
 import { MAX_MEANING_LINES } from '../../../../shared/meaning';
-import type { MeaningModel, MeaningStatus, MeaningTrouble } from '../../../../shared/meaning';
+import type { MeaningEnded, MeaningModel, MeaningStatus, MeaningTrouble } from '../../../../shared/meaning';
 import { MEANING_OFFER, MEANING_OFFER_DATE } from '../../../../shared/modelOffers';
 import { dayWords, sizeWords } from '../modelDownload/copy';
 
@@ -25,6 +25,10 @@ export const words = {
   again: 'Ask again',
   silent: (services: readonly string[]): string => `No answer from ${services.join(', ')}, so ${services.length === 1 ? 'its' : 'their'} models are missing from the list.`,
   none: 'None of your AI services has a model for this. It takes a special kind of model, not the kind that answers you. Ollama has such models for free, and they run on your own PC.',
+  ended: ({ service, why }: MeaningEnded): string =>
+    why === 'moved'
+      ? `The address of ${service} was changed, so finding by meaning was switched off. Choose the model again to go on.`
+      : `${service} was removed, so finding by meaning was switched off. Choose another model to go on.`,
   notSaved: 'That could not be saved. Please try again.',
   /** Behind the name of a model that runs somewhere else. */
   place: (model: MeaningModel): string => (model.where === 'online' ? `${model.name}, on the internet` : model.where === 'network' ? `${model.name}, in your network` : model.name),

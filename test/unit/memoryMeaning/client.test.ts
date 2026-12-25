@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { embedFormat, embedTexts, readVectors } from '../../../src/providers/embeddings';
+import { embedTexts, readVectors } from '../../../src/providers/embeddings';
+import { embedFormat } from '../../../src/shared/meaning';
 import { ProviderConfig } from '../../../src/shared/settings';
 import { MOCK_DIM, mockEmbeddings } from '../../fixtures/mockEmbeddings';
 import type { Behaviour, MockEmbeddings } from '../../fixtures/mockEmbeddings';

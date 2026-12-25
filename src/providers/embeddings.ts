@@ -1,4 +1,4 @@
-import type { ProviderConfig } from '../shared/settings';
+import type { EmbedFormat } from '../shared/meaning';
 import { canonicalBaseUrl } from '../shared/url';
 import { providerAuthHeaders } from './authHeaders';
 import { classifyThrown, parseRetryAfter } from './errors';
@@ -21,17 +21,6 @@ import type { AdapterContext } from './types';
  *
  * NOT RUN AGAINST A REAL SERVICE. Built from the pages above and tested against test/fixtures/mockEmbeddings.ts.
  */
-
-export type EmbedFormat = 'ollama' | 'openai';
-
-/** Which of the two a service speaks, or null when it has neither (or the app reaches it in a way that has neither). */
-export function embedFormat(provider: Pick<ProviderConfig, 'adapter' | 'preset' | 'managed' | 'signIn'>): EmbedFormat | null {
-  // The built-in runner is started for one chat model, and a sign-in is good for chat alone.
-  if (provider.managed === true || provider.signIn !== undefined) return null;
-  if (provider.adapter === 'ollama-chat' || provider.preset === 'ollama') return 'ollama';
-  if (provider.adapter === 'openai-chat' || provider.adapter === 'openai-responses') return 'openai';
-  return null;
-}
 
 /** Kept loaded between questions, as for chat: loading the model again is what would make a search too slow. */
 const KEEP_ALIVE = '30m';

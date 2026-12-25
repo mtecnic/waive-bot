@@ -126,6 +126,49 @@ test('a model somewhere else is used only after the page named the service and t
   await expect(page.getByTestId('meters-bar')).toHaveCount(0);
 });
 
+test('a service that is moved to another address gets no memory there before the owner chose it again', async () => {
+  const { page, dir, service } = await start();
+  const other = mockEmbeddings();
+  const elsewhere = await other.listen();
+  onClose(() => other.close());
+  await openPlace(page, 'memory');
+  await model(page).selectOption('ollama/nomic-embed-text:latest');
+  await expect(status(page)).toHaveAttribute('data-ready', 'true');
+  const sent = service.calls.length;
+
+  // Saved the way the page saves everything, the choice still in it.
+  const move = (baseUrl: string): Promise<{ memory?: string }> =>
+    page.evaluate(`(async () => {
+    const base = await window.waivebot.settings.get();
+    const next = { ...base, providers: base.providers.map((p) => (p.id === 'ollama' ? { ...p, baseUrl: ${JSON.stringify(baseUrl)}, location: 'online', local: false } : p)) };
+    return (await window.waivebot.settings.set(next, base)).roles;
+  })()`);
+  expect((await move(elsewhere.root)).memory).toBeUndefined();
+  await expect(page.getByTestId('memory-meaning-ended')).toHaveText('The address of Ollama was changed, so finding by meaning was switched off. Choose the model again to go on.');
+  await expect(model(page)).toHaveValue('');
+  await expect(status(page)).toHaveCount(0);
+  await stillFor(page, 600);
+  expect(other.calls).toEqual([]);
+  expect(service.calls).toHaveLength(sent);
+  expect(memoryRole(dir)).toBeUndefined();
+
+  // Chosen again: the page asks, for it is not on this PC any more.
+  await expect(model(page).locator('option')).toHaveText(['Off', 'nomic-embed-text:latest, on the internet']);
+  await model(page).selectOption('ollama/nomic-embed-text:latest');
+  await expect(page.getByTestId('memory-meaning-ask')).toContainText(`127.0.0.1:${elsewhere.port}`);
+  // A question about one address is no question about the next.
+  await move(`${elsewhere.root}/tenant`);
+  await expect(page.getByTestId('memory-meaning-ask')).toHaveCount(0);
+  await move(elsewhere.root);
+  await expect(model(page).locator('option')).toHaveCount(2);
+  await model(page).selectOption('ollama/nomic-embed-text:latest');
+  expect(other.calls).toEqual([]);
+  await page.getByTestId('memory-meaning-yes').click();
+  await expect(status(page)).toHaveAttribute('data-ready', 'true');
+  await expect(page.getByTestId('memory-meaning-ended')).toHaveCount(0);
+  expect(other.texts()).toContain(`Customers: ${MEANT}`);
+});
+
 test('without such a model, one press has Ollama download a small one, and one more puts it to use', async () => {
   const { page, dir, service } = await start({ models: [{ id: 'qwen3.5:9b', capabilities: ['completion'] }] });
   await openPlace(page, 'memory');

@@ -1,10 +1,10 @@
-import { embedFormat } from '../../providers/embeddings';
 import { providerAuthHeaders } from '../../providers/authHeaders';
 import { getAdapter } from '../../providers/registry';
 import { getJson, isObject, objects, str } from '../../providers/local/generic';
 import { ollamaRoot } from '../../providers/local/ollama';
 import type { AdapterContext } from '../../providers/types';
 import { ModelRef } from '../../shared/ids';
+import { embedFormat } from '../../shared/meaning';
 import type { MeaningModel, MeaningModels } from '../../shared/meaning';
 import { isEmbeddingModelId } from '../../shared/presets';
 import { providerLocation } from '../../shared/settings';

@@ -2984,6 +2984,7 @@ A stand-in for the site (`WAIVEBOT_TEST_RELEASES`, http on this computer only) i
 |---|---|---|
 | Types and limits | `shared/meaning.ts` | The status the page is told, the nine reasons why it can fail, the maximum of 20,000 lines. |
 | The choice | `roles.memory` in `shared/settings.ts` | Optional `providerId/modelId`. Unlike the other roles it falls back to nothing. |
+| When the choice ends | `keepMeaningWhereChosen` in `shared/meaning.ts`, applied in `main/settingsStore.ts` | A changed service switches it off (28.7). |
 | The request | `providers/embeddings.ts` | The two wire formats, and the check of what comes back. |
 | Which models there are | `agent-host/memory/meaningModels.ts` | The embedding models of the connected services, and where each one runs. |
 | The lines | `agent-host/memory/meaningLines.ts` | What of a file is embedded, its fingerprint, and which lines come first. |
@@ -3048,15 +3049,19 @@ Every request is a line in the usage files with the role `memory`. A search coun
 - **To the service:** the lines and the questions. Settings lists its address under the places the app connects to (`shared/egress.ts`).
 - **Tests only:** `memoryMeaning` in `WAIVEBOT_TEST_HOST` shortens the waits.
 
+**A new address needs a new yes.** `SettingsStore` compares the settings before and after every save, whoever asked for it. If the chosen provider's address, wire format or place (this PC, own network, internet) is another one, or the provider is gone or new under that id, `roles.memory` is left out of what is saved. The agent host gets one `settings.changed`, with the new address and without the choice, so nothing can be sent in between. Key, label, timeouts and the on/off switch do not count, nor does an address that only gained or lost its `/v1`. A model chosen in the same save stands, unless the page chose it for a service that has moved since the page's copy was made. The page drops an open question and its list when a service changes.
+
+The Memory page then shows "Off" and one sentence why. It works that out itself from the settings before and after, and nothing is stored for it, so the sentence is gone after the app was closed.
+
 ### 28.8 Tests
 
-Unit: `test/unit/memoryMeaning/` (the request and the check of the answer, the index, merging, the lines, the list of models, the work with every way it can fail, its place in the agent host, 20,000 lines, the words of the page), and additions to `contracts`, `testOverrides`, `egress`, `presets`, `modelOffers`, `guideMachine`, `onboardingCopy` and `memoryTools`. End to end: `test/e2e/memoryMeaning.spec.ts`, three tests. The stand-in is `test/fixtures/mockEmbeddings.ts`: words of one topic point the same way.
+Unit: `test/unit/memoryMeaning/` (the request and the check of the answer, the index, merging, the lines, the list of models, the work with every way it can fail, its place in the agent host, 20,000 lines, the words of the page), and additions to `contracts`, `testOverrides`, `egress`, `presets`, `modelOffers`, `guideMachine`, `onboardingCopy`, `memoryTools`, `settingsStore` and `hostSupervisor`. End to end: `test/e2e/memoryMeaning.spec.ts`, four tests. The stand-in is `test/fixtures/mockEmbeddings.ts`: words of one topic point the same way.
 
 ### 28.9 Limits and unverified points
 
 - **No real model.** Not known: how well any model finds things, whether 0.2 fits, how long a real Ollama needs for the first question after a break (over three seconds means words only for that question, with a sentence on the page until the next try works).
 - Some models, the offered one among them, are said to work better with a fixed instruction in front of each text. Its page does not give the wording, so none is sent.
 - That Ollama says `embedding` among a model's `capabilities` is known from its source code, not from its documentation. The oldest version of Ollama that can run the offered model is not stated on its page.
-- If the owner changes the address of a service in Settings, the memory is sent to the new address without a second question. The page asks when the model is picked.
+- A change of the service written into `settings.json` by hand while the app is closed is not noticed: there is no save to compare. The index is then made anew at the new address.
 - A line longer than 2,000 characters is known by its beginning only.
 - Conversations and mail are not searched by meaning.

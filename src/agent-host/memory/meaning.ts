@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { embedFormat, embedTexts } from '../../providers/embeddings';
-import type { EmbedFormat, EmbedResult } from '../../providers/embeddings';
+import { embedTexts } from '../../providers/embeddings';
+import type { EmbedResult } from '../../providers/embeddings';
 import { findProvider } from '../../providers/registry';
 import { estimateTextTokens } from '../../providers/tokens';
-import { MEANING_OFF, MAX_MEANING_LINES } from '../../shared/meaning';
-import type { MeaningStatus, MeaningTrouble } from '../../shared/meaning';
+import { embedFormat, MEANING_OFF, MAX_MEANING_LINES } from '../../shared/meaning';
+import type { EmbedFormat, MeaningStatus, MeaningTrouble } from '../../shared/meaning';
 import { MemoryScopeId } from '../../shared/memory';
 import type { MemorySearchHit } from '../../shared/memory';
 import { splitModelRef } from '../../shared/settings';

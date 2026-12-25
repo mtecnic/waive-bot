@@ -92,6 +92,7 @@ allStrings(
     askTitle: meaningWords.askTitle(MODEL),
     ask: [MODEL, { ...MODEL, where: 'network' as const }, { ...MODEL, passedOn: true as const }].map(meaningWords.ask),
     yes: meaningWords.yes(MODEL),
+    ended: (['moved', 'removed'] as const).map((why) => meaningWords.ended({ service: 'Hosted AI', why })),
     working: meaningWords.working(STATUS),
     ready: [0, 1, 5].map((n) => meaningWords.ready({ ...STATUS, lines: n, ready: n })),
     leftOut: [meaningWords.leftOut(1), meaningWords.leftOut(3)],

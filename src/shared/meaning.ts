@@ -1,10 +1,11 @@
 import { z } from 'zod';
 import { ModelRef } from './ids';
-import type { ProviderLocation } from './settings';
+import { providerLocation, splitModelRef } from './settings';
+import type { ProviderConfig, ProviderLocation, Settings } from './settings';
 
 /**
  * "Find by meaning" (docs/ARCHITECTURE.md, section 28): what the Memory page is told about it. The choice itself is
- * `roles.memory` in the settings; everything here is shown and decides nothing.
+ * `roles.memory` in the settings. Below that: which services can do it, and when a save of the settings ends the choice.
  */
 
 /**
@@ -80,4 +81,54 @@ export interface MeaningModels {
   silent: string[];
   /** An Ollama on this computer is connected and answers: the one-click download can be offered. */
   ollamaHere: boolean;
+}
+
+export type EmbedFormat = 'ollama' | 'openai';
+
+/** Which of the two wire formats (providers/embeddings.ts) a service speaks, or null when it has neither (or the app reaches it in a way that has neither). */
+export function embedFormat(provider: Pick<ProviderConfig, 'adapter' | 'preset' | 'managed' | 'signIn'>): EmbedFormat | null {
+  // The built-in runner is started for one chat model, and a sign-in is good for chat alone.
+  if (provider.managed === true || provider.signIn !== undefined) return null;
+  if (provider.adapter === 'ollama-chat' || provider.preset === 'ollama') return 'ollama';
+  if (provider.adapter === 'openai-chat' || provider.adapter === 'openai-responses') return 'openai';
+  return null;
+}
+
+/** Where the memory goes with this provider, as one text to compare. Its key, label, timeouts and whether it is switched on are no part of it. */
+function destination(provider: ProviderConfig): string {
+  const { protocol, host, pathname, search } = new URL(provider.baseUrl);
+  const path = pathname.replace(/\/+$/, '');
+  // A bare address and the same one with /v1 are asked at the same place. Any other difference counts.
+  return JSON.stringify([`${protocol}//${host}${path === '' ? '/v1' : path}${search}`, embedFormat(provider), providerLocation(provider)]);
+}
+
+export interface MeaningEnded {
+  /** The service that was chosen, as the owner named it. */
+  service: string;
+  why: 'moved' | 'removed';
+}
+
+/** What became of the service that was chosen in `before`: null when the memory would still go where it went, or when none was chosen. */
+export function meaningEnded(before: Settings, after: Settings): MeaningEnded | null {
+  if (before.roles.memory === undefined) return null;
+  const { providerId } = splitModelRef(before.roles.memory);
+  const was = before.providers.find((provider) => provider.id === providerId);
+  const is = after.providers.find((provider) => provider.id === providerId);
+  if (was === undefined && is === undefined) return null;
+  if (was !== undefined && is !== undefined && destination(was) === destination(is)) return null;
+  return { service: (was ?? is)?.label ?? providerId, why: is === undefined ? 'removed' : 'moved' };
+}
+
+/**
+ * The owner said yes to one service at one address. This is what a save of the settings may leave of that yes: when
+ * the memory would go somewhere else from now on, or the service is gone (another may come under its id), finding
+ * by meaning is off. A model that is chosen in the very same save is a new yes, and stands.
+ *
+ * Applied by the main process to every save (main/settingsStore.ts), so that no page has to think of it.
+ */
+export function keepMeaningWhereChosen(before: Settings, wanted: Settings): Settings {
+  const chosen = wanted.roles.memory;
+  if (chosen === undefined || chosen !== before.roles.memory || meaningEnded(before, wanted) === null) return wanted;
+  const { memory: _ended, ...roles } = wanted.roles;
+  return { ...wanted, roles };
 }
