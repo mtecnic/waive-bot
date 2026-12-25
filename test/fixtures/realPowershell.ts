@@ -283,7 +283,7 @@ export function gitLines(count: number, seed: number): string[] {
     if (kind === 2) return `--format=${next(2) === 0 ? 'x:' : ''}'${some(INSIDE, 4)}'`;
     return some(LETTERS, 4).trim();
   };
-  return Array.from({ length: count }, () => `git${Array.from({ length: 1 + next(4) }, () => `${next(8) === 0 ? '\t ' : ' '}${word()}`).join('')}${next(6) === 0 ? ';' : ''}`);
+  return Array.from({ length: count }, () => `git${Array.from({ length: 1 + next(4) }, () => `${next(8) === 0 ? '\t ' : ' '}${word()}`).join('')}${[';', ';', ' 2>&1', '\t2>&1 ;'][next(12)] ?? ''}`);
 }
 
 /** What can stand in front of a command, or around it: the command goes where the `§` is. */

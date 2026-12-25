@@ -339,6 +339,8 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     const inPowershell = (command: string): Promise<GitJudgement> =>
       judgeGitRequest({ request: { payload: { tool: 'run_command', shell: 'powershell', command, cwd: repo, stdin: null, timeoutMs: 120000, network: { mode: 'off' }, outsideContainer: true } }, policy: policy() });
     expect(await inPowershell("git commit -m 'done'")).toMatchObject({ ok: true, atom: { type: 'git', repo, kind: 'local' } });
+    expect(await inPowershell('git status 2>&1')).toMatchObject({ ok: true, atom: { type: 'git', repo, kind: 'read' } });
+    for (const line of ['git status 2>&1; git push', 'git push 2>&1', 'git status 2>x', 'git status 2>&1 > x']) expect((await inPowershell(line)).ok, line).toBe(false);
     // Each of these runs a second command, or hands Git a word that is not the one the line seems to hold.
     for (const line of [
       "git commit -m 'x\u2019; git push; \u2018y'",
@@ -391,6 +393,10 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     const plain: [string, string[]][] = [
       ['git status', ['status']],
       [' git  status\t-s ; \r\n', ['status', '-s']],
+      ['git status 2>&1', ['status']],
+      ['git fetch origin  2>&1 ;\n', ['fetch', 'origin']],
+      ["git commit -m 'a' 2>&1", ['commit', '-m', 'a']],
+      ["git commit -m 'a 2>&1'", ['commit', '-m', 'a 2>&1']],
       ['git.exe log -5 --oneline HEAD~2..HEAD^ -- src/a.txt', ['log', '-5', '--oneline', 'HEAD~2..HEAD^', '--', 'src/a.txt']],
       ['git commit -m "it\'s done: 3 of 4 (really)"', ['commit', '-m', "it's done: 3 of 4 (really)"]],
       ["git commit -m 'costs $5; & more | less > never'", ['commit', '-m', 'costs $5; & more | less > never']],
@@ -401,7 +407,7 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     for (const [line, words] of plain) expect(plainGitWords(line)?.slice(1), line).toEqual(words);
     for (const line of [
       '', 'git status; git log', 'git status\ngit log', 'git status # x', 'git status &', '& git status', 'return git status', 'x/git2 status', 'gitk', '1/git status', './git status', '-a/git status',
-      'git $x', 'git "$x"', 'git "a`nb"', 'git a`b', 'git (a)', 'git {a}', 'git a,b', 'git a>b', 'git a 2>&1', 'git @x', "git '@x'", 'git ~/x', 'git *', 'git --%', "git '--%' a", 'git -C.x', 'git -a:b', 'git \u2013a', 'git a\u00a0b', 'git \u00e9',
+      'git $x', 'git "$x"', 'git "a`nb"', 'git a`b', 'git (a)', 'git {a}', 'git a,b', 'git a>b', 'git a2>&1', 'git a 2>&1 2>&1', 'git a 2>&1 b', 'git a 2>&1; git b', 'git a 2>&1\ngit b', 'git a 2>b', 'git a >&1', 'git a 3>&1', 'git a *>&1', 'git a 2> &1', "git 'a 2>&1", 'git a` 2>&1', 'git $x 2>&1', '2>&1', 'x 2>&1', 'git @x', "git '@x'", 'git ~/x', 'git *', 'git --%', "git '--%' a", 'git -C.x', 'git -a:b', 'git \u2013a', 'git a\u00a0b', 'git \u00e9',
       "git 'a'b", "git a'b'", "git ''", "git 'a''b'", 'git "a""b"', "git 'a\u2019 b\u2018'", 'git "a\u201d b\u201c"', "git 'a\"b'", "git 'a\nb'", "git 'a\\'", 'git a\\', "git -m'x'",
     ])
       expect(plainGitWords(line), JSON.stringify(line)).toBeNull();

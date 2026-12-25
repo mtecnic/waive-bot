@@ -211,10 +211,11 @@ const PLAIN_PS_WORD = new RegExp(
 /**
  * The words of a PowerShell line that is one plain Git command and nothing else, or null. This is no reading of
  * PowerShell: it knows one kind of line, whose meaning is beyond doubt, and refuses every other. No variable, bracket,
- * comma, redirection, escape, comment or second statement; a `;` or a line end may stand at the very end.
+ * comma, redirection, escape, comment or second statement; a `;` or a line end may stand at the very end, and `2>&1`,
+ * which only puts what Git says about errors beside its answer. Models write that often.
  */
 export function plainGitWords(line: string): string[] | null {
-  const text = line.replace(/^[ \t\r\n]+|[ \t\r\n;]+$/g, '');
+  const text = line.replace(/^[ \t\r\n]+|[ \t\r\n;]+$/g, '').replace(/[ \t]+2>&1$/, '');
   const words: string[] = [];
   let at = 0;
   while (at < text.length) {
