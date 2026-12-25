@@ -624,7 +624,7 @@ Only restore a backup you made yourself. The page shows the names of the tasks b
 
 What was on the PC before a restore is kept in a folder beside it. waivebot never deletes it, and Settings says where it is.
 
-Gaps: tried on Linux only, never on Windows and never between two real PCs. There is no backup by schedule.
+Gaps: the automatic tests pass on Linux and Windows, but nobody has used it by hand on a Windows PC, and it was never tried between two real PCs. There is no backup by schedule.
 
 State: Works (tested here)
 
@@ -705,7 +705,7 @@ This is the single reference for the state of every feature. The tour sections a
 | Desktop control | Interface only | No driver for any system |
 | Docker for commands | Interface only | Never run against Docker |
 | Hermes and OpenClaw import | Tested against mock services only | Hand-written folders only |
-| Backup in one locked file, and moving to a new PC | Works (tested here) | On Linux only; never run on Windows or between two real PCs. No backup by schedule |
+| Backup in one locked file, and moving to a new PC | Works (tested here) | Automatic tests on Linux and Windows only; never used by hand on a Windows PC or between two real PCs. No backup by schedule |
 | Traces and the friction report | Works (tested here) | Sending traces out was tried against a stand-in only |
 | A Windows service, or anything that runs while the app does not | Not built | The app stays in the notification area instead; when it quits, everything stops |
 | Windows command container | Works (tested here), on the hosted Windows CI runner only | Release-blocking until tried on real desktops (Windows 10 and 11, arm64, per-user tool installs, security products) |

@@ -171,7 +171,8 @@ describe('C3 a SQLite file in a protected place', () => {
       const opened: string[] = [];
       const watched: DatabaseDriver = { connect: (connector, credential, opts) => (opened.push(connector.file ?? ''), driver.connect(connector, credential, opts)) };
       await rig(shop({ file: path }), { protectedPlaces: [place], handler: { drivers: { sqlite: watched } } }).call('query', { sql: 'SELECT 1' });
-      expect(opened).toEqual([realpathSync(beside)]);
+      // The system's own answer, as in the app: on Windows a folder may have a short name as well (RUNNER~1).
+      expect(opened).toEqual([realpathSync.native(beside)]);
     }
   });
 });

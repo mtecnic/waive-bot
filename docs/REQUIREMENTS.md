@@ -1514,7 +1514,7 @@ Until now, moving to a new PC meant starting over: the data folder cannot simply
 
 **Left out.** Backups by schedule, a backup of single bots, joining a backup with what is already here, keeping it in an online storage, and moving the browser's sign-ins.
 
-**Not proven.** All of it ran on one Linux machine. Not tried: Windows (locks on open files, long paths, the real secure storage there), macOS, a real move between two PCs, folders on another disk, network folders, and a data folder that has grown for months. The largest file tried had 1.5 GB: ten seconds to make, fourteen to open.
+**Not proven.** All of it ran on one Linux machine, and the automatic tests on GitHub's Windows machine as well. Not tried: a Windows PC in daily use (files other programs hold open, long paths, its own secure storage), macOS, a real move between two PCs, folders on another disk, network folders, and a data folder that has grown for months. The largest file tried had 1.5 GB: ten seconds to make, fourteen to open.
 
 **Requirement whose status changed:** none.
 
@@ -1525,11 +1525,13 @@ Until now, moving to a new PC meant starting over: the data folder cannot simply
 - `pluginStore.test.ts` and `pluginsModel.test.ts`: a package says what it runs from its files.
 - The backup's own tests: no folder is ticked beforehand, files go into new folders, and a level above "Auto inside its folder" comes back as that. The end-to-end test about folders became two. Since names from the file stand in quotes, `copy.test.ts` and `backup.spec.ts` expect them there; where nothing is offered the page now says "Not on this PC, or a place bots are kept out of".
 - After the fourth look: files out of the backup never go into the folder of a bot this PC has, so `aside.test.ts` expects them beside it, and `databases.test.ts` expects sent mails to be numbered from one.
+- `connectorsDb/handler.test.ts` compares with the full name of a file, as the system gives it. The first run on Windows failed there, because a folder can have a short name as well; the app was right.
+- `relay/client.test.ts` waits until the first hello has been read before it drops the connection. On a busy machine it could be lost, and the test then waited for a second one that never came. This has nothing to do with the backup; it came up in the same runs.
 - The rigs for connections (`connectorsDb`, `connectorsFiles`, `connectors`, `placeholders1c`), for reminders and for the scorecard (`test/evals/runner.ts`) answer the new questions, which places are protected and whether the bots are paused. No expectation in them changed.
 
 **A fourth independent look,** at the fixes of the third, found nothing that lets a file made by hand get a yes, reach a secret or lose data. Four smaller things are changed: a made-up row number after which no task would have run any more; a database that names so many tables that the app stands still while it is opened; and two moments in which a bot the owner has could have worked in the folder with the backup's files, between "Replace what is on this PC" and the restart, and after a restore that was put back while that folder was in use. Each has a test that fails without the change.
 
-**Runs on 2026-12-25,** on one Linux machine, after the third review and together with finding memory by meaning: both type checks, lint and `npm run build` clean; 11,054 unit tests passed, 90 skipped, 2 marked to do; 11 of 11 evals; the whole end-to-end suite, 316 passed, 14 skipped.
+**Runs on 2026-12-25,** on one Linux machine, after the fourth look and together with finding memory by meaning: both type checks, lint and `npm run build` clean; 11,059 unit tests passed, 90 skipped, 2 marked to do; 11 of 11 evals; the whole end-to-end suite, 316 passed, 14 skipped.
 
 ## Finding memory by meaning (2026-12-25)
 

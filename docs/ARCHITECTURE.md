@@ -3185,7 +3185,7 @@ Lists that are cut in the ordinary way hold only what is off after a restore. Be
 - Protected places are known by their path, after links. A second name for the same file (a hard link), or this PC's own disk reached as a network folder (`\\localhost\C$`), is not recognised, here as for the tools of a bot. The list a files connection keeps of new files looks at names also in such a place; the files themselves are refused.
 - One backup holds at most 500,000 files and 256 GB.
 - While a backup is open, a secret in it that is one word of letters is not hidden in the activity log, and neither is one after the first 500: hiding ordinary words would blank out the log. After the restore the vault's own list has them, as at any start.
-- Not tried: Windows and macOS, a move between two kinds of system on real machines, folders on another disk, and network folders.
+- Not tried: macOS, use by hand on a Windows PC (the automatic tests run there), a move between two kinds of system on real machines, folders on another disk, and network folders.
 
 **Tests.** `test/unit/backup/` (the format with every kind of damage, files made by hand, names, databases with rules of their own, the table, what stays on against what the page shows, links and protected places, a restore cut off before and after each step, one in which each step fails, and the new folders after each of these), `test/unit/connectorsDb/handler.test.ts`, `test/unit/reminders.test.ts`, `test/unit/gateway/sameBot.test.ts`, `test/unit/plugins/pluginStore.test.ts`, `test/unit/vault.test.ts`, and `test/e2e/backup.spec.ts` with two data folders. `WAIVEBOT_TEST_PICK_BACKUP` stands in for the system's windows and is ignored in the installed app.
 

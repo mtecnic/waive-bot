@@ -68,9 +68,9 @@ const refuse = (): never => {
 
 /**
  * SQLite reads the whole list of tables before it answers the first question, and with a million of them that takes
- * many minutes in which the app stands still. So the length of that list is looked up in the file itself first
- * (https://www.sqlite.org/fileformat2.html): it is the tree that begins on the first page. An index page (5) names
- * other pages, a leaf (13) has the entries, each with its size in front.
+ * many minutes in which the app stands still. So the length of that list is looked up in the file itself first, as
+ * SQLite describes its files: it is the tree that begins on the first page. An index page (5) names other pages, a
+ * leaf (13) has the entries, each with its size in front.
  */
 function namesFew(file: string, size: number): void {
   if (size === 0) return;
