@@ -1,6 +1,6 @@
-import { mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalInbox } from '../../../src/main/approvals/inbox';
 import { LearnedTrust } from '../../../src/main/approvals/learned';
@@ -1475,6 +1475,17 @@ describe('a Git push by learned rule, where the owner switched that on', () => {
     // For looking and changing the folder counts, and a `-C` is followed to it, also where the repository gives no pattern just now.
     await writeFile(join(repo, '.git', 'config'), `${GIT_CONFIG}[alias]\n\tst = status\n`);
     await answer(git(`git -C ${back} status`, { payload: { ...plain, command: `git -C ${back} status`, cwd: join(work, 'elsewhere') } }), DENY);
+    expect(store.rules()).toEqual([]);
+  });
+
+  it('a no given for the same folder by another name of it takes the rule as well', async () => {
+    await learn(() => git('git status'));
+    expect(store.rules()).toHaveLength(1);
+    // A rule names the folder as it really is on the disk. A link leads there, and so do the short names of Windows.
+    const other = join(dirname(work), `${basename(work)}-other-name`);
+    await symlink(work, other, 'junction');
+    await writeFile(join(repo, '.git', 'config'), `${GIT_CONFIG}[alias]\n\tst = status\n`);
+    await answer(git('git status', { payload: { tool: 'run_command', shell: 'sh', command: 'git status', cwd: join(other, basename(repo)), stdin: null, timeoutMs: 120000, network: { mode: 'off' }, outsideContainer: true } }), DENY);
     expect(store.rules()).toEqual([]);
   });
 

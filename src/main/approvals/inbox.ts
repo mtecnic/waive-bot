@@ -982,7 +982,7 @@ export class ApprovalInbox {
         // app cannot say which repository it was about, it is a no to sending from any. It holds for every bot that
         // works in that folder.
         if ((found === null || isPush(inspected)) && this.learnable(item)) {
-          const matches = gate.couldHaveMatched(asked, inspected, this.inOwnersConversation(asked));
+          const matches = await gate.couldHaveMatched(asked, inspected, this.inOwnersConversation(asked));
           if (matches !== null) await gate.store.forget(item.botId, matches, await gate.pushesOfOtherBots(asked, inspected));
         }
       } else if (found !== null && shown !== undefined && patternKey(shown) === patternKey(found.judged.atoms)) {

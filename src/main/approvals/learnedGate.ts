@@ -146,7 +146,7 @@ export class LearnedGate {
    * the main process works out for itself). Nobody else writes in it, and a no to sending is a no to sending.
    * `inspected`: what the look at a Git command's repository found, where the caller has it.
    */
-  couldHaveMatched(request: ApprovalRequestInput, inspected?: GitJudgement, ownersConversation = false): ((atom: LearnedAtom) => boolean) | null {
+  async couldHaveMatched(request: ApprovalRequestInput, inspected?: GitJudgement, ownersConversation = false): Promise<((atom: LearnedAtom) => boolean) | null> {
     if (request.sessionId === undefined) return null;
     if (isMessagingSession(request.sessionId) && !(ownersConversation && isPush(inspected))) return null;
     if (request.kind === 'mail-send') {
@@ -166,8 +166,8 @@ export class LearnedGate {
       if (push && !inspected.ok) return (atom) => atom.type === 'git' && atom.kind === 'push';
       const cwd = (request.payload as { cwd?: unknown } | null)?.cwd;
       if (typeof cwd !== 'string' || cwd === '') return null;
-      const start = inspected.ok ? inspected.atom.repo : resolve(inspected.start ?? cwd);
-      return (atom) => atom.type === 'git' && (!push || atom.kind === 'push') && sameTree(atom.repo, start);
+      const places = inspected.ok ? [inspected.atom.repo] : await this.bothNames([resolve(inspected.start ?? cwd)]);
+      return (atom) => atom.type === 'git' && (!push || atom.kind === 'push') && places.some((place) => sameTree(atom.repo, place));
     }
     return null;
   }
@@ -184,12 +184,19 @@ export class LearnedGate {
     if (inspected.ok) places = [inspected.atom.repo];
     else {
       const policy = this.deps.policy(request.botId);
-      const folders = policy === null ? [] : [policy.workspaceRoot, ...policy.writablePaths];
-      // A rule names its repository by where it really is on the disk.
-      const real = this.deps.gitFs !== undefined ? (path: string) => (this.deps.gitFs as GitCheckFs).realpath(path) : (path: string) => realpath(path);
-      places = [...folders, ...(await Promise.all(folders.map((folder) => real(folder).catch(() => folder))))];
+      places = await this.bothNames(policy === null ? [] : [policy.workspaceRoot, ...policy.writablePaths]);
     }
     return (atom) => atom.type === 'git' && atom.kind === 'push' && places.some((place) => sameTree(atom.repo, place));
+  }
+
+  /**
+   * Folders by the name they were given and by where they really are on the disk. A rule names its repository by the
+   * second, and the two can differ without anybody meaning it: a link, or one of the short names of Windows
+   * (`C:\Users\RUNNER~1`).
+   */
+  private async bothNames(folders: string[]): Promise<string[]> {
+    const real = this.deps.gitFs !== undefined ? (path: string) => (this.deps.gitFs as GitCheckFs).realpath(path) : (path: string) => realpath(path);
+    return [...folders, ...(await Promise.all(folders.map((folder) => real(folder).catch(() => folder))))];
   }
 
   get store(): LearnedTrust {
