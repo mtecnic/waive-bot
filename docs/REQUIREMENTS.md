@@ -1478,7 +1478,7 @@ A bot that was asked "What did the customer in Bern complain about?" did not fin
 6. The service's count of tokens was believed. Now it counts only if it is sensible, and never more than the bytes that were sent.
 7. Lines with the very words asked for were pushed out. Now they always stay, and lines found by meaning come on top, four at most, or fill up what is free.
 8. Deleted lines stayed in the files. Now they are overwritten, in the word index as well.
-9. The whole memory was sent again after a short disturbance. Now a folder or an index that is in use or away for a moment is waited for. If the index cannot be saved at all, the page says so, and a service elsewhere gets the memory once a day at most.
+9. The whole memory was sent again after a short disturbance. Now a folder or an index that is in use or away for a moment is waited for. If the index cannot be saved at all, the page says so, and a service elsewhere gets the memory once a day at most. The same limit holds for a service whose answers change their length, however often the app starts.
 10. Lines could be missing while the page said "ready", when a model had been replaced. Now the look at the files begins anew.
 11. An answer that broke off was not counted, "Pause all bots" did not stop a question under way, and "come back in an hour" did not hold for searches. All three do now.
 12. Ollama's answers about models could be without end, and a missing address was guessed. Now they have a limit, and no name is made up.
@@ -1503,7 +1503,7 @@ And one thing the review had left open: a model that ran on this computer when i
 
 **Left out.** Searching conversations or mail by meaning, models that sort results again, further interfaces.
 
-**Left open, and risks that remain.** No real model, Ollama or hosted service was tried. The first question after a break can take a real Ollama longer than three seconds; it is then answered by words, and the page says so until the next try works. A change of the service written into `settings.json` by hand while the app is closed is not noticed, and no question is asked then. Hosted embedding models with unusual names are missing from the list. The numbers in the index can give away roughly what a line was about; the file is not encrypted, like the memory beside it. A line that is deleted in the few milliseconds between the last look at the files and the request is still sent. That a model is passed on is known from what Ollama says, and up to an hour late. When a bot asks for eight lines it can get twelve; the description of the tool does not say so.
+**Left open, and risks that remain.** No real model, Ollama or hosted service was tried. The first question after a break can take a real Ollama longer than three seconds; it is then answered by words, and the page says so until the next try works. A change of the service written into `settings.json` by hand while the app is closed is not noticed, and no question is asked then. Hosted embedding models with unusual names are missing from the list. The numbers in the index can give away roughly what a line was about; the file is not encrypted, like the memory beside it. A line that is deleted in the few milliseconds between the last look at the files and the request is still sent. That a model is passed on is known from what Ollama says, and up to an hour late. When a bot asks for eight lines it can get twelve; the description of the tool says "about how many".
 
 **Requirement whose status changed:** none.
 
