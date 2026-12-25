@@ -9,6 +9,7 @@ import type { BrokerSink, CredentialBroker } from '../../src/main/broker/credent
 import type { MainToHostMessage } from '../../src/shared/ipc';
 import { IPC } from '../../src/shared/ipc';
 import { gatewayOff } from '../../src/shared/gateway';
+import { SettingsStore } from '../../src/main/settingsStore';
 import { Settings } from '../../src/shared/settings';
 import { WAIT } from '../fixtures/waits';
 
@@ -491,6 +492,35 @@ describe('a model download that ends with the host', () => {
 });
 
 describe('the supervisor answers for what only main may decide', () => {
+  it('never tells the host a new address for the service that finds memory by meaning together with the old yes to it', async () => {
+    const store = new SettingsStore(join(dir, 'profile'));
+    await store.load();
+    const on = await store.set({ providers: [OPENAI], roles: { memory: 'openai/text-embedding-3-small' } });
+    const w = await start({}, { store });
+    const before = w.child.of('settings.changed').length;
+    // As the page saves it: the whole of the settings, the choice still in them.
+    await store.merge({ ...on, providers: [{ ...on.providers[0]!, baseUrl: 'https://api.other.example/v1' }] }, on);
+    const told = w.child.of('settings.changed').slice(before).map(({ settings }) => [settings.providers[0]?.baseUrl, settings.roles.memory]);
+    expect(told).toEqual([['https://api.other.example/v1', undefined]]);
+    w.stop();
+  });
+
+  it('ends the choice for finding by meaning when the host says the model is passed on, and no other choice', async () => {
+    const MODEL = 'openai/text-embedding-3-small';
+    const w = await start({ providers: [OPENAI], roles: { main: 'openai/chat', memory: MODEL } });
+    const before = w.settings.current;
+    // The owner chose another one meanwhile, or this is a message that names something else.
+    for (const model of ['openai/another', 'openai/chat']) w.child.say({ type: 'meaning.passedOn', model });
+    await settle();
+    expect(w.settings.current).toBe(before);
+    w.child.say({ type: 'meaning.passedOn', model: MODEL, roles: { main: 'openai/another' } });
+    await settle();
+    expect(w.settings.current.roles).toEqual({ ...before.roles, memory: undefined });
+    expect('memory' in w.settings.current.roles).toBe(false);
+    expect({ ...w.settings.current, roles: null }).toEqual({ ...before, roles: null });
+    w.stop();
+  });
+
   it('keeps one provider entry for the model runner, always on this computer, and removes it again', async () => {
     const w = await start({ providers: [OPENAI] });
     w.child.say({ type: 'runtime.provider', port: 8123, model: 'qwen3-8b-q4', perSlotContext: 8192 });

@@ -65,6 +65,8 @@ import { BotId, ID_PATTERN, OpaqueId, SessionId } from './ids';
 import { EmailAddress, ImapSettings, MailboxConfig, MailboxStatus, MailDraftEdit, MailFeatures, MailQuery, MailUse } from './mail';
 import type { MailAutodetectResult } from './mailPresets';
 import type { MailConnectResult, MailDraft, MailFolderInfo, MailMessageMeta, MailMessageView, MailReleaseHeldResult } from './mail';
+import { MeaningStatus } from './meaning';
+import type { MeaningModels } from './meaning';
 import { MemoryPath, MemoryScopeId } from './memory';
 import type { MemoryEntry, MemoryProposal, MemorySearchHit, MemoryWriteResult } from './memory';
 import type { DetectedRuntime, HealthProgress, HealthReport, ModelInfo, ScanProgress, SystemInfo } from './models';
@@ -173,6 +175,10 @@ export const IPC = {
   memoryRejectProposal: 'memory:rejectProposal',
   /** main -> renderer: memory files or proposals changed. No payload. */
   memoryChanged: 'memory:changed',
+  memoryMeaning: 'memory:meaning',
+  memoryMeaningModels: 'memory:meaningModels',
+  /** main -> renderer: MeaningStatus, whenever it changed. */
+  memoryMeaningChanged: 'memory:meaningChanged',
   routinesList: 'routines:list',
   routinesSave: 'routines:save',
   routinesRemove: 'routines:remove',
@@ -1008,6 +1014,11 @@ export interface WaivebotApi {
     applyProposal(id: string, facts?: string[]): Promise<boolean>;
     rejectProposal(id: string): Promise<void>;
     onChanged(cb: () => void): () => void;
+    /** How finding by meaning stands. Which model does it is `roles.memory` in the settings. */
+    meaning(): Promise<MeaningStatus>;
+    /** The models that could do it, as the connected services list them now. */
+    meaningModels(): Promise<MeaningModels>;
+    onMeaning(cb: (status: MeaningStatus) => void): () => void;
   };
   routines: {
     list(): Promise<Routine[]>;
@@ -1520,6 +1531,11 @@ export const HostTestOverrides = z.object({
   mcpConnectTimeoutMs: z.number().int().min(10).max(600_000).optional(),
   /** Replaces the wait before the roles' models are first checked. */
   readinessDelayMs: z.number().int().min(0).max(600_000).optional(),
+  /** Finding memory by meaning: replaces the wait after the start, the one after a change, and the first wait after a failure. */
+  memoryMeaning: z
+    .object({ startMs: z.number().int().min(0).max(600_000).optional(), changeMs: z.number().int().min(0).max(600_000).optional(), retryMs: z.number().int().min(10).max(3_600_000).optional() })
+    .strict()
+    .optional(),
   // ----- Phase 3 -----
   /** Stand-ins for programs the host starts itself: a git with a known version, a fake docker. Absolute paths. */
   programPaths: z
@@ -1683,6 +1699,11 @@ export const HostControlRequest = z.union([
     modelId: z.string().min(1).max(256),
     learned: LearnedCompat,
   }),
+  /**
+   * No reply. The model chosen for finding memory by meaning is passed on to a service on the internet by now
+   * (shared/meaning.ts). Main takes the choice out of the settings, if it is still this one; it can only end it.
+   */
+  z.object({ type: z.literal('meaning.passedOn'), model: ModelRef }),
   /** One job for the isolated parser, which only main can start. The bytes are already in quarantine under `job.sha256`. Answered by `parser.done`. */
   z.object({ type: z.literal('parser.run'), requestId: RequestId, job: ParserJob }),
   /** A picture in quarantine, checked and shrunk to fit by the image worker. Answered by `image.prepared`. */
@@ -1865,6 +1886,8 @@ export const HostRpcCall = z.discriminatedUnion('method', [
   z.object({ method: z.literal('memory.proposals') }),
   z.object({ method: z.literal('memory.applyProposal'), id: OpaqueId, facts: MemoryApplyReq.shape.facts }),
   z.object({ method: z.literal('memory.rejectProposal'), id: OpaqueId }),
+  z.object({ method: z.literal('memory.meaning') }),
+  z.object({ method: z.literal('memory.meaningModels') }),
   z.object({ method: z.literal('routines.list') }),
   z.object({ method: z.literal('routines.save'), routine: Routine }),
   z.object({ method: z.literal('routines.remove'), id: OpaqueId }),
@@ -2030,6 +2053,7 @@ export const HostEvent = z.discriminatedUnion('event', [
     routineName: z.string().max(120),
   }),
   z.object({ type: z.literal('event'), event: z.literal('memory.changed') }),
+  z.object({ type: z.literal('event'), event: z.literal('memory.meaning'), status: MeaningStatus }),
   z.object({ type: z.literal('event'), event: z.literal('meter.update'), snapshot: MeterSnapshot }),
   z.object({ type: z.literal('event'), event: z.literal('sessions.changed') }),
   z.object({ type: z.literal('event'), event: z.literal('files.changed'), botId: BotId }),
@@ -2071,6 +2095,7 @@ export type HostEvent =
   | { type: 'event'; event: 'routines.changed' }
   | { type: 'event'; event: 'routines.runFinished'; run: RoutineRun; routineName: string }
   | { type: 'event'; event: 'memory.changed' }
+  | { type: 'event'; event: 'memory.meaning'; status: MeaningStatus }
   | { type: 'event'; event: 'meter.update'; snapshot: MeterSnapshot }
   | { type: 'event'; event: 'sessions.changed' }
   | { type: 'event'; event: 'files.changed'; botId: string }

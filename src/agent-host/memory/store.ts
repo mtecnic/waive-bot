@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFile, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
+import { access, copyFile, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import { CURATED_FILES, MEMORY_LIMITS, MemoryPath, MemoryScopeId } from '../../shared/memory';
@@ -11,7 +11,7 @@ import type { SqliteDb } from '../storage/sqlite';
 import { localDay } from '../budgets/usageStore';
 import { cleanOwnerFacts, factKey, MAX_FACTS, MemoryRefusal, requireFacts } from './facts';
 import { createFtsIndex } from './ftsIndex';
-import { createInvertedIndex } from './invertedIndex';
+import { createInvertedIndex, fileKey } from './invertedIndex';
 import type { IndexedFile, MemoryIndex } from './invertedIndex';
 import { appChars, appFacts, lineDiff, sliceForPrompt, tidyFacts, withAppended, withAppFacts } from './sections';
 import { renameWithRetry, writeFileAtomic } from '../fsRetry';
@@ -20,8 +20,8 @@ export interface MemoryStoreOptions {
   /** Opens memory/index.sqlite; throws SqliteUnavailableError when there is no SQLite, and the store then uses the inverted index. */
   openDb?(file: string): SqliteDb;
   now(): Date;
-  /** Called after any change to files or proposals. */
-  onChange?(): void;
+  /** Called after any change to files or proposals. `cleared` names the memory when all of it was deleted. */
+  onChange?(cleared?: MemoryScopeId): void;
   log?: Log;
 }
 
@@ -29,6 +29,11 @@ export interface MemoryStoreOptions {
 export interface MemoryStoreHandle extends MemoryStore {
   /** Which index answered the last search: FTS5 in SQLite, or the in-memory fallback. */
   indexKind(): 'fts' | 'inverted' | 'not-opened';
+  /**
+   * Every memory file of every scope as it is on disk now: exactly what the word search looks through. What is
+   * there and could not be read at this moment is missing, too; `unread` is given its places (see `wasUnread`).
+   */
+  snapshot(unread?: Set<string>): Promise<IndexedFile[]>;
   close(): void;
 }
 
@@ -40,6 +45,8 @@ const MAX_PENDING = 200;
 const DAILY_CAP_CHARS = 200_000;
 const MAX_DAILY_LISTED = 400;
 const DEFAULT_SEARCH_LIMIT = 8;
+/** How many matches a search returns when asked for `limit`. */
+export const searchLimit = (limit: number | undefined): number => Math.max(1, Math.min(50, Math.floor(limit ?? DEFAULT_SEARCH_LIMIT)));
 /** A tidy-up aims well under the point where the next one would be offered. */
 const TIDY_TARGET_CHARS = Math.floor(MEMORY_LIMITS.consolidateAtChars * 0.75);
 
@@ -54,6 +61,15 @@ const StoredProposal = z.object({
 });
 type StoredProposal = z.infer<typeof StoredProposal>;
 const ProposalFile = z.object({ version: z.literal(PROPOSALS_VERSION), proposals: z.array(StoredProposal) });
+
+/** The places `snapshot` could not read: the memory folder itself, the folder of a scope, its daily logs, or one file. */
+const ALL_OF_IT = '*';
+const DAILY = 'daily';
+/** Whether that file may well be there, although `snapshot` did not have it. */
+export const wasUnread = (unread: ReadonlySet<string>, scope: string, path: string): boolean =>
+  unread.has(ALL_OF_IT) || unread.has(scope) || unread.has(fileKey(scope, path)) || (path.startsWith(`${DAILY}/`) && unread.has(fileKey(scope, DAILY)));
+/** Not there, as opposed to there and not to be read right now (in use, no right to it, a drive that does not answer). */
+const isAbsent = (err: unknown): boolean => ['ENOENT', 'ENOTDIR'].includes(String((err as { code?: unknown } | null)?.code));
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 const isCurated = (path: string): path is (typeof CURATED_FILES)[number] => (CURATED_FILES as readonly string[]).includes(path);
@@ -92,9 +108,9 @@ export function createMemoryStore(dir: string, options: MemoryStoreOptions): Mem
     return next;
   };
 
-  const changed = (): void => {
+  const changed = (cleared?: MemoryScopeId): void => {
     try {
-      options.onChange?.();
+      options.onChange?.(cleared);
     } catch (err) {
       log('memory change listener threw', err);
     }
@@ -198,6 +214,10 @@ export function createMemoryStore(dir: string, options: MemoryStoreOptions): Mem
   let kind: 'fts' | 'inverted' | 'not-opened' = 'not-opened';
   let db: SqliteDb | null = null;
   const cache = new Map<string, Cached>();
+  const indexFile = join(dir, 'index.sqlite');
+  let closed = false;
+  /** Counts the changes to files made here, so that a search does not put into the index what was deleted while it was reading. */
+  let changes = 0;
 
   const useFallback = (why: unknown): MemoryIndex => {
     if (why !== undefined) log('memory search is using the built-in index', why);
@@ -216,7 +236,11 @@ export function createMemoryStore(dir: string, options: MemoryStoreOptions): Mem
     if (options.openDb === undefined) return useFallback(undefined);
     try {
       await mkdir(dir, { recursive: true, mode: 0o700 });
-      db = options.openDb(join(dir, 'index.sqlite'));
+      // Meanwhile another search may have opened it. A second handle would stay open: nobody knows of it.
+      if (index !== null) return index;
+      // A search that was still under way when the store was closed: answered without the file.
+      if (closed) return createInvertedIndex();
+      db = options.openDb(indexFile);
       if (!hasFts5(db)) return useFallback(new Error('This SQLite has no full-text search.'));
       index = createFtsIndex(db);
       kind = 'fts';
@@ -226,25 +250,27 @@ export function createMemoryStore(dir: string, options: MemoryStoreOptions): Mem
     }
   };
 
-  const scopesOnDisk = async (): Promise<string[]> => {
+  const scopesOnDisk = async (unread?: Set<string>): Promise<string[]> => {
     try {
       const names = await readdir(dir, { withFileTypes: true });
       return names.filter((entry) => entry.isDirectory() && MemoryScopeId.safeParse(entry.name).success).map((entry) => entry.name);
-    } catch {
+    } catch (err) {
+      if (!isAbsent(err)) unread?.add(ALL_OF_IT);
       return [];
     }
   };
 
-  const pathsOf = async (scope: string): Promise<string[]> => {
+  const pathsOf = async (scope: string, unread?: Set<string>): Promise<string[]> => {
     const base = scopeDir(scope);
     if (base === null) return [];
     const paths: string[] = [...CURATED_FILES];
     try {
-      const daily = (await readdir(join(base, 'daily'))).filter((name) => MemoryPath.safeParse(`daily/${name}`).success);
+      const daily = (await readdir(join(base, DAILY))).filter((name) => MemoryPath.safeParse(`daily/${name}`).success);
       daily.sort().reverse();
       for (const name of daily.slice(0, MAX_DAILY_LISTED)) paths.push(`daily/${name}`);
-    } catch {
-      // No daily log yet.
+    } catch (err) {
+      // Mostly: no daily log yet.
+      if (!isAbsent(err)) unread?.add(fileKey(scope, DAILY));
     }
     return paths;
   };
@@ -254,28 +280,30 @@ export function createMemoryStore(dir: string, options: MemoryStoreOptions): Mem
    * modification time are unchanged is taken from the cache; anything else
    * is read again, so an edit made in another program a second ago is seen.
    */
-  const scan = async (): Promise<IndexedFile[]> => {
+  const scan = async (unread?: Set<string>): Promise<IndexedFile[]> => {
     const files: IndexedFile[] = [];
     const seen = new Set<string>();
-    for (const scope of await scopesOnDisk()) {
-      for (const path of await pathsOf(scope)) {
+    for (const scope of await scopesOnDisk(unread)) {
+      for (const path of await pathsOf(scope, unread)) {
         const file = fileOf(scope, path);
         if (file === null) continue;
         let info: Awaited<ReturnType<typeof stat>>;
         try {
           info = await stat(file);
-        } catch {
+        } catch (err) {
+          if (!isAbsent(err)) unread?.add(fileKey(scope, path));
           continue;
         }
         if (!info.isFile()) continue;
-        const key = `${scope}\n${path}`;
+        const key = fileKey(scope, path);
         let cached = cache.get(key);
         if (cached === undefined || cached.size !== info.size || cached.mtimeMs !== info.mtimeMs) {
           try {
             const content = await readFile(file, 'utf8');
             cached = { size: info.size, mtimeMs: info.mtimeMs, content, hash: sha256(content) };
             cache.set(key, cached);
-          } catch {
+          } catch (err) {
+            if (!isAbsent(err)) unread?.add(key);
             continue;
           }
         }
@@ -285,6 +313,23 @@ export function createMemoryStore(dir: string, options: MemoryStoreOptions): Mem
     }
     for (const key of [...cache.keys()]) if (!seen.has(key)) cache.delete(key);
     return files;
+  };
+
+  /**
+   * After something was taken out of a file here. The word index holds the lines themselves, so what the owner
+   * deleted leaves it now and not at the next search.
+   */
+  const takeOutOfIndex = async (): Promise<void> => {
+    changes += 1;
+    if (closed || kind === 'inverted') return;
+    try {
+      if (index === null) await access(indexFile);
+      const files = await scan();
+      if (!closed) (await openIndex()).sync(files);
+    } catch (err) {
+      // There is no index yet, or it failed: the next search sees to it.
+      if (index !== null) log('the memory index could not be brought up to date', err);
+    }
   };
 
   const requireScope = (scope: string): string => {
@@ -319,6 +364,7 @@ export function createMemoryStore(dir: string, options: MemoryStoreOptions): Mem
           return { ok: false, reason: 'conflict', ...(current !== null ? { current } : {}) };
         }
         await writeAtomic(file, content);
+        await takeOutOfIndex();
         const entry = (await readEntry(scope, path)) ?? entryOf(scope, path, content, options.now().toISOString());
         changed();
         return { ok: true, entry };
@@ -327,9 +373,15 @@ export function createMemoryStore(dir: string, options: MemoryStoreOptions): Mem
 
     async search(scope, query, limit) {
       if (scopeDir(scope) === null || query.trim() === '') return [];
-      const max = Math.max(1, Math.min(50, Math.floor(limit ?? DEFAULT_SEARCH_LIMIT)));
-      const files = await scan();
-      let active = await openIndex();
+      const max = searchLimit(limit);
+      let files: IndexedFile[];
+      let active: MemoryIndex;
+      let seen: number;
+      do {
+        seen = changes;
+        files = await scan();
+        active = await openIndex();
+      } while (seen !== changes);
       try {
         active.sync(files);
         return active.search(scope, query, max);
@@ -419,6 +471,7 @@ export function createMemoryStore(dir: string, options: MemoryStoreOptions): Mem
           return false;
         }
         await writeAtomic(file, next);
+        if (stored.kind === 'consolidate') await takeOutOfIndex();
         await saveProposals(rest);
         if (stored.kind === 'append') await offerTidyUp(stored.scope, stored.path, next, stored.proposedBy);
         changed();
@@ -439,9 +492,10 @@ export function createMemoryStore(dir: string, options: MemoryStoreOptions): Mem
       return enqueue(async (): Promise<void> => {
         const base = requireScope(scope);
         await rm(base, { recursive: true, force: true });
+        await takeOutOfIndex();
         const list = await loadProposals();
         if (list.some((p) => p.scope === scope)) await saveProposals(list.filter((p) => p.scope !== scope));
-        changed();
+        changed(scope);
       });
     },
 
@@ -513,8 +567,10 @@ export function createMemoryStore(dir: string, options: MemoryStoreOptions): Mem
     },
 
     indexKind: () => kind,
+    snapshot: scan,
 
     close() {
+      closed = true;
       try {
         db?.close();
       } catch {

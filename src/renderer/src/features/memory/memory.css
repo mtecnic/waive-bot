@@ -119,6 +119,31 @@
   flex: 1 1 260px;
 }
 
+.memory-meaning {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: calc(var(--space-3) - var(--view-gap)) 0;
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.memory-meaning select {
+  max-width: 100%;
+}
+
+.memory-meaning-ask {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--warn-border);
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+}
+
 .memory-hits {
   display: flex;
   flex-direction: column;

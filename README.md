@@ -357,6 +357,7 @@ State: Works (tested here)
 - Memory is plain Markdown files on your PC, per bot and shared: what the bot knows, about you, and who the bot is.
 - A bot can only suggest something to remember. You accept, reword or decline it here.
 - You can read, edit, search, clear and export any of it. Each file shows what it costs in tokens.
+- If you pick a model for it on the Memory page, a search also finds lines that mean the same in other words. The model can run on your PC; if it runs elsewhere, the page asks you before your memory is sent there. Off by default, and not tried with a real model yet.
 
 ![Memory page with one suggested fact waiting for review, buttons to save or not, and the list of memory files](docs/screenshots/core-memory.png)
 
@@ -670,7 +671,7 @@ This is the single reference for the state of every feature. The tour sections a
 | Activity log | Works (tested here) | Cannot catch a rewrite of the whole record; database test calls and contact-list edits are not logged |
 | Risky-combination rule | Works (tested here) | Once overridden, the bot rests on approvals alone |
 | Credential vault and broker | Tested against mock services only | Real `safeStorage` (Electron's link to the operating system's key store) never exercised; mail, database, SSH and Discord secrets still reach the agent process |
-| Memory | Works (tested here) | None of note |
+| Memory | Works (tested here); finding by meaning: tested against mock services only | No real model has been tried for finding by meaning, so how well it finds things is unknown |
 | Bots, Team page, hand-offs, group chats | Works (tested here), with scripted models only | After a late result a bot carries on by itself in your own chats in the app only, not in a group chat or for a scheduled task |
 | Lead bot and goals (tasks handed out side by side) | Works (tested here), with a scripted model only | How a real model plans is unknown; a helper that is not a copy of the lead has no folder unless both bots share one; a continued goal restarts its unfinished tasks; routines wait while a goal runs |
 | Scheduled tasks | Works (tested here) | Run only while the app is running; a missed time is made up once, at the next start. Waking a sleeping computer for one (Windows) was never tried on a computer that slept |

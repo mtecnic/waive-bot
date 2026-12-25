@@ -8,7 +8,7 @@ import type { MailUse } from '../shared/mail';
 import type { AuditInput } from '../shared/audit';
 import { SandboxPolicy } from '../shared/sandbox';
 import { Settings } from '../shared/settings';
-import type { LearnedCompat } from '../shared/settings';
+import type { LearnedCompat, ModelRef } from '../shared/settings';
 import { BROKER_ERROR_KINDS } from '../shared/broker';
 import type { BrowserCommand, BrowserResult } from '../shared/browser';
 import { DESKTOP_MAX_ELEMENTS } from '../shared/desktop';
@@ -377,6 +377,15 @@ export class MainLink {
       this.post({ type: 'exec.changed' });
     } catch (err) {
       this.log('failed to report that the command runner changed', err);
+    }
+  }
+
+  /** Tells main that the model chosen for finding memory by meaning no longer runs where the owner was told; main takes it out of the settings. Never throws. */
+  meaningPassedOn(model: ModelRef): void {
+    try {
+      this.post({ type: 'meaning.passedOn', model });
+    } catch (err) {
+      this.log('failed to report that a model is passed on', err);
     }
   }
 

@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { sameEndpoint } from '../../../../shared/presets';
 import { findOffer } from '../../../../shared/modelOffers';
-import type { ModelOfferId } from '../../../../shared/modelOffers';
+import type { DownloadId } from '../../../../shared/modelOffers';
 import type { ModelRef, Settings } from '../../../../shared/settings';
 import { isLoopbackUrl } from '../../../../shared/url';
 import { candidatesFromRuntimes, withCandidate } from '../onboarding/guideMachine';
 import { HealthPanel } from '../onboarding/HealthPanel';
 import { useAppStore } from '../../state/appStore';
 import { copy, labelOf } from './copy';
-import { ModelDownload } from './ModelDownload';
+import { endBelongsHere, ModelDownload } from './ModelDownload';
 
 /**
  * "Download another model", under the providers in Settings: there while an Ollama on this computer is connected,
@@ -27,7 +27,7 @@ export function ModelDownloadSettings({ settings, focus }: { settings: Settings;
   const connected = settings.providers.some(
     (p) => p.enabled && isLoopbackUrl(p.baseUrl) && (p.preset === 'ollama' || runtimes.some((rt) => rt.kind === 'ollama' && sameEndpoint(rt.openaiBaseUrl, p.baseUrl))),
   );
-  const pending = status.state === 'running' || (status.state !== 'none' && status.run !== seen);
+  const pending = status.state === 'running' || (status.state !== 'none' && status.run !== seen && endBelongsHere(status, 'settings'));
   if (!connected && !pending) return null;
   const shown = open || pending;
   return (
@@ -46,7 +46,7 @@ export function ModelDownloadSettings({ settings, focus }: { settings: Settings;
  * After the download: one press makes the model the everyday one, through the same step the guide takes, and runs
  * the same check. When the window Ollama gave it is too small, the check's own one-tap fix is offered beside it.
  */
-function Downloaded({ offerId }: { offerId: ModelOfferId }) {
+function Downloaded({ offerId }: { offerId: DownloadId }) {
   const settings = useAppStore((s) => s.settings);
   const detect = useAppStore((s) => s.detect);
   const runDetect = useAppStore((s) => s.runDetect);

@@ -1,3 +1,4 @@
+import { isEmbeddingModelId } from '../../../../shared/presets';
 import type { ModelRef, Settings } from '../../../../shared/settings';
 import { useAppStore } from '../../state/appStore';
 import { copy } from '../onboarding/copy';
@@ -66,7 +67,7 @@ export function ModelPicker({ settings, pinned = null, onPin }: ModelPickerProps
               {list?.status === 'ready' && list.models.length === 0 && (
                 <option disabled>{provider.label} / no models</option>
               )}
-              {(list?.models ?? []).map((model) => (
+              {(list?.models ?? []).filter((model) => !isEmbeddingModelId(model.id) || `${provider.id}/${model.id}` === selected).map((model) => (
                 <option key={model.id} value={`${provider.id}/${model.id}`}>
                   {/* Simple mode names the model and leaves out where it is served from. */}
                   {simple ? model.id : `${provider.label} / ${model.id}`}

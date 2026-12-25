@@ -18,19 +18,30 @@ export const MODEL_OFFERS_DATE = '2026-12-24';
 export const ModelOfferId = z.enum(['qwen3.5-4b', 'qwen3.5-9b', 'gemma4-12b', 'gpt-oss-20b', 'qwen3.8-27b', 'qwen4-35b']);
 export type ModelOfferId = z.infer<typeof ModelOfferId>;
 
-export interface ModelOffer {
+/**
+ * Everything that can be downloaded: the chat models of the table, and the one small model that finds memory by
+ * meaning (`MEANING_OFFER`). Two lists, because the second is never offered as a model to talk to.
+ */
+export const DownloadId = z.enum([...ModelOfferId.options, 'embeddinggemma-2-270m']);
+export type DownloadId = z.infer<typeof DownloadId>;
+
+export interface DownloadRow {
   /** What the page sends. The name Ollama is asked for is looked up from it, in main's and the agent host's own copy of this table. */
-  id: ModelOfferId;
+  id: DownloadId;
   /** The model's name in Ollama's library. */
   tag: string;
   label: string;
   /** Size of the download as Ollama's page states it (its GB are 1,000,000,000 bytes). */
   downloadBytes: number;
+  /** The least memory a computer should have for it: `leastMemory(downloadBytes)`, an estimate. */
+  leastMemoryBytes: number;
+}
+
+export interface ModelOffer extends DownloadRow {
+  id: ModelOfferId;
   /** The most text the model can keep in mind, in tokens, as Ollama's page states it. */
   window: number;
   readsPictures: boolean;
-  /** The least memory a computer should have for it: `leastMemory(downloadBytes)`, an estimate. */
-  leastMemoryBytes: number;
 }
 
 const GB = 1_000_000_000;
@@ -68,9 +79,29 @@ export const MODEL_OFFERS: readonly ModelOffer[] = [
   offer('qwen4-35b', 'qwen4:35b-a3b', 'Qwen 4 (35B)', 37, 1_000_000, true),
 ];
 
+/** The day the row below was copied from Ollama's page. */
+export const MEANING_OFFER_DATE = '2026-12-25';
+
+/**
+ * The one model offered for finding memory by meaning (docs/ARCHITECTURE.md, section 28), and why this one: it is
+ * the smallest in Ollama's library that is made for many languages (its page says more than 100), it reads text and
+ * nothing else, and it is current. The older small ones know mostly English; the other multilingual ones are two to
+ * four times the size. Ollama's page gives 304 to 378 MB, depending on the computer: the larger figure stands here.
+ *
+ * It needs no window of 64,000 tokens (lines of memory are short), so only the file itself and room for Windows are
+ * counted. Like the table above, an estimate, and not tried by us.
+ */
+export const MEANING_OFFER: DownloadRow = {
+  id: 'embeddinggemma-2-270m',
+  tag: 'embeddinggemma-2:270m',
+  label: 'EmbeddingGemma 2 (270M)',
+  downloadBytes: 378_000_000,
+  leastMemoryBytes: 378_000_000 + SYSTEM_ROOM_BYTES,
+};
+
 /** The row for an id, or undefined. Takes any string, so what arrives from outside can be looked up as it is. */
-export function findOffer(id: string): ModelOffer | undefined {
-  return MODEL_OFFERS.find((row) => row.id === id);
+export function findOffer(id: string): DownloadRow | undefined {
+  return id === MEANING_OFFER.id ? MEANING_OFFER : MODEL_OFFERS.find((row) => row.id === id);
 }
 
 /** Whether a model fits a computer with this much memory. Unknown memory (0, or no number) fits nothing. */
@@ -129,23 +160,23 @@ export const ModelDownloadStatus = z.discriminatedUnion('state', [
     .object({
       state: z.literal('running'),
       run: Run,
-      offerId: ModelOfferId,
+      offerId: DownloadId,
       phase: z.enum(['starting', 'downloading', 'checking']),
       doneBytes: Bytes,
       /** Never less than the size in the table, and larger once the parts Ollama has named add up to more. */
       totalBytes: Bytes,
     })
     .strict(),
-  z.object({ state: z.literal('done'), run: Run, offerId: ModelOfferId }).strict(),
-  z.object({ state: z.literal('cancelled'), run: Run, offerId: ModelOfferId, doneBytes: Bytes }).strict(),
-  z.object({ state: z.literal('failed'), run: Run, offerId: ModelOfferId, doneBytes: Bytes, reason: ModelDownloadFailure, said: z.string().max(MAX_SAID_LENGTH).optional() }).strict(),
+  z.object({ state: z.literal('done'), run: Run, offerId: DownloadId }).strict(),
+  z.object({ state: z.literal('cancelled'), run: Run, offerId: DownloadId, doneBytes: Bytes }).strict(),
+  z.object({ state: z.literal('failed'), run: Run, offerId: DownloadId, doneBytes: Bytes, reason: ModelDownloadFailure, said: z.string().max(MAX_SAID_LENGTH).optional() }).strict(),
 ]);
 export type ModelDownloadStatus = z.infer<typeof ModelDownloadStatus>;
 
 /** An id of the table and nothing else: no name, no address, no option for Ollama. */
 export const StartModelDownloadReq = z
   .object({
-    offerId: ModelOfferId,
+    offerId: DownloadId,
     /** The owner saw that the disk looks too full and pressed "Download anyway". */
     anyway: z.literal(true).optional(),
   })

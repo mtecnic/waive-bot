@@ -80,6 +80,9 @@ const IPC: typeof SharedIpc = {
   memoryApplyProposal: 'memory:applyProposal',
   memoryRejectProposal: 'memory:rejectProposal',
   memoryChanged: 'memory:changed',
+  memoryMeaning: 'memory:meaning',
+  memoryMeaningModels: 'memory:meaningModels',
+  memoryMeaningChanged: 'memory:meaningChanged',
   routinesList: 'routines:list',
   routinesSave: 'routines:save',
   routinesRemove: 'routines:remove',
@@ -471,6 +474,9 @@ const api: WaivebotApi = {
       await ipcRenderer.invoke(IPC.memoryRejectProposal, { id });
     },
     onChanged: (cb) => subscribe<null>(IPC.memoryChanged, () => cb()),
+    meaning: () => ipcRenderer.invoke(IPC.memoryMeaning),
+    meaningModels: () => ipcRenderer.invoke(IPC.memoryMeaningModels),
+    onMeaning: (cb) => subscribe(IPC.memoryMeaningChanged, cb),
   },
   routines: {
     list: () => ipcRenderer.invoke(IPC.routinesList),

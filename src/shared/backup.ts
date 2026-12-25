@@ -86,6 +86,7 @@ export const DoAgain = z.object({
     'engines',
     'chat',
     'voice',
+    'memory-meaning',
     'webhooks',
     'sign-in',
     'traces',

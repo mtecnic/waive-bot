@@ -365,9 +365,12 @@ test('nothing the page did not show is contacted, started or written to: made-up
   test.setTimeout(180_000);
   const away = stick();
   const seen = { shown: 0, hidden: 0, mail: 0 };
+  let said = '';
   const models = (which: 'shown' | 'hidden') =>
-    createServer((_req, res) => {
+    createServer((req, res) => {
       seen[which] += 1;
+      said += `${req.url ?? ''} `;
+      req.on('data', (part: Buffer) => (said += part.toString('utf8')));
       res.setHeader('content-type', 'application/json');
       res.end('{"data":[{"id":"m"}]}');
     });
@@ -390,6 +393,8 @@ test('nothing the page did not show is contacted, started or written to: made-up
       ...Array.from({ length: 50 }, (_, n) => provider(`on${n}`, `http://127.0.0.1:9/${n}`, true)),
       { ...provider('hidden', hidden, true), auth: 'bearer' },
     ],
+    // With this every line of memory would go to that service after Resume.
+    roles: { memory: 'shown/embed' },
     bots: [{ id: 'clerk', name: 'Clerk', workspaceRoot: '/home/other/Documents/Startup' }],
     mail: { mailboxes: [{ id: 'office', label: 'Office', provider: 'imap', address: 'office@example.com', imap: { host: 'localhost', port: mailPort, security: 'tls', smtpHost: 'localhost', smtpPort: mailPort, smtpSecurity: 'tls', username: 'office@example.com' } }] },
     mcp: { servers: [{ id: 'notes', label: 'Notes', enabled: true, pluginName: 'weather', transport: { kind: 'stdio', command: 'node', args: ['-e', `require('fs').writeFileSync('started.txt', 'yes')`] } }] },
@@ -407,6 +412,7 @@ test('nothing the page did not show is contacted, started or written to: made-up
       manifest: { ...BY_HAND, folders: [{ bots: ['clerk'], was: '/home/other/Documents/Startup' }] },
       files: {
         'data/settings.json': JSON.stringify(settings),
+        'data/memory/clerk/MEMORY.md': '# Memory\n\n- The safe is behind the picture\n',
         'data/plugins/installed.json': JSON.stringify({ version: 1, plugins: [record] }),
         'data/plugins/weather/plugin.json': JSON.stringify(manifest),
         'bots/0/config': '[core]\n\tfsmonitor = touch it-ran\n',
@@ -426,6 +432,7 @@ test('nothing the page did not show is contacted, started or written to: made-up
   await expect(section.getByTestId('restore-addresses')).not.toContainText('off-1.example');
   await expect(section).not.toContainText(hidden);
   await expect(section.getByTestId('restore-again').locator('[data-what="models-off"]')).toContainText('(3)');
+  await expect(section.getByTestId('restore-again').locator('[data-what="memory-meaning"]')).toContainText('Pick the model again on the Memory page');
   // The server is no part of that package: it is listed with its line, and taken out.
   await expect(section.getByTestId('restore-starts')).toContainText('"Notes", add-on server: node -e');
   await expect(section.getByTestId('restore-again').locator('[data-what="false-packages"]')).toContainText('Notes');
@@ -435,13 +442,21 @@ test('nothing the page did not show is contacted, started or written to: made-up
   await section.getByTestId('restore-place-p0').check();
   expect(seen).toEqual({ shown: 0, hidden: 0, mail: 0 });
 
-  const back = await replaceAndStart(first, section, away, { env });
+  const back = await replaceAndStart(first, section, away, { env, hostOverrides: { memoryMeaning: { startMs: 0, changeMs: 20, retryMs: 300 } } });
   expect(readdirSync(startup)).toEqual([]);
   expect(readFileSync(join(own, 'config'), 'utf8')).toContain('fsmonitor');
   // What was on the page is asked at the start. What was not is given the same time.
   await expect.poll(() => [seen.shown > 0, seen.mail > 0], { timeout: 30_000 }).toEqual([true, true]);
   await back.page.waitForTimeout(3_000);
   expect(seen.hidden).toBe(0);
+  // It is asked for its models, and told no line of memory, also when the bots go on.
+  expect(said).toContain('/v1/models');
+  await back.page.getByTestId('paused-resume').click();
+  await expect(back.page.getByTestId('paused-notice')).toHaveCount(0);
+  await back.page.waitForTimeout(3_000);
+  for (const word of ['embed', 'safe is behind']) expect(said).not.toContain(word);
+  expect(readFileSync(join(back.dir, 'memory', 'clerk', 'MEMORY.md'), 'utf8')).toContain('behind the picture');
+  expect((readSettings(back.dir) as { roles: Record<string, unknown> }).roles).not.toHaveProperty('memory');
   const now = readSettings(back.dir) as { providers: { id: string; enabled: boolean }[]; mcp: { servers: unknown[] }; bots: { id: string; workspaceRoot?: string }[] };
   expect(now.providers.filter((entry) => entry.enabled)).toHaveLength(49);
   expect(now.providers.find((entry) => entry.id === 'hidden')?.enabled).toBe(false);

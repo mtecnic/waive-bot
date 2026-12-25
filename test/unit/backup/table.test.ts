@@ -74,6 +74,8 @@ describe('the table of the data folder', () => {
       'mail/outbox.sqlite-wal',
       'scheduler/scheduler.sqlite-wal',
       'memory/index.sqlite',
+      'memory/vectors.sqlite',
+      'memory/vectors.sqlite-wal',
       'win-container/proof.json',
       'runtime/llama-server',
       'watch-folders/state.json',

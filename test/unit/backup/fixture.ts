@@ -148,6 +148,7 @@ export async function fillPc(pc: Pc, now: Date): Promise<void> {
   put(dir, 'memory/books/MEMORY.md', 'The tax adviser is called on Mondays.\n');
   put(dir, 'memory/shared/daily/2026-12-24.md', 'Closed early.\n');
   put(dir, 'memory/index.sqlite', 'not a file anybody needs');
+  put(dir, 'memory/vectors.sqlite', FORBIDDEN);
   put(dir, 'usage/usage-2026-12.jsonl', '{"tokens":5}\n');
   put(dir, 'goals/goals.json', '{"version":1,"goals":[]}');
   put(dir, 'flows/runs/abcdef0123.json', '{"id":"abcdef0123"}');

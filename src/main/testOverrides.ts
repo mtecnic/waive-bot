@@ -172,6 +172,7 @@ const HostJson = HostTestOverrides.pick({
   folderPollMs: true,
   mcpConnectTimeoutMs: true,
   readinessDelayMs: true,
+  memoryMeaning: true,
   programPaths: true,
   engineTimeoutMs: true,
   worktreeStaleMs: true,

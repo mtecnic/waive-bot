@@ -176,7 +176,9 @@ describe('run_command: the approval', () => {
     const { ctx } = fixture('keys', CONTAINED);
     const one = await runCommandTool.approval?.(parse({ command: 'git push origin main' }), ctx);
     expect(one).toMatchObject({ ruleKey: 'shell:git push', findings: ['publishes', 'network'] });
-    const many = await runCommandTool.approval?.(parse({ command: 'git status && rm -rf build && git push' }), ctx);
+    // To PowerShell `rm` is `Remove-Item`, which has no `-rf`.
+    const remove = process.platform === 'win32' ? 'Remove-Item -Recurse -Force build' : 'rm -rf build';
+    const many = await runCommandTool.approval?.(parse({ command: `git status && ${remove} && git push` }), ctx);
     expect(many).toMatchObject({ ruleKey: 'shell:compound', findings: ['destructive', 'publishes', 'network'] });
   });
 

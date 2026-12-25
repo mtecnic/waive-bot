@@ -268,7 +268,20 @@ const NOT_A_CHAT_MODEL =
   /(?:^|[-_./:@ ])(?:embed(?:ding)?s?|whisper|transcri(?:be|ption)s?|tts|speech|audio|realtime|dall-e|imagen?|images|sora|video|moderation|guard|rerank(?:er)?|babbage|davinci|computer-use)(?=$|[-_./:@ ])/i;
 
 export function isChatModelId(id: string): boolean {
-  return !NOT_A_CHAT_MODEL.test(id);
+  return !NOT_A_CHAT_MODEL.test(id) && !isEmbeddingModelId(id);
+}
+
+/**
+ * Ids of models that turn text into numbers that can be compared (embeddings): what "find by meaning" needs. Most
+ * say so in their name ("text-embedding-3-small", "nomic-embed-text", "embeddinggemma-2:270m"); a few well-known
+ * families do not and are listed. Whole parts of the name only, as above. A reranker is a different kind of model.
+ */
+const EMBEDDING_MODEL =
+  /(?:^|[-_./:@ ])(?:embed(?:ding)?s?\d*|embeddinggemma|bge|gte|e5|minilm|paraphrase-multilingual|voyage)(?=$|[-_./:@ ])/i;
+const RERANKER = /(?:^|[-_./:@ ])rerank(?:er)?(?=$|[-_./:@ ])/i;
+
+export function isEmbeddingModelId(id: string): boolean {
+  return EMBEDDING_MODEL.test(id) && !RERANKER.test(id);
 }
 
 /**

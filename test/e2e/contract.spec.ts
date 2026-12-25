@@ -233,6 +233,9 @@ test('every new channel refuses a malformed payload', async () => {
       'memory.search': () => w.memory.search('shared', ''),
       'memory.applyProposal': () => w.memory.applyProposal('', []),
       'memory.rejectProposal': () => w.memory.rejectProposal({}),
+      // The model for finding by meaning is a setting: what the page saves for it is checked like the rest.
+      'settings.set (memory model)': async () => { const s = await w.settings.get(); await w.settings.set({ ...s, roles: { ...s.roles, memory: 'no-slash' } }); },
+      'settings.set (memory model, no text)': async () => { const s = await w.settings.get(); await w.settings.set({ ...s, roles: { ...s.roles, memory: { url: 'http://127.0.0.1:1' } } }); },
       'routines.save': () => w.routines.save({ id: 'r1', prompt: '' }),
       'routines.remove': () => w.routines.remove(''),
       'routines.history': () => w.routines.history('r1', 0),
@@ -329,7 +332,7 @@ test('every new channel refuses a malformed payload', async () => {
     return out;
   })()`)) as Record<string, string>;
   expect(Object.values(outcomes).filter((v) => v !== 'refused')).toEqual([]);
-  expect(Object.keys(outcomes)).toHaveLength(110);
+  expect(Object.keys(outcomes)).toHaveLength(112);
 
   // Connecting a mailbox with bad details is answered, not thrown: the form shows the sentence.
   const imap = (await page.evaluate(`window.waivebot.mail.connectImap({ label: '', address: 'nobody', imap: {}, password: '', features: {} })`)) as { ok: boolean; code?: string };
@@ -374,6 +377,8 @@ test('the new calls answer through the bridge, and none of them returns a secret
       runner: await w.exec.status(),
       hasSecret: await w.botSecrets.has('assistant', 'crm'),
       memory: await w.memory.list('shared'),
+      meaning: await w.memory.meaning(),
+      meaningModels: await w.memory.meaningModels(),
       usage: await w.usage.summary(),
       settings: await w.settings.get(),
     };
@@ -395,6 +400,9 @@ test('the new calls answer through the bridge, and none of them returns a secret
   expect(typeof (answers.runner as { note: unknown }).note).toBe('string');
   expect(answers.hasSecret).toBe(false);
   expect(Array.isArray(answers.memory)).toBe(true);
+  // Finding by meaning is off until the owner picks a model.
+  expect(answers.meaning).toEqual({ model: null, looked: false, lines: 0, ready: 0, leftOut: 0, skipped: 0, saved: true, trouble: null, passedOnBy: null });
+  expect(answers.meaningModels).toEqual({ models: [], silent: [], ollamaHere: false });
   expect(answers.usage).toMatchObject({ byBot: {} });
 
   // The seeded version 1 file was upgraded on load and gained the roster and the limits.

@@ -219,6 +219,42 @@ describe('SettingsStore', () => {
     expect(seen).toEqual([false]);
   });
 
+  it('switches finding by meaning off in the same save that moves its service, by any of the three ways to save', async () => {
+    const at = (baseUrl: string, memory?: string): Settings => {
+      const made = withProvider('ollama');
+      return Settings.parse({ ...made, providers: made.providers.map((p) => ({ ...p, baseUrl })), roles: memory === undefined ? {} : { memory } });
+    };
+    const [HERE, THERE] = ['http://127.0.0.1:11434/v1', 'http://192.168.1.20:11434/v1'];
+    const store = new SettingsStore(dir);
+    await store.load();
+    const seen: [string, string | undefined][] = [];
+    store.onChange((s) => seen.push([s.providers[0]!.baseUrl, s.roles.memory]));
+    const on = at(HERE, 'ollama/embed');
+    const moved = at(THERE, 'ollama/embed');
+    for (const save of [() => store.set(moved), () => store.update(() => moved), () => store.merge(moved, on)]) {
+      await store.set(at(HERE));
+      expect((await store.set(on)).roles.memory).toBe('ollama/embed');
+      seen.length = 0;
+      expect((await save()).roles.memory).toBeUndefined();
+      // Told once, and never with both the new address and the old yes. The file says the same.
+      expect(seen).toEqual([[THERE, undefined]]);
+      expect(JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'))).toMatchObject({ providers: [{ baseUrl: THERE }], roles: {} });
+      expect(store.get().roles.memory).toBeUndefined();
+    }
+    // Chosen again, it holds.
+    expect((await store.merge(moved, at(THERE))).roles.memory).toBe('ollama/embed');
+  });
+
+  it('takes no choice for finding by meaning from a page that still showed the old address', async () => {
+    const store = new SettingsStore(dir);
+    await store.load();
+    const shown = await store.set(withProvider('ollama'));
+    await store.update((current) => ({ ...current, providers: current.providers.map((p) => ({ ...p, baseUrl: 'http://192.168.1.20:11434/v1' })) }));
+    const saved = await store.merge({ ...shown, roles: { memory: 'ollama/embed' } }, shown);
+    expect(saved.roles.memory).toBeUndefined();
+    expect(saved.providers[0]?.baseUrl).toBe('http://192.168.1.20:11434/v1');
+  });
+
   it('leaves no temp files behind', async () => {
     const store = new SettingsStore(dir);
     await store.set(withProvider('a'));

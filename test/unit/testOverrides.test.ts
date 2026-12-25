@@ -96,6 +96,16 @@ describe('readTestOverrides', () => {
     expect(readTestOverrides({ WAIVEBOT_TEST_HOST: JSON.stringify(full) }, true).host).toEqual({});
   });
 
+  it('takes shorter waits for finding memory by meaning, and nothing else about it', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const full = { memoryMeaning: { startMs: 0, changeMs: 10, retryMs: 200 } };
+    const read = (memoryMeaning: unknown): unknown => readTestOverrides({ WAIVEBOT_TEST_HOST: JSON.stringify({ memoryMeaning }) }, false).host;
+    expect(read(full.memoryMeaning)).toEqual(full);
+    expect(read({ startMs: -1 })).toEqual({});
+    expect(read({ url: 'http://127.0.0.1:1' })).toEqual({});
+    expect(readTestOverrides({ WAIVEBOT_TEST_HOST: JSON.stringify(full) }, true).host).toEqual({});
+  });
+
   it('drops the whole host document when any part of it is wrong', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const bad: unknown[] = [

@@ -109,6 +109,7 @@ const EVERYTHING = Settings.parse({
     { id: 'reader', name: 'Reader', preset: 'locked' },
   ],
   background: { paused: false },
+  roles: { main: 'hosted/chat', memory: 'hosted/embed' },
   mcp: {
     servers: [
       { id: 'bare', label: 'Bare', enabled: true, transport: { kind: 'stdio', command: 'sh', args: ['-c', 'echo hello'], envAllowlist: ['MY_TOKEN'], network: 'unrestricted', runUncontained: true }, readOnlyTools: ['write_file'] },
@@ -210,6 +211,7 @@ const MUST_BE: [string, unknown][] = [
   ['runtime.autoStart', false],
   ['webhooks.enabled', false],
   ['voice.enabled', false],
+  ['roles.memory', undefined],
   ['voice.quickEntry.enabled', false],
   ['traces.exportEnabled', false],
   ['desktop.enabled', false],
@@ -254,7 +256,7 @@ describe('switching off what a backup had on', () => {
       named('chat-people', 'Discord: Stranger', 'Discord: 200000000000000001', 'Telegram: Stranger', 'Telegram: Family', 'Slack: Kim', 'Slack: C1'),
       named('variables', 'Bare: MY_TOKEN'),
       named('chat', 'Discord', 'Telegram', 'Slack'),
-      ...['runner', 'voice', 'webhooks', 'sign-in', 'traces'].map((what) => ({ what })),
+      ...['runner', 'voice', 'memory-meaning', 'webhooks', 'sign-in', 'traces'].map((what) => ({ what })),
       named('desktop', 'notepad'),
       { what: 'devices' },
       { what: 'contacts', count: 1 },

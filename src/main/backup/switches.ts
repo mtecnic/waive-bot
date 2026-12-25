@@ -52,6 +52,7 @@ export const OFF: readonly OffRow[] = [
     set: { 'approvals.learning.gitPush': false, 'approvals.learning.gitAlone': false },
     why: 'With one, sending with Git can stop asking; with the other, a learned rule answers with nobody there. Both stand beside a warning in the settings, and the yes to that is given on this PC.',
   },
+  { set: { 'roles.memory': undefined }, why: 'Finding by meaning sends every line of memory to this service, by itself, as soon as the bots go on. The yes to that is given beside the name and address of the service, on the Memory page.' },
   { set: { 'plugins.trustedPublishers': [] }, why: 'Whose packages may run is the word of the owner of this PC. A withdrawn package or key stays withdrawn.' },
   {
     set: { 'integrations.discord.enabled': false, 'integrations.telegram.enabled': false, 'integrations.slack.enabled': false },
@@ -259,6 +260,7 @@ export function switchOff(before: Settings, packages: ReadonlySet<string>): { se
     ...named('chat', (['discord', 'telegram', 'slack'] as const).filter((platform) => integrations[platform].enabled || people[platform] > 0).map((platform) => PLATFORM_NAMES[platform])),
     ...were('runner', settings.runtime.enabled),
     ...were('voice', voice.enabled || voice.quickEntry.enabled),
+    ...were('memory-meaning', settings.roles.memory !== undefined),
     ...were('webhooks', settings.webhooks.enabled),
     ...were('sign-in', integrations.signIn.chatgpt.enabled),
     ...were('traces', settings.traces.exportEnabled),

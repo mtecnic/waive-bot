@@ -2,6 +2,8 @@ import { create } from 'zustand';
 import type { ApprovalItem } from '../../../shared/approvals';
 import type { MeterSnapshot } from '../../../shared/budgets';
 import type { DiscordStatus } from '../../../shared/discord';
+import { meaningEnded } from '../../../shared/meaning';
+import type { MeaningEnded } from '../../../shared/meaning';
 import type { DetectedRuntime, HealthProgress, HealthReport, ModelInfo, ScanProgress, SystemInfo } from '../../../shared/models';
 import type { ModelDownloadStatus } from '../../../shared/modelOffers';
 import type { ReviewSummary } from '../../../shared/review';
@@ -47,7 +49,7 @@ export interface HealthState {
 export type SettingsFocus = 'runtimes' | 'add-provider' | 'model-download' | null;
 
 /** The places that show a model download in full. While one of them is on screen, the line below every page is not needed. */
-export type DownloadPlace = 'guide' | 'settings';
+export type DownloadPlace = 'guide' | 'settings' | 'memory';
 
 /** The app's main places, one per entry of the left rail. */
 export type { AppView };
@@ -56,6 +58,8 @@ export type MailTabName = 'mailboxes' | 'messages' | 'drafts' | 'access' | 'rule
 
 export interface AppState {
   settings: Settings | null;
+  /** Why finding by meaning was switched off by a change of its service, until a model is chosen again or the page is loaded anew. */
+  meaningEnded: MeaningEnded | null;
   /** Set when settings could not be loaded or saved. */
   settingsError: string | null;
   /** null until the vault has answered. */
@@ -184,10 +188,17 @@ export function resetRememberedRuntimes(): void {
   remembered = null;
 }
 let scanSeq = 0;
+
+/** New settings, however they come. The main process may have taken the choice for "Find by meaning" away with them: the page keeps why. */
+function withSettings(state: AppState, next: Settings): Pick<AppState, 'settings' | 'meaningEnded'> {
+  if (next.roles.memory !== undefined) return { settings: next, meaningEnded: null };
+  return { settings: next, meaningEnded: (state.settings === null ? null : meaningEnded(state.settings, next)) ?? state.meaningEnded };
+}
 const healthRequestSeq = new Map<string, number>();
 
 export const useAppStore = create<AppState>()((set, get) => ({
   settings: null,
+  meaningEnded: null,
   settingsError: null,
   vaultAvailable: null,
   detect: { status: 'idle', runtimes: [] },
@@ -196,7 +207,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   scan: { status: 'idle', progress: null, runtimes: [] },
   modelDownload: { state: 'none' },
   modelDownloadSeen: null,
-  downloadShown: { guide: false, settings: false },
+  downloadShown: { guide: false, settings: false, memory: false },
   health: {},
   systemInfo: null,
   discord: null,
@@ -234,7 +245,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       // to take such a change away again.
       const base = get().settings;
       const saved = await (base === null ? window.waivebot.settings.set(next) : window.waivebot.settings.set(next, base));
-      set({ settings: saved, settingsError: null });
+      set((s) => ({ ...withSettings(s, saved), settingsError: null }));
       return true;
     } catch (error) {
       set({ settingsError: errorText(error) });
@@ -243,7 +254,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   },
 
   acceptSettings(next) {
-    set({ settings: next });
+    set((s) => withSettings(s, next));
   },
 
   async runDetect() {
