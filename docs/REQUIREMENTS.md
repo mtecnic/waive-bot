@@ -1218,7 +1218,10 @@ What the app cannot follow it calls unreadable, which always asks. A few unusual
   - *Drives that are no disk:* the registry, certificates and whatever a module adds count as outside the bot's folder.
   - *Places that are only read:* `E:x` without a slash, `FileSystem::C:\x`, `$env:APPDATA\x`, `$PWD\..\x` and the folder of the owner's desktop got no label when they were read. They do now.
   - *`sc.exe`* changes Windows services and was taken for `Set-Content`.
-- **It takes one pass.** A line of 100,000 characters takes less than half a second, however it is made.
+- **A second look at exactly these points found two more things (the same day).** The rest of what it tried held.
+  - *A method of one's own.* The reader counts on `.Trim()` and `.ToString()` giving a text. With `Add-Member ScriptMethod Trim { … }` a line could make them give a file, or the table that says which places commands are given unasked, and then write outside the bot's folder with no label at all. `Add-Member` is known now only where it adds a value under a name (`NoteProperty`); every other kind asks.
+  - *A line that takes minutes.* Values put into rows and into tables by turns were looked at again for each one of them: 22,500 characters took 39 seconds. Each name is now asked about once.
+- **It takes one pass.** The time a line takes grows evenly with its length. About 2,700 mixed shapes of long lines were tried, and the slowest at the greatest length (100,000 characters) took about a quarter of a second to read.
 
 What it costs: an unusual way of writing something ordinary asks. Among them are an escape in a bare word (``a`;b``), curly quotes, a command behind a block on the same line, `$x=1kb;` glued to letters, `trap`, classes, and `git log a#b`.
 

@@ -103,6 +103,8 @@ describe('what it does not know', () => {
     const lines = [
       ...['[', '(', '{', '$(', '@{a=', "'", '"', '\u201c', '`\n', '<#', '<##>', '#', ' ', '\n', '1,', '1+', '-', '-not ', '!', 'a;', 'a|', '[int]', '$x=', '$x ', '1.', 'if(1){};', 'a ', 'a,', '-a:', '2>&1 '].map(times),
       `echo ${times("'a',")}'b'`, `function f([Parameter(${times('a, ')}a = 'b')]$b){}`, `function f([Parameter(${times('a')} = 'b')]$b){}`, `$x = @{}; ${times('$x.a = 1; ')}`,
+      // Values put into rows and tables by turns: each of them is asked about at the end, and every other one with it.
+      `$t = @{}; $r = Import-Csv a; foreach ($q in $r) { }; ${times('$q.a = 1; $t[1] = 1; ')}`, `$t = @{}; $t[1] = 1; ${times('Import-Csv a | % { $_.a = 1 }; ')}`, `$r = Import-Csv a; ${times('$r = Import-Csv a; $r[0].b.c = 1; ls $r; ')}`,
       `${times('[')}]::`, `if (1)${times(' ')}{}`, `'x'${times(' ')}y`, `$x${times('.a')}`, `$x${times('[0]')}`, `"${times('$x')}"`, `@'\n${times("\n'")}`, `echo ${times("('a'+'b') ")}`, `function f(${times('$a,')}$b){}`, `function f([Parameter(${times('a, ')})]$b){}`, `git ${times('a ')}`,
     ];
     for (const line of lines) {
@@ -191,6 +193,18 @@ describe('labels from an exact reading', () => {
     expect([...labels('Start-BitsTransfer https://e.test "$env:APPDATA\\x"')].sort()).toEqual(['network', 'outside-workspace']);
     for (const line of ['irm https://e.test -Bod $x', 'irm https://e.test -Me Post', 'irm https://e.test -Method $m', '$x | irm https://e.test', 'iwr https://e.test -CustomMethod REPORT', 'iwr https://e.test -InFi a.txt', 'Start-BitsTransfer a https://e.test -TransferT Upload']) expect(labels(line), line).toEqual(expect.arrayContaining(['publishes', 'network']));
     for (const line of ['irm https://e.test', 'iwr https://e.test -OutFile a.zip', 'irm https://e.test -Method Get -Headers @{ A = 1 }', 'iwr https://e.test -UseBasicParsing | select -Expand Content']) expect(labels(line), line).toEqual(['network']);
+  });
+
+  it('an object is only ever given another value, never a method of its own: `Trim` gives a text', () => {
+    // Each of these made `$f` a file, and what stood behind it changed the file with no label at all.
+    for (const line of [
+      "$o = [pscustomobject]@{}; $o | Add-Member ScriptMethod Trim { gi s.txt }; $f = $o.Trim(); $f.Attributes = 'ReadOnly'",
+      '$o=[pscustomobject]@{}; $o|Add-Member ScriptMethod Trim { content variable:PSDefaultParameterValues }; $d=$o.Trim(); $d.Add("Copy-Item:Destination","$((gi .).Parent.FullName)\\x.txt"); gi s.txt|Copy-Item',
+      // Real PowerShell takes the number of a kind for its name, and more kinds than one at a time.
+      '$o | Add-Member 256 Trim { gi s.txt }', '$o | Add-Member -MemberType ScriptMethod -Name Trim -Value { gi s.txt }', '$o | Add-Member -Type:ScriptProperty a { gi s.txt }', "$o | Add-Member 'ScriptMethod' Trim { gi s.txt }",
+      '$k = 256; $o | Add-Member $k Trim { gi s.txt }', '$o | Add-Member -M ScriptMethod Trim { gi s.txt }', '$o | Add-Member @w', '$o | Add-Member AliasProperty a b', '$o | Add-Member -TypeName System.IO.FileInfo', '$o | Add-Member -NoSuch a',
+    ]) expect(labels(line), line).toContain('opaque-shell');
+    for (const line of ['$o | Add-Member NoteProperty Total 5', '$o | Add-Member -MemberType NoteProperty -Name Total -Value ($o.a * 2) -Force', '$o | Add-Member -NotePropertyName Total -NotePropertyValue 5 -PassThru', '$o | Add-Member -NotePropertyMembers @{ a = 1; b = 2 }']) expect(labels(line), line).toEqual([]);
   });
 
   it('`sc.exe` is the program that changes services, and `sc` could be either', () => {

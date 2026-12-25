@@ -166,6 +166,7 @@ git push 2>&1
 $j = Get-Content package.json -Raw | ConvertFrom-Json; $j.version = '1.2.0'; $j | ConvertTo-Json -Depth 10 | Set-Content package.json
 $j = Get-Content a.json -Raw | ConvertFrom-Json; $j.scripts.build = 'vite build'; $j | ConvertTo-Json | Set-Content a.json
 Import-Csv prices.csv | ForEach-Object { $_.Price = [decimal]$_.Price * 1.05; $_ } | Export-Csv new.csv -NoTypeInformation
+Import-Csv prices.csv | ForEach-Object { $_ | Add-Member NoteProperty Gross ([decimal]$_.Price * 1.2) -PassThru } | Export-Csv gross.csv -NoTypeInformation
 $rows = Import-Csv a.csv; foreach ($r in $rows) { $r.Total = [int]$r.Count * 2 }; $rows | Export-Csv b.csv
 $rows = Import-Csv a.csv; $rows | Where-Object { $_.City -eq 'Bern' } | % { $_.Zip = '3000' }
 $t = @{}; foreach ($f in Get-ChildItem) { $t[$f.Extension] = $f.Length }; $t

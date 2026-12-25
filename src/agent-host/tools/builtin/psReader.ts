@@ -177,6 +177,9 @@ class Reader {
   private readonly placed: { name: string; row: Rows; steps: number; index: boolean; plain: boolean }[] = [];
   /** What `$_` is here, as far as it is a row. */
   private row: Rows = null;
+  /** What was asked at the end: once for each name, however often it stands in the line. */
+  private readonly answers = new Map<string, boolean>();
+  private mentioned: ReadonlySet<string> | null = null;
 
   constructor(
     private readonly text: string,
@@ -197,26 +200,50 @@ class Reader {
    * Asked at the end, because a loop comes back to where a variable was given something else further down.
    */
   private ownThing(one: { name: string; row: Rows; steps: number }): boolean {
-    const every = (name: string, right: (given: Given) => boolean): boolean => {
-      const all = this.given.get(name) ?? [];
-      return all.length > 0 && all.every(right) && !this.namedInACommand(name);
-    };
-    const pure = (name: string): boolean => every(name, (given) => given === 'rows');
+    // Only for `$_` does it matter which rows go through here. A variable has what it is given somewhere in the line.
+    const row = one.name !== '_' ? '' : one.row === null || one.row === true ? String(one.row) : `of ${one.row.from}`;
+    return this.once(`own ${one.name} ${one.steps === 1 ? 'one' : 'more'} ${row}`, () => {
+      if (one.name === '_') return one.steps === 1 && this.rows(one.row) && !this.namedInACommand('_') && !this.namedInACommand('psitem');
+      if (STEERING.has(one.name) || BUILT_IN.has(one.name)) return false;
+      if (one.steps === 1) return this.every(one.name, (given) => typeof given === 'string' || (given !== null && this.rows(given.row)));
+      return this.pure(one.name) && this.once('plain', () => this.placed.every((put) => put.plain) && !this.doings.some((doing) => doing.kind === 'command' && doing.name.text.toLowerCase() === 'add-member'));
+    });
+  }
+
+  private once(question: string, answer: () => boolean): boolean {
+    const known = this.answers.get(question);
+    if (known !== undefined) return known;
+    const now = answer();
+    this.answers.set(question, now);
+    return now;
+  }
+
+  /** Whether this holds for everything a variable is given in the line, and no command may give it something else. */
+  private every(name: string, right: (given: Given) => boolean): boolean {
+    const all = this.given.get(name) ?? [];
+    return all.length > 0 && all.every(right) && !this.namedInACommand(name);
+  }
+
+  private pure(name: string): boolean {
+    return this.once(`pure ${name}`, () => this.every(name, (given) => given === 'rows'));
+  }
+
+  private rows(from: Rows): boolean {
+    if (from === null || !(from === true || this.pure(from.from))) return false;
     // A list stays what it is as long as nothing is put at a place in it. A table is no list, whatever is put in it.
-    const rows = (from: Rows): boolean => from !== null && (from === true || pure(from.from)) && this.placed.every((put) => !put.index || every(put.name, (given) => given === 'table'));
-    if (one.name === '_') return one.steps === 1 && rows(one.row) && !this.namedInACommand('_') && !this.namedInACommand('psitem');
-    if (STEERING.has(one.name) || BUILT_IN.has(one.name)) return false;
-    if (one.steps === 1) return every(one.name, (given) => typeof given === 'string' || (given !== null && rows(given.row)));
-    return pure(one.name) && this.placed.every((put) => put.plain) && !this.doings.some((doing) => doing.kind === 'command' && doing.name.text.toLowerCase() === 'add-member');
+    return this.once('places', () => this.placed.every((put) => !put.index || this.once(`table ${put.name}`, () => this.every(put.name, (given) => given === 'table'))));
   }
 
   /** `-OutVariable x`, `Set-Variable x`: a command that may give this variable something. */
   private namedInACommand(name: string): boolean {
-    return this.doings.some((doing) => doing.kind === 'command' && doing.args.some((word) => word.text.toLowerCase().split(/[,:+]/).includes(name)));
+    this.mentioned ??= new Set(this.doings.flatMap((doing) => (doing.kind === 'command' ? doing.args.flatMap((word) => word.text.toLowerCase().split(/[,:+]/)) : [])));
+    return this.mentioned.has(name);
   }
 
   private gives(name: string, what: Given): void {
-    this.given.set(name, [...(this.given.get(name) ?? []), what]);
+    const all = this.given.get(name);
+    if (all === undefined) this.given.set(name, [what]);
+    else all.push(what);
   }
 
   /** Reads something in which `$_` is this. */

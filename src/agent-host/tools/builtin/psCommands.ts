@@ -28,7 +28,7 @@ const names = (text: string): ReadonlySet<string> => new Set(text.split(/\s+/));
  * none of them: what it reads can hold blocks of code, and `Measure-Command` and the like would run these.
  */
 export const PLAIN_CMDLETS = names(
-  'add-member clear-history clear-host compare-object convert-path convertfrom-csv convertfrom-json convertfrom-markdown convertfrom-securestring convertfrom-stringdata convertto-csv convertto-html convertto-json convertto-securestring ' +
+  'clear-history clear-host compare-object convert-path convertfrom-csv convertfrom-json convertfrom-markdown convertfrom-securestring convertfrom-stringdata convertto-csv convertto-html convertto-json convertto-securestring ' +
     'convertto-xml format-custom format-hex format-list format-table format-wide get-acl get-alias get-appxpackage get-bitlockervolume get-childitem get-cimclass get-ciminstance get-computerinfo get-content get-counter get-culture ' +
     'get-date get-disk get-dnsclientcache get-dnsclientserveraddress get-error get-event get-eventlog get-executionpolicy get-filehash get-history get-host get-hotfix get-installedmodule get-item get-itemproperty get-itempropertyvalue ' +
     'get-job get-localgroup get-localgroupmember get-localuser get-location get-member get-mpcomputerstatus get-mppreference get-netadapter get-netconnectionprofile get-netfirewallprofile get-netfirewallrule get-netipaddress ' +
@@ -63,7 +63,7 @@ export function plainVariableNames(text: string): boolean {
   return text.split(',').every((name) => /^\+?[a-z_]\w*$/i.test(name) && !/^\+?ps/i.test(name) && !STEERING.has(name.replace(/^\+/, '').toLowerCase()));
 }
 
-type Use = 'writes' | 'reads' | 'data' | 'switch' | 'variable' | 'name' | 'kind' | 'sends' | 'method' | 'asks';
+type Use = 'writes' | 'reads' | 'data' | 'switch' | 'variable' | 'name' | 'kind' | 'sends' | 'method' | 'member' | 'asks';
 interface Parameter {
   name: string;
   use: Use;
@@ -76,19 +76,19 @@ interface Writer {
   byName: ReadonlyMap<string, Parameter>;
 }
 
-const USES: Readonly<Record<string, Use>> = { '*': 'writes', '<': 'reads', '!': 'switch', '=': 'variable', '+': 'name', '%': 'kind', '>': 'sends', '#': 'method', '?': 'asks' };
+const USES: Readonly<Record<string, Use>> = { '*': 'writes', '<': 'reads', '!': 'switch', '=': 'variable', '+': 'name', '%': 'kind', '>': 'sends', '#': 'method', '&': 'member', '?': 'asks' };
 
 /**
  * `path*0(literalpath)`: a place that is written, the first word without a name. Behind the name stands what it is:
  * `*` a place that is written or changed, `<` a place that is read, `!` a switch, `=` the name of a variable, `+` a name in
  * the place that is written, `%` what kind of thing is made, `>` something that leaves the computer, `#` how a page is
- * asked for, `?` it asks, nothing: only what is written.
+ * asked for, `&` what kind of member an object gets, `?` it asks, nothing: only what is written.
  */
 function writer(text: string): Writer {
   const parameters: Parameter[] = [];
   const byName = new Map<string, Parameter>();
   for (const entry of `${text} ${COMMON}`.split(' ')) {
-    const [, name, sign, at, others] = /^(\w+?)([*<!=+%>#?]?)(\d?)(?:\(([\w,]+)\))?$/.exec(entry) as RegExpExecArray;
+    const [, name, sign, at, others] = /^(\w+?)([*<!=+%>#&?]?)(\d?)(?:\(([\w,]+)\))?$/.exec(entry) as RegExpExecArray;
     const parameter: Parameter = { name: name as string, use: USES[sign as string] ?? 'data', ...(at !== '' ? { at: Number(at) } : {}) };
     parameters.push(parameter);
     for (const one of [name as string, ...(others?.split(',') ?? [])]) byName.set(one, parameter);
@@ -104,7 +104,7 @@ const WEB =
   'preserveauthorizationonredirect! retryintervalsec method# custommethod>(cm) preservehttpmethodonredirect! unixsocket noproxy! proxy proxycredential proxyusedefaultcredentials! body> form> contenttype transferencoding infile> outfile* passthru! resume! skiphttperrorcheck! usebasicparsing!';
 const PLACE = 'path*0 literalpath*(pspath,lp) filter include exclude force! credential';
 
-/** Commands that write, change or go to a place, or send something, with every parameter they have. */
+/** Commands that write, change or go to a place, send something, or give an object another member, with every parameter they have. */
 export const WRITERS: Readonly<Record<string, Writer>> = {
   'remove-item': writer(`${PLACE} recurse! stream`),
   'clear-content': writer(`${PLACE} stream`),
@@ -130,6 +130,9 @@ export const WRITERS: Readonly<Record<string, Writer>> = {
   ),
   'expand-archive': writer('path<0 literalpath<(pspath) destinationpath*1 force! passthru!'),
   'compress-archive': writer('path<0 literalpath<(pspath) destinationpath*1 compressionlevel update! force! passthru!'),
+  // Only a value under a name. A block as a method called `Trim` or `ToString` could give back anything, where the reader counts on a text.
+  // The first word without a name is always taken for the kind here, also where it is one for PowerShell only at times.
+  'add-member': writer('inputobject membertype&0(type) name1 value2 secondvalue3 typename? force! passthru! notepropertyname0 notepropertyvalue1 notepropertymembers0'),
 };
 /** Whether this is one of PowerShell's own commands that stand here. */
 export function isKnownCmdlet(name: string): boolean {
@@ -223,11 +226,12 @@ export function useOf(program: string, args: readonly GivenWord[], about: { rule
   };
   const use: CommandUse = { writes: [] };
   for (const [parameter, word] of given) {
-    if (parameter.use === 'asks') return asks;
+    if (parameter.use === 'asks' || (parameter.use === 'member' && (word === null || word.dynamic || !/^noteproperty$/i.test(word.text)))) return asks;
     if (parameter.use === 'variable' && (word === null || word.dynamic || !plainVariableNames(word.text))) return asks;
     if (parameter.use === 'writes' && word !== null) use.writes?.push(word);
     if (parameter.use === 'sends' || (parameter.use === 'method' && (word === null || word.dynamic || !/^(?:default|get|head|options|download)$/i.test(word.text)))) use.sends = true;
   }
+  if (program === 'add-member') return {};
   if (/^(?:invoke|start)-/.test(program)) {
     // What comes through the pipe is the body.
     if (about.piped) use.sends = true;
