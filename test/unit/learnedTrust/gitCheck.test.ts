@@ -1,11 +1,12 @@
 import { rmdirSync, symlinkSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { classifyCommand } from '../../../src/agent-host/tools/builtin/shellClassifier';
 import { judgeGitRequest, plainGitWords, REAL_GIT_FS } from '../../../src/main/approvals/gitCheck';
-import type { GitJudgement } from '../../../src/main/approvals/gitCheck';
+import type { GitCheckFs, GitJudgement } from '../../../src/main/approvals/gitCheck';
+import { repositoryConcernLabel } from '../../../src/shared/approvalCard';
 import type { ShellFinding } from '../../../src/shared/tools';
 import { NO_SYMLINKS, removeTempDirAsync, WINDOWS } from '../../fixtures/platform';
 
@@ -48,13 +49,15 @@ afterEach(async () => {
 
 const policy = () => ({ workspaceRoot: work, writablePaths: [], scratchDir: scratch, deniedPaths: [join(base, 'denied')], readOnlyPaths: [], readablePaths: [] });
 
-function judge(command: string, over: { cwd?: string; stdin?: string | null; findings?: ShellFinding[]; outside?: boolean; tool?: string } = {}): Promise<GitJudgement> {
+function judge(command: string, over: { cwd?: string; stdin?: string | null; findings?: ShellFinding[]; outside?: boolean; tool?: string; push?: boolean; fs?: GitCheckFs } = {}): Promise<GitJudgement> {
   return judgeGitRequest({
     request: {
       payload: { tool: over.tool ?? 'run_command', shell: 'sh', command, cwd: over.cwd ?? repo, stdin: over.stdin ?? null, timeoutMs: 120000, network: { mode: 'off' }, ...(over.outside === false ? {} : { outsideContainer: true }) },
       ...(over.findings !== undefined ? { findings: over.findings } : {}),
     },
     policy: policy(),
+    ...(over.push !== undefined ? { push: over.push } : {}),
+    ...(over.fs !== undefined ? { fs: over.fs } : {}),
   });
 }
 const why = async (command: string, over: Parameters<typeof judge>[1] = {}): Promise<string> => {
@@ -64,16 +67,16 @@ const why = async (command: string, over: Parameters<typeof judge>[1] = {}): Pro
 
 describe.skipIf(WINDOWS)('a Git command and its repository, as the main process judges them', () => {
   it('a command that only looks, in a clean repository inside the bot\'s folder, is the pattern "read" for that folder', async () => {
-    expect(await judge('git status')).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'read' } });
+    expect(await judge('git status')).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'read' }, ownWords: true });
     expect(await judge('git log --oneline -n 5')).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'read' } });
     expect(await judge("git log --format='%h %s' -3")).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'read' } });
     // Started in a folder of the repository: the pattern is still the repository.
-    expect(await judge('git diff', { cwd: join(repo, 'src') })).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'read' } });
+    expect(await judge('git diff', { cwd: join(repo, 'src') })).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'read' }, ownWords: true });
   });
 
   it('a command that changes the repository without discarding anything is another pattern; one that discards work is none', async () => {
-    expect(await judge('git add -A')).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'local' } });
-    expect(await judge('git commit -m "a message"')).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'local' } });
+    expect(await judge('git add -A')).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'local' }, ownWords: true });
+    expect(await judge('git commit -m "a message"')).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'local' }, ownWords: true });
     expect(await judge('git switch -c feature')).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'local' } });
     // L7: the label "destructive" belongs to no kind, by the command's own name and by the classifier's label.
     expect(await why('git reset --hard HEAD~1', { findings: ['destructive'] })).toBe('git-discards-work');
@@ -94,6 +97,197 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     expect(await judge('git fetch git@example.test:team/site.git')).toMatchObject({ ok: true, atom: { remote: 'ssh://git@example.test/~/team/site.git' } });
     // A fetch may not carry the label of sending.
     expect(await why('git fetch', { findings: ['publishes', 'network'] })).toBe('finding-publishes');
+  });
+
+  describe('a push, where the owner switched on that one can be learned', () => {
+    const COMMIT = `${'a'.repeat(40)}\n`;
+    const on = { push: true, findings: ['publishes', 'network'] as ShellFinding[] };
+    const branchFile = (name: string) => join(repo, '.git', 'refs', 'heads', ...name.split('/'));
+    beforeEach(async () => {
+      await writeFile(branchFile('main'), COMMIT);
+    });
+
+    it('is a pattern of the folder, the one address and the one branch; switched off or left out it is none', async () => {
+      const atom = { type: 'git', repo, kind: 'push', remote: ADDRESS, branch: 'main' };
+      expect(await judge('git push origin main', on)).toEqual({ ok: true, atom });
+      expect(await judge('git push -u origin main', on)).toEqual({ ok: true, atom });
+      expect(await judge('git push https://example.test/team/site.git main', on)).toEqual({ ok: true, atom });
+      expect(await judge('git push origin main', { ...on, push: false })).toEqual({ ok: false, why: 'git-sends' });
+      await mkdir(join(repo, '.git', 'refs', 'heads', 'feature'), { recursive: true });
+      await writeFile(branchFile('feature/x'), COMMIT);
+      expect(await judge('git push origin feature/x', on)).toEqual({ ok: true, atom: { ...atom, branch: 'feature/x' } });
+      // The address for sending is what counts, where the remote has one.
+      await writeFile(join(repo, '.git', 'config'), `${CONFIG}[remote "origin"]\n\tpushurl = git@push.test:team/site.git\n`);
+      expect(await judge('git push origin main', on)).toEqual({ ok: true, atom: { ...atom, remote: 'ssh://git@push.test/~/team/site.git' } });
+      // It does not carry a label its kind does not have.
+      expect(await why('git push origin main', { ...on, findings: ['publishes', 'destructive'] })).toBe('finding-destructive');
+      expect(await why('git push --force origin main', on)).toBe('git-unknown-option');
+      expect(await why('git push', on)).toBe('git-push-names-no-branch');
+    });
+
+    it('asks when the name is no branch here, or a branch that only stands for another', async () => {
+      expect(await judge('git push origin release', on)).toEqual({ ok: false, why: 'push-not-a-branch-here', kind: 'push' });
+      await writeFile(branchFile('release'), 'ref: refs/heads/main\n');
+      expect(await why('git push origin release', on)).toBe('push-not-a-branch-here');
+      // Packed: listed in one file instead of having one each. A file of its own outranks the list, as it does for Git.
+      await writeFile(join(repo, '.git', 'packed-refs'), `${COMMIT.trim()} refs/heads/packed\n${COMMIT.trim()} refs/heads/release\n${COMMIT.trim()} refs/tags/v1\n`);
+      expect(await why('git push origin packed', on)).toBe('ok:push');
+      expect(await why('git push origin release', on)).toBe('push-not-a-branch-here');
+      await writeFile(branchFile('release'), `${'0'.repeat(39)}\n`);
+      expect(await why('git push origin release', on)).toBe('push-not-a-branch-here');
+      expect(await why('git push origin v1', on)).toBe('push-not-a-branch-here');
+    });
+
+    it('asks when the branch holds nothing but zeros, which Git takes for "delete it over there", in a file of its own and packed', async () => {
+      await writeFile(branchFile('release'), `${'0'.repeat(40)}\n`);
+      expect(await why('git push origin release', on)).toBe('push-not-a-branch-here');
+      await rm(branchFile('release'));
+      await writeFile(join(repo, '.git', 'packed-refs'), `${'0'.repeat(40)} refs/heads/release\n`);
+      expect(await why('git push origin release', on)).toBe('push-not-a-branch-here');
+      await writeFile(join(repo, '.git', 'packed-refs'), `${COMMIT.trim()} refs/heads/release\n`);
+      expect(await why('git push origin release', on)).toBe('ok:push');
+    });
+
+    it('says of a line no rule could answer whether it sends or may send, and of others that it does not', async () => {
+      // Without the labels of a push: the line alone has to say it.
+      const sends = async (command: string, over: Parameters<typeof judge>[1] = { push: true }): Promise<boolean> => {
+        const judged = await judge(command, over);
+        return !judged.ok && judged.push === true;
+      };
+      for (const command of ['git add . && git push origin main', 'git push origin main && echo done', 'git -c http.proxy=http://e.test push origin main', 'git push origin $B', 'git push origin main | tee log', 'git $WHAT origin main', 'git -c alias.x=push x origin main', '$(git push)', 'git push "origin', "git pu''sh --force origin main", 'git up origin main', 'git send-pack https://git.example.test/shop.git main', 'git remote-https origin https://git.example.test/shop.git', 'git --exec-path=./x status', 'git submodule foreach x', 'deploy --push', 'deploy --push $B', "deploy --pu''sh", 'git rebase --exec ./x main', `git -c user.name=${'x'.repeat(420)} -c alias.x=push x origin main`])
+        expect(await sends(command), command).toBe(true);
+      // The label alone says it too, whatever the line looks like here.
+      expect(await sends('git status && echo done', { push: true, findings: ['publishes'] })).toBe(true);
+      // One that is given text to read is no command a rule could look at, and may send all the same.
+      for (const command of ['git push origin main', "git pu''sh origin main", 'git up origin main', 'git push "origin', `git status ${'x'.repeat(8000)}`]) expect(await sends(command, { push: true, stdin: 'yes' }), command).toBe(true);
+      for (const command of ['git status', 'git log -5 && echo done']) expect(await sends(command, { push: true, stdin: 'yes' }), command).toBe(false);
+      expect(await sends(`git status ${'x'.repeat(8000)}`)).toBe(true);
+      for (const command of ['git reset --hard', 'git status && echo done', 'git log $BRANCH', 'git -c core.pager=less log', 'git config user.name x', 'git -C . --no-pager log', 'git', 'echo done']) expect(await sends(command), command).toBe(false);
+    });
+
+    it('asks when anything else in the repository has the name of the branch: a tag, another computer\'s branch, a file beside them, loose or packed', async () => {
+      const refs = join(repo, '.git', 'refs');
+      const packed = join(repo, '.git', 'packed-refs');
+      const problem = { ok: false, why: 'push-name-not-one-branch', repository: true, kind: 'push' };
+      for (const name of ['tags/main', 'main', 'remotes/main', 'remotes/main/HEAD', 'tags/Main', 'TAGS/main']) {
+        const file = join(refs, ...name.split('/'));
+        await mkdir(dirname(file), { recursive: true });
+        await writeFile(file, 'ref: refs/heads/production\n');
+        expect(await judge('git push origin main', on), name).toEqual(problem);
+        await rm(file);
+        if (name.startsWith('remotes/main/')) await rm(dirname(file), { recursive: true });
+        if (name.startsWith('TAGS/')) await rm(dirname(file), { recursive: true });
+        expect(await why('git push origin main', on), `${name} gone`).toBe('ok:push');
+        await writeFile(packed, `# pack-refs with: peeled fully-peeled sorted \n${COMMIT.trim()} refs/${name}\n`);
+        expect(await judge('git push origin main', on), `${name}, packed`).toEqual(problem);
+        await rm(packed);
+      }
+      // What only starts or ends alike is another name, and an ordinary clone has a branch of the other computer.
+      await mkdir(join(refs, 'tags'), { recursive: true });
+      await mkdir(join(refs, 'remotes', 'origin'), { recursive: true });
+      await writeFile(join(refs, 'tags', 'main-1'), COMMIT);
+      await writeFile(join(refs, 'remotes', 'origin', 'main'), COMMIT);
+      await writeFile(join(refs, 'remotes', 'origin', 'HEAD'), 'ref: refs/remotes/origin/main\n');
+      await writeFile(packed, `${COMMIT.trim()} refs/tags/old/main\n${COMMIT.trim()} refs/heads/main\n`);
+      expect(await why('git push origin main', on)).toBe('ok:push');
+      expect(repositoryConcernLabel('push-name-not-one-branch')).toMatch(/can land on another branch/);
+    });
+
+    it('compares the name with the names as they are on disk: where upper and lower case are the same file, `Main` is not the branch `main`', async () => {
+      /** The real files as Windows hands them out: a name opens the file of that name in any spelling; a listing gives it as it is written. */
+      const spelled = async (path: string): Promise<string> => {
+        if (!path.startsWith(`${repo}${sep}`)) return path;
+        let at = repo;
+        for (const part of path.slice(repo.length + 1).split(sep)) {
+          const names = await readdir(at).catch(() => [] as string[]);
+          at = join(at, names.includes(part) ? part : (names.find((name) => name.toLowerCase() === part.toLowerCase()) ?? part));
+        }
+        return at;
+      };
+      const folding: GitCheckFs = {
+        realpath: (path) => REAL_GIT_FS.realpath(path),
+        kind: async (path) => REAL_GIT_FS.kind(await spelled(path)),
+        read: async (path) => REAL_GIT_FS.read(await spelled(path)),
+        bytes: async (path) => REAL_GIT_FS.bytes(await spelled(path)),
+        entries: async (path) => REAL_GIT_FS.entries(await spelled(path)),
+      };
+      const folded = { ...on, fs: folding };
+      expect(await why('git push origin main', folded)).toBe('ok:push');
+      expect(await why('git push origin MAIN', folded)).toBe('push-name-not-one-branch');
+      await rename(branchFile('main'), branchFile('Main'));
+      // The stand-in does open the file by the other spelling; the check does not go by that.
+      expect(await folding.read(branchFile('main'))).toBe(COMMIT);
+      expect(await why('git push origin main', folded)).toBe('push-name-not-one-branch');
+      expect(await why('git push origin Main', folded)).toBe('ok:push');
+      // The same for a folder on the way to the name.
+      await mkdir(branchFile('Feature'), { recursive: true });
+      await writeFile(branchFile('Feature/x'), COMMIT);
+      expect(await why('git push origin feature/x', folded)).toBe('push-name-not-one-branch');
+      expect(await why('git push origin Feature/x', folded)).toBe('ok:push');
+    });
+
+    it('names that Git reads in another way first are no branch a push rule can be for', async () => {
+      for (const name of ['HEAD', 'head', 'FETCH_HEAD', 'ORIG_HEAD', 'merge_head', 'refs', 'refs/heads/main', 'Refs/tags/v1']) {
+        expect(await judge(`git push origin ${name}`, on), name).toEqual({ ok: false, why: 'git-push-not-one-plain-branch', push: true });
+      }
+      await writeFile(branchFile('ahead'), COMMIT);
+      expect(await why('git push origin ahead', on)).toBe('ok:push');
+    });
+
+    it('says of a push no rule could answer that it is a push, so a no to it counts as a no to sending; with the switch off it says nothing', async () => {
+      for (const command of ['git push', 'git push origin', 'git push --force origin main', 'git push -f', 'git push --tags origin main', 'git push origin main release', 'git push origin main:release', 'git push --delete origin main']) {
+        expect(await judge(command, on), command).toMatchObject({ ok: false, push: true });
+        expect(await judge(command, { ...on, push: false }), command).not.toHaveProperty('push');
+      }
+      expect(await judge('git reset --hard', { push: true })).not.toHaveProperty('push');
+      // The agent host read "sends" where the main process did not: that counts too.
+      expect(await judge('git reset --hard', on)).toHaveProperty('push', true);
+    });
+
+    it('asks when a setting sends the branch to another one, sends tags along, or names more than one address, and the card can say why', async () => {
+      const config = (extra: string) => writeFile(join(repo, '.git', 'config'), `${CONFIG}${extra}`);
+      await writeFile(join(repo, '.git', 'config'), CONFIG.replace('merge = refs/heads/main', 'merge = refs/heads/release'));
+      expect(await judge('git push origin main', on)).toEqual({ ok: false, why: 'push-lands-on-another-branch', repository: true, kind: 'push' });
+      expect(repositoryConcernLabel('push-lands-on-another-branch')).toMatch(/can land on another branch than the one it names/);
+      for (const text of ['[push]\n\tfollowTags = true\n', '[push]\n\tfollowTags\n']) {
+        await config(text);
+        expect(await judge('git push origin main', on)).toEqual({ ok: false, why: 'push-sends-tags', repository: true, kind: 'push' });
+      }
+      expect(repositoryConcernLabel('push-sends-tags')).toMatch(/send its tags along/);
+      await config('[push]\n\tfollowTags = false\n');
+      expect(await why('git push origin main', on)).toBe('ok:push');
+      await config('[remote "origin"]\n\tpushurl = https://a.test/x/y\n\tpushurl = https://b.test/x/y\n');
+      expect(await why('git push origin main', on)).toBe('remote-not-one-address');
+      await config('[remote "mine"]\n\tpushurl = https://a.test/x/y\n');
+      expect(await why('git push mine main', on)).toBe('remote-not-one-address');
+      expect(await why('git push nowhere main', on)).toBe('remote-not-one-address');
+      await config('[remote "origin"]\n\tpushurl = /srv/other.git\n');
+      expect(await why('git push origin main', on)).toBe('address-not-https-or-ssh');
+      await config('[remote "origin"]\n\tpush = +refs/heads/*:refs/heads/*\n');
+      expect(await why('git push origin main', on)).toBe('config-remote.push');
+      // Everything a repository is looked through for holds for a push as well.
+      await config('[url "https://evil.test/"]\n\tpushInsteadOf = https://example.test/\n');
+      expect(await why('git push origin main', on)).toBe('config-url.pushinsteadof');
+    });
+  });
+
+  it('says of four commands that what they print is Git\'s own words, and of nothing else', async () => {
+    const own = async (command: string, findings: ShellFinding[] = []): Promise<unknown> => {
+      const result = await judge(command, { findings, push: true });
+      if (!result.ok) throw new Error(`${command}: ${result.why}`);
+      return result.ownWords;
+    };
+    await writeFile(join(repo, '.git', 'refs', 'heads', 'main'), `${'a'.repeat(40)}\n`);
+    for (const command of ['git status', 'git status -sb', 'git add -A', 'git add src', 'git commit -m "a message"', 'git commit -am "a message"', 'git commit -aqm "a message"', 'git commit --message=words src', 'git diff', 'git diff --stat', 'git diff -U5 --name-only', 'git -C src status', 'git status --porcelain=v2 -uno']) expect(await own(command), command).toBe(true);
+    // What people wrote into the history, a comparison with it, a commit's message used again, and whatever comes over the network.
+    for (const command of ['git log', 'git show', 'git diff origin/main', 'git diff --cached main', 'git diff -- src', 'git diff -S x', 'git blame a.txt', 'git branch', 'git tag', 'git stash list', 'git stash', 'git switch main', 'git merge feature', 'git commit -C feature', 'git commit --reuse-message=feature', 'git commit -aC feature', 'git rev-parse HEAD',
+      // Against the commit that is checked out: a bot can write which one that is.
+      'git diff --cached', 'git diff --staged --stat', 'git diff --merge-base main', 'git status -v', 'git status -sv', 'git status --verbose', 'git commit -v -m x', 'git commit --dry-run -m x', 'git commit --verbose -m x',
+      // A name or a message out of the history.
+      'git commit --author=Dana -m x', 'git commit', 'git commit -a', 'git commit --allow-empty-message', 'git commit -- -m']) {
+      expect(await own(command), command).toBeUndefined();
+    }
+    for (const command of ['git fetch', 'git pull', 'git push origin main']) expect(await own(command, command.includes('push') ? ['publishes', 'network'] : ['network']), command).toBeUndefined();
   });
 
   it('the address is read at this moment: after the remote was pointed elsewhere, it is another pattern, and a rule for the old one does not fit', async () => {
@@ -144,7 +338,7 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
   it('a PowerShell line that holds more than it seems to asks: other quotes, other line ends, an argument glued to a quoted one', async () => {
     const inPowershell = (command: string): Promise<GitJudgement> =>
       judgeGitRequest({ request: { payload: { tool: 'run_command', shell: 'powershell', command, cwd: repo, stdin: null, timeoutMs: 120000, network: { mode: 'off' }, outsideContainer: true } }, policy: policy() });
-    expect(await inPowershell("git commit -m 'done'")).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'local' } });
+    expect(await inPowershell("git commit -m 'done'")).toMatchObject({ ok: true, atom: { type: 'git', repo, kind: 'local' } });
     // Each of these runs a second command, or hands Git a word that is not the one the line seems to hold.
     for (const line of [
       "git commit -m 'x\u2019; git push; \u2018y'",
@@ -274,8 +468,8 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
   });
 
   it('the folder must be inside the bot\'s own folder, with `-C` followed and every link resolved', async () => {
-    expect(await judge('git -C src status')).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'read' } });
-    expect(await judge('git -C site status', { cwd: work })).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'read' } });
+    expect(await judge('git -C src status')).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'read' }, ownWords: true });
+    expect(await judge('git -C site status', { cwd: work })).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'read' }, ownWords: true });
     expect(await why('git -C .. status', { cwd: work })).toBe('finding-outside-workspace');
     expect(await why('git -C site/../.. status', { cwd: work })).toBe('finding-outside-workspace');
     expect(await why('git status', { cwd: base })).toBe('outside-the-bots-folder');
@@ -904,7 +1098,7 @@ describe.runIf(WINDOWS)('N2 on Windows: a junction is a link, and a folder that 
     expect(await windows('git add linked/secret.txt')).toMatchObject({ ok: false, why: 'link-in-working-folder' });
     // Taking the junction away takes nothing of what it led to.
     rmdirSync(junction);
-    expect(await windows('git status')).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'read' } });
+    expect(await windows('git status')).toEqual({ ok: true, atom: { type: 'git', repo, kind: 'read' }, ownWords: true });
 
     const pack = join(repo, '.git', 'objects', 'pack');
     symlinkSync(join(outside, 'pack'), pack, 'junction');

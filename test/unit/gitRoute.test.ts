@@ -166,6 +166,9 @@ describe('what counts as a Git command', () => {
 
 const OK_RESULT: CommandResult = { exitCode: 0, stdout: 'git version 2.47.0.windows.1\n', stderr: '', truncated: false, timedOut: false, cancelled: false, durationMs: 5 };
 
+/** Settings as the command tool reads them: only what the owner switched on for learned Git rules matters to it. */
+const learningSettings = (learning: { enabled?: boolean; gitAlone?: boolean; gitPush?: boolean }) => () => Settings.parse({ approvals: { learning } });
+
 interface Fixture {
   ctx: ToolRunContext;
   policy: SandboxPolicy;
@@ -176,7 +179,7 @@ interface Fixture {
   set(next: RunnerCapabilities): void;
 }
 
-function fixture(name: string, capabilities: RunnerCapabilities, options: { unattended?: boolean; noRoute?: boolean; outsideResult?: CommandResult } = {}): Fixture {
+function fixture(name: string, capabilities: RunnerCapabilities, options: { unattended?: boolean; noRoute?: boolean; outsideResult?: CommandResult; settings?: () => Settings } = {}): Fixture {
   const dir = join(base, name);
   const root = join(dir, 'workspace');
   mkdirSync(root, { recursive: true });
@@ -223,7 +226,7 @@ function fixture(name: string, capabilities: RunnerCapabilities, options: { unat
     },
     relative: (abs) => relative(root, abs),
   };
-  const ctx = { botId: 'assistant', unattended: options.unattended === true, signal: new AbortController().signal, policy, workspace, services: { runner } } as unknown as ToolRunContext;
+  const ctx = { botId: 'assistant', unattended: options.unattended === true, signal: new AbortController().signal, policy, workspace, services: { runner, ...(options.settings !== undefined ? { settings: options.settings } : {}) } } as unknown as ToolRunContext;
   return { ctx, policy, inside, outside, byRule, set: (next) => (now = next) };
 }
 
@@ -258,7 +261,8 @@ describe('run_command: a Git command where the Windows container may not open NU
     expect(GIT_OUTSIDE_REASON).toMatch(/Git cannot start inside the container/);
     expect(GIT_OUTSIDE_REASON).toMatch(/can read and change whatever your account can/);
     expect(GIT_OUTSIDE_REASON).toMatch(/no “Always allow”/);
-    expect(GIT_OUTSIDE_REASON).toMatch(/never runs in scheduled or unattended work/);
+    expect(GIT_OUTSIDE_REASON).toMatch(/never runs in scheduled or unattended work, unless you switched on in Settings/);
+    expect(GIT_OUTSIDE_REASON).toMatch(/throw work away is asked about every time, and so is a push, unless you switched on in Settings/);
     // The host and the main process must name the same key.
     expect(MAIN_PREFIX).toBe(OUTSIDE_CONTAINER_RULE_PREFIX);
   });
@@ -364,6 +368,33 @@ describe('run_command: a Git command where the Windows container may not open NU
       expect(outside, name).toEqual([]);
       expect(inside, name).toHaveLength(1);
     }
+  });
+
+  it('puts a Git command of unattended work to the main process only where the owner switched on that Git goes on while they are away, and looks again before it runs', async () => {
+    // Off, learning off altogether, or settings that cannot be read: refused as ever.
+    const faulty = (): Settings => {
+      throw new Error('no settings');
+    };
+    for (const [name, settings] of [['off', learningSettings({ gitPush: true })], ['learning-off', learningSettings({ enabled: false, gitAlone: true })], ['fault', faulty]] as const) {
+      const { ctx, outside } = fixture(`alone-${name}`, WINDOWS_NUL_CLOSED, { unattended: true, settings });
+      const args = parse({ command: 'git status' });
+      expect(await refusedEarly(psTool.approval?.(args, ctx)), name).toMatchObject({ status: 'policy_refused', modelText: SHELL_REFUSALS.gitUnattended });
+      expect(await psTool.run(args, ctx), name).toMatchObject({ status: 'policy_refused', modelText: SHELL_REFUSALS.gitUnattended });
+      expect(outside, name).toEqual([]);
+    }
+    // On: the same request as with somebody there, for the main process to decide.
+    let on = learningSettings({ gitAlone: true });
+    const { ctx, inside, outside } = fixture('alone-on', WINDOWS_NUL_CLOSED, { unattended: true, settings: () => on() });
+    const args = parse({ command: 'git status' });
+    expect(await psTool.approval?.(args, ctx)).toMatchObject({ kind: 'command', action: 'shell', ruleKey: 'shell:outside-container:git status', alwaysAllowOffered: false, facts: { outsideContainer: true } });
+    expect(await psTool.run(args, ctx)).toMatchObject({ ok: true });
+    expect(outside).toHaveLength(1);
+    // Switched off between the yes and the run: not run.
+    await psTool.approval?.(args, ctx);
+    on = learningSettings({});
+    expect(await psTool.run(args, ctx)).toMatchObject({ status: 'policy_refused', modelText: SHELL_REFUSALS.gitUnattended });
+    expect(outside).toHaveLength(1);
+    expect(inside).toEqual([]);
   });
 
   it('refuses a Git command in unattended work with a plain reason, before anybody is asked, and runs nothing', async () => {
@@ -595,7 +626,7 @@ describe('what is said about it', () => {
     expect(closed).toMatch(/scheduled tasks cannot use Git/);
     // The one other way is named as what it is: the owner's own choice, after their own answers, and only while they are there.
     expect(closed).toMatch(/or, while you are at the app, for a kind of Git command in one folder that you chose to stop being asked about after allowing it several times in a row/);
-    expect(closed).toMatch(/and scheduled tasks cannot use Git\./);
+    expect(closed).toMatch(/and scheduled tasks cannot use Git, unless you switched on in Settings that Git goes on while you are away\./);
     expect(describeContainment(WINDOWS)).not.toMatch(/Git/);
   });
 
@@ -609,6 +640,24 @@ describe('what is said about it', () => {
     const input: Omit<SystemPromptInput, 'capabilities'> = { bot: defaultBot(), kind: 'default', runKind: 'chat', toolNames: ['run_command'], workspaceRoot: WS, date: '2026-12-04', platform: 'win32', shell: 'powershell' };
     expect(buildSystemPrompt({ ...input, capabilities: WINDOWS_NUL_CLOSED })).toContain(NUL_CLOSED_LINE);
     expect(buildSystemPrompt({ ...input, capabilities: WINDOWS })).not.toContain(NUL_CLOSED_LINE);
+    // Where the owner switched more on, it is told what is true then, and no more than that.
+    const alone = buildSystemPrompt({ ...input, capabilities: WINDOWS_NUL_CLOSED, gitByRule: { push: false, alone: true } });
+    expect(alone).not.toMatch(/Git cannot be used at all/);
+    expect(alone).toMatch(/In scheduled or unattended work a Git command runs only where the user has already stopped being asked for that kind of command in that folder/);
+    expect(alone).not.toMatch(/git push origin main/);
+    const push = buildSystemPrompt({ ...input, capabilities: WINDOWS_NUL_CLOSED, gitByRule: { push: true, alone: false } });
+    expect(push).toMatch(/Git cannot be used at all in scheduled or unattended work/);
+    expect(push).toMatch(/write out the remote and the one branch \("git push origin main"\)/);
+    // Several Git commands in one line are one question for the owner, and never a line a rule can answer. Which of
+    // the two a bot is told depends on whether answers are counted for it.
+    expect(NUL_CLOSED_LINE).toMatch(/put what belongs together in one command line/);
+    for (const gitByRule of [{ push: false, alone: false }, { push: true, alone: true }]) {
+      const counted = buildSystemPrompt({ ...input, capabilities: WINDOWS_NUL_CLOSED, gitByRule });
+      expect(counted).not.toMatch(/put what belongs together/);
+      expect(counted).toMatch(/That only ever counts for a line that is one Git command and nothing else, so use few of them and send each as a command line of its own/);
+      expect(counted).toMatch(/Start git by its plain name/);
+    }
+    expect(buildSystemPrompt({ ...input, capabilities: WINDOWS, gitByRule: { push: true, alone: true } })).not.toMatch(/git push origin main/);
   });
 });
 
@@ -719,6 +768,8 @@ describe('the settings that travel in the environment', { timeout: 90_000 }, () 
       ['protocol.ext.allow', 'never'],
       ['init.templateDir', dir],
       ['core.attributesFile', `${dir}/attributes`],
+      // What came before a commit is worked out from the commits, not from a file a bot can write.
+      ['core.commitGraph', 'false'],
     ];
     const expected: Record<string, string> = { GIT_CONFIG_COUNT: String(settings.length) };
     settings.forEach(([key, value], index) => {
@@ -734,6 +785,7 @@ describe('the settings that travel in the environment', { timeout: 90_000 }, () 
       GIT_SEQUENCE_EDITOR: ':',
       GIT_ASKPASS: 'echo',
       GIT_LFS_SKIP_SMUDGE: '1',
+      GIT_NO_REPLACE_OBJECTS: '1',
       // Empty on purpose: "no program for git:// addresses". Nothing depends on Windows handing it on.
       GIT_PROXY_COMMAND: '',
     });
@@ -750,11 +802,11 @@ describe('the settings that travel in the environment', { timeout: 90_000 }, () 
       ...env,
       ...signatures,
       [`GIT_CONFIG_VALUE_${settings.findIndex(([key]) => key === 'core.sshCommand')}`]: 'ssh -F none',
-      GIT_CONFIG_COUNT: '20',
-      GIT_CONFIG_KEY_18: 'gc.auto',
-      GIT_CONFIG_VALUE_18: '0',
-      GIT_CONFIG_KEY_19: 'maintenance.auto',
-      GIT_CONFIG_VALUE_19: 'false',
+      GIT_CONFIG_COUNT: '21',
+      GIT_CONFIG_KEY_19: 'gc.auto',
+      GIT_CONFIG_VALUE_19: '0',
+      GIT_CONFIG_KEY_20: 'maintenance.auto',
+      GIT_CONFIG_VALUE_20: 'false',
       GIT_DIR: `${shop}/.git`,
       GIT_WORK_TREE: shop,
     });

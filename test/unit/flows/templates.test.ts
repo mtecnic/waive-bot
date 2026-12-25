@@ -61,13 +61,14 @@ describe('the ready-made workflows', () => {
     const flow = entry.flow;
     expect(`${entry.blurb} ${flow.description}`).toContain('Needs Git');
     // What it says about where it can run is what the code does: commands are contained on Linux and on a
-    // Windows PC with the container, but on Windows Git runs outside it, which happens only while the owner is
-    // at the app (gitRoute.test.ts: "refuses a Git command in unattended work"); a workflow runs unattended.
+    // Windows PC with the container, but on Windows Git runs outside it. A workflow runs unattended, and there
+    // that is refused (gitRoute.test.ts: "refuses a Git command in unattended work") unless the owner switched
+    // it on and a learned rule covers the command (learnedTrust/inbox.test.ts: "Git while the owner is away").
     expect(entry.blurb).toContain('today that is Linux');
-    expect(entry.blurb).toContain('On Windows a Git command runs outside the protective container and only while you are there to see it, never from a workflow');
+    expect(entry.blurb).toContain('On Windows a Git command runs outside the protective container and only while you are there to see it, so from a workflow only if you switched that on in Settings');
     expect(entry.blurb).not.toContain('Linux only');
     expect(flow.description).toContain('Linux, and a Windows PC where the protective container is in force');
-    expect(flow.description).toContain('a Git command runs only while you are at the app, on your approval or on a choice you made to stop being asked, never from a workflow');
+    expect(flow.description).toContain('a Git command runs only while you are at the app, on your approval or on a choice you made to stop being asked. So there this workflow can do its job only if you switched on in Settings that Git goes on while you are away');
     expect(flow.steps.map((step) => step.kind)).toEqual(['ask', 'verify', 'report']);
     const tools = flow.steps[0]?.kind === 'ask' ? (flow.steps[0].tools ?? []) : [];
     expect(tools).toEqual(['read_file', 'list_files', 'search_files', 'run_command']);

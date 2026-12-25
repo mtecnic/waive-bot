@@ -28,6 +28,8 @@ export interface SystemPromptInput {
   model?: { name: string; endpoint?: string };
   /** The network rule main holds for this bot. Falls back to the bot's own setting. */
   network?: NetworkPolicy;
+  /** Where the owner's answers are counted for this bot (learned trust): whether a push can be learned, and whether Git rules answer with nobody present. Absent: nothing is learned. */
+  gitByRule?: { push: boolean; alone: boolean };
   /** The shell commands run in, as the command runner found it. */
   shell?: 'powershell' | 'cmd' | 'sh' | 'none';
   /** Programs the command runner found on this machine (names only). */
@@ -88,6 +90,23 @@ const SHELL_NAMES = { powershell: 'PowerShell', cmd: 'the Windows command prompt
 export const NUL_CLOSED_LINE =
   'On this PC a program inside that container cannot open the NUL device of Windows, and Git needs it. So a command that starts git is handled differently: it runs outside the container, and only after the user has approved that one command. Git commands therefore work, but each one waits for the user, so use few of them and put what belongs together in one command line; the whole line then runs outside the container. Git cannot be used at all in scheduled or unattended work here: such a command is refused, so plan that work without git. Start git by its plain name ("git status"), not through cmd, Start-Process or a script, which stay inside the container where git ends with "could not open \'/dev/null\'". Other programs stay inside the container; in cmd any redirection to nul ("> nul", "2> nul") still fails there with "Access is denied". In PowerShell itself, discard output with "| Out-Null" or "> $null", which do not use that device.';
 
+const GIT_ALONE_OFF = 'Git cannot be used at all in scheduled or unattended work here: such a command is refused, so plan that work without git.';
+const GIT_ALONE_ON =
+  'In scheduled or unattended work a Git command runs only where the user has already stopped being asked for that kind of command in that folder; any other is refused at once, so do not send it again and say in your reply which command it was.';
+const GIT_TOGETHER = 'but each one waits for the user, so use few of them and put what belongs together in one command line; the whole line then runs outside the container.';
+/** Where the owner's answers are counted, a line with one Git command on it is the only kind that can ever stop asking. */
+const GIT_APART =
+  'but each one waits for the user until they have stopped being asked for that kind of command in that folder. That only ever counts for a line that is one Git command and nothing else, so use few of them and send each as a command line of its own, not joined with ";" or "&&".';
+const GIT_PUSH_LINE = 'When you push, write out the remote and the one branch ("git push origin main"), and send nothing else in that command line: only such a push can ever run without the user being asked.';
+
+/** The same line, for a bot whose owner's answers are counted (shared/learnedTrust.ts), and what they switched on besides in Settings. */
+export function nulClosedLine(git: { push: boolean; alone: boolean } | undefined): string {
+  if (git === undefined) return NUL_CLOSED_LINE;
+  const apart = NUL_CLOSED_LINE.replace(GIT_TOGETHER, GIT_APART);
+  const line = git.alone ? apart.replace(GIT_ALONE_OFF, GIT_ALONE_ON) : apart;
+  return git.push ? `${line} ${GIT_PUSH_LINE}` : line;
+}
+
 /**
  * The real execution environment, from what the command runner measured and
  * the policy the main process holds. Every sentence here is conditional on
@@ -127,7 +146,7 @@ function environmentSection(input: SystemPromptInput): string {
       if (caps.kind === 'windows-sandbox') {
         lines.push('Commands run inside a container that can read only your workspace, the folders you were given, Windows itself and installed programs: other files of the user cannot be read by a command. A command cannot reach a program on this computer through localhost or 127.0.0.1. A tool installed in the user\'s own profile folder may be reported as not found; say so instead of trying to install it.');
         // Measured on this PC by the container's own check; said so that a bot does not try the same thing five ways.
-        if (caps.nulDeviceClosed === true) lines.push(NUL_CLOSED_LINE);
+        if (caps.nulDeviceClosed === true) lines.push(nulClosedLine(input.gitByRule));
       }
       if (network.mode === 'off') {
         lines.push(caps.networkOff ? 'Commands have no network access.' : 'Commands are not cut off from the network by the system, although network use is not allowed for you: do not run commands that go online.');
