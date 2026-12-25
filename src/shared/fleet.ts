@@ -39,6 +39,8 @@ export interface FleetTask {
   needsOk?: boolean;
   /** The owner ran a job again that a bot had handed out: its result goes to that bot like the first one's. */
   again?: boolean;
+  /** The task holds words that are not the owner's, such as a file: its run starts as one that has read such words (learned trust). */
+  othersWords?: boolean;
 }
 
 /**
@@ -70,12 +72,20 @@ export const FleetTaskRequest = z.object({
   /** The whole task: the bot that takes it knows nothing else. */
   prompt: z.string().min(MIN_ROUTINE_PROMPT_CHARS).max(20_000),
   originSessionId: SessionId.optional(),
+  /** See `FleetTask.othersWords`. It can only make a run stricter, so whoever asks may say it. */
+  othersWords: z.boolean().optional(),
 });
 export type FleetTaskRequest = z.infer<typeof FleetTaskRequest>;
 
 /** The request that starts a task once more, exactly as it was given: same bot, same words, the result back to the same conversation. */
-export function againRequest(task: Pick<FleetTask, 'toBotId' | 'title' | 'prompt' | 'origin'>): { toBotId: string; title: string; prompt: string; originSessionId?: string } {
-  return { toBotId: task.toBotId, title: task.title, prompt: task.prompt, ...(task.origin !== undefined && task.origin.sessionId !== '' ? { originSessionId: task.origin.sessionId } : {}) };
+export function againRequest(task: Pick<FleetTask, 'toBotId' | 'title' | 'prompt' | 'origin' | 'othersWords'>): FleetTaskRequest {
+  return {
+    toBotId: task.toBotId,
+    title: task.title,
+    prompt: task.prompt,
+    ...(task.origin !== undefined && task.origin.sessionId !== '' ? { originSessionId: task.origin.sessionId } : {}),
+    ...(task.othersWords === true ? { othersWords: true } : {}),
+  };
 }
 
 export const GROUP_MIN_MEMBERS = 2;

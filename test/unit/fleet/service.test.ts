@@ -12,6 +12,7 @@ import { createRoster } from '../../../src/agent-host/roster/roster';
 import { createRunRegistry } from '../../../src/agent-host/runs/runRegistry';
 import { emptyTotals } from '../../../src/shared/budgets';
 import type { BudgetVerdict } from '../../../src/shared/budgets';
+import { FILE_IS_DATA_LINE } from '../../../src/shared/attachedFiles';
 import { againRequest } from '../../../src/shared/fleet';
 import type { FleetTask, FleetTaskRequest } from '../../../src/shared/fleet';
 import { Settings } from '../../../src/shared/settings';
@@ -135,6 +136,43 @@ describe('a job a bot handed out, run again by the owner or by the app after a y
     if (!own.ok) throw new Error(own.message);
     await settled(w, own.task.id);
     expect(w.turns[3]?.request).not.toHaveProperty('outsideInput');
+  });
+});
+
+describe('a job of the owner\'s with a file in it', () => {
+  it('starts as one that has read other people\'s words, also when it is run again and after a restart of the app', async () => {
+    // Marked by whoever read the whole message, or seen in the words themselves.
+    for (const req of [
+      { ...REQ, othersWords: true },
+      { ...REQ, prompt: `Sort these. ${FILE_IS_DATA_LINE}` },
+      // Cut before the line behind the file, as a task from an earlier version may be; or a text the owner pasted.
+      { ...REQ, prompt: 'Sort these.\n\n----- Attached file: letter.txt -----\nDear shop,' },
+    ]) {
+      const w = await world();
+      const first = await w.fleet.startTask(req);
+      if (!first.ok) throw new Error(first.message);
+      await settled(w, first.task.id);
+      expect(w.turns.at(-1)?.request).toMatchObject({ outsideInput: true });
+      await w.fleet.shutdown();
+      const later = await world({ dir: w.dir });
+      const again = await later.fleet.startTask(againRequest(later.fleet.tasks().find((task) => task.id === first.task.id) as FleetTask));
+      if (!again.ok) throw new Error(again.message);
+      await settled(later, again.task.id);
+      expect(later.turns.at(-1)?.request).toMatchObject({ outsideInput: true });
+      // The app's own record says it, also where the page leaves the word out or changes the title.
+      const { othersWords: _left, ...silent } = req as typeof req & { othersWords?: boolean };
+      const unsaid = await later.fleet.startTask({ ...silent, title: 'Another title' });
+      if (!unsaid.ok) throw new Error(unsaid.message);
+      expect(unsaid.task.othersWords).toBe(true);
+      await settled(later, unsaid.task.id);
+      expect(later.turns.at(-1)?.request).toMatchObject({ outsideInput: true });
+      await later.fleet.shutdown();
+    }
+    const plain = await world();
+    const own = await plain.fleet.startTask(REQ);
+    if (!own.ok) throw new Error(own.message);
+    await settled(plain, own.task.id);
+    expect(plain.turns.at(-1)?.request).not.toHaveProperty('outsideInput');
   });
 });
 

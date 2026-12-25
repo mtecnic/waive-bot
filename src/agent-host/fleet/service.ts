@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import type { BotDefinition } from '../../shared/bots';
 import type { TurnExitReason } from '../../shared/events';
+import { carriesOutsideWords } from '../../shared/attachedFiles';
 import { FleetTaskRequest } from '../../shared/fleet';
 import type { FinishedRun, FleetBoard, FleetBotCard, FleetInboxItem, FleetStartResult, FleetTask } from '../../shared/fleet';
 import type { RunSummary } from '../../shared/runs';
@@ -96,6 +97,7 @@ const StoredTask = z.object({
   delivered: z.boolean(),
   needsOk: z.boolean().optional(),
   again: z.boolean().optional(),
+  othersWords: z.boolean().optional(),
 });
 const StoredInboxItem = z.object({
   id: z.string().max(96),
@@ -178,11 +180,12 @@ function readStored(file: string, log: Log): { tasks: FleetTask[]; inbox: FleetI
   for (const entry of parsed.data.tasks) {
     const task = StoredTask.safeParse(entry);
     if (!task.success) continue;
-    const { fromBotId, startedAt, finishedAt, origin, summary, needsOk, again, ...rest } = task.data;
+    const { fromBotId, startedAt, finishedAt, origin, summary, needsOk, again, othersWords, ...rest } = task.data;
     tasks.push({
       ...rest,
       ...(needsOk === true ? { needsOk: true } : {}),
       ...(again === true ? { again: true } : {}),
+      ...(othersWords === true ? { othersWords: true } : {}),
       ...(fromBotId !== undefined ? { fromBotId } : {}),
       ...(startedAt !== undefined ? { startedAt } : {}),
       ...(finishedAt !== undefined ? { finishedAt } : {}),
@@ -479,8 +482,8 @@ export function createFleetService(deps: FleetServiceDeps): FleetService {
         unattended: true,
         ...(parent !== undefined ? { parent } : {}),
         // Run again it has no parent, and the words are still the other bot's: this run starts as one that has read
-        // such words, like the first one did (learned trust).
-        ...(task.again === true ? { outsideInput: true } : {}),
+        // such words, like the first one did (learned trust). So does one the owner started with a file in it.
+        ...(task.again === true || task.othersWords === true ? { outsideInput: true } : {}),
         surfaceRules: [
           '# How this task reached you',
           task.fromBotId === undefined
@@ -626,6 +629,9 @@ export function createFleetService(deps: FleetServiceDeps): FleetService {
         sessionId: `${SESSION_PREFIX.background}${id}`,
         ...(back !== undefined ? { origin: back } : {}),
         ...(again ? { again: true } : {}),
+        // Also looked for here: a task written on the Team page may hold a file like any other message.
+        // And in the app's own record of a task with the same words, so that running it again needs no word from the page.
+        ...(request.othersWords === true || carriesOutsideWords(request.prompt) || tasks.some((one) => one.othersWords === true && one.prompt === request.prompt) ? { othersWords: true } : {}),
         delivered: false,
       };
       tasks.push(task);

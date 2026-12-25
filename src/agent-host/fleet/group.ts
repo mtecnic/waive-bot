@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { FinishReason, StreamEvent, TurnExitReason, TurnOutcome } from '../../shared/events';
 import type { GroupChat } from '../../shared/fleet';
 import type { ChatImage } from '../../shared/ipc';
+import { typedWords } from '../../shared/attachedFiles';
 import { parseMentions } from '../../shared/mentions';
 import type { ModelRef, Settings } from '../../shared/settings';
 import type { AgentTurnRequest, Log, Roster, TranscriptRecord, TranscriptSink, TurnResult } from '../contracts';
@@ -74,10 +75,10 @@ export function memberSessionId(groupSessionId: string, botId: string): string {
 /**
  * Who answers a message: the members it names with @, in the order named, at
  * most three; when it names nobody (or only somebody who is not a member, or
- * only inside code), the first member.
+ * only inside code, or in a file that came with the message), the first member.
  */
 export function addressedMembers(text: string, members: readonly { id: string; name: string }[]): string[] {
-  const named = parseMentions(text, members).botIds.slice(0, GROUP_LIMITS.addressed);
+  const named = parseMentions(typedWords(text), members).botIds.slice(0, GROUP_LIMITS.addressed);
   if (named.length > 0) return named;
   const first = members[0];
   return first === undefined ? [] : [first.id];
