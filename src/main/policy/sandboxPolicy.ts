@@ -289,16 +289,24 @@ function resolveFolder(input: string, env: PolicyEnv): string | null {
   }
 }
 
+/** Where a file or a folder really is, with links followed. Null when it lies in a protected place, or that cannot be told. */
+export function openPlaceOf(path: string, env: PolicyEnv): string | null {
+  const real = resolveFolder(path, env);
+  return real === null || inPlaces(real, protectedPaths(env).deny, env) ? null : real;
+}
+
+/** Whether `path`, its links followed, lies in one of these places, written either way. */
+function inPlaces(path: string, places: readonly string[], env: PolicyEnv): boolean {
+  return places.some((place) => bothForms(place, env).some((form) => isInsidePath(path, form, env.platform)));
+}
+
 function usableFolder(folder: string, env: PolicyEnv, registry: { deny: string[]; readOnly: string[] }, writes: boolean): boolean {
   const api = pathApiFor(env.platform);
   // A whole drive, or the file system root.
   if (api.parse(folder).root === folder) return false;
   // The home folder itself, or anything that holds it (C:\Users, /home): far more than one bot's work.
   if (bothForms(env.homeDir, env).some((home) => isInsidePath(home, folder, env.platform))) return false;
-  const within = (guarded: string): boolean => bothForms(guarded, env).some((form) => isInsidePath(folder, form, env.platform));
-  if (registry.deny.some(within)) return false;
-  if (writes && registry.readOnly.some(within)) return false;
-  return true;
+  return !inPlaces(folder, registry.deny, env) && !(writes && inPlaces(folder, registry.readOnly, env));
 }
 
 /**

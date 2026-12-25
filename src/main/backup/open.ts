@@ -20,13 +20,13 @@ import { settleOutbox, settleScheduler } from './databases';
 import { walk } from './files';
 import { BackupError, deriveKey, openChunks, readHeader } from './format';
 import { RESTORE_DIR } from './marker';
-import { isPlainName, NameBook } from './names';
+import { NameBook } from './names';
 import { packagesIn } from './packages';
 import { NewFolders, offerPlaces } from './places';
 import type { PlaceWorld } from './places';
 import { fitAddresses } from './reach';
 import { secretParts, travels } from './secrets';
-import { chatsIn, shownAgain, shownLine, shownName, shownPlaces, startsIn, toldAgain } from './shown';
+import { chatsIn, localPrograms, shownAgain, shownLine, shownName, shownPlaces, startsIn, toldAgain } from './shown';
 import { switchOff } from './switches';
 import { partOf } from './table';
 
@@ -136,10 +136,25 @@ async function* counted(chunks: AsyncGenerator<Buffer>, req: OpenRequest, total:
   }
 }
 
+/** Where a file goes that this PC has no place for: read and checked like any other, and kept nowhere. */
+const nowhere = (after: (counts: boolean) => void): EntryTarget => ({
+  write: () => Promise.resolve(),
+  close: (counts) => Promise.resolve(after(counts)),
+  abort: () => Promise.resolve(),
+});
+
 /** A new file, never one that is there, open for this app's owner alone. */
 async function newFile(path: string, sync: boolean, after: (counts: boolean, bytes: number, sha256: string) => void): Promise<EntryTarget> {
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  const out: FileHandle = await open(path, 'wx', 0o600);
+  let out: FileHandle;
+  try {
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    out = await open(path, 'wx', 0o600);
+  } catch (err) {
+    const { code } = err as NodeJS.ErrnoException;
+    // Taken already, by a name this disk takes for the same.
+    if (code === 'EEXIST' || code === 'ENOTDIR' || code === 'EISDIR') throw new BackupError('contents');
+    throw err;
+  }
   let bytes = 0;
   return {
     async write(data) {
@@ -165,6 +180,7 @@ async function unpack(deps: OpenDeps, req: OpenRequest, id: string, folder: stri
   let manifest: Manifest | null = null;
   let folders: BotFolderInside[] = [];
   let leftOut: string[] = [];
+  let tooLong = 0;
 
   await readContent(chunks, {
     manifest(read) {
@@ -177,7 +193,8 @@ async function unpack(deps: OpenDeps, req: OpenRequest, id: string, folder: stri
     async file(name, size) {
       const [kind = '', ...parts] = name.split('/');
       const below = parts.join('/');
-      if (!isPlainName(name) || !book.add(name)) throw new BackupError('contents');
+      // The one place where names are judged: plain, written as the app writes them, and none twice.
+      if (!book.add(name)) throw new BackupError('contents');
       const again = (counts: boolean): void => {
         if (!counts) book.forget(name);
       };
@@ -199,6 +216,13 @@ async function unpack(deps: OpenDeps, req: OpenRequest, id: string, folder: stri
           home.files += 1;
           home.bytes += bytes;
         }
+      }).catch((err: unknown) => {
+        // How long a whole path may be differs from system to system. The other files are worth having without it.
+        if ((err as NodeJS.ErrnoException).code !== 'ENAMETOOLONG') throw err;
+        return nowhere((counts) => {
+          again(counts);
+          if (counts) tooLong += 1;
+        });
       });
     },
     secret(body) {
@@ -246,7 +270,6 @@ async function unpack(deps: OpenDeps, req: OpenRequest, id: string, folder: stri
   const world = deps.world({ platform: read.system, home: read.home, documents: read.documents });
   const offers = offerPlaces(settings, world);
   const free = new NewFolders(world, read.madeAt);
-  const local = settings.providers.filter((provider) => provider.enabled && provider.local && provider.managed !== true).map((provider) => provider.label);
   const contents: BackupContents = {
     id,
     madeAt: read.madeAt,
@@ -286,8 +309,9 @@ async function unpack(deps: OpenDeps, req: OpenRequest, id: string, folder: stri
         off.again,
         toldAgain(read.again),
         clean.again,
-        local.length > 0 ? [{ what: 'local-models', names: local, count: local.length }] : [],
+        localPrograms(settings),
         settled,
+        tooLong > 0 ? [{ what: 'files-too-long', count: tooLong }] : [],
         secretsKept ? [] : [{ what: 'no-secrets' }],
         leftOut.length > 0 ? [{ what: 'secrets', names: leftOut, count: leftOut.length }] : [],
       ),

@@ -1,7 +1,9 @@
 import { lstat, mkdir, open, rmdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { SHOWN_NAMES } from '../../shared/backup';
 import { removeWithRetry, renameWithRetry } from '../fsRetry';
 import type { Cipher } from '../vault';
+import { putAside, whereAside } from './aside';
 import { digestOf } from './digest';
 import { isGone } from './files';
 import { isFresh, MARKER_FILE, readMarker, RESTORE_DIR, writeMarker } from './marker';
@@ -24,7 +26,9 @@ import { NOTE_PATH, writeNote } from './notes';
  *
  * Every step is one rename inside one folder, which a file system does whole
  * or not at all. Nothing is deleted but the note, what was left of the
- * prepared folder, and an empty folder.
+ * prepared folder, and an empty folder. The new folders for the bots' files
+ * were filled by the running app; putting back moves them out of the way
+ * (aside.ts).
  */
 
 export interface SwapOps {
@@ -33,8 +37,8 @@ export interface SwapOps {
   remove(path: string): Promise<void>;
   mark(plan: RestorePlan): Promise<void>;
   makeFolder(path: string): Promise<void>;
-  /** `left`: the folder that still has things of this PC in it, when they could not be moved back. */
-  note(outcome: 'put-back', plan: RestorePlan | null, left?: string): Promise<void>;
+  /** `left`: the folder that still has things of this PC in it, when they could not be moved back. `files`: where files out of the backup are. */
+  note(outcome: 'put-back', plan: RestorePlan | null, left?: string, files?: readonly string[]): Promise<void>;
 }
 
 export interface SwapDeps {
@@ -44,6 +48,8 @@ export interface SwapDeps {
   /** The system's own question, on a PC where the note cannot be proven: whether to carry out a restore, or to put one back that was cut off. */
   ask(what: 'restore' | 'put-back'): Promise<boolean>;
   log(message: string, err?: unknown): void;
+  /** The folders bots have theirs in when none was chosen. Where the note cannot be proven, a folder it names is moved away only out of one of these. */
+  botsFolders?: readonly string[];
   ops?: Partial<SwapOps>;
 }
 
@@ -87,7 +93,7 @@ export async function finishRestore(deps: SwapDeps): Promise<SwapResult> {
     makeFolder: async (path) => {
       await mkdir(path, { recursive: true, mode: 0o700 });
     },
-    note: (outcome, plan, left) => writeNote(dir, { v: 1, outcome, ...(plan !== null ? { madeAt: plan.madeAt } : {}), ...(left !== undefined ? { before: left } : {}), again: [], seen: false, logged: false }),
+    note: (outcome, plan, left, files = []) => writeNote(dir, { v: 1, outcome, ...(plan !== null ? { madeAt: plan.madeAt } : {}), ...(left !== undefined ? { before: left } : {}), ...(files.length > 0 ? { files: files.slice(0, SHOWN_NAMES) } : {}), again: [], seen: false, logged: false }),
     ...deps.ops,
   };
   /** What was prepared and is of no use any more. That it cannot be removed is no reason not to start. */
@@ -101,16 +107,25 @@ export async function finishRestore(deps: SwapDeps): Promise<SwapResult> {
     await tidy();
     return 'none';
   }
-  const refuse = async (plan: RestorePlan | null, why: string, begunIn?: string): Promise<SwapResult> => {
+  /** The new folders of bots a note names, as far as it is believed about them. */
+  const foldersOf = ({ folders = [] }: RestorePlan, proven: boolean): string[] => folders.filter((folder) => proven || deps.botsFolders?.includes(dirname(folder)) === true);
+  const clearOf = (plan: RestorePlan, proven: boolean): Promise<string[]> => putAside(dir, plan.before, foldersOf(plan, proven), ops, there, deps.log);
+  /** `files`: where files out of the backup are, when any had been put in their folders. */
+  const refuse = async (plan: RestorePlan | null, why: string, files: readonly string[], begunIn?: string): Promise<SwapResult> => {
     deps.log(`restore: not carried out, ${why}`);
     // Cut off in the middle, and now not to be believed: nothing is moved, but the owner is told where the rest of it is.
     const left = begunIn !== undefined && (await there(join(dir, begunIn)).catch(() => false)) ? begunIn : undefined;
-    await ops.note('put-back', plan, left).catch((err: unknown) => deps.log('restore: the note about it could not be written', err));
+    await ops.note('put-back', plan, left, files).catch((err: unknown) => deps.log('restore: the note about it could not be written', err));
     await ops.remove(join(dir, MARKER_FILE));
     await tidy();
     return 'put-back';
   };
-  if (found.kind === 'refused') return refuse(null, 'the note about it was not written by this app', found.begunIn);
+  /** Nothing is moved on the word of a note that is not believed. The owner is told where the files are. */
+  const onlyTold = (plan: RestorePlan): Promise<string[]> => whereAside(dir, plan.before, foldersOf(plan, false), there);
+  if (found.kind === 'refused') {
+    const { claims } = found;
+    return refuse(null, 'the note about it was not written by this app', claims === undefined ? [] : await onlyTold(claims), claims?.had === undefined ? undefined : claims.before);
+  }
 
   let plan = found.plan;
   const prepared = join(dir, RESTORE_DIR, plan.id, 'new');
@@ -173,7 +188,8 @@ export async function finishRestore(deps: SwapDeps): Promise<SwapResult> {
       await back();
       // Only goes when it is empty, which it is.
       await rmdir(before).catch(() => undefined);
-      await ops.note('put-back', plan).catch((err: unknown) => deps.log('restore: the note about it could not be written', err));
+      const files = await clearOf(plan, found.proven);
+      await ops.note('put-back', plan, undefined, files).catch((err: unknown) => deps.log('restore: the note about it could not be written', err));
       await ops.remove(join(dir, MARKER_FILE));
     } catch (err) {
       deps.log('restore: could not be put back', err);
@@ -185,15 +201,15 @@ export async function finishRestore(deps: SwapDeps): Promise<SwapResult> {
 
   if (!found.proven && !(plan.direction === 'forward' && (await deps.ask('restore')))) {
     // Putting back moves files as well, so a note made by somebody else could use that way too: it is asked about like the other.
-    const begun = plan.direction === 'back' || plan.had !== undefined;
-    return begun && (await deps.ask('put-back')) ? putBack() : refuse(plan, 'the owner said no', begun ? plan.before : undefined);
+    const begun = plan.direction !== 'forward' || plan.had !== undefined;
+    return begun && (await deps.ask('put-back')) ? putBack() : refuse(plan, 'the owner said no', await onlyTold(plan), begun ? plan.before : undefined);
   }
-  if (plan.direction === 'back') return putBack();
+  if (plan.direction !== 'forward') return putBack();
   try {
     if (plan.had === undefined) {
-      if (!isFresh(plan, deps.now())) return await refuse(plan, 'it was prepared too long ago');
-      if (await there(before)) return await refuse(plan, 'the folder for what is here now exists already');
-      for (const { name, digest } of plan.entries) if (digest !== null && !(await there(S(name)))) return await refuse(plan, 'something prepared is missing');
+      if (!isFresh(plan, deps.now())) return await refuse(plan, 'it was prepared too long ago', await clearOf(plan, found.proven));
+      if (await there(before)) return await refuse(plan, 'the folder for what is here now exists already', await clearOf(plan, found.proven));
+      for (const { name, digest } of plan.entries) if (digest !== null && !(await there(S(name)))) return await refuse(plan, 'something prepared is missing', await clearOf(plan, found.proven));
       const had: string[] = [];
       for (const { name } of plan.entries) if (await there(L(name))) had.push(name);
       plan = { ...plan, had };

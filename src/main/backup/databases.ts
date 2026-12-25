@@ -1,14 +1,20 @@
-import { existsSync, rmSync } from 'node:fs';
+import { rmSync, statSync } from 'node:fs';
+import { z } from 'zod';
+import { openOutboxStore, OUTBOX_MIGRATIONS } from '../../agent-host/mail/outbox';
 import { nextRun, parseCron } from '../../agent-host/scheduler/cron';
-import { openSchedulerStore } from '../../agent-host/scheduler/store';
-import { openOutboxStore } from '../../agent-host/mail/outbox';
+import { MIGRATIONS as SCHEDULER_STEPS, openSchedulerStore } from '../../agent-host/scheduler/store';
 import { openSqlite } from '../../agent-host/storage/sqlite';
 import type { SqliteDb } from '../../agent-host/storage/sqlite';
+import { Sha256Hex } from '../../shared/attachments';
 import type { BackupContents, DoAgain, TaskLine } from '../../shared/backup';
-import { isEventTrigger, MAX_REMINDER_CHARS } from '../../shared/routines';
-import type { Routine, RoutineTrigger } from '../../shared/routines';
+import { BotId, ID_PATTERN, OpaqueId, SessionId } from '../../shared/ids';
+import type { MailDraftState } from '../../shared/mail';
+import { isEventTrigger, MAX_REMINDER_CHARS, Routine, RoutineRunStatus } from '../../shared/routines';
+import type { RoutineTrigger } from '../../shared/routines';
 import { BackupError } from './format';
 import { withRoom } from './reach';
+import { isFull, madeAnew, MAX_DATABASE_BYTES, MAX_ROWS } from './rows';
+import type { Cell, Layout, Taken } from './rows';
 import { shownName } from './shown';
 
 /**
@@ -20,7 +26,7 @@ import { shownName } from './shown';
  */
 
 interface SqliteModule {
-  DatabaseSync: new (file: string, options?: { readOnly?: boolean }) => { exec(sql: string): void; prepare(sql: string): { run(...params: string[]): unknown }; close(): void };
+  DatabaseSync: new (file: string, options?: { readOnly?: boolean }) => { exec(sql: string): void; prepare(sql: string): { run(...params: string[]): unknown; all(): Record<string, unknown>[] }; close(): void };
   backup?(source: unknown, path: string): Promise<number>;
 }
 
@@ -42,48 +48,115 @@ export async function copyDatabase(from: string, to: string, module: SqliteModul
   }
   // One file, with nothing standing beside it: the copy is stored as it is.
   const copy = new module.DatabaseSync(to);
+  let rows = 0;
   try {
     copy.exec('PRAGMA journal_mode = DELETE');
+    for (const { name } of copy.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all()) rows += Number(copy.prepare(`SELECT count(*) AS n FROM "${String(name).replaceAll('"', '""')}"`).all()[0]?.['n']);
   } finally {
     copy.close();
   }
+  // More than a restore reads (rows.ts): said now, and not when the backup is needed.
+  if (rows > MAX_ROWS || statSync(to).size > MAX_DATABASE_BYTES) throw new BackupError('too-large');
 }
 
-/** Opens a database that came out of a backup, refusing what the app never makes: a damaged one, and one with statements of its own. */
-function openRestored(file: string): SqliteDb {
-  let db: SqliteDb;
+/** Text a table of the app holds as JSON, as the app reads it. Undefined when it is not that. */
+function read<T>(schema: z.ZodType<T>, cell: Cell | undefined): T | undefined {
+  if (typeof cell !== 'string') return undefined;
   try {
-    db = openSqlite(file);
+    return schema.safeParse(JSON.parse(cell)).data;
   } catch {
-    // Not a database at all.
-    throw new BackupError('contents');
-  }
-  try {
-    db.exec('PRAGMA trusted_schema = OFF');
-    const own = db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type IN ('trigger', 'view')").get();
-    const check = db.prepare('PRAGMA quick_check(1)').get();
-    if (Number(own?.['n']) !== 0 || Object.values(check ?? {})[0] !== 'ok') throw new BackupError('contents');
-    return db;
-  } catch (err) {
-    db.close();
-    throw err instanceof BackupError ? err : new BackupError('contents');
+    return undefined;
   }
 }
 
-/** Runs `work` on a restored database and leaves one file behind. A layout this app does not know, or none at all, is refused. */
-function withRestored<T>(file: string, work: (db: SqliteDb) => T): T {
-  const db = openRestored(file);
+/** A moment as the app writes it down. Compared as text in some places, so it has to be written the same way. */
+const isTime = (cell: Cell | undefined): boolean => typeof cell === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(cell) && Number.isFinite(Date.parse(cell));
+const noneOr = (cell: Cell | undefined, is: (cell: Cell | undefined) => boolean): boolean => cell === null || is(cell);
+const fits = (schema: z.ZodType) => (cell: Cell | undefined): boolean => schema.safeParse(cell).success;
+// Asked of every row of the long tables, so without a schema.
+const isName = (cell: Cell | undefined): boolean => typeof cell === 'string' && cell.length > 0 && cell.length <= 1000;
+const isCount = (cell: Cell | undefined): boolean => typeof cell === 'number' && cell >= 0;
+const isOneOf = (values: readonly string[]) => (cell: Cell | undefined): boolean => typeof cell === 'string' && values.includes(cell);
+const isBot = fits(BotId);
+const isSession = fits(SessionId);
+const isStatus = isOneOf(RoutineRunStatus.options);
+
+/** Every table of the schedule, and which of its rows a restore takes (rows.ts). A new table fails a test until somebody decides about it here. */
+export const SCHEDULE: Layout = {
+  steps: SCHEDULER_STEPS,
+  tables: {
+    routines: {
+      // Each is read whole, and none of them is small.
+      max: 20_000,
+      take(row) {
+        const routine = read(Routine, row['definition']);
+        if (routine === undefined || routine.id !== row['id'] || !isTime(row['updated_at'])) return null;
+        // What the scheduler goes by stands beside the task a second time, and has to say the same.
+        const byTheClock = routine.enabled && !isEventTrigger(routine.trigger);
+        return { ...row, bot_id: routine.botId, definition: JSON.stringify(routine), enabled: routine.enabled ? 1 : 0, next_run_at: byTheClock && isTime(row['next_run_at']) ? (row['next_run_at'] ?? null) : null };
+      },
+    },
+    runs: {
+      take: (row) =>
+        isName(row['id']) && isName(row['routine_id']) && isStatus(row['status']) && isTime(row['scheduled_for']) && noneOr(row['started_at'], isTime) && noneOr(row['finished_at'], isTime) && noneOr(row['late_by_ms'], isCount) && noneOr(row['session_id'], isSession)
+          ? { ...row, notified: row['notified'] === 0 ? 0 : 1 }
+          : null,
+    },
+    rate_windows: { take: (row) => (isName(row['key']) && isTime(row['window_start']) && isCount(row['count']) ? row : null) },
+    event_claims: { take: (row) => (isName(row['routine_id']) && isName(row['event_key']) && isTime(row['claimed_at']) ? row : null) },
+    event_queue: 'left out',
+  },
+};
+
+const People = z.object({ to: z.array(z.string().max(1000)).max(1000), cc: z.array(z.string().max(1000)).max(1000), bcc: z.array(z.string().max(1000)).max(1000) });
+const Files = z.array(z.object({ name: z.string().max(1000), path: z.string().max(4096), sizeBytes: z.number().min(0), sha256: Sha256Hex })).max(1000);
+const isMailId = (cell: Cell | undefined): boolean => typeof cell === 'string' && ID_PATTERN.test(cell);
+const isDraft = fits(OpaqueId);
+const DRAFT_STATES: Readonly<Record<MailDraftState, true>> = { draft: true, 'awaiting-approval': true, sent: true, failed: true, discarded: true };
+const isState = isOneOf(Object.keys(DRAFT_STATES));
+
+/** The same for drafts and what was sent. `note`: what a draft says that waited for a yes on the other PC. */
+export const outbox = (now: Date, note: string, waited: () => void): Layout => ({
+  steps: OUTBOX_MIGRATIONS,
+  tables: {
+    drafts: {
+      take(row) {
+        const people = read(People, row['recipients']);
+        const files = read(Files, row['attachments']);
+        const { state } = row;
+        if (people === undefined || files === undefined || !isDraft(row['id']) || !isMailId(row['mailbox_id']) || !noneOr(row['bot_id'], isBot) || !isState(state) || !isTime(row['created_at']) || !isTime(row['updated_at'])) return null;
+        const same = { ...row, recipients: JSON.stringify(people), attachments: JSON.stringify(files) };
+        if (state !== 'awaiting-approval') return same;
+        waited();
+        return { ...same, state: 'draft', asked_hash: null, note, updated_at: now.toISOString() };
+      },
+    },
+    // "The owner gave this attachment to this bot": a yes, so it is given again.
+    releases: 'left out',
+    send_log: {
+      // The number the mail service gave a message shows the app that a mail it finds later is the owner's own and not
+      // somebody else's words. That is not for a file to say, so such a mail counts as one that came in.
+      take: (row) => (isName(row['draft_id']) && isMailId(row['mailbox_id']) && noneOr(row['bot_id'], isBot) && isTime(row['sent_at']) ? { ...row, server_id: null, server_folder: null } : null),
+    },
+    send_counts: { take: (row) => (isMailId(row['mailbox_id']) && isName(row['window_day']) && isTime(row['window_opened_at']) && isCount(row['count']) ? row : null) },
+  },
+});
+
+/** Puts a new database in the place of one from a backup, and runs `work` on the new one. Leaves one file behind. */
+function withNew<T>(file: string, layout: Layout, work: (db: SqliteDb, taken: Taken) => T): T {
+  const taken = madeAnew(file, layout);
+  const db = openSqlite(file);
   let done: T;
   try {
-    done = work(db);
+    // In one go: a schedule can hold thousands of tasks, and each written by itself waits for the disk.
+    done = db.transaction(() => work(db, taken));
     db.exec('PRAGMA journal_mode = DELETE');
   } catch (err) {
-    if (err instanceof Error && /SchemaError$/.test(err.name)) throw new BackupError('newer-app');
-    throw err instanceof BackupError ? err : new BackupError('contents');
+    throw err instanceof BackupError ? err : new BackupError(isFull(err) ? 'no-space' : 'contents');
   } finally {
     db.close();
   }
-  for (const beside of [`${file}-wal`, `${file}-shm`]) if (existsSync(beside)) rmSync(beside, { force: true });
+  for (const beside of [`${file}-wal`, `${file}-shm`]) rmSync(beside, { force: true });
   return done;
 }
 
@@ -107,26 +180,33 @@ const MISSED = 'This time came between the backup and the restore. It was not ma
  * senders whose mail may start a task with more tools than usual are taken
  * out of every task: that is a yes, and it is given again. Such a task is
  * switched off too, because without them any mail would start it. Rows this app
- * cannot read are taken out, so that none of them turns into a task later
- * that nobody was shown.
+ * cannot read are left out and counted, so that none of them turns into a task
+ * later that nobody was shown.
  */
 export function settleScheduler(file: string, now: Date): { again: DoAgain[]; tasks: BackupContents['tasks']; names: ReadonlyMap<string, string> } {
-  return withRestored(file, (db) => {
+  return withNew(file, SCHEDULE, (db, { lost, leftOut }) => {
     const store = openSchedulerStore(db);
-    const found = store.list();
-    const readable = new Set(found.map(({ routine }) => routine.id));
-    for (const row of db.prepare('SELECT id FROM routines').all()) if (!readable.has(String(row['id']))) store.remove(String(row['id']));
+    // What belongs to a task that could not be read.
+    for (const table of ['runs', 'event_claims']) db.exec(`DELETE FROM ${table} WHERE routine_id NOT IN (SELECT id FROM routines)`);
     const trusting: string[] = [];
-    for (const { routine, nextRunAt } of found) {
+    for (const { routine } of store.list()) {
       const { trigger } = routine;
-      const { trusted, ...plain } = trigger.kind === 'mail' ? trigger : { ...trigger, trusted: undefined };
-      if (trusted !== undefined) trusting.push(routine.name);
-      // Written again in any case: what the scheduler goes by stands beside the task a second time, and must say the same.
-      store.upsert({ ...routine, trigger: plain, ...(trusted !== undefined ? { enabled: false } : {}) }, trusted !== undefined ? null : nextRunAt);
+      if (trigger.kind !== 'mail') continue;
+      const { trusted, ...plain } = trigger;
+      if (trusted === undefined) continue;
+      trusting.push(routine.name);
+      store.upsert({ ...routine, trigger: plain, enabled: false }, null);
     }
     store.markStaleOnStart(now.toISOString());
+    // The app says how a run went that nobody was told about, as soon as it starts. These are words out of the file, and
+    // nothing of the file is said before the owner presses Resume. Only a reminder is told then, once more.
+    for (const { routine } of store.list()) {
+      const latest = isReminder(routine) ? store.history(routine.id, 1)[0] : undefined;
+      if (latest?.status === 'success' && !latest.notified) store.upsert({ ...routine, enabled: true }, latest.scheduledFor);
+    }
+    db.exec('UPDATE runs SET notified = 1');
     const missed: string[] = [];
-    const waiting = Number(db.prepare('DELETE FROM event_queue').run().changes);
+    const waiting = leftOut['event_queue'] ?? 0;
     for (const { routine, nextRunAt } of store.list()) {
       if (!routine.enabled || isReminder(routine)) continue;
       const due = nextRunAt === null ? Number.NaN : Date.parse(nextRunAt);
@@ -160,6 +240,7 @@ export function settleScheduler(file: string, now: Date): { again: DoAgain[]; ta
         ...(cut.size > 0 ? [{ what: 'tasks-off' as const, count: cut.size }] : []),
         ...(missed.length > 0 ? [{ what: 'missed' as const, names: missed.slice(0, 200), count: missed.length }] : []),
         ...(waiting > 0 ? [{ what: 'events' as const, count: waiting }] : []),
+        ...(lost > 0 ? [{ what: 'tasks-lost' as const, count: lost }] : []),
       ],
       tasks: { total: all.length - reminders.length, reminders: reminders.filter(({ routine }) => routine.enabled).length, on: rows },
       names: new Map(all.map(({ routine }) => [routine.id, routine.name])),
@@ -167,14 +248,17 @@ export function settleScheduler(file: string, now: Date): { again: DoAgain[]; ta
   });
 }
 
-
 /** Mail that waited for a yes on the other PC is a plain draft here: the yes may have been given there since. */
 export function settleOutbox(file: string, now: Date, note: string): DoAgain[] {
-  return withRestored(file, (db) => {
+  let waiting = 0;
+  return withNew(file, outbox(now, note, () => (waiting += 1)), (db, { lost, leftOut }) => {
     openOutboxStore(db);
-    const waiting = db.prepare("SELECT subject FROM drafts WHERE state = 'awaiting-approval'").all();
-    db.prepare("UPDATE drafts SET state = 'draft', asked_hash = NULL, note = ?, updated_at = ? WHERE state = 'awaiting-approval'").run(note, now.toISOString());
-    return waiting.length > 0 ? [{ what: 'drafts' as const, count: waiting.length }] : [];
+    const released = leftOut['releases'] ?? 0;
+    return [
+      ...(waiting > 0 ? [{ what: 'drafts' as const, count: waiting }] : []),
+      ...(released > 0 ? [{ what: 'mail-files' as const, count: released }] : []),
+      ...(lost > 0 ? [{ what: 'drafts-lost' as const, count: lost }] : []),
+    ];
   });
 }
 

@@ -386,8 +386,9 @@ describe('reminders that came due', () => {
   afterEach(() => removeTempDirAsync(base));
 
   const run = (id: string, over: Partial<RoutineRun> = {}): RoutineRun => ({ id, routineId: `of-${id}`, scheduledFor: iso(T0), status: 'success', summary: `Words of ${id}`, notified: true, reminder: { by: 'bot', botId: 'assistant' }, ...over });
-  async function store(opts: { saveFails?: boolean } = {}) {
+  async function store(opts: { saveFails?: boolean; paused?: boolean } = {}) {
     const changes: DueReminder[][] = [];
+    const bots = { paused: opts.paused === true };
     const saved: Routine[] = [];
     const file = join(base, 'reminders', 'due.json');
     const due = new DueReminders({
@@ -395,9 +396,10 @@ describe('reminders that came due', () => {
       saveRoutine: (routine) => (opts.saveFails === true ? Promise.reject(new Error('The scheduler is not running.')) : Promise.resolve(void saved.push(routine))),
       onChanged: (list) => changes.push(list),
       now: () => T0 + 10 * MIN,
+      paused: () => bots.paused,
     });
     await due.load();
-    return { due, changes, saved, file };
+    return { due, changes, saved, file, bots };
   }
 
   it('stay until the owner says so, also after a restart', async () => {
@@ -500,6 +502,70 @@ describe('reminders that came due', () => {
     await again.due.settled();
     expect(again.due.list().map((entry) => entry.id)).toEqual(['a', 'b', 'c']);
     expect((await store()).due.list().map((entry) => entry.id)).toEqual(['a', 'b', 'c']);
+  });
+
+  describe('those that came with a restored backup', () => {
+    const entry = (id: string, over: Partial<DueReminder> = {}): DueReminder => ({ id, routineId: `of-${id}`, text: `Words of ${id}`, by: 'owner', botId: 'assistant', dueAt: iso(T0), late: false, ...over });
+    const restored = async (held: unknown[]): Promise<string> => {
+      const file = join(base, 'reminders', 'due.json');
+      await mkdir(join(base, 'reminders'), { recursive: true });
+      await writeFile(file, JSON.stringify({ version: 1, due: [], held }));
+      return file;
+    };
+
+    it('are shown nowhere while the bots are paused, and are all there after Resume', async () => {
+      const file = await restored([entry('a'), { id: 'half' }, entry('b', { by: 'bot' })]);
+      const h = await store({ paused: true });
+      expect(h.due.list()).toEqual([]);
+      // Another setting changes, and a restart: still nothing, and nothing lost.
+      h.due.onSettingsChanged();
+      await h.due.settled();
+      expect([h.due.list(), h.changes]).toEqual([[], []]);
+      // What the owner does meanwhile keeps them: one shown by the owner's own click, and done with.
+      h.due.onRunFinished(run('now'));
+      await h.due.settled();
+      expect(h.due.list().map((one) => one.id)).toEqual(['now']);
+      await h.due.done('now');
+      const again = await store({ paused: true });
+      expect(again.due.list()).toEqual([]);
+
+      again.bots.paused = false;
+      again.due.onSettingsChanged();
+      await again.due.settled();
+      expect(again.due.list()).toEqual([entry('a'), entry('b', { by: 'bot' })]);
+      expect(again.changes.at(-1)).toHaveLength(2);
+      expect(await readFile(file, 'utf8')).not.toContain('held');
+      // Paused again later, they stay like any other: the owner has let them in.
+      expect((await store({ paused: true })).due.list().map((one) => one.id)).toEqual(['a', 'b']);
+    });
+
+    it('are there at the next start when the app closed right after Resume, or could not read the file before', async () => {
+      const file = await restored([entry('a')]);
+      expect((await store()).due.list().map((one) => one.id)).toEqual(['a']);
+
+      const text = JSON.stringify({ version: 1, due: [], held: [entry('b')] });
+      await rm(file);
+      await mkdir(file);
+      const h = await store();
+      await rmdir(file);
+      await writeFile(file, text);
+      h.due.onRunFinished(run('c'));
+      await h.due.settled();
+      expect(h.due.list().map((one) => one.id)).toEqual(['b', 'c']);
+    });
+
+    it('give way to a newer time of the same one, and are no more than the bar has room for', async () => {
+      await restored([...Array.from({ length: 5000 }, (_, n) => entry(`bot-${n}`, { by: 'bot' })), entry('old', { routineId: 'of-new' }), entry('mine')]);
+      const h = await store({ paused: true });
+      h.due.onRunFinished(run('new'));
+      h.bots.paused = false;
+      h.due.onSettingsChanged();
+      await h.due.settled();
+      const list = h.due.list().map((one) => one.id);
+      expect(list).toHaveLength(50);
+      expect(list).toEqual(expect.arrayContaining(['mine', 'new', 'bot-4999']));
+      expect(list).not.toContain('old');
+    });
   });
 
   it('says whose words they are, and that it is late', () => {

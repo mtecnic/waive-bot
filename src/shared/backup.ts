@@ -50,6 +50,12 @@ export const SHOWN_LINE = 300;
 /** How many names one line of the list says. The rest are counted. */
 export const SHOWN_NAMES = 50;
 
+/**
+ * A name out of a backup as it stands in a sentence of the app: in quotes, with none in it that could end them. The
+ * sentence is the app's own and may ask the owner to do something, and nobody who writes a name can go on with it.
+ */
+export const inQuotes = (name: string): string => `"${name.replace(/["\u00ab\u00bb\u201c-\u201f\u2033\u2036\u275d\u275e\u300c-\u300f\u301d-\u301f\uff02]/g, "'")}"`;
+
 /** The levels a restore takes back to 'auto', and what they are called: which one a bot had is said in the list. */
 export const LEVELS_TAKEN_BACK = { trusted: 'Trusted', full: 'Full auto' } as const satisfies Partial<Record<PermissionPreset, string>>;
 
@@ -65,6 +71,7 @@ export const DoAgain = z.object({
     'git-switches',
     'publishers',
     'contacts',
+    'mail-files',
     'results-chosen',
     'chat-people',
     'variables',
@@ -97,6 +104,7 @@ export const DoAgain = z.object({
     'secrets',
     'runner',
     'local-models',
+    'other-models',
     // Places on the other computer.
     'own-folder',
     'bot-folder',
@@ -109,25 +117,41 @@ export const DoAgain = z.object({
     'events',
     'missed',
     'results',
+    // Rows of the app's two databases that are not what the app writes (src/main/backup/rows.ts). Only counted.
+    'tasks-lost',
+    'drafts-lost',
     // Where files went.
     'bot-files',
     'files-left-out',
+    'files-too-long',
   ]),
   names: z.array(z.string().max(SHOWN_LINE)).max(SHOWN_NAMES).optional(),
   count: z.number().int().min(0).optional(),
 });
 export type DoAgain = z.infer<typeof DoAgain>;
 
+/** A path in a backup, and what it is on this PC. */
+export interface PathHere {
+  /** As it was there. */
+  was: string;
+  /**
+   * What is there in its place on this PC, and what is used after a tick. Of a folder or a database file this is the
+   * place itself, wherever a link by the old name leads. Without it there is nothing, or nothing a bot may use, and it
+   * is chosen again.
+   */
+  here?: string;
+  /** With a program, which is started by the name it has: where that name leads, when it is a link. */
+  leads?: string;
+}
+
 /** One place named by a path on the PC the backup was made on. Nothing from the backup is ever put into one. */
-export interface PlaceOffer {
+export interface PlaceOffer extends PathHere {
   id: string;
   what: 'bot-folder' | 'extra-folder' | 'watched-folder' | 'database' | 'program';
   /** The bot, the connection or the add-on it belongs to. */
   owner: string;
-  /** As it was there. */
-  was: string;
-  /** What is there in its place on this PC. Without it, there is nothing, and it is chosen again. */
-  here?: string;
+  /** The other paths in the command line of a program. All of them are used together, or none is. */
+  also?: PathHere[];
   /** Files in this folder may be changed or made. A bot's own folder always allows that. */
   changes?: boolean;
 }
@@ -253,6 +277,8 @@ export interface RestoredNote {
   madeAt?: string;
   /** The folder with what was on this PC before. Never deleted by the app. */
   before?: string;
+  /** After one that was put back: the folders with files out of the backup, which no bot uses. */
+  files?: string[];
   again: DoAgain[];
   /** The bar at the top was answered; Settings still has the list. */
   seen: boolean;

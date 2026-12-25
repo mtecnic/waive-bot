@@ -1,12 +1,17 @@
 import { createHash } from 'node:crypto';
+import { realpath as realpathByName } from 'node:fs';
+import { realpath } from 'node:fs/promises';
+import { promisify } from 'node:util';
 import { z } from 'zod';
 import type { AuditInput } from '../../../shared/audit';
 import { connectorOfTool, connectorToolName, DB_TOOL_EXECUTE, DB_TOOL_QUERY, DB_TOOL_SCHEMA, dbLimits, dbTarget, defaultDbPort } from '../../../shared/connectors';
 import type { ConnectorTestResult, ConnectorVerifyResult, DatabaseConnector, DatabaseEngine, DbCertificate, DbSchema, DbStatementPayload } from '../../../shared/connectors';
 import type { ConnectorTestCallReq, DbSchemaResult } from '../../../shared/ipc';
 import type { AnyToolSpec, ApprovalDescriptor, ToolOutput, ToolRunContext, ToolSpec } from '../../contracts';
+import { isInsidePath } from '../../workspace/paths';
 import { dataNote } from '../../tools/guardrails';
 import { PERMANENT_NOTE, REFUSAL_PREFIX, RETRY_NOTE, RefusedBeforeAsking } from '../../tools/refusals';
+import { deniedRoots } from '../files/paths';
 import { TunnelError } from '../types';
 import type { ConnectorDeps, ConnectorKindHandler, TunnelHandle } from '../types';
 import { classifyStatement, MAX_SQL_CHARS } from './classify';
@@ -105,6 +110,27 @@ function failureOf(err: unknown, connector: DatabaseConnector): Failure {
   return { status: 'error', message: 'The database call failed unexpectedly.', outage: true };
 }
 
+/**
+ * The file of a SQLite connection, by where it really is, once it is known to lie outside every place nothing is
+ * opened in. Asked before every session, however the file came into the settings (chosen by the owner, typed into the
+ * file, restored from a backup) and whoever wants it opened, the owner's own check and test included. The file is then
+ * opened by the place that was looked at, so a link that is turned elsewhere in between leads nowhere else.
+ *
+ * Another bot's folder is not such a place, unlike for the shared folders of a files connection: a database one bot
+ * keeps and another one reads is something an owner may have set up on purpose.
+ */
+async function openableFile(file: string, deps: ConnectorDeps): Promise<string> {
+  // The second way is for a drive the system itself cannot name a real place on (a RAM disk on Windows, say).
+  const real = await realpath(file).catch(() => promisify(realpathByName)(file).catch(() => null));
+  if (real === null) throw new DbError('missing-file', 'The database file was not found. It may have been moved, renamed or deleted.');
+  const places = await deps.protectedPlaces();
+  if (places === null) throw new DbError('unavailable', 'It could not be checked where this database file is, so it was not opened.');
+  if ((await deniedRoots(places)).some((place) => isInsidePath(real, place))) {
+    throw new DbError('protected', 'The database file is in a protected place: the app\u2019s own data, or a folder that holds keys, passwords or a browser\u2019s data. Nothing is opened there. Choose another file for this connection.');
+  }
+  return real;
+}
+
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 
 export interface DatabaseHandler {
@@ -121,6 +147,7 @@ export function createDatabaseHandler(options: DatabaseHandlerOptions = {}): Dat
    * kept open for a next call.
    */
   async function withSession<T>(connector: DatabaseConnector, botId: string, deps: ConnectorDeps, signal: AbortSignal, readOnly: boolean, work: (session: DbSession) => Promise<T>, noteSecret?: (value: string) => void): Promise<T> {
+    const at = connector.engine === 'sqlite' && connector.file !== undefined && connector.file !== '' ? { ...connector, file: await openableFile(connector.file, deps) } : connector;
     let credential;
     try {
       credential = await deps.credential(connector.id, botId);
@@ -147,7 +174,7 @@ export function createDatabaseHandler(options: DatabaseHandlerOptions = {}): Dat
       );
     }
     try {
-      const session = await drivers[connector.engine].connect(connector, credential, { readOnly, signal, ...(tunnel !== null ? { stream: tunnel.stream } : {}) });
+      const session = await drivers[connector.engine].connect(at, credential, { readOnly, signal, ...(tunnel !== null ? { stream: tunnel.stream } : {}) });
       try {
         return await work(session);
       } finally {
@@ -184,7 +211,7 @@ export function createDatabaseHandler(options: DatabaseHandlerOptions = {}): Dat
 
   function failed(connector: DatabaseConnector, failure: Failure, tool: string): ToolOutput {
     const text = failure.outage
-      ? `${REFUSAL_PREFIX}The database "${connector.name}" could not be asked. ${failure.message} ${NOT_AN_EMPTY_RESULT} ${failure.status === 'host-key-changed' || failure.status === 'certificate-changed' || failure.status === 'certificate-unchecked' ? PERMANENT_NOTE : RETRY_NOTE} Tell the user what happened.`
+      ? `${REFUSAL_PREFIX}The database "${connector.name}" could not be asked. ${failure.message} ${NOT_AN_EMPTY_RESULT} ${failure.status === 'host-key-changed' || failure.status === 'certificate-changed' || failure.status === 'certificate-unchecked' || failure.status === 'protected' ? PERMANENT_NOTE : RETRY_NOTE} Tell the user what happened.`
       : `The database "${connector.name}" answered with an error. ${failure.message} ${RETRY_NOTE} Correct the statement and send it again.`;
     return {
       ok: false,

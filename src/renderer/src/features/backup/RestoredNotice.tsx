@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { RestoredNote } from '../../../../shared/backup';
 import { useAppStore } from '../../state/appStore';
-import { AgainList } from './AgainList';
+import { AgainList, PutBackFiles } from './AgainList';
 import { backupCopy } from './copy';
 
 /** Said once after a restore: how it went, that the old PC has to be closed first, and what is left to do. */
@@ -31,6 +31,7 @@ export function RestoredNotice() {
         ) : (
           <p>{note.outcome === 'done' ? backupCopy.noticeDone : backupCopy.noticePutBack}</p>
         )}
+        <PutBackFiles note={note} />
         {note.outcome === 'done' && note.again.length > 0 && (
           <details>
             <summary>{backupCopy.againTitle}</summary>

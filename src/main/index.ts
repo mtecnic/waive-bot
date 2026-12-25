@@ -21,7 +21,7 @@ import { HIDDEN_ARG } from './background/closeBehaviour';
 import { createBackupService } from './backup/service';
 import type { BackupService } from './backup/service';
 import { finishRestore } from './backup/swap';
-import { defaultWorkspaceOf, resolveSandboxPolicy } from './policy/sandboxPolicy';
+import { defaultWorkspaceOf, openPlaceOf, resolveSandboxPolicy } from './policy/sandboxPolicy';
 import { SignInRouteId } from '../shared/signin';
 import { AgentHostSupervisor } from './agentHostSupervisor';
 import { DiscordApprovalPosted } from '../shared/discordApprovals';
@@ -145,6 +145,8 @@ async function main(): Promise<void> {
     now: () => new Date(),
     ask: async (what) => (await dialog.showMessageBox({ type: 'warning', title: 'waivebot', message: RESTORE_ASK[what].message, detail: RESTORE_ASK.detail, buttons: [RESTORE_ASK[what].yes, RESTORE_ASK.no], defaultId: 1, cancelId: 1, noLink: true })).response === 0,
     log: (message, err) => console.error(`[main] ${message}`, err instanceof Error ? err.message : (err ?? '')),
+    // The two places policy/defaultFolder.ts gives bots a folder in.
+    botsFolders: [join(documentsDir(), 'waivebot'), join(homedir(), 'waivebot')],
   });
   if (swapped === 'stuck') {
     // Half of one state and half of another: starting with that could damage both. Every start tries again.
@@ -494,8 +496,11 @@ async function main(): Promise<void> {
     file: join(dir, 'reminders', 'due.json'),
     saveRoutine: (routine) => hostRpc({ method: 'routines.save', routine }),
     onChanged: (due) => tellWindow(IPC.remindersChanged, due),
+    paused: () => store.get().background.paused,
   });
   await reminders.load();
+  // Those that came with a restored backup wait for "Resume".
+  store.onChange(() => reminders.onSettingsChanged());
   const importer = createImporter({
     homeDir: homedir(),
     ...(overrides.importHomes !== undefined ? { homes: overrides.importHomes } : {}),
@@ -626,6 +631,7 @@ async function main(): Promise<void> {
     botFolder: botFolderOf,
     defaultFolder: (botId) => defaultWorkspaceOf(botId, policyEnv),
     usableFolder: (path) => botFolderOf({ ...store.get(), bots: [BotDefinition.parse({ id: 'check', name: 'check', workspaceRoot: path })] }, 'check') !== null,
+    leadsTo: (path) => openPlaceOf(path, policyEnv),
     pickTarget: async (name) => {
       if (overrides.pickBackup !== undefined) return overrides.pickBackup;
       const options: SaveDialogOptions = { title: BACKUP_WINDOWS.save, defaultPath: join(documentsDir(), name), filters: [{ name: BACKUP_WINDOWS.kind, extensions: [BACKUP_EXTENSION] }], properties: ['createDirectory', 'showOverwriteConfirmation'] };

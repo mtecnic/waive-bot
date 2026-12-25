@@ -113,6 +113,8 @@ test('everything on one PC goes into one locked file, and comes back on another:
   put(old.dir, 'approvals/grants.json', JSON.stringify({ marker: 'only-on-the-old-pc' }));
   put(old.dir, 'trust/folders.json', JSON.stringify({ marker: 'only-on-the-old-pc' }));
   put(old.workspaceDir, 'offers/offer.txt', 'An offer');
+  // One that was in the bar when the backup was made.
+  put(old.dir, 'reminders/due.json', JSON.stringify({ version: 1, due: [{ id: 'due1', routineId: 'dentist', text: 'Call the dentist.', by: 'owner', botId: 'assistant', dueAt: '2026-12-01T09:00:00.000Z', late: false }] }));
 
   // A first one, so that there is something in the activity log. The second takes its place.
   expect(await old.page.evaluate(`window.waivebot.backup.make({ password: 'some other password', botFiles: false })`)).toMatchObject({ ok: true });
@@ -164,13 +166,13 @@ test('everything on one PC goes into one locked file, and comes back on another:
   await page.getByTestId('restore-open').click();
   await expect(page.getByTestId('restore-inside')).toContainText('2 bots, 1 conversation, 0 mailboxes, 1 saved key or password');
   // A level above "Auto inside its folder" is given again here, and the page says which bot had one.
-  await expect(page.getByTestId('restore-bots')).toContainText('Clerk: Auto inside its folder (was Full auto)');
-  await expect(page.getByTestId('restore-again').locator('[data-what="levels"]')).toContainText('Clerk: Full auto');
+  await expect(page.getByTestId('restore-bots')).toContainText('"Clerk": Auto inside its folder (was Full auto)');
+  await expect(page.getByTestId('restore-again').locator('[data-what="levels"]')).toContainText('"Clerk: Full auto"');
   await expect(page.getByTestId('restore-tasks')).toContainText('No scheduled tasks.');
   // The folder it had is on this PC as well. It is offered, and not ticked beforehand. Its files go into a new one.
-  await expect(page.getByTestId('restore-places')).toContainText(`Clerk, the folder it works in: ${old.workspaceDir}`);
+  await expect(page.getByTestId('restore-places')).toContainText(`"Clerk", the folder it works in: ${old.workspaceDir}`);
   await expect(page.getByTestId('restore-place-p0')).not.toBeChecked();
-  await expect(page.getByTestId('restore-files')).toContainText('Clerk: 1 file');
+  await expect(page.getByTestId('restore-files')).toContainText('"Clerk": 1 file');
   await expect(page.getByTestId('restore-again')).toContainText('What you allowed to happen without asking');
   expect((readSettings(fresh.dir)['bots'] as { name: string }[])[0]?.name).toBe('Mine');
   // Not even while it lies ready is the key anywhere in the open.
@@ -225,8 +227,12 @@ test('everything on one PC goes into one locked file, and comes back on another:
   // Said once; the list stays in Settings, with the place of what was here before.
   await back.page.getByTestId('restored-ok').click();
   await expect(back.page.getByTestId('restored-notice')).toHaveCount(0);
+  // Words out of the file are in the bar only from Resume on.
+  expect(await back.page.evaluate('window.waivebot.reminders.due()')).toEqual([]);
+  await expect(back.page.getByTestId('reminder-bar')).toHaveCount(0);
   await back.page.getByTestId('paused-resume').click();
   await expect(back.page.getByTestId('paused-notice')).toHaveCount(0);
+  await expect(back.page.getByTestId('reminder-text')).toHaveText('Call the dentist.');
   await back.page.getByTestId('open-settings').click();
   await back.page.getByTestId('last-restore').locator('summary').click();
   await expect(back.page.getByTestId('last-restore-before')).toHaveText(join(back.dir, kept[0] ?? ''));
@@ -318,9 +324,9 @@ test('a backup made by hand starts nothing and connects to nothing: its add-on s
   await section.getByTestId('restore-choose').click();
   await section.getByTestId('restore-password').fill(PASSWORD);
   await section.getByTestId('restore-open').click();
-  await expect(section.getByTestId('restore-starts')).toContainText('Planted, add-on server: node -e');
+  await expect(section.getByTestId('restore-starts')).toContainText('"Planted", add-on server: node -e');
   await expect(section.getByTestId('restore-starts')).toContainText('started.txt');
-  await expect(section.getByTestId('restore-chat-telegram')).toHaveText('Telegram, Shop Helper: Mallory (account number 5550003) counts as you');
+  await expect(section.getByTestId('restore-chat-telegram')).toHaveText('Telegram, "Shop Helper": "Mallory" (account number 5550003) counts as you');
   await expect(section.getByTestId('restore-again').locator('[data-what="servers"]')).toContainText('Planted');
   await expect(section.getByTestId('restore-again').locator('[data-what="chat"]')).toContainText('Telegram');
   await expect(section).not.toContainText('was checked and is safe');
@@ -415,17 +421,17 @@ test('nothing the page did not show is contacted, started or written to: made-up
   mkdirSync(startup, { recursive: true });
   const section = await openBackupPage(first);
   const addresses = section.getByTestId('restore-addresses').locator('li');
-  await expect(addresses.nth(0)).toHaveText('Mail server of office@example.com: localhost');
-  await expect(addresses.nth(1)).toHaveText(`Model service Service shown: ${shown}`);
+  await expect(addresses.nth(0)).toHaveText('Mail server of "office@example.com": localhost');
+  await expect(addresses.nth(1)).toHaveText(`Model service "Service shown": ${shown}`);
   await expect(section.getByTestId('restore-addresses')).not.toContainText('off-1.example');
   await expect(section).not.toContainText(hidden);
   await expect(section.getByTestId('restore-again').locator('[data-what="models-off"]')).toContainText('(3)');
   // The server is no part of that package: it is listed with its line, and taken out.
-  await expect(section.getByTestId('restore-starts')).toContainText('Notes, add-on server: node -e');
+  await expect(section.getByTestId('restore-starts')).toContainText('"Notes", add-on server: node -e');
   await expect(section.getByTestId('restore-again').locator('[data-what="false-packages"]')).toContainText('Notes');
   // The place the backup names is here under the new Documents folder, and may be ticked. Its file goes somewhere else.
   const own = join(first.workspaceDir, '.documents', 'waivebot', 'clerk');
-  await expect(section.getByTestId('restore-files')).toContainText(`Clerk: 1 file, 1 KB, to ${own}`);
+  await expect(section.getByTestId('restore-files')).toContainText(`"Clerk": 1 file, 1 KB, to ${own}`);
   await section.getByTestId('restore-place-p0').check();
   expect(seen).toEqual({ shown: 0, hidden: 0, mail: 0 });
 
@@ -459,7 +465,7 @@ test('a bot of the owner starts with nobody, also when a backup names somebody a
   const hostOverrides = { telegramApiBase: mock.apiBase, gatewayPollMs: 50 };
   const first = await launch({ env: { WAIVEBOT_TEST_PICK_BACKUP: file }, hostOverrides });
   const section = await openBackupPage(first);
-  await expect(section.getByTestId('restore-chat-telegram')).toContainText('Sam (account number 5550003) counts as you');
+  await expect(section.getByTestId('restore-chat-telegram')).toContainText('"Sam" (account number 5550003) counts as you');
   await expect(section.getByTestId('restore-again').locator('[data-what="chat-people"]')).toContainText('Telegram: Sam');
   const back = await replaceAndStart(first, section, away, { hostOverrides });
   await back.page.getByTestId('nav-gateway').click();
@@ -505,9 +511,9 @@ test('the tasks that go on are on the page with what starts them, and one that t
   );
   put(first.workspaceDir, '.documents/Accounts/tax.txt', 'CANARY-OF-THE-OWNER');
   const section = await openBackupPage(first);
-  await expect(section.getByTestId('restore-bots')).toContainText('Clerk: Auto inside its folder (was Full auto)');
+  await expect(section.getByTestId('restore-bots')).toContainText('"Clerk": Auto inside its folder (was Full auto)');
   await expect(section.getByTestId('restore-tasks')).toContainText('4 scheduled tasks, 2 of them on.');
-  await expect(section.getByTestId('restore-tasks').locator('li')).toHaveText(['Sort the scans, started by a new file in a folder', 'Yearly sum, starts at set times']);
+  await expect(section.getByTestId('restore-tasks').locator('li')).toHaveText(['"Sort the scans", started by a new file in a folder', '"Yearly sum", starts at set times']);
   await expect(section.getByTestId('restore-again').locator('[data-what="task-senders"]')).toContainText('Requests by mail');
   await section.getByTestId('restore-place-p0').check();
 
@@ -559,7 +565,7 @@ test('a package from a backup is shown and started as its signed files say, and 
   writeFileSync(file, await handMadeBackup(PASSWORD, { manifest: BY_HAND, files: { ...good, 'data/plugins/installed.json': JSON.stringify(changed), 'data/settings.json': settings } }));
   await openPlace(first.page, 'chat');
   const section = await openBackupPage(first);
-  await expect(section.getByTestId('restore-starts')).toContainText('hello, add-on package: node server/index.mjs');
+  await expect(section.getByTestId('restore-starts')).toContainText('"hello", add-on package: node server/index.mjs');
   await expect(section).not.toContainText('not-from-acme');
   await expect(section.getByTestId('restore-again').locator('[data-what="publishers"]')).toContainText(acme.trusted.name);
   const second = await replaceAndStart(first, section, away, { env });

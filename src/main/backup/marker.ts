@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { join } from 'node:path';
+import { dirname, isAbsolute, join, normalize } from 'node:path';
 import { z } from 'zod';
 import { readFileIfExists, writeFileAtomic } from '../settingsStore';
 import type { Cipher } from '../vault';
@@ -15,8 +15,11 @@ import { restoredEntries } from './table';
  * key, and the key is locked by the system's secure storage, which only this
  * app, run by this person, can use. The code covers the digest of everything
  * that would be put in place, so neither the note nor what it names can be
- * swapped for something else. It is good for one day, and it can only ever
- * name entries the table (table.ts) says a restore may move.
+ * swapped for something else. It is good for one day, and what it can have
+ * replaced are only entries the table (table.ts) says a restore may move. It
+ * also names the new folders the bots' files go into, outside the data folder,
+ * and is written before the first of them is there: those are only ever moved
+ * out of the way (aside.ts).
  *
  * On a PC without secure storage there is nothing to make the code with. The
  * restore then asks once more, in a window of the system, before it does
@@ -42,12 +45,14 @@ export const RestorePlan = z
     /** When the backup was made, and when the restore was prepared. */
     madeAt: z.iso.datetime(),
     preparedAt: z.iso.datetime(),
-    /** 'back': it did not work out, and everything goes back to where it was. */
-    direction: z.enum(['forward', 'back']),
+    /** 'placing': the running app is still putting files into the new folders, and nothing else is ready. 'back': it did not work out. From both, everything goes back to where it was. */
+    direction: z.enum(['placing', 'forward', 'back']),
     /** Per entry, the digest of what takes its place, or null when nothing does. */
     entries: z.array(z.object({ name: z.string().max(64), digest: Hex64.nullable() }).strict()).min(1).max(100),
     /** Which entries this PC had. Written before the first one is moved, so its presence says the moving has begun. */
     had: z.array(z.string().max(64)).max(100).optional(),
+    /** The new folders for bots, by their whole path. */
+    folders: z.array(z.string().min(1).max(4096)).max(500).optional(),
   })
   .strict()
   .superRefine((plan, ctx) => {
@@ -58,11 +63,12 @@ export const RestorePlan = z
       if (names.has(name) || kind === undefined || (kind === 'clear' && digest !== null)) ctx.addIssue({ code: 'custom', message: 'not an entry a restore may move' });
       names.add(name);
     }
+    if (plan.folders?.some((folder) => !isAbsolute(folder) || normalize(folder) !== folder || dirname(dirname(folder)) === dirname(folder)) === true) ctx.addIssue({ code: 'custom', message: 'not a folder of a bot' });
     if (plan.had?.some((name) => !names.has(name)) === true) ctx.addIssue({ code: 'custom', message: 'not an entry of this restore' });
   });
 export type RestorePlan = z.infer<typeof RestorePlan>;
 
-const MarkerFile = z.object({ plan: z.string().max(64 * 1024), key: z.string().max(4096).nullable(), mac: Hex64.nullable() }).strict();
+const MarkerFile = z.object({ plan: z.string().max(4 * 1024 * 1024), key: z.string().max(4096).nullable(), mac: Hex64.nullable() }).strict();
 
 /** What stands before the key inside the locked text. A saved password or token can never be taken for one of these keys. */
 const KEY_LINE = 'waivebot: key of a restore that was started in the window';
@@ -95,14 +101,12 @@ export type MarkerRead =
   | { kind: 'none' }
   /** `proven`: the code was right. Otherwise this PC cannot tell, and the owner is asked. */
   | { kind: 'plan'; plan: RestorePlan; proven: boolean }
-  /** `begunIn`: what it says the moving had begun into. Not proven, so it is only ever told to the owner, never acted on. */
-  | { kind: 'refused'; begunIn?: string };
+  /** `claims`: what it says about itself. Not proven, so where things are by it is only ever told to the owner, never acted on. */
+  | { kind: 'refused'; claims?: RestorePlan };
 
-/** From a note that is not believed: the folder things were being moved to, when it says that this had begun. */
-function begunIn(text: string): string | undefined {
+function parsedOr(text: string): unknown {
   try {
-    const plan = RestorePlan.parse(JSON.parse(text));
-    return plan.had === undefined ? undefined : plan.before;
+    return JSON.parse(text);
   } catch {
     return undefined;
   }
@@ -116,11 +120,11 @@ export async function readMarker(dir: string, cipher: Cipher): Promise<MarkerRea
     return { kind: 'refused' };
   }
   if (raw === null) return { kind: 'none' };
-  let claimed: string | undefined;
-  const refused = (): MarkerRead => ({ kind: 'refused', ...(claimed !== undefined ? { begunIn: claimed } : {}) });
+  let claims: RestorePlan | undefined;
+  const refused = (): MarkerRead => ({ kind: 'refused', ...(claims !== undefined ? { claims } : {}) });
   try {
     const file = MarkerFile.parse(JSON.parse(raw));
-    claimed = begunIn(file.plan);
+    claims = RestorePlan.safeParse(parsedOr(file.plan)).data;
     // Where there is secure storage, a note without a right code is no note, whatever it says about itself.
     const proven = await cipher.isAvailable();
     if (proven) {

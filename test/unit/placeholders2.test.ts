@@ -440,6 +440,7 @@ describe('real: the host protocol of phase 2 (contract)', () => {
     expect(ok({ type: 'trust.check', requestId: 'r', botId: 'assistant', folder: '/w', digest: 'short', files: [] })).toBe(false);
     expect(ok({ type: 'policy.service', requestId: 'r', kind: 'mcp', id: 'files' })).toBe(true);
     expect(ok({ type: 'policy.service', requestId: 'r', kind: 'bot', id: 'files' })).toBe(false);
+    expect(ok({ type: 'policy.protected', requestId: 'r' })).toBe(true);
     expect(ok({ type: 'system.hardware', requestId: 'r' })).toBe(true);
     expect(ok({ type: 'runtime.provider', port: 8123, model: 'qwen3-8b-q4', perSlotContext: 16_384 })).toBe(true);
     expect(ok({ type: 'runtime.provider', remove: true })).toBe(true);
@@ -575,6 +576,7 @@ describe('real: the host side of the new control requests (contract)', () => {
     expect(await l.skillsPropose('assistant', 'weekly-report', '# x')).toMatchObject({ ok: false });
     expect(await l.trustCheck('assistant', '/w', SHA, ['AGENTS.md'])).toBe('untrusted');
     expect(await l.servicePolicy('mcp', 'files')).toBeNull();
+    expect(await l.protectedPlaces()).toBeNull();
     expect(await l.hardware()).toBeNull();
   });
 
@@ -605,6 +607,9 @@ describe('real: the host side of the new control requests (contract)', () => {
     expect(await answer(l.trustCheck('assistant', '/w', SHA, []), 'trust.check', { type: 'trust.checked', answer: 'TRUSTED' })).toBe('untrusted');
 
     expect(await answer(l.servicePolicy('mcp', 'files'), 'policy.service', { type: 'policy.service', policy: { botId: 'mcp-files' } })).toBeNull();
+    // Half a list of protected places is none: then nothing that depends on it is opened.
+    expect(await answer(l.protectedPlaces(), 'policy.protected', { type: 'policy.protected', paths: ['/home/a/.ssh'] })).toEqual(['/home/a/.ssh']);
+    for (const paths of [undefined, null, [], ['/home/a/.ssh', 5], ['']]) expect(await answer(l.protectedPlaces(), 'policy.protected', { type: 'policy.protected', paths })).toBeNull();
     expect(await answer(l.hardware(), 'system.hardware', { type: 'system.hardware', hardware: { platform: 'linux', arch: 'x64', ramBytes: 16e9, cpuCores: 8, gpus: [{ vendorId: 4318, deviceId: 1, name: 'NVIDIA' }, { vendorId: 'x' }] } })).toEqual({ platform: 'linux', arch: 'x64', ramBytes: 16e9, cpuCores: 8, gpus: [{ vendorId: 4318, deviceId: 1, name: 'NVIDIA' }] });
 
     l.reportRuntimeProvider({ port: 8123, model: 'm', perSlotContext: 16_384 });

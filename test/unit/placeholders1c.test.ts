@@ -583,7 +583,7 @@ describe('the parser and attachments (parser builder)', () => {
 });
 
 describe('real: connectors with nothing saved for them refuse in plain words (built: test/unit/connectors, test/unit/connectorsDb)', () => {
-  const deps: ConnectorDeps = { credential: () => Promise.reject(new Error('must not be asked')), tunnel: createTunnelOpener(), settings: () => SETTINGS, now: () => new Date(), log };
+  const deps: ConnectorDeps = { credential: () => Promise.reject(new Error('must not be asked')), tunnel: createTunnelOpener(), protectedPlaces: () => Promise.resolve(['/nowhere/protected']), settings: () => SETTINGS, now: () => new Date(), log };
   const api = { kind: 'http-api' as const, id: 'crm', name: 'CRM', enabled: true, baseUrl: 'https://crm.example', allowedHosts: [], auth: { type: 'none' as const }, operations: [{ name: 'list', description: '', method: 'GET' as const, path: '/', parameters: [], access: 'read' as const }] };
   const db = { kind: 'database' as const, id: 'books', name: 'Books', enabled: true, engine: 'sqlite' as const, file: '/x.sqlite', tls: 'verify' as const, allowWrites: false, maxRows: 200, timeoutMs: 15_000 };
 

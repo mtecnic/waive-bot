@@ -42,6 +42,8 @@ export interface BackupServiceDeps {
   defaultFolder(botId: string): string | null;
   /** Whether a folder may be given to a bot at all on this PC. */
   usableFolder(path: string): boolean;
+  /** Where a path leads on this PC, or null where nothing is ever opened for a bot. */
+  leadsTo(path: string): string | null;
   /** The system's windows. Null when the owner closed them. */
   pickTarget(name: string): Promise<string | null>;
   pickSource(): Promise<string | null>;
@@ -185,6 +187,7 @@ export function createBackupService(deps: BackupServiceDeps): BackupService {
       }
     },
     usable: (path) => deps.usableFolder(path),
+    leadsTo: (path) => deps.leadsTo(path),
     defaultFolder: (botId) => deps.defaultFolder(botId),
   });
 
@@ -334,7 +337,7 @@ export function createBackupService(deps: BackupServiceDeps): BackupService {
             : {
                 action: 'restore',
                 status: 'put-back',
-                detail: note.before === undefined ? 'It did not work out. Everything is as it was before.' : `It was cut off and could not be finished. Some of what was here before is in ${note.before}.`,
+                detail: `${note.before === undefined ? 'It did not work out. Everything is as it was before.' : `It was cut off and could not be finished. Some of what was here before is in ${note.before}.`}${note.files !== undefined ? ` Files of bots out of the backup are in ${note.files.join(', ')}.` : ''}`,
               },
         );
         await writeNote(deps.dir, { ...note, logged: true });

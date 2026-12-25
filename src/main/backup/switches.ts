@@ -2,9 +2,9 @@ import { LEVELS_TAKEN_BACK } from '../../shared/backup';
 import type { DoAgain } from '../../shared/backup';
 import { ENGINE_LABELS, EngineId } from '../../shared/engines';
 import type { GatewayPlatform } from '../../shared/gateway';
-import type { McpServerConfig } from '../../shared/mcp';
 import { Settings } from '../../shared/settings';
-import { pluginServerId } from '../plugins/pluginStore';
+import { isOfPackage } from './packages';
+import { shownName } from './shown';
 
 /**
  * Every switch and every address in the settings, in one table: what becomes
@@ -226,11 +226,6 @@ function put(value: unknown, path: readonly string[], to: Value): unknown {
 
 const PLATFORM_NAMES: Readonly<Record<GatewayPlatform, string>> = { discord: 'Discord', telegram: 'Telegram', slack: 'Slack' };
 
-/** Whether the entry of an add-on server is the one the app itself writes for a package that is there. `packages`: the names of those. */
-export function isOfPackage(server: Pick<McpServerConfig, 'id' | 'pluginName'>, packages: ReadonlySet<string>): boolean {
-  return server.pluginName !== undefined && packages.has(server.pluginName) && server.id === pluginServerId(server.pluginName);
-}
-
 /** The settings with everything in `OFF` off, and which of it was on. Done when a backup is opened, so that nothing in the file has a say in it. */
 export function switchOff(before: Settings, packages: ReadonlySet<string>): { settings: Settings; again: DoAgain[] } {
   // One that says it is from a package, and is not, is not a kind of entry the app makes: it would be on no list of its own.
@@ -248,8 +243,8 @@ export function switchOff(before: Settings, packages: ReadonlySet<string>): { se
   const more = (platform: GatewayPlatform, entries: readonly { name: string; policy: { tier: string; tools: readonly string[] } }[]): string[] => entries.filter(({ policy }) => policy.tier !== 'chat' || policy.tools.length > 0).map(({ name }) => `${PLATFORM_NAMES[platform]}: ${name}`);
   const discordName = (id: string): string => discord.allowedUserNames[id] ?? id;
   const again: DoAgain[] = [
-    ...named('levels', settings.bots.flatMap(({ name, preset }) => (takenBack(preset) ? [`${name}: ${LEVELS_TAKEN_BACK[preset]}`] : []))),
-    ...named('network', settings.bots.flatMap(({ name, network }) => (network.mode === 'off' ? [] : [`${name}: ${network.mode === 'allowlist' ? network.hosts.join(', ') : 'any site'}`]))),
+    ...named('levels', settings.bots.flatMap(({ name, preset }) => (takenBack(preset) ? [`${shownName(name)}: ${LEVELS_TAKEN_BACK[preset]}`] : []))),
+    ...named('network', settings.bots.flatMap(({ name, network }) => (network.mode === 'off' ? [] : [`${shownName(name)}: ${network.mode === 'allowlist' ? network.hosts.join(', ') : 'any site'}`]))),
     ...were('git-switches', settings.approvals.learning.gitPush || settings.approvals.learning.gitAlone),
     ...named('servers', settings.mcp.servers.filter((server) => server.enabled).map((server) => server.label)),
     ...named('false-packages', pretenders.map((server) => server.label)),

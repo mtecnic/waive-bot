@@ -15,7 +15,7 @@ import { ContentWriter, MAX_BOT_FILE_BYTES, MAX_DATA_FILE_BYTES, MAX_ENTRIES } f
 import { copyDatabase, draftAttachments } from './databases';
 import { isGone, openPlain, pour, SMALL_BYTES, TRIES, unchanged, walk, wholeLines } from './files';
 import { BackupError, deriveKey, newHeader, SealingWriter } from './format';
-import { NameBook } from './names';
+import { NameBook, spelled } from './names';
 import type { PcPlaces } from './places';
 import { secretOwner, secretParts, travels } from './secrets';
 import { DATA_TABLE, partOf } from './table';
@@ -127,6 +127,12 @@ interface DataFile {
   bytes: number;
 }
 
+/** Files whose name is as the app writes it come first, so that one that only looks like it cannot take its place. */
+function rightFirst<T extends { path: string }>(files: readonly T[], below: string): T[] {
+  const right = files.map((file) => spelled(`${below}${file.path}`) === `${below}${file.path}`);
+  return [...files.filter((_, at) => right[at]), ...files.filter((_, at) => !right[at])];
+}
+
 /** Every file of the data folder the table puts in a backup, transcripts after the notes beside them. */
 async function dataFiles(dir: string, signal?: AbortSignal): Promise<DataFile[]> {
   const out: DataFile[] = [];
@@ -135,7 +141,7 @@ async function dataFiles(dir: string, signal?: AbortSignal): Promise<DataFile[]>
     const seen = await walk(join(dir, row.name), { max: MAX_ENTRIES, ...(signal !== undefined ? { signal } : {}) });
     const files = seen.files.map((file) => ({ path: `${row.name}/${file.path}`, bytes: file.bytes })).filter((file) => partOf(file.path) !== null);
     const last = (file: DataFile): number => (partOf(file.path)?.how === 'lines' ? 1 : 0);
-    out.push(...files.sort((a, b) => last(a) - last(b)));
+    out.push(...rightFirst(files, 'data/').sort((a, b) => last(a) - last(b)));
   }
   return out;
 }
@@ -227,15 +233,21 @@ export async function makeBackup(deps: MakeDeps, req: MakeRequest): Promise<Back
         req.progress(Math.min(done, total), total);
       };
 
-      const dataFile = async (path: string, name = `data/${path}`): Promise<void> => {
+      const dataFile = async (path: string): Promise<void> => {
+        const name = spelled(`data/${path}`);
+        const kept = name.slice('data/'.length);
+        // One no other PC could have, or one a restore would refuse. The rest is worth having without it.
+        if (!book.add(name)) {
+          leftOut.push(path);
+          return;
+        }
         const how = partOf(path)?.how ?? 'copy';
         const source = how === 'sqlite' ? join(work, basename(path)) : join(deps.dir, ...path.split('/'));
         if (how === 'sqlite') {
           await copyDatabase(join(deps.dir, ...path.split('/')), source);
           if (path === 'mail/outbox.sqlite') hashes.feed(draftAttachments(source));
         }
-        if (!book.add(name)) throw new BackupError('contents');
-        if (await one(content, source, name, how, isEdited(path) ? (text) => cleanFile(path, text) : null, path.startsWith('attachments/') ? null : hashes, signal)) {
+        if (await one(content, source, name, how, isEdited(kept) ? (text) => cleanFile(kept, text) : null, path.startsWith('attachments/') ? null : hashes, signal)) {
           if (/^sessions\/[^/]+\.jsonl$/.test(path)) conversations += 1;
         }
         hashes.break();
@@ -264,8 +276,9 @@ export async function makeBackup(deps: MakeDeps, req: MakeRequest): Promise<Back
         const seen = walked[index];
         if (seen === undefined) continue;
         leftOut.push(...seen.passedOver);
-        for (const file of seen.files) {
-          const name = `bots/${index}/${file.path}`;
+        for (const file of rightFirst(seen.files, `bots/${index}/`)) {
+          // Under the name the app itself goes by where it is one of those: `agents.md` is that file on Windows and on a Mac.
+          const name = spelled(`bots/${index}/${file.path}`);
           // A name another system cannot have, or one that would fall together with another there.
           const taken = file.bytes <= MAX_BOT_FILE_BYTES && book.add(name) && (await one(content, join(folder.path, ...file.path.split('/')), name, 'copy', null, null, signal, true).catch((err: unknown) => {
             if (signal.aborted || (err as NodeJS.ErrnoException).code === undefined || (err as NodeJS.ErrnoException).code === 'ENOSPC') throw err;

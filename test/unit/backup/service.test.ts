@@ -11,7 +11,7 @@ import { finishRestore } from '../../../src/main/backup/swap';
 import { Vault } from '../../../src/main/vault';
 import { Settings } from '../../../src/shared/settings';
 import { handMadeBackup } from '../../fixtures/handMadeBackup';
-import { botFolder, dropPc, fillPc, makeDeps, makePc, PASSWORD, placesOf, PLANTED, put } from './fixture';
+import { botFolder, dropPc, fillPc, leadsTo, makeDeps, makePc, PASSWORD, placesOf, PLANTED, put } from './fixture';
 import type { Pc } from './fixture';
 
 const NOW = new Date('2026-12-25T10:30:00Z');
@@ -47,6 +47,7 @@ function service(vault = new Vault(pc.dir, pc.cipher)): BackupService {
     botFolder: (settings, id) => botFolder(pc, settings, id),
     defaultFolder: (id) => join(pc.documents, 'waivebot', id),
     usableFolder: () => true,
+    leadsTo: (path) => leadsTo(pc, path),
     pickTarget: () => Promise.resolve(picked),
     pickSource: () => Promise.resolve(picked),
     onChanged: (status) => told.push(status),

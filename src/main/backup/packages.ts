@@ -1,6 +1,8 @@
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { McpServerConfig } from '../../shared/mcp';
 import { PLUGIN_MANIFEST_FILE, PluginManifest, PluginName } from '../../shared/plugins';
+import { pluginServerId } from '../plugins/pluginStore';
 
 /** More than any manifest needs. */
 const MAX_MANIFEST_BYTES = 256 * 1024;
@@ -34,4 +36,9 @@ async function manifestOf(folder: string, name: string): Promise<PluginManifest 
   } catch {
     return null;
   }
+}
+
+/** Whether the entry of an add-on server is the one the app itself writes for a package that is there. `packages`: the names of those. */
+export function isOfPackage(server: Pick<McpServerConfig, 'id' | 'pluginName'>, packages: ReadonlySet<string>): boolean {
+  return server.pluginName !== undefined && packages.has(server.pluginName) && server.id === pluginServerId(server.pluginName);
 }

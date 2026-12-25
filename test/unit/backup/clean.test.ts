@@ -43,6 +43,11 @@ describe('files on their way', () => {
     // A package that is on would be started, and switch its server on again, at the next start. One that was stopped stays so.
     expect(cleanFile('plugins/installed.json', '{"version":1,"plugins":[{"name":"a","state":"enabled"},{"name":"b","state":"blocked"}]}')).toBe('{"version":1,"plugins":[{"name":"a","state":"installed"},{"name":"b","state":"blocked"}]}\n');
     expect(cleanFile('plugins/installed.json', '{"version":1}')).toBe('{"version":1}\n');
+    // Reminders that came due would be in the bar as soon as the app opens. They wait for Resume, in both directions and however often.
+    const waiting = '{"version":1,"due":[],"held":[{"id":"a"},{"id":"b"}]}\n';
+    expect(cleanFile('reminders/due.json', '{"version":1,"due":[{"id":"b"}],"held":[{"id":"a"}]}')).toBe(waiting);
+    expect(cleanFile('reminders/due.json', waiting)).toBe(waiting);
+    expect(cleanFile('reminders/due.json', '{"version":1,"due":"no list"}')).toBe('{"version":1,"due":[],"held":[]}\n');
     expect(cleanFile('memory/a/MEMORY.md', 'any text')).toBe('any text');
     expect(isEdited('sessions/a.jsonl')).toBe(false);
   });

@@ -1,5 +1,5 @@
-import type { DoAgain } from '../../../../shared/backup';
-import { againGroups, againText } from './copy';
+import type { DoAgain, RestoredNote } from '../../../../shared/backup';
+import { againGroups, againText, backupCopy } from './copy';
 
 /** What is left for the owner to do after moving, one line each, in a few groups. */
 export function AgainList({ items, testId }: { items: readonly DoAgain[]; testId: string }) {
@@ -18,6 +18,23 @@ export function AgainList({ items, testId }: { items: readonly DoAgain[]; testId
           </ul>
         </div>
       ))}
+    </div>
+  );
+}
+
+/** After a restore that was put back: where the files it had brought for the bots are. */
+export function PutBackFiles({ note }: { note: RestoredNote }) {
+  if (note.files === undefined) return null;
+  return (
+    <div data-testid="put-back-files">
+      <p>{backupCopy.putBackFiles}</p>
+      <ul>
+        {note.files.map((path) => (
+          <li key={path} className="mono">
+            {path}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

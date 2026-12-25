@@ -331,6 +331,8 @@ describe('restoring on another PC', () => {
     box.close();
     const inbox = JSON.parse(readFileSync(join(at, 'fleet/tasks.json'), 'utf8')) as { inbox: { carryOn: string }[] };
     expect(inbox.inbox.map((item) => item.carryOn)).toEqual(['held', 'started']);
+    // One that was in the bar there is not in the bar here before Resume.
+    expect(JSON.parse(readFileSync(join(at, 'reminders/due.json'), 'utf8'))).toEqual({ version: 1, due: [], held: [{ id: 'r1' }] });
     expect(JSON.parse(readFileSync(join(at, 'results/state.json'), 'utf8'))).toMatchObject({ waiting: [], heldBack: null });
     expect(JSON.parse(readFileSync(join(at, 'sessions/s1.state.json'), 'utf8'))).toEqual({ controls: { permissionMode: 'ask', thinking: 'high' }, controlsOwn: true });
   });

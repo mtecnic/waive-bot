@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import { BACKUP_MIN_PASSWORD, backupPasswordLength } from '../../../../shared/backup';
+import { BACKUP_MIN_PASSWORD, backupPasswordLength, inQuotes } from '../../../../shared/backup';
 import type { AddressLine, BackupContents, BackupMade, BackupSizes, BackupStatus, RestoredNote } from '../../../../shared/backup';
 import { PRESET_COPY } from '../bots/botCopy';
-import { AgainList } from './AgainList';
-import { addressText, backupCopy, botFilesText, chatText, filesText, insideText, leftOutText, levelWas, madeText, morePlacesText, moreText, passwordProblem, placeHere, placeText, startText, tasksText, taskText } from './copy';
+import { AgainList, PutBackFiles } from './AgainList';
+import { addressText, backupCopy, botFilesText, chatText, filesText, insideText, leftOutText, levelWas, madeText, morePlacesText, moreText, passwordProblem, placeHere, placeText, startName, startText, tasksText, taskText } from './copy';
 import { useBackupStatus } from './useBackupStatus';
 import './backup.css';
 
@@ -208,7 +208,8 @@ function RestoreBackup({ status }: { status: BackupStatus | null }) {
   );
 }
 
-function Contents({ contents, status, idle, apply }: { contents: BackupContents; status: BackupStatus | null; idle: boolean; apply(accept: string[]): void }) {
+/** What the owner reads before anything changes. */
+export function Contents({ contents, status, idle, apply }: { contents: BackupContents; status: BackupStatus | null; idle: boolean; apply(accept: string[]): void }) {
   // Nothing is ticked beforehand: a place on this PC is used because the owner says so, not because the file does.
   const [accepted, setAccepted] = useState<ReadonlySet<string>>(new Set());
   const found = contents.places.rows.filter((place) => place.here !== undefined);
@@ -229,7 +230,7 @@ function Contents({ contents, status, idle, apply }: { contents: BackupContents;
       <ul data-testid="restore-bots">
         {contents.bots.map((bot, index) => (
           <li key={index}>
-            <bdi>{bot.name}</bdi>: {bot.acts ? <strong>{PRESET_COPY[bot.level].label}</strong> : PRESET_COPY[bot.level].label}
+            <bdi>{inQuotes(bot.name)}</bdi>: {bot.acts ? <strong>{PRESET_COPY[bot.level].label}</strong> : PRESET_COPY[bot.level].label}
             {bot.was !== undefined && <span className="muted"> ({levelWas(PRESET_COPY[bot.was].label)})</span>}
           </li>
         ))}
@@ -243,7 +244,7 @@ function Contents({ contents, status, idle, apply }: { contents: BackupContents;
             <ul>
               {contents.tasks.on.map((task, index) => (
                 <li key={index}>
-                  <bdi>{task.name}</bdi>, {taskText(task)}
+                  <bdi>{inQuotes(task.name)}</bdi>, {taskText(task)}
                 </li>
               ))}
             </ul>
@@ -257,7 +258,7 @@ function Contents({ contents, status, idle, apply }: { contents: BackupContents;
           <ul>
             {contents.starts.rows.map((start, index) => (
               <li key={index}>
-                <bdi>{start.name}</bdi>, {startText(start)}
+                <bdi>{startName(start)}</bdi>, {startText(start)}
                 {start.line !== undefined && (
                   <>
                     : <bdi className="mono">{start.line}</bdi>
@@ -281,7 +282,7 @@ function Contents({ contents, status, idle, apply }: { contents: BackupContents;
                   {platform}
                   {chat.bot !== undefined && (
                     <>
-                      , <bdi>{chat.bot}</bdi>
+                      , <bdi>{inQuotes(chat.bot)}</bdi>
                     </>
                   )}
                   :{' '}
@@ -323,7 +324,7 @@ function Contents({ contents, status, idle, apply }: { contents: BackupContents;
           <ul>
             {contents.botFiles.folders.map((line, index) => (
               <li key={index}>
-                <bdi>{line.bots.join(', ')}</bdi>: {filesText(line)}
+                <bdi>{line.bots.map(inQuotes).join(', ')}</bdi>: {filesText(line)}
               </li>
             ))}
           </ul>
@@ -390,7 +391,7 @@ function Addresses({ rows }: { rows: readonly AddressLine[] }) {
     <ul>
       {rows.map((row, index) => (
         <li key={index}>
-          {addressText(row)} <bdi>{row.name}</bdi>: <bdi className="mono">{row.address}</bdi>
+          {addressText(row)} <bdi>{inQuotes(row.name)}</bdi>: <bdi className="mono">{row.address}</bdi>
         </li>
       ))}
     </ul>
@@ -417,7 +418,7 @@ function LastRestore() {
       alive = false;
     };
   }, []);
-  if (note === null || (note.outcome !== 'done' && note.before === undefined)) return null;
+  if (note === null || (note.outcome !== 'done' && note.before === undefined && note.files === undefined)) return null;
   return (
     <details data-testid="last-restore">
       <summary>{backupCopy.lastTitle}</summary>
@@ -426,6 +427,7 @@ function LastRestore() {
           {note.outcome === 'done' ? backupCopy.keptIn : backupCopy.noticeCutOff} <span className="mono" data-testid="last-restore-before">{note.before}</span>
         </p>
       )}
+      <PutBackFiles note={note} />
       <AgainList items={note.again} testId="last-restore-again" />
     </details>
   );

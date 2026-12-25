@@ -1,5 +1,5 @@
-import { BACKUP_MIN_PASSWORD, backupPasswordLength } from '../../../../shared/backup';
-import type { AddressLine, BackupContents, BackupMade, BackupSizes, ChatLine, DoAgain, FilesLine, PlaceOffer, StartLine, TaskLine } from '../../../../shared/backup';
+import { BACKUP_MIN_PASSWORD, backupPasswordLength, inQuotes } from '../../../../shared/backup';
+import type { AddressLine, BackupContents, BackupMade, BackupSizes, ChatLine, DoAgain, FilesLine, PathHere, PlaceOffer, StartLine, TaskLine } from '../../../../shared/backup';
 
 /** The words about backups and moving, apart from the page so they can be read and tested on their own. */
 export const backupCopy = {
@@ -43,7 +43,7 @@ export const backupCopy = {
   placesTitle: 'Folders and files on this PC',
   placesHint: 'The backup names these, and they are on this PC. Nothing is put into them. Tick the ones your bots may use again. A bot without a tick works in a new folder of its own, and the rest is left out.',
   tickAll: 'Tick all of them',
-  gonePlacesTitle: 'Not found on this PC',
+  gonePlacesTitle: 'Not on this PC, or a place bots are kept out of',
   againTitle: 'What you will have to do again',
   replace: 'Replace what is on this PC',
   replaceHint: 'waivebot closes and opens again with what is in the backup. What is on this PC now is kept in a folder of its own, and waivebot never deletes it. All bots are paused afterwards, until you press Resume.',
@@ -54,6 +54,7 @@ export const backupCopy = {
   noticeDone: 'The backup was restored, and all bots are paused. First make sure waivebot is closed on the old PC: with both running, both would answer messages and run your tasks twice. Then press Resume all bots.',
   noticePutBack: 'The backup could not be put in place. Nothing was lost: everything on this PC is as it was before.',
   noticeCutOff: 'Restoring the backup was cut off and could not be finished. Nothing was deleted, but some of what was on this PC before is in this folder and not in use:',
+  putBackFiles: 'Files of bots that came with the backup are kept here, and no bot uses them. Delete them yourself when you do not need them:',
   noticeOk: 'I have read this',
   keptIn: 'What was on this PC before is kept in this folder. Delete it yourself when you are sure you do not need it. It holds everything you had, also saved keys and passwords:',
 } as const;
@@ -117,6 +118,11 @@ export function insideText(contents: BackupContents, when: string): string {
 
 const START_WORDS: Record<StartLine['what'], string> = { server: 'add-on server', package: 'add-on package', engine: 'coding program', docker: 'the Docker image commands run in' };
 
+/** What a program is called in the file. For a coding program it is the app's own word. */
+export function startName(start: StartLine): string {
+  return start.what === 'engine' ? start.name : inQuotes(start.name);
+}
+
 /** What stands behind the name of a program. */
 export function startText(start: StartLine): string {
   return START_WORDS[start.what];
@@ -129,7 +135,7 @@ export function chatText(chat: ChatLine): { platform: string; owner: string | nu
   const others = [...(chat.others > 0 ? [`${many(chat.others, 'other person', 'other people')} can write to it`] : []), ...(chat.places > 0 ? [`it answers in ${many(chat.places, 'channel or group', 'channels and groups')}`] : [])];
   return {
     platform: PLATFORM_WORDS[chat.platform],
-    owner: chat.owner === undefined ? null : (chat.owner.name ?? 'an account without a name'),
+    owner: chat.owner === undefined ? null : chat.owner.name === undefined ? 'an account without a name' : inQuotes(chat.owner.name),
     ownerId: chat.owner === undefined ? 'no account counts as you' : `account number ${chat.owner.id}`,
     rest: others.length === 0 ? '' : `. ${others.join(', and ')}`,
   };
@@ -185,13 +191,18 @@ const PLACE_WORDS: Record<PlaceOffer['what'], string> = {
 const CHANGES_WORDS: Partial<Record<PlaceOffer['what'], string>> = { 'extra-folder': 'another folder it may read and change files in', 'watched-folder': 'a folder it connects to, and may add rows to tables in' };
 
 export function placeText(place: PlaceOffer): string {
-  return `${place.owner}, ${(place.changes === true ? CHANGES_WORDS[place.what] : undefined) ?? PLACE_WORDS[place.what]}`;
+  const words = place.also !== undefined ? 'the program it starts, with the files it is given' : ((place.changes === true ? CHANGES_WORDS[place.what] : undefined) ?? PLACE_WORDS[place.what]);
+  return `${inQuotes(place.owner)}, ${words}`;
+}
+
+function pathHere({ was, here, leads }: PathHere): string {
+  if (here === undefined) return inQuotes(was);
+  return `${here}${leads !== undefined ? `, a link to ${leads}` : ''}${here === was ? '' : ` (was ${inQuotes(was)})`}`;
 }
 
 /** The place on this PC, or what it was called where nothing is found here. */
 export function placeHere(place: PlaceOffer): string {
-  if (place.here === undefined) return place.was;
-  return place.here === place.was ? place.here : `${place.here} (was ${place.was})`;
+  return [place, ...(place.also ?? [])].map(pathHere).join('; ');
 }
 
 const AGAIN: Record<DoAgain['what'], string> = {
@@ -203,6 +214,7 @@ const AGAIN: Record<DoAgain['what'], string> = {
   'git-switches': 'What Git may do once you stopped being asked is back to the usual: sending asks every time, and nothing runs while you are away. Switch it on again in Settings, under "Things that always ask".',
   publishers: 'Packages of these publishers do not run until you add the publisher again under Web and add-ons (not shown in simple mode)',
   contacts: 'Look through your known contacts under Mail before you switch a rule for sending on again',
+  'mail-files': 'Files from mail that you had given to your bots are not theirs to use any more. Give them again under Mail, where a bot still needs one',
   'results-chosen': 'Results are only shown in waivebot. Choose Discord or Telegram again under Scheduled tasks for',
   'chat-people': 'These people and places can only chat now. Allow more again on the Messaging page',
   variables: 'These add-ons no longer get variables of the PC. If one needs them, remove it and add it again',
@@ -230,7 +242,8 @@ const AGAIN: Record<DoAgain['what'], string> = {
   'no-secrets': 'Enter keys and passwords again. This PC has no secure storage to keep them in.',
   secrets: 'Enter the keys and passwords again for',
   runner: 'The built-in model runner is off. Start it again, and on a new PC install it and its models first.',
-  'local-models': 'Install these programs on this PC, with their models',
+  'local-models': 'These programs ran models for you on the other PC. Install the ones you still want on this PC, with their models',
+  'other-models': 'waivebot does not know some of the model services in the backup. Look at each in Settings, under Providers, and remove the ones that are not yours',
   'own-folder': 'These bots work in a new folder of their own. Choose another on the page of the bot if you want',
   'bot-folder': 'Choose a folder for these bots. Until then they cannot work with files or commands',
   'extra-folder': 'Give these bots their other folders again',
@@ -241,17 +254,21 @@ const AGAIN: Record<DoAgain['what'], string> = {
   events: 'Messages and files that waited to start a task were dropped, because the old PC has them too.',
   missed: 'Tasks whose time passed since the backup were not made up, because the old PC may have run them',
   results: 'Results that waited to be sent to you stay with the old PC.',
+  'tasks-lost': 'Tasks, or lines of their history, that could not be read were left out',
+  'drafts-lost': 'Drafts, or lines about sent mail, that could not be read were left out',
   'bot-files': 'The files of your bots are in new folders',
   'files-left-out': 'The files of these bots are still in the backup, because there is no folder here they could go to',
+  'files-too-long': 'Files of your bots whose names are too long for this PC are still in the backup',
 };
 
-type Group = 'say' | 'on' | 'places' | 'setup' | 'old';
+type Group = 'say' | 'on' | 'places' | 'setup' | 'old' | 'lost';
 const GROUPS: readonly { id: Group; title: string }[] = [
   { id: 'say', title: 'Allow again, where you want it' },
   { id: 'on', title: 'Off until you switch it on again' },
   { id: 'places', title: 'Folders and files' },
   { id: 'setup', title: 'Set up again' },
   { id: 'old', title: 'What the old PC may have done already' },
+  { id: 'lost', title: 'Could not be read' },
 ];
 const GROUP_OF: Record<DoAgain['what'], Group> = {
   permissions: 'say',
@@ -262,6 +279,7 @@ const GROUP_OF: Record<DoAgain['what'], Group> = {
   'git-switches': 'say',
   publishers: 'say',
   contacts: 'say',
+  'mail-files': 'say',
   'results-chosen': 'say',
   'chat-people': 'say',
   variables: 'say',
@@ -287,6 +305,7 @@ const GROUP_OF: Record<DoAgain['what'], Group> = {
   'tasks-off': 'on',
   'bot-files': 'places',
   'files-left-out': 'places',
+  'files-too-long': 'places',
   'own-folder': 'places',
   'bot-folder': 'places',
   'extra-folder': 'places',
@@ -298,10 +317,13 @@ const GROUP_OF: Record<DoAgain['what'], Group> = {
   'no-secrets': 'setup',
   secrets: 'setup',
   'local-models': 'setup',
+  'other-models': 'setup',
   drafts: 'old',
   events: 'old',
   missed: 'old',
   results: 'old',
+  'tasks-lost': 'lost',
+  'drafts-lost': 'lost',
 };
 
 /** The list in parts, each with its title, so that a long one can be read. */
@@ -309,9 +331,12 @@ export function againGroups(items: readonly DoAgain[]): { title: string; items: 
   return GROUPS.map(({ id, title }) => ({ title, items: items.filter((item) => GROUP_OF[item.what] === id) })).filter((group) => group.items.length > 0);
 }
 
+/** Lines whose names are the app's own words. Every other name was given by whoever wrote the file. */
+const OWN_WORDS: ReadonlySet<DoAgain['what']> = new Set(['engines', 'chat', 'local-models']);
+
 /** One line of the list, and the names that go with it. */
 export function againText(item: DoAgain): { text: string; names: string[] } {
-  const names = item.names ?? [];
+  const names = (item.names ?? []).map((name) => (OWN_WORDS.has(item.what) ? name : inQuotes(name)));
   const text = AGAIN[item.what];
   const more = (item.count ?? names.length) - names.length;
   if (names.length === 0) return { text: /[.]$/.test(text) ? text : item.count !== undefined ? `${text} (${item.count}).` : `${text}.`, names: [] };

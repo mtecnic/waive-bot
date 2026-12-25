@@ -1719,6 +1719,8 @@ export const HostControlRequest = z.union([
   }),
   /** The containment rules for a service the host runs (an add-on server). Answered by `policy.service`. */
   z.object({ type: z.literal('policy.service'), requestId: RequestId, kind: z.literal('mcp'), id: McpServerId }),
+  /** The places on this computer nothing is ever opened in for a bot, whatever a setting says. Answered by `policy.protected`. */
+  z.object({ type: z.literal('policy.protected'), requestId: RequestId }),
   /** What this computer has, for choosing a runner and a model size. Answered by `system.hardware`. */
   z.object({ type: z.literal('system.hardware'), requestId: RequestId }),
   /**
@@ -1782,6 +1784,8 @@ export type HostControlResponse =
   | { type: 'skills.proposed'; requestId: string; result: SkillInstallResult }
   | { type: 'trust.checked'; requestId: string; answer: TrustAnswer }
   | { type: 'policy.service'; requestId: string; policy: SandboxPolicy | null }
+  /** Null when they could not be worked out: then nothing that depends on them is opened. */
+  | { type: 'policy.protected'; requestId: string; paths: string[] | null }
   | { type: 'system.hardware'; requestId: string; hardware: HardwareInfo | null }
   /** Certificates as base64 of their DER form. Empty when the store could not be read or this is not Windows. */
   | { type: 'system.trustRoots'; requestId: string; roots: string[] }

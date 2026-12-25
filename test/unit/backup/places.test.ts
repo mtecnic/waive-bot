@@ -1,7 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { mkdirSync, symlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
 import { applyPlaces, NewFolders, offerPlaces, samePlaceHere } from '../../../src/main/backup/places';
 import type { PcPlaces, PlaceWorld } from '../../../src/main/backup/places';
+import { SHOWN_LINE } from '../../../src/shared/backup';
 import { Settings } from '../../../src/shared/settings';
+import { dropPc, makePc, placesOf, put, worldOf } from './fixture';
 
 const WIN: PcPlaces = { platform: 'win32', home: 'C:\\Users\\old', documents: 'D:\\Docs' };
 const WIN2: PcPlaces = { platform: 'win32', home: 'C:\\Users\\new', documents: 'C:\\Users\\new\\OneDrive\\Documents' };
@@ -61,13 +65,14 @@ const settings = Settings.parse({
   runtime: { enabled: true, binaryPath: 'C:\\llama.exe' },
 });
 
-/** A PC with these folders and files on it, and no others. */
-const world = (folders: string[] = [], files: string[] = []): PlaceWorld => ({
+/** A PC with these folders and files on it, and no others. `links`: where some of them lead, or null for a place nothing is opened in. */
+const world = (folders: string[] = [], files: string[] = [], links: Record<string, string | null> = {}): PlaceWorld => ({
   there: WIN,
   here: WIN2,
   kind: (path) => (folders.includes(path) ? 'folder' : files.includes(path) ? 'file' : null),
   taken: (path) => folders.includes(path) || files.includes(path),
   usable: (path) => path !== 'C:\\Users\\new',
+  leadsTo: (path) => (Object.hasOwn(links, path) ? (links[path] ?? null) : path),
   defaultFolder: (id) => `C:\\Users\\new\\waivebot\\${id}`,
 });
 
@@ -133,6 +138,95 @@ describe('the places in the settings', () => {
       expect(accepted.settings.bots.find((bot) => bot.id === 'a')?.workspaceRoot).toBeUndefined();
       expect(accepted.settings.connectors[1]?.enabled).toBe(false);
     }
+  });
+});
+
+describe('a place that is a link', () => {
+  const NEW = 'C:\\Users\\new\\';
+  const folders = [`${NEW}A`, `${NEW}two`, `${NEW}db.sqlite`];
+  const files = [`${NEW}one.js`, `${NEW}two.exe`, 'E:\\data'];
+  const links = { [`${NEW}A`]: 'E:\\Bots\\A', [`${NEW}two`]: 'E:\\Two', [`${NEW}db.sqlite`]: 'E:\\real.sqlite', [`${NEW}one.js`]: 'E:\\one.js', 'E:\\data': 'E:\\elsewhere' };
+  const linked = world(folders, files, links);
+  const offers = offerPlaces(settings, linked);
+  const all = new Set(offers.map((offer) => offer.id));
+  const stored = (here: PlaceWorld): unknown[] => {
+    const { bots, connectors, mcp } = applyPlaces(settings, offers, all, here).settings;
+    const [files, database] = connectors;
+    return [bots.find((bot) => bot.id === 'a')?.workspaceRoot, files?.kind === 'files' ? files.folders.map((folder) => folder.path) : null, database?.enabled === true && database.kind === 'database' ? database.file : null, ...mcp.servers.slice(0, 2).map((server) => (server.enabled && server.transport.kind === 'stdio' ? [server.transport.command, ...server.transport.args] : null))];
+  };
+
+  it('is shown by where it leads, and a program with every path in its command line', () => {
+    expect(offers.filter((offer) => offer.here !== undefined).map(({ what, here, leads, also }) => [what, here, leads ?? null, also ?? null])).toEqual([
+      ['bot-folder', 'E:\\Bots\\A', null, null],
+      ['watched-folder', 'E:\\Two', null, null],
+      ['database', 'E:\\real.sqlite', null, null],
+      ['program', `${NEW}one.js`, 'E:\\one.js', null],
+      ['program', `${NEW}two.exe`, null, [{ was: 'E:\\data', here: 'E:\\data', leads: 'E:\\elsewhere' }]],
+    ]);
+    // One of its paths is not here: then none of them is, and all are named.
+    const without = offerPlaces(settings, world(folders, files.slice(0, 2), links)).find((offer) => offer.owner === 'Two');
+    expect(without).toMatchObject({ was: 'C:\\Users\\old\\two.exe', also: [{ was: 'E:\\data' }] });
+    expect(JSON.stringify(without)).not.toContain('here');
+  });
+
+  it('is used as it was shown: a folder and a database by where they lead, a program by its name', () => {
+    expect(stored(linked)).toEqual(['E:\\Bots\\A', ['E:\\Two'], 'E:\\real.sqlite', ['node', `${NEW}one.js`, '--port'], [`${NEW}two.exe`, 'E:\\data']]);
+  });
+
+  it('is not used when it leads somewhere else by the time of the click', () => {
+    const turned = Object.fromEntries(Object.keys(links).map((path) => [path, 'E:\\changed']));
+    expect(stored(world(folders, files, turned))).toEqual([undefined, ['E:\\one', 'C:\\Users\\old\\two'], null, null, null]);
+    // Nor when it was no link then and is one now.
+    expect(stored(world(folders, files, { ...links, [`${NEW}two.exe`]: 'E:\\changed' })).at(-1)).toBeNull();
+  });
+
+  it('is not offered where nothing is opened for a bot, or where it could not be shown whole', () => {
+    const none = (path: string): string | null => (path === `${NEW}two.exe` ? path : null);
+    expect(offerPlaces(settings, { ...linked, leadsTo: none }).filter((offer) => offer.here !== undefined)).toEqual([]);
+    // Whether a bot may have a folder is asked of the place it leads to.
+    const asked = offerPlaces(settings, { ...linked, usable: (path) => path !== 'E:\\Bots\\A' });
+    expect(asked.filter((offer) => offer.what === 'bot-folder' && offer.here !== undefined)).toEqual([]);
+    const long = `E:\\${'a'.repeat(SHOWN_LINE)}`;
+    expect(offerPlaces(settings, { ...linked, leadsTo: () => long }).filter((offer) => offer.here !== undefined)).toEqual([]);
+  });
+});
+
+describe('places on a real disk', () => {
+  const pc = makePc('real');
+  afterAll(() => dropPc(pc));
+  const there = placesOf(pc);
+  const real = worldOf(pc, there);
+
+  it('are looked for behind links, and never offered inside the app\'s own data or a place for keys', () => {
+    put(pc.home, 'Papers/shop.sqlite', 'x');
+    put(pc.home, '.ssh/id.sqlite', 'x');
+    put(pc.dir, 'vault.json', 'x');
+    put(pc.dir, 'memory/a/run.js', 'x');
+    symlinkSync(join(pc.home, 'Papers'), join(pc.home, 'to-papers'), 'junction');
+    symlinkSync(join(pc.home, '.ssh'), join(pc.home, 'to-keys'), 'junction');
+    symlinkSync(pc.dir, join(pc.home, 'to-data'), 'junction');
+    mkdirSync(join(pc.home, 'Watched'));
+    const database = (id: string, file: string): object => ({ kind: 'database', id, name: id, engine: 'sqlite', file });
+    const program = (id: string, ...line: string[]): object => ({ id: `run-${id}`, label: id, transport: { kind: 'stdio', command: line[0], args: line.slice(1) } });
+    const found = offerPlaces(
+      Settings.parse({
+        bots: [{ id: 'a', name: 'a', workspaceRoot: join(pc.home, 'to-keys'), extraFolders: [{ path: join(pc.home, '.ssh'), write: false }] }],
+        connectors: [
+          { kind: 'files', id: 'files', name: 'files', folders: [join(pc.home, '.ssh'), join(pc.home, 'to-keys'), pc.dir, join(pc.home, 'to-data', 'memory'), join(pc.home, 'Watched')].map((path) => ({ path })) },
+          database('keys', join(pc.home, '.ssh', 'id.sqlite')),
+          database('linked', join(pc.home, 'to-keys', 'id.sqlite')),
+          database('vault', join(pc.dir, 'vault.json')),
+          database('good', join(pc.home, 'to-papers', 'shop.sqlite')),
+        ],
+        mcp: { servers: [program('inside', join(pc.dir, 'memory', 'a', 'run.js')), program('linked', 'node', join(pc.home, 'to-data', 'memory', 'a', 'run.js')), program('handed', process.execPath, join(pc.home, '.ssh', 'id.sqlite')), program('good', process.execPath, join(pc.home, 'to-papers', 'shop.sqlite'))] },
+      }),
+      real,
+    ).filter((offer) => offer.here !== undefined);
+    expect(found.map(({ what, owner, here, also }) => [what, owner, here, also?.map((path) => [path.here, path.leads]) ?? null])).toEqual([
+      ['watched-folder', 'files', join(pc.home, 'Watched'), null],
+      ['database', 'good', join(pc.home, 'Papers', 'shop.sqlite'), null],
+      ['program', 'good', process.execPath, [[join(pc.home, 'to-papers', 'shop.sqlite'), join(pc.home, 'Papers', 'shop.sqlite')]]],
+    ]);
   });
 });
 

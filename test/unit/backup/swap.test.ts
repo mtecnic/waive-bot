@@ -204,6 +204,85 @@ describe('putting a restore in place', () => {
   });
 });
 
+describe('the new folders for the bots\' files', () => {
+  const own = (id: string): string => join(pc.documents, 'waivebot', id);
+  const aside = (): string[] => Object.keys(treeOf(join(pc.dir, 'from-backup-20261225-103000'))).sort();
+  /** Two with files in them, and an empty one. */
+  async function withFolders(change: Partial<RestorePlan> = {}): Promise<void> {
+    dropPc(pc);
+    pc = makePc('here');
+    put(own('books'), 'AGENTS.md', 'out of the backup');
+    put(own('mail'), 'deep/a.txt', 'out of the backup');
+    mkdirSync(own('empty'), { recursive: true });
+    await prepared({ folders: [own('books'), own('mail'), own('empty')], ...change });
+  }
+  const gone = (): void => {
+    expect(readdirSync(join(pc.documents, 'waivebot'))).toEqual([]);
+    expect(aside()).toEqual(['books/AGENTS.md', 'mail/deep/a.txt']);
+  };
+
+  it('are out of the way after a restore that was never ready, wherever putting them away is cut off', async () => {
+    // As the running app leaves it when it ends before everything is prepared: nothing is to be put in place yet.
+    const placing = { direction: 'placing', entries: restoredEntries().map(({ name }) => ({ name, digest: null })) } as const;
+    await withFolders(placing);
+    const { result, count } = await run(0, 'fail');
+    expect(result).toBe('put-back');
+    gone();
+    expect(count).toBeGreaterThan(5);
+    for (let at = 1; at <= count; at += 1) {
+      for (const how of ['before', 'after'] as const) {
+        await withFolders(placing);
+        expect((await run(at, how)).result).toBe('cut');
+        expect(['put-back', 'none']).toContain(await finishRestore(deps()));
+        gone();
+        expect(Object.fromEntries(Object.entries(found()).filter(([path]) => !path.startsWith('from-backup-')))).toEqual(OLD);
+      }
+    }
+  }, 120_000);
+
+  it('are out of the way after one that is put back half way, wherever that is cut off', async () => {
+    await withFolders();
+    const middle = Math.floor((await run(0, 'fail')).count / 2);
+    let cuts = 0;
+    for (let back = 1; back <= middle + 14; back += 1) {
+      await withFolders();
+      const driven = steps(middle + back, 'after', middle);
+      const result = await Promise.race([finishRestore(deps({ ops: driven.ops })), driven.cut]);
+      if (result === 'cut') {
+        cuts += 1;
+        expect(['put-back', 'none']).toContain(await finishRestore(deps()));
+      }
+      gone();
+      expect(readFileSync(join(pc.dir, 'settings.json'), 'utf8')).toBe('old settings');
+    }
+    // The way back moved the folders, and was cut off there too.
+    expect(cuts).toBeGreaterThan(middle + 4);
+  }, 120_000);
+
+  it('are out of the way after one that was prepared too long ago', async () => {
+    await withFolders({ preparedAt: '2026-12-24T09:00:00.000Z' });
+    expect(await finishRestore(deps())).toBe('put-back');
+    gone();
+    expect((await readNote(pc.dir))?.files).toEqual([join(pc.dir, 'from-backup-20261225-103000')]);
+  });
+
+  it('are out of the way after one that cannot begin, because something is missing or in the way', async () => {
+    await withFolders();
+    rmSync(join(pc.dir, 'restore', ID, 'new', 'settings.json'));
+    expect(await finishRestore(deps())).toBe('put-back');
+    gone();
+    await withFolders();
+    mkdirSync(join(pc.dir, BEFORE));
+    expect(await finishRestore(deps())).toBe('put-back');
+    gone();
+  });
+
+  it('are nothing else than a folder below another one', async () => {
+    const plan = await prepared();
+    for (const folder of ['waivebot/books', '../books', '/', '/home', `${pc.documents}/../x`]) await expect(writeMarker(pc.dir, { ...plan, folders: [folder] }, pc.cipher), folder).rejects.toThrow();
+  });
+});
+
 describe('what the note has to prove', () => {
   const refused = async (): Promise<void> => {
     expect(await finishRestore(deps())).toBe('put-back');

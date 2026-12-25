@@ -90,6 +90,11 @@ const EDITS: readonly { file: RegExp; edit: (value: Record<string, unknown>) => 
     edit: (file) => ({ ...file, waiting: [], heldBack: null }),
   },
   {
+    file: /^reminders\/due\.json$/,
+    // Words that would be in the bar as soon as the app opens. They are kept, and shown after Resume (reminders/due.ts).
+    edit: (file) => ({ ...file, due: [], held: [file.held, file.due].flatMap((list) => (Array.isArray(list) ? (list as unknown[]) : [])) }),
+  },
+  {
     file: /^plugins\/installed\.json$/,
     // A package that was on would be started, and its entry in the settings switched on again, at the next start.
     edit: (file) => ({ ...file, ...(Array.isArray(file.plugins) ? { plugins: file.plugins.map((item: unknown) => (isRecord(item) && item.state === 'enabled' ? { ...item, state: 'installed' } : item)) } : {}) }),

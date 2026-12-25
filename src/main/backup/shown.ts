@@ -1,11 +1,12 @@
-import type { ChatLine, DoAgain, PlaceOffer, Shown, StartLine } from '../../shared/backup';
+import type { ChatLine, DoAgain, PathHere, PlaceOffer, Shown, StartLine } from '../../shared/backup';
 import { DoAgain as DoAgainSchema, SHOWN_LINE, SHOWN_NAME, SHOWN_NAMES } from '../../shared/backup';
 import { ENGINE_LABELS, EngineId } from '../../shared/engines';
 import { clip, withoutHidden } from '../../shared/plainText';
 import type { PluginManifest } from '../../shared/plugins';
-import type { Settings } from '../../shared/settings';
+import { isLoopbackUrl, PRESETS } from '../../shared/presets';
+import type { ProviderConfig, Settings } from '../../shared/settings';
 import type { Manifest } from './content';
-import { isOfPackage } from './switches';
+import { isOfPackage } from './packages';
 
 /**
  * What the owner is shown of a backup before anything changes. Whoever knows
@@ -37,14 +38,14 @@ export const shownLine = (text: string): string => shownName(text, SHOWN_LINE);
 
 const firstOf = <T>(rows: T[], max: number): Shown<T> => ({ rows: rows.slice(0, max), more: Math.max(0, rows.length - max) });
 
-/** Lines whose names have a place on the PC in them, or websites. */
-const WITH_A_PLACE: ReadonlySet<DoAgain['what']> = new Set(['network', 'variables', 'own-folder', 'bot-folder', 'extra-folder', 'watched-folder', 'database', 'program', 'bot-files', 'files-left-out']);
+/** Lines that say more than a name: a place on the PC, websites, a level. */
+const WITH_MORE: ReadonlySet<DoAgain['what']> = new Set(['levels', 'network', 'variables', 'own-folder', 'bot-folder', 'extra-folder', 'watched-folder', 'database', 'program', 'bot-files', 'files-left-out']);
 
 /** The list of what is to be done again, as it is shown and kept. */
 export function shownAgain(items: readonly DoAgain[]): DoAgain[] {
   return items.map(({ what, names, count }) => ({
     what,
-    ...(names !== undefined && names.length > 0 ? { names: names.slice(0, SHOWN_NAMES).map((name) => shownName(name, WITH_A_PLACE.has(what) ? SHOWN_LINE : SHOWN_NAME)) } : {}),
+    ...(names !== undefined && names.length > 0 ? { names: names.slice(0, SHOWN_NAMES).map((name) => shownName(name, WITH_MORE.has(what) ? SHOWN_LINE : SHOWN_NAME)) } : {}),
     ...(count !== undefined || (names?.length ?? 0) > SHOWN_NAMES ? { count: Math.max(count ?? 0, names?.length ?? 0) } : {}),
   }));
 }
@@ -78,8 +79,9 @@ export function toldAgain(items: Manifest['again']): DoAgain[] {
 }
 
 export function shownPlaces(offers: readonly PlaceOffer[]): Shown<PlaceOffer> {
+  const path = <T extends PathHere>(of: T): T => ({ ...of, was: shownLine(of.was), ...(of.here !== undefined ? { here: shownLine(of.here) } : {}), ...(of.leads !== undefined ? { leads: shownLine(of.leads) } : {}) });
   return firstOf(
-    offers.map((offer) => ({ ...offer, owner: shownName(offer.owner), was: shownLine(offer.was), ...(offer.here !== undefined ? { here: shownLine(offer.here) } : {}) })),
+    offers.map((offer) => ({ ...path(offer), owner: shownName(offer.owner), ...(offer.also !== undefined ? { also: offer.also.map(path) } : {}) })),
     PLACES,
   );
 }
@@ -124,6 +126,23 @@ export function startsIn(settings: Settings, packages: ReadonlyMap<string, Plugi
     rows.map((row) => ({ ...row, name: shownName(row.name), ...(row.line !== undefined ? { line: shownLine(row.line) } : {}) })),
     ROWS,
   );
+}
+
+const LOCAL = PRESETS.filter((preset) => preset.kind === 'local' && preset.baseUrl !== '').map(({ id, label, baseUrl }) => ({ id, label, port: new URL(baseUrl).port }));
+
+/** The program a model service on this PC belongs to, by the app's own name for it. The entry's own label is never one: this is about what to install. */
+function programOf(provider: ProviderConfig): string | undefined {
+  if (!isLoopbackUrl(provider.baseUrl)) return undefined;
+  const port = provider.preset === undefined ? new URL(provider.baseUrl).port : LOCAL.find((preset) => preset.id === provider.preset)?.port;
+  return LOCAL.find((preset) => preset.port === port)?.label;
+}
+
+/** The model services that ran on the other PC: the programs the app knows by name, and how many others there are. */
+export function localPrograms(settings: Settings): DoAgain[] {
+  const local = settings.providers.filter((provider) => provider.enabled && provider.local && provider.managed !== true).map(programOf);
+  const names = [...new Set(local.filter((name) => name !== undefined))];
+  const others = local.filter((name) => name === undefined).length;
+  return [...(names.length > 0 ? [{ what: 'local-models' as const, names, count: names.length }] : []), ...(others > 0 ? [{ what: 'other-models' as const, count: others }] : [])];
 }
 
 /** The messaging bots, and who could write to them: above all the account that would count as the owner. */

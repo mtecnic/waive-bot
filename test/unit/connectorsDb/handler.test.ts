@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -103,6 +103,75 @@ describe('C3 database tools: what is registered (P-319)', () => {
       expect(r.tools.map((t) => t.name), engine).toEqual(['shop__schema', 'shop__query']);
       expect(r.tools.map((t) => t.network), engine).toEqual(['egress', 'egress']);
       expect(rig({ ...connector, allowWrites: true }).tools.map((t) => t.name), engine).toEqual(['shop__schema', 'shop__query', 'shop__execute']);
+    }
+  });
+});
+
+describe('C3 a SQLite file in a protected place', () => {
+  const WHY = 'protected place';
+  /** The place, and ways to name a file in it: as it is, through a link to the file, and through a link to the folder. */
+  function guarded(): { place: string; ways: string[] } {
+    const place = join(dir, `keys-${Math.random().toString(36).slice(2)}`);
+    mkdirSync(join(place, 'deep'), { recursive: true });
+    copyFileSync(file, join(place, 'deep', 'shop.sqlite'));
+    symlinkSync(join(place, 'deep', 'shop.sqlite'), `${place}-file`);
+    // A junction on Windows, which needs no right to make.
+    symlinkSync(join(place, 'deep'), `${place}-folder`, 'junction');
+    return { place, ways: [join(place, 'deep', 'shop.sqlite'), `${place}-file`, join(`${place}-folder`, 'shop.sqlite')] };
+  }
+
+  it('is never opened: not by a bot\'s tool, not by the owner\'s own check, and not through a link', async () => {
+    const { place, ways } = guarded();
+    for (const path of ways) {
+      const { driver, ran } = recordingDriver();
+      const opened: string[] = [];
+      const watched: DatabaseDriver = { connect: (connector, credential, opts) => (opened.push(connector.file ?? ''), driver.connect(connector, credential, opts)) };
+      const connector = shop({ file: path, allowWrites: true });
+      const r = rig(connector, { protectedPlaces: ['/nowhere/protected', place], decide: approveAll, handler: { drivers: { sqlite: watched } } });
+      const results = [await r.call('schema'), await r.call('query', { sql: 'SELECT 1' }), await r.call('execute', { sql: 'DELETE FROM orders' })];
+      expect(results.map((result) => [result.ok, result.modelText.includes(WHY)])).toEqual([[false, true], [false, true], [false, true]]);
+      expect(r.audit.filter((row) => row.kind === 'connector').map((row) => row.status)).toEqual(['protected', 'protected', 'protected']);
+
+      const check = await r.handler.handler.verify(connector, 'assistant', r.deps, never);
+      const browse = await r.handler.browseSchema(connector, 'assistant', r.deps, never);
+      const tries = await Promise.all([
+        r.handler.handler.testCall?.(connector, { connectorId: 'shop', botId: 'assistant', tool: 'shop__query', args: { sql: 'SELECT 1' } }, r.deps, never),
+        r.handler.handler.testCall?.(connector, { connectorId: 'shop', botId: 'assistant', tool: 'shop__execute', args: { sql: 'DELETE FROM orders' }, confirmWrite: true }, r.deps, never),
+      ]);
+      for (const answer of [check, browse, ...tries]) expect(answer).toMatchObject({ ok: false, message: expect.stringContaining(WHY) as string });
+      expect([opened, ran, r.credentialAsks]).toEqual([[], [], []]);
+    }
+  });
+
+  it('is found out also when the protected place is itself reached through a link', async () => {
+    const { place, ways } = guarded();
+    symlinkSync(place, `${place}-other-name`, 'junction');
+    const r = rig(shop({ file: ways[0] ?? '' }), { protectedPlaces: [`${place}-other-name`] });
+    const { modelText } = await r.call('schema');
+    expect(modelText).toContain(WHY);
+    // A bot is told not to go on trying.
+    expect(modelText).toContain('This will not change if you try again.');
+  });
+
+  it('is what every file counts as when nobody said which places are protected', async () => {
+    const r = rig(shop(), { protectedPlaces: null });
+    const result = await r.call('schema');
+    expect([result.ok, result.modelText.includes('It could not be checked where this database file is')]).toEqual([false, true]);
+  });
+
+  it('is not one that lies beside it, and a link to an ordinary file still works', async () => {
+    const { place } = guarded();
+    const beside = `${place}-shop.sqlite`;
+    copyFileSync(file, beside);
+    symlinkSync(beside, `${place}-link`);
+    for (const path of [beside, `${place}-link`]) {
+      expect((await rig(shop({ file: path }), { protectedPlaces: [place] }).call('schema')).status).toBe('ok');
+      // Opened by the place that was looked at, so that a link turned elsewhere in between changes nothing.
+      const { driver } = recordingDriver();
+      const opened: string[] = [];
+      const watched: DatabaseDriver = { connect: (connector, credential, opts) => (opened.push(connector.file ?? ''), driver.connect(connector, credential, opts)) };
+      await rig(shop({ file: path }), { protectedPlaces: [place], handler: { drivers: { sqlite: watched } } }).call('query', { sql: 'SELECT 1' });
+      expect(opened).toEqual([realpathSync(beside)]);
     }
   });
 });

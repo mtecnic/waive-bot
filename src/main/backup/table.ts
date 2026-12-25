@@ -104,6 +104,7 @@ export const DATA_TABLE: readonly TableRow[] = [
   { name: 'restore', parts: NOT, restore: 'keep', why: 'A restore being prepared.' },
   { name: 'restore.json', parts: NOT, restore: 'keep', why: 'The note that a restore is to be carried out at the next start.' },
   { name: 'before-restore', like: /^before-restore-\d{8}-\d{6}(?:-\d{1,3})?$/, parts: NOT, restore: 'keep', why: 'What this PC had before a restore. The app never deletes it.' },
+  { name: 'from-backup', like: /^from-backup-\d{8}-\d{6}(?:-\d{1,3})?$/, parts: NOT, restore: 'keep', why: 'Files for the bots\' folders out of a backup whose restore was put back. The app never deletes them.' },
   { name: 'settings.json.bad', like: /^(?:settings|vault)\.json\.bad-\d+$/, parts: NOT, restore: 'keep', why: 'A damaged file that was put aside.' },
   {
     name: 'Local State',
@@ -112,6 +113,29 @@ export const DATA_TABLE: readonly TableRow[] = [
     restore: 'keep',
     why: 'Files of the browser part the app is built on. On Windows the key of this PC\'s secure storage is among them.',
   },
+];
+
+/**
+ * What the app looks for by name in the folders that are taken whole, and in a bot's own folder, as names in a
+ * backup. `*` is a name the app gives, in small letters. Everything else in the backup is matched exactly by the
+ * table above. names.ts refuses each of these that is written in another way: Windows and macOS would open it all
+ * the same, and nothing here would have known it for what it is.
+ */
+export const LOOKED_FOR: readonly string[] = [
+  'data/skills/manifest.json',
+  'data/skills/proposals.json',
+  'data/skills/revoked.json',
+  'data/skills/installed/*/SKILL.md',
+  'data/skills/quarantine/*/SKILL.md',
+  'data/plugins/installed.json',
+  'data/plugins/*/plugin.json',
+  'data/plugins/*/plugin.sig',
+  'data/plugins/*/skills/*/SKILL.md',
+  'data/importer/skills/*',
+  'data/importer/records',
+  'bots/*/AGENTS.md',
+  'bots/*/skills/*/SKILL.md',
+  'bots/*/.agents/skills/*/SKILL.md',
 ];
 
 /** The row an entry of the data folder belongs to. */

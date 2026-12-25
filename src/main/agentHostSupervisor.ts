@@ -50,6 +50,7 @@ import type { ConnectorSecrets } from './connectorSecrets';
 import type { ImageService } from './images/imageService';
 import type { MailboxSecrets } from './mailboxSecrets';
 import type { ParserSupervisor } from './parser/parserSupervisor';
+import { protectedPaths } from './policy/protectedPaths';
 import type { PolicyEnv } from './policy/protectedPaths';
 import { forWorktree, resolveSandboxPolicy, resolveServicePolicy } from './policy/sandboxPolicy';
 import { isProviderKey, mcpSignsIn, providerSignInRoute, secretBinding, serviceBinding } from './secretBinding';
@@ -776,6 +777,17 @@ export class AgentHostSupervisor {
           console.error('[policy] could not resolve a service policy', err instanceof Error ? err.name : typeof err);
         }
         reply({ type: 'policy.service', requestId: message.requestId, policy });
+        return;
+      }
+      case 'policy.protected': {
+        let paths: string[] | null = null;
+        try {
+          paths = protectedPaths(this.options.policyEnv).deny;
+        } catch (err) {
+          // Without them no database file is opened; that is the safe way for this to fail.
+          console.error('[policy] could not resolve the protected places', err instanceof Error ? err.name : typeof err);
+        }
+        reply({ type: 'policy.protected', requestId: message.requestId, paths });
         return;
       }
       case 'system.trustRoots': {

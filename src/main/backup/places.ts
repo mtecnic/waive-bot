@@ -1,8 +1,10 @@
 import nodePath from 'node:path';
-import type { DoAgain, PlaceOffer } from '../../shared/backup';
+import type { DoAgain, PathHere, PlaceOffer } from '../../shared/backup';
 import type { Settings } from '../../shared/settings';
 import { isInsidePath, pathApiFor } from '../policy/protectedPaths';
+import { partOf } from './aside';
 import { isPlainName } from './names';
+import { shownLine, shownName } from './shown';
 
 /**
  * Places on the other PC that the settings name by their path. A backup can
@@ -10,6 +12,10 @@ import { isPlainName } from './names';
  * is on this PC already, one by one, and none of them is ticked beforehand.
  * A place under the old home or Documents folder is looked for under the new
  * one, and any other, where both PCs have the same system, where it was.
+ * What is found there may be a link. The owner is shown where it leads and
+ * agrees to that, and a folder or a database file is stored by that name, so a
+ * link that is turned elsewhere later changes nothing. A place nothing is ever
+ * opened in for a bot (policy/protectedPaths.ts) is not offered.
  *
  * Nothing from the backup is ever put into such a place. What a backup says
  * is a bot's folder may be one other programs start things from, and there is
@@ -135,6 +141,8 @@ export interface PlaceWorld {
   taken(path: string): boolean;
   /** Whether a bot may be given this folder at all on this PC. */
   usable(path: string): boolean;
+  /** The place a path leads to with every link on the way followed. Null where nothing is opened for a bot, and where it cannot be told. */
+  leadsTo(path: string): string | null;
   /** The folder a bot has on this PC when none was chosen for it. Null when there is no such place. */
   defaultFolder(botId: string): string | null;
 }
@@ -143,8 +151,8 @@ export interface PlaceWorld {
 export function offerPlaces(settings: Settings, world: PlaceWorld): PlaceOffer[] {
   const offers: PlaceOffer[] = [];
   rewrite(settings, world, (place) => {
-    const here = mapPlace(place, world)?.[0];
-    offers.push({ id: `p${offers.length}`, what: place.what, owner: place.owner, was: place.paths[0] ?? '', ...(here !== undefined ? { here } : {}), ...(place.changes === true ? { changes: true } : {}) });
+    const [first, ...also] = mapPlace(place, world) ?? place.paths.map((was): PathHere => ({ was }));
+    offers.push({ id: `p${offers.length}`, what: place.what, owner: place.owner, ...(first ?? { was: '' }), ...(also.length > 0 ? { also } : {}), ...(place.changes === true ? { changes: true } : {}) });
     return place.paths;
   });
   return offers;
@@ -152,13 +160,32 @@ export function offerPlaces(settings: Settings, world: PlaceWorld): PlaceOffer[]
 
 const A_FOLDER: ReadonlySet<Place['what']> = new Set(['bot-folder', 'extra-folder', 'watched-folder']);
 
-function mapPlace(place: Place, world: PlaceWorld): string[] | null {
-  const mapped = place.standing === true ? [...place.paths] : place.paths.map((path) => samePlaceHere(path, world.there, world.here));
-  if (!mapped.every((path) => path !== null)) return null;
-  // What is not there is no offer: nothing is made at a place a backup names.
-  if (!mapped.every((path) => (A_FOLDER.has(place.what) ? world.kind(path) === 'folder' : world.kind(path) !== null))) return null;
-  if ((place.what === 'bot-folder' || place.what === 'extra-folder') && !mapped.every((path) => world.usable(path))) return null;
-  return mapped;
+/** What a place is on this PC, path by path, or null when one of them is nothing that can be offered. */
+function mapPlace(place: Place, world: PlaceWorld): (PathHere & { here: string })[] | null {
+  const out: (PathHere & { here: string })[] = [];
+  for (const was of place.paths) {
+    const path = place.standing === true ? was : samePlaceHere(was, world.there, world.here);
+    if (path === null) return null;
+    // What is not there is no offer: nothing is made at a place a backup names.
+    const kind = world.kind(path);
+    if (kind === null || (A_FOLDER.has(place.what) && kind !== 'folder')) return null;
+    const leads = world.leadsTo(path);
+    if (leads === null || ((place.what === 'bot-folder' || place.what === 'extra-folder') && !world.usable(leads))) return null;
+    // A program is started by the name it has: many are links on purpose, and look at the name they were called by.
+    const mapped = place.what === 'program' ? { was, here: path, ...(samePath(leads, path, world.here.platform) ? {} : { leads }) } : { was, here: leads };
+    // Shown whole or not offered: with the end cut off it would say something else than what is used.
+    if (![mapped.here, leads].every((text) => shownLine(text) === text.replace(/\s+/g, ' ').trim())) return null;
+    out.push(mapped);
+  }
+  return out;
+}
+
+const samePath = (a: string, b: string, platform: NodeJS.Platform): boolean => isInsidePath(a, b, platform) && isInsidePath(b, a, platform);
+
+/** Whether a place is still what the owner was shown: the same paths, leading to the same places. */
+function asShown(offer: PlaceOffer, mapped: readonly PathHere[]): boolean {
+  const shown = [offer, ...(offer.also ?? [])];
+  return shown.length === mapped.length && shown.every(({ was, here, leads }, index) => here !== undefined && was === mapped[index]?.was && here === mapped[index].here && leads === mapped[index].leads);
 }
 
 /** New folders for the bots of one backup, all below the folder bots have by default, whatever the backup says. */
@@ -178,7 +205,7 @@ export class NewFolders {
     const name = isPlainName(basename(usual)) ? basename(usual) : 'bot';
     for (let n = 0; n < 1000; n += 1) {
       const path = n === 0 ? join(dirname(usual), name) : join(dirname(usual), `${name} (from the backup of ${this.madeAt.slice(0, 10)})${n === 1 ? '' : ` ${n}`}`);
-      if (this.given.has(path.toLowerCase()) || this.world.taken(path)) continue;
+      if (this.given.has(path.toLowerCase()) || this.world.taken(path) || this.world.taken(partOf(path))) continue;
       if (!this.world.usable(path)) return null;
       this.given.add(path.toLowerCase());
       return path;
@@ -196,9 +223,9 @@ export function applyPlaces(settings: Settings, offers: readonly PlaceOffer[], a
     index += 1;
     const was = place.paths[0] ?? '';
     // Only what was shown can be accepted, and it is worked out again: the page names the line and nothing else.
-    const mapped = offer !== undefined && offer.what === place.what && offer.was === was && offer.here !== undefined && accept.has(offer.id) ? mapPlace(place, world) : null;
-    if (mapped !== null && mapped[0] === offer?.here) return mapped;
-    if (place.what !== 'bot-folder') open.set(place.what, [...(open.get(place.what) ?? []), `${place.owner}: ${was}`]);
+    const mapped = offer !== undefined && offer.what === place.what && offer.here !== undefined && accept.has(offer.id) ? mapPlace(place, world) : null;
+    if (offer !== undefined && mapped !== null && asShown(offer, mapped)) return mapped.map((path) => path.here);
+    if (place.what !== 'bot-folder') open.set(place.what, [...(open.get(place.what) ?? []), `${shownName(place.owner)}: ${was}`]);
     return null;
   });
   return { settings: changed, again: [...open].map(([what, names]) => ({ what, names, count: names.length })) };

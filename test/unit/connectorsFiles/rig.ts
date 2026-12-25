@@ -54,7 +54,7 @@ export function createFilesRig(options: { settings: Record<string, unknown>; sta
   const redeemed: { token: ApprovalToken; payload: unknown }[] = [];
   const parsed: { name: string; bytes: number }[] = [];
   const logs: string[] = [];
-  const deps: ConnectorDeps = { credential: () => Promise.resolve({}), tunnel: noTunnel, settings: () => settings, now: () => new Date('2026-06-01T00:00:00.000Z'), log: (message) => void logs.push(message) };
+  const deps: ConnectorDeps = { credential: () => Promise.resolve({}), tunnel: noTunnel, protectedPlaces: () => Promise.resolve(['/nowhere/protected']), settings: () => settings, now: () => new Date('2026-06-01T00:00:00.000Z'), log: (message) => void logs.push(message) };
   const service = createConnectorService({ registry, handlers: [createFilesHandler()], deps });
   service.sync(settings);
   const spill: SpillStore = {

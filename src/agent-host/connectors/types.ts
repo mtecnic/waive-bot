@@ -18,6 +18,8 @@ export interface ConnectorDeps {
    */
   credential(connectorId: string, botId: string): Promise<ConnectorCredential | 'not-answering' | null>;
   tunnel: TunnelOpener;
+  /** Asks main, per call: the places on this computer nothing is opened in, whatever a connection names. Null when main did not say. */
+  protectedPlaces(): Promise<string[] | null>;
   settings(): Settings;
   now(): Date;
   log: Log;

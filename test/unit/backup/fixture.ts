@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { openOutboxStore } from '../../../src/agent-host/mail/outbox';
@@ -9,7 +9,8 @@ import { AuditLog } from '../../../src/main/audit/auditLog';
 import type { MakeDeps } from '../../../src/main/backup/make';
 import type { OpenDeps } from '../../../src/main/backup/open';
 import type { PcPlaces, PlaceWorld } from '../../../src/main/backup/places';
-import { resolveSandboxPolicy } from '../../../src/main/policy/sandboxPolicy';
+import type { PolicyEnv } from '../../../src/main/policy/protectedPaths';
+import { openPlaceOf, resolveSandboxPolicy } from '../../../src/main/policy/sandboxPolicy';
 import type { Cipher } from '../../../src/main/vault';
 import { Vault } from '../../../src/main/vault';
 import { Settings } from '../../../src/shared/settings';
@@ -48,7 +49,8 @@ export interface Pc {
 }
 
 export function makePc(name: string): Pc {
-  const root = mkdtempSync(join(tmpdir(), `waivebot-backup-${name}-`));
+  // By its real name: places are shown and stored by theirs.
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), `waivebot-backup-${name}-`)));
   const home = join(root, `home-${name}`);
   const pc = { root, home, documents: join(home, 'Documents'), dir: join(root, 'data'), cipher: new PcCipher(name) };
   mkdirSync(pc.documents, { recursive: true });
@@ -66,9 +68,13 @@ export function put(root: string, path: string, content: string | Buffer): void 
 
 export const placesOf = (pc: Pc): PcPlaces => ({ platform: process.platform, home: pc.home, documents: pc.documents });
 
+const policyEnv = (pc: Pc): PolicyEnv => ({ platform: process.platform, homeDir: pc.home, documentsDir: pc.documents, userDataDir: pc.dir, tempDir: join(pc.root, 'tmp'), env: {} });
+
 export function botFolder(pc: Pc, settings: Settings, botId: string): string | null {
-  return resolveSandboxPolicy(settings, botId, { platform: process.platform, homeDir: pc.home, documentsDir: pc.documents, userDataDir: pc.dir, tempDir: join(pc.root, 'tmp'), env: {} })?.workspaceRoot ?? null;
+  return resolveSandboxPolicy(settings, botId, policyEnv(pc))?.workspaceRoot ?? null;
 }
+
+export const leadsTo = (pc: Pc, path: string): string | null => openPlaceOf(path, policyEnv(pc));
 
 /** The settings of the old PC: every kind of thing that lets something run without asking is switched on in them. */
 export function oldSettings(pc: Pc): Settings {
@@ -120,6 +126,7 @@ export function worldOf(pc: Pc, there: PcPlaces): PlaceWorld {
     },
     taken: (path) => lstatSync(path, { throwIfNoEntry: false }) !== undefined,
     usable: (path) => botFolder(pc, Settings.parse({ bots: [{ id: 'check', name: 'check', workspaceRoot: path }] }), 'check') !== null,
+    leadsTo: (path) => leadsTo(pc, path),
     defaultFolder: (id) => join(pc.documents, 'waivebot', id),
   };
 }
@@ -146,7 +153,7 @@ export async function fillPc(pc: Pc, now: Date): Promise<void> {
   put(dir, 'flows/runs/abcdef0123.json', '{"id":"abcdef0123"}');
   put(dir, 'fleet/tasks.json', '{"version":1,"tasks":[],"inbox":[{"id":"i1","carryOn":"due"},{"id":"i2","carryOn":"started"}]}');
   put(dir, 'fleet/reports/t1.md', 'Done.');
-  put(dir, 'reminders/due.json', '{"version":1,"due":[]}');
+  put(dir, 'reminders/due.json', '{"version":1,"due":[{"id":"r1"}]}');
   put(dir, 'results/state.json', '{"version":1,"choices":[],"reminders":null,"waiting":[{"text":"to be sent"}],"handled":[],"sentAt":[],"heldBack":{"count":2}}');
   put(dir, 'watch/watch.json', '{}');
   put(dir, 'skills/manifest.json', JSON.stringify({ version: 1, skills: { summarise: { name: 'summarise', path: 'summarise', state: 'reviewed', where: 'installed', hash: 'b'.repeat(64), pinnedHash: 'b'.repeat(64), reviewedAt: now.toISOString(), findings: [], description: 'Be brief' } } }));
