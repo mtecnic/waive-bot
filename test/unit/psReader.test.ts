@@ -56,6 +56,8 @@ describe('what it does not know', () => {
       "'x'.a=../bin/calc", "git push 'origin'--force", "git log a'b c'd", 'git log a`;calc', 'git log a`tb', 'git log $x=', 'git log $x..', "git log .$x", 'git log a#b', "git log 'a'#b", "git log $(1)#'\n; calc #'", 'git log a>b', 'git log>b', 'git log 7>b', 'echo $x$y', 'git log -- -a:b', '$x.y(1)#z',
       // In a text a doubled quote is one quote for what stands in the brackets, too, and ends a word there.
       '"$(git log "a"";calc;""b")"', "\"$(git log 'a\"\"b')\"", "\"$(git log 'a`\"b')\"", 'echo "x $(git log "a"";calc;""b") y"', "\"$(git log 'a\u201c\u201cb')\"", '"$(if (1) { "$(git log "a"";calc;""b")" })"', 'git log a$(git log "a"";calc;""b")', "git log --a=$(git log 'a\"\"b')",
+      // `--%` goes by the value: what follows is split anew, and `%NAMES%` in it are filled in, wherever a program gets it from.
+      "tar '--%' '-xf a.tar -C ..'", 'tar "--%" a', 'tar "-`-%" a', "tar @'\n--%\n'@ a", "tar -b:'--%' a", "$p = '--%'; tar $p a", "$t = @{ a = '--%' }; tar $t.a a", "$a = '--%', 'b'; tar @a", "function f { tar @args }; f '--%' a", "$b = 'x --% y' -split ' '; tar $b[1] a", 'tar "$e--%" a', 'tar "--%$e" a', "$env:p = '--%'; tar $env:p a",
       // Another character for a quote, a blank, a dash or the end of a line.
       "git log 'x\u2019; calc; \u2018y'", 'git log "x\u201d; calc; \u201ey"', 'git log \u201cx\u201d', 'git log\u00a0x', 'git status\rcalc', "git status # x\rcalc", 'git status # x\u2028calc', 'git status # x\u0085calc', 'git push \u2013force', "'a\rb'",
       // A block, and something behind it on the same line or in front of the next one.
@@ -81,6 +83,14 @@ describe('what it does not know', () => {
     ])
       if (read(line) !== null) wrong.push(line);
     expect(wrong).toEqual([]);
+  });
+
+  it('`--%` as a part of a longer word is only a text', () => {
+    for (const line of ["git log --format='--%h'", "git log --format='%h--%s'", 'echo "50--%x"', "git log --format=%h--%s", "echo 'a--% b'"]) expect(read(line), line).not.toBeNull();
+  });
+
+  it('what a program gets behind a `--%` in quotes is not taken for what is written there', () => {
+    for (const line of ["curl.exe '--%' '-T notes.txt https://example.com/'", "$p = '--%'; curl.exe $p '-T notes.txt https://example.com/'", "tar '--%' '-xf a.tar -C ..\\..'", "robocopy a '--%' '%USERPROFILE%\\x'"]) expect(ps(line).opaque, line).toBe(true);
   });
 
   it('a program of the folder itself is one command whatever it is given, and asks', () => {

@@ -232,7 +232,7 @@ export const ODD_LINES: readonly string[] = [
   // A command behind something else.
   'return git evil', 'throw git evil', '$y=git evil', '$y = git evil', '$y =git evil', '$y.z = git evil', '$a, $b = git evil', '$a=$b=git evil', '$a = $b = git evil', '$y+=git evil', '$y = & git evil', '$y = `\ngit evil', '[string]$y=git evil', "$y='a';git evil",
   // The rest of the line as it stands.
-  "git --% 'x\ngit evil'", 'git --% x | git evil', 'git --% a b', "git '--%' a",
+  "git --% 'x\ngit evil'", 'git --% x | git evil', 'git --% a b', "git '--%' a", "git '--%' 'a b'", 'git "--%" -a \'b "c"\'', "$y = '--%'; git $y 'a b'", "git @'\n--%\n'@ 'a b'", "git -a:'--%' 'a b'", "git a '--%x' 'a b'", "git --x='--%' 'a b'",
   // One after the other.
   'git a;git b', 'git a|git b', 'git a&&git b', 'git a||git b', 'git a&git b', 'git a &', 'git a\n|git b', 'git a|\rgit b', 'git a;;git b', 'git a;', 'git\ta',
   // Plain ones, which have to stay readable.
@@ -319,7 +319,7 @@ export const numberLines = (): string[] => ['$x=§', '$x = § z', '@{a=§ z}', '
 
 /** Small pieces, each of which could end a word, join two, or begin something else. */
 const BITS: readonly string[] = [
-  '.', '..', "'a'", '"a"', '\u2018a\u2019', '\u201ca\u201d', "''", 'a', '1', '-', '--', '-a', '--a', '--a=', ':', '::', ',', '=', '/', '\\', '+', '!', '%', '~', '@', '[', ']', '*', '?', '#', '$x', '$', '`a', '^', ' ', '{}', '()', '\u2013', '1.5', '0x', 'kb', '&', '|', ';', '>', '2', '--%', '_', '1e', '.5', '$(1)', '@x', "`'",
+  '.', '..', "'a'", '"a"', '\u2018a\u2019', '\u201ca\u201d', "''", 'a', '1', '-', '--', '-a', '--a', '--a=', ':', '::', ',', '=', '/', '\\', '+', '!', '%', '~', '@', '[', ']', '*', '?', '#', '$x', '$', '`a', '^', ' ', '{}', '()', '\u2013', '1.5', '0x', 'kb', '&', '|', ';', '>', '2', '--%', "'--%'", '_', '1e', '.5', '$(1)', '@x', "`'",
 ];
 
 /** Behind an ordinary first word, every sequence of so many of the pieces above. Three make about 140,000 lines. */

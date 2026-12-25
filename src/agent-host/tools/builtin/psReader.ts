@@ -146,6 +146,12 @@ const TYPE_ALONE = /[ \t]*(?:[;|)},\]]|-(?:eq|ne|and|or|xor)[ \t]|\r?\n|$)/iy;
 const NAME = /[a-z_][\w.+-]*(?=[\s;|)}{]|$)|7za?(?=\s)|[%?](?=[\s{])|(?:[a-z]:|\.{1,2}|~|\\\\[\w.-]+)?[\\/][\w.\\/~+-]*[\w](?=[\s;|)}]|$)|[a-z_][\w.-]*[\\/][\w.\\/~+-]*[\w](?=[\s;|)}]|$)/iy;
 const BARE = /[\p{L}\p{N}_.=+/\\^~%*?][\p{L}\p{N}_.:=+/\\^~@%*?![\]-]*/uy;
 const BARE_ON = /[\p{L}\p{N}_.:=+/\\^~@%*?![\]-]+/uy;
+/**
+ * `--%`, which tells PowerShell to hand a program everything behind it split anew and with `%NAMES%` filled in. It
+ * goes by the value and not by how it is written: `'--%'` does it, and so does a variable, a table or a list that
+ * holds it. So a text that is this word, or has it between blanks (`.Split(' ')`), makes a line unknown wherever it stands.
+ */
+const STOPS_READING = /(?:^|\s)--%(?:\s|$)/;
 /** A word a program is given exactly as it stands. The same shapes as in the second reading (main/approvals/gitCheck.ts). */
 const PLAIN_WORD = /^(?:[a-z0-9_.:=+/\\^%][a-z0-9_.:=+/\\^~@%-]*|--(?:[a-z][a-z0-9_.:=+/\\^~@%-]*)?|-[a-z0-9][a-z0-9_=+/\\^~@%-]*)$/i;
 
@@ -1076,6 +1082,8 @@ class Reader {
   private string(): PsWord {
     const at = this.at;
     const word = this.quoted();
+    // With something worked out in it (`"$x--%"`), that may be nothing at all.
+    if (word.known ? STOPS_READING.test(word.text) : word.text.includes('--%')) this.no();
     this.loose.push({ at, word });
     return word;
   }
