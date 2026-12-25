@@ -95,6 +95,44 @@ test('P-301: from another view the run badge says work is going on, opens its ch
   await turnOver(page);
 });
 
+test('when a task starts or ends while another page is open, nothing on that page moves', async () => {
+  const { app, page, server } = await launch();
+  await waitForPicker(page, 'mock/mock-model');
+  // The strip above the page is there from the first task on.
+  await send(page, 'hello');
+  await turnOver(page);
+  await expect(page.getByTestId('meters-bar')).toBeVisible();
+  server.setScenario({ name: 'slow', delayMs: 250, text: 'one two three four five six seven eight' });
+  const tab = page.getByTestId('mail-tab-messages');
+  const badge = page.getByTestId('run-badge');
+  const startAndOpenMail = async (): Promise<void> => {
+    await openPlace(page, 'chat');
+    await send(page, 'A longer question, so that the line about the running task has a long name to show beside what it is using');
+    await page.getByTestId('nav-mail').click();
+    await expect(badge).toBeVisible();
+  };
+
+  await page.getByTestId('nav-mail').click();
+  const idle = await tab.boundingBox();
+  await startAndOpenMail();
+  expect(await tab.boundingBox()).toEqual(idle);
+  await expect(badge).toHaveCount(0);
+  expect(await tab.boundingBox()).toEqual(idle);
+
+  // In a narrow window the running task has a row of its own. When the task ends the row stays, until another page is opened.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(820, 700));
+  await expect.poll(() => page.evaluate('window.innerWidth')).toBeLessThan(840);
+  const narrowIdle = await tab.boundingBox();
+  await startAndOpenMail();
+  const narrow = await tab.boundingBox();
+  expect(narrow!.y).toBeGreaterThan(narrowIdle!.y);
+  await expect(badge).toHaveCount(0);
+  expect(await tab.boundingBox()).toEqual(narrow);
+  await openPlace(page, 'memory');
+  await page.getByTestId('nav-mail').click();
+  expect(await tab.boundingBox()).toEqual(narrowIdle);
+});
+
 test('Stop ends a slow stream and the server sees the disconnect', async () => {
   const { page, server } = await launch();
   await waitForPicker(page, 'mock/mock-model');

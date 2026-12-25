@@ -1483,7 +1483,9 @@ button.ob-link:active:not(:disabled) {
 .shell-header {
   display: flex;
   align-items: center;
-  /* A running task's line and the meters do not fit side by side in a narrow window: the meters move below. */
+  /* As high as a running task's line, also while nothing runs: see ShellHeader. */
+  min-height: 42px;
+  /* In a narrow window that line and the meters do not fit side by side: the meters move below. */
   flex-wrap: wrap;
   gap: var(--space-1) var(--space-3);
   padding: var(--space-1) var(--space-4);
