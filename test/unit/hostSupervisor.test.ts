@@ -485,6 +485,22 @@ describe('the supervisor answers for what only main may decide', () => {
     w.stop();
   });
 
+  it('ends the choice for finding by meaning when the host says the model is passed on, and no other choice', async () => {
+    const MODEL = 'openai/text-embedding-3-small';
+    const w = await start({ providers: [OPENAI], roles: { main: 'openai/chat', memory: MODEL } });
+    const before = w.settings.current;
+    // The owner chose another one meanwhile, or this is a message that names something else.
+    for (const model of ['openai/another', 'openai/chat']) w.child.say({ type: 'meaning.passedOn', model });
+    await settle();
+    expect(w.settings.current).toBe(before);
+    w.child.say({ type: 'meaning.passedOn', model: MODEL, roles: { main: 'openai/another' } });
+    await settle();
+    expect(w.settings.current.roles).toEqual({ ...before.roles, memory: undefined });
+    expect('memory' in w.settings.current.roles).toBe(false);
+    expect({ ...w.settings.current, roles: null }).toEqual({ ...before, roles: null });
+    w.stop();
+  });
+
   it('keeps one provider entry for the model runner, always on this computer, and removes it again', async () => {
     const w = await start({ providers: [OPENAI] });
     w.child.say({ type: 'runtime.provider', port: 8123, model: 'qwen3-8b-q4', perSlotContext: 8192 });

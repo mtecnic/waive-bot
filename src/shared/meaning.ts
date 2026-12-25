@@ -34,6 +34,10 @@ export const MeaningTrouble = z.enum([
   'budget',
   /** The owner paused all bots. */
   'paused',
+  /** What a model made of the lines cannot be saved on this computer right now: another program holds the file, or there is no room. */
+  'not-saved',
+  /** It cannot be saved on this computer at all, and the service on the internet was sent all of the memory once today. */
+  'once-a-day',
 ]);
 export type MeaningTrouble = z.infer<typeof MeaningTrouble>;
 
@@ -53,12 +57,16 @@ export const MeaningStatus = z
     leftOut: Lines,
     /** Lines the service would not take: found by their words only. */
     skipped: Lines,
+    /** False while what the model made of the lines is only held until the app is closed. */
+    saved: z.boolean(),
     trouble: MeaningTrouble.nullable(),
+    /** Only while it is off: it was switched off because this service, an Ollama, now passes the chosen model on to the internet. */
+    passedOnBy: z.string().min(1).max(200).nullable(),
   })
   .strict();
 export type MeaningStatus = z.infer<typeof MeaningStatus>;
 
-export const MEANING_OFF: MeaningStatus = { model: null, looked: false, lines: 0, ready: 0, leftOut: 0, skipped: 0, trouble: null };
+export const MEANING_OFF: MeaningStatus = { model: null, looked: false, lines: 0, ready: 0, leftOut: 0, skipped: 0, saved: true, trouble: null, passedOnBy: null };
 
 /** One model the owner can pick. */
 export interface MeaningModel {
@@ -69,7 +77,7 @@ export interface MeaningModel {
   service: string;
   /** Where the lines of memory would go. A model an Ollama on this computer only passes on is 'online'. */
   where: ProviderLocation;
-  /** The host they would go to. */
+  /** The host they would go to. Empty when a service that passes them on does not give a full address. */
   host: string;
   /** The service, an Ollama, does not run this model itself: it hands everything on to `host`. */
   passedOn?: true;
@@ -105,7 +113,8 @@ function destination(provider: ProviderConfig): string {
 export interface MeaningEnded {
   /** The service that was chosen, as the owner named it. */
   service: string;
-  why: 'moved' | 'removed';
+  /** 'passed-on': an Ollama hands the model on to a service on the internet by now. The settings do not show that; the agent host finds it (`MeaningStatus.passedOnBy`). */
+  why: 'moved' | 'removed' | 'passed-on';
 }
 
 /** What became of the service that was chosen in `before`: null when the memory would still go where it went, or when none was chosen. */

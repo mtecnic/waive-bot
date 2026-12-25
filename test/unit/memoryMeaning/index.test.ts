@@ -73,7 +73,10 @@ describe.each(kinds)('the index of vectors: %s', (_name, make) => {
     expect(index.dim()).toBe(3);
     index.dropFile('books', 'MEMORY.md');
     expect(index.files().map((file) => file.scope).sort()).toEqual(['mail', 'shared']);
-    index.clear();
+    expect(index.clearedOn()).toBeUndefined();
+    index.clear('2026-12-24');
+    index.clear('2026-12-25');
+    expect(index.clearedOn()).toBe('2026-12-25');
     expect(index.dim()).toBeUndefined();
     expect(index.files()).toEqual([]);
     expect((await index.scan({ scopes: ['shared'], vector: unit(0, 0, 1), count: 5, minScore: -1, current: always })).compared).toBe(0);

@@ -32,7 +32,7 @@ const Facts = z
 
 const SearchArgs = z.object({
   query: z.string().trim().min(1).max(300).describe('A few words to look for, such as a name or a topic.'),
-  limit: z.number().int().min(1).max(20).optional().describe('How many matches to return (default 8).'),
+  limit: z.number().int().min(1).max(20).optional().describe('About how many matches to return (default 8).'),
 });
 type SearchArgs = z.infer<typeof SearchArgs>;
 

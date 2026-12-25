@@ -1,9 +1,11 @@
+import { emptyWal } from '../storage/sqlite';
 import type { SqliteDb } from '../storage/sqlite';
 
 /**
  * The vectors of memory lines, one row per line, in a file of its own (memory/vectors.sqlite), or in this process
  * where there is no SQLite. It holds nothing that is not in the Markdown files (a position, a fingerprint of the
  * text, and numbers a model made from it) and no text at all; it can be deleted at any time and is filled again.
+ * A row that is deleted leaves the file as well: it is overwritten, and `sweep` empties the write-ahead file.
  *
  * Search is a plain comparison with every line of the scopes asked for. No clever structure: for the most lines
  * there can be (`MAX_MEANING_LINES`) it takes a fraction of a second, it never misses a line, and there is nothing
@@ -11,7 +13,7 @@ import type { SqliteDb } from '../storage/sqlite';
  */
 
 /** Any other version of the layout is dropped and built again, as in ftsIndex.ts. */
-export const VECTOR_SCHEMA_VERSION = 1;
+export const VECTOR_SCHEMA_VERSION = 2;
 
 /** Lines compared before anything else gets a turn. */
 const PAGE_LINES = 256;
@@ -55,7 +57,17 @@ export interface VectorIndex {
   dropFile(scope: string, path: string): void;
   /** The length of the vectors in it, or undefined while it is empty. */
   dim(): number | undefined;
-  clear(): void;
+  /** Everything goes, because the model gives vectors of another length now. `day` is kept: the last one this happened on. */
+  clear(day: string): void;
+  clearedOn(): string | undefined;
+  /** After rows were deleted or replaced: nothing of them stays in the files. Without such rows it does nothing. */
+  sweep(): void;
+  /**
+   * The host on the internet the owner said yes to, for a model that an Ollama only passes on. It is kept beside
+   * the vectors because it goes when they go: with "Off", or with another model.
+   */
+  agreed(): string | undefined;
+  agree(host: string): void;
   /** The nearest lines, nearest first, and how many lines were compared. */
   scan(query: ScanQuery): Promise<{ near: NearLine[]; compared: number }>;
   close(): void;
@@ -103,15 +115,24 @@ const TABLE =
 
 /** Opens the index for one model in an open database. Rows of any other model go: their numbers mean nothing beside this one's. */
 export function createSqliteVectors(db: SqliteDb, model: string): VectorIndex {
+  // For this connection, so each time: what is deleted is overwritten, not only unlinked (as in mail/store.ts).
+  db.exec('PRAGMA secure_delete = ON');
+  let deleted = false;
   const found = Number(db.prepare('PRAGMA user_version').get()?.['user_version']);
-  const build = (): void =>
+  const build = (): void => {
+    deleted = true;
     db.transaction(() => {
       db.exec('DROP TABLE IF EXISTS memory_vectors');
+      db.exec('DROP TABLE IF EXISTS memory_vectors_agreed');
+      db.exec('CREATE TABLE memory_vectors_agreed (host TEXT NOT NULL)');
+      db.exec('DROP TABLE IF EXISTS memory_vectors_cleared');
+      db.exec('CREATE TABLE memory_vectors_cleared (day TEXT NOT NULL)');
       db.exec(TABLE);
       db.exec('CREATE INDEX memory_vectors_hash ON memory_vectors (hash)');
       db.exec('CREATE INDEX memory_vectors_scope ON memory_vectors (scope)');
       db.exec(`PRAGMA user_version = ${VECTOR_SCHEMA_VERSION}`);
     });
+  };
   if (found !== VECTOR_SCHEMA_VERSION || db.prepare('SELECT 1 FROM memory_vectors WHERE model <> ? LIMIT 1').get(model) !== undefined) build();
 
   const files = db.prepare('SELECT DISTINCT scope, path FROM memory_vectors');
@@ -119,8 +140,10 @@ export function createSqliteVectors(db: SqliteDb, model: string): VectorIndex {
   const byHash = db.prepare('SELECT dim, vector FROM memory_vectors WHERE hash = ? LIMIT 1');
   const dropLine = db.prepare('DELETE FROM memory_vectors WHERE scope = ? AND path = ? AND line = ?');
   const dropAll = db.prepare('DELETE FROM memory_vectors WHERE scope = ? AND path = ?');
-  const put = db.prepare('INSERT OR REPLACE INTO memory_vectors (scope, path, line, hash, model, dim, vector) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  const put = db.prepare('INSERT INTO memory_vectors (scope, path, line, hash, model, dim, vector) VALUES (?, ?, ?, ?, ?, ?, ?)');
   const anyDim = db.prepare('SELECT dim FROM memory_vectors LIMIT 1');
+  const lastCleared = db.prepare('SELECT day FROM memory_vectors_cleared LIMIT 1');
+  const agreedTo = db.prepare('SELECT host FROM memory_vectors_agreed LIMIT 1');
   const page = db.prepare('SELECT rowid AS id, path, line, hash, dim, vector FROM memory_vectors WHERE scope = ? AND rowid > ? ORDER BY rowid LIMIT ?');
 
   return {
@@ -134,16 +157,45 @@ export function createSqliteVectors(db: SqliteDb, model: string): VectorIndex {
     update(scope, path, drop, rows) {
       if (drop.length === 0 && rows.length === 0) return;
       db.transaction(() => {
-        for (const line of drop) dropLine.run(scope, path, line);
+        for (const line of [...drop, ...rows.map((row) => row.line)]) if (Number(dropLine.run(scope, path, line).changes) > 0) deleted = true;
         for (const row of rows) put.run(scope, path, row.line, row.hash, model, row.vector.length, toBytes(row.vector));
       });
     },
-    dropFile: (scope, path) => void dropAll.run(scope, path),
+    dropFile(scope, path) {
+      dropAll.run(scope, path);
+      deleted = true;
+    },
     dim() {
       const value = anyDim.get()?.['dim'];
       return typeof value === 'number' ? value : undefined;
     },
-    clear: build,
+    clear(day) {
+      db.transaction(() => {
+        db.exec('DELETE FROM memory_vectors');
+        db.exec('DELETE FROM memory_vectors_cleared');
+        db.prepare('INSERT INTO memory_vectors_cleared (day) VALUES (?)').run(day);
+      });
+      deleted = true;
+    },
+    clearedOn() {
+      const day = lastCleared.get()?.['day'];
+      return typeof day === 'string' ? day : undefined;
+    },
+    sweep() {
+      if (!deleted) return;
+      deleted = false;
+      emptyWal(db);
+    },
+    agreed() {
+      const host = agreedTo.get()?.['host'];
+      return typeof host === 'string' ? host : undefined;
+    },
+    agree(host) {
+      db.transaction(() => {
+        db.exec('DELETE FROM memory_vectors_agreed');
+        db.prepare('INSERT INTO memory_vectors_agreed (host) VALUES (?)').run(host);
+      });
+    },
     async scan(query) {
       const nearest = best(query);
       let compared = 0;
@@ -183,6 +235,8 @@ export function createVectorsInMemory(): VectorIndex {
     scopes.clear();
     texts.clear();
   };
+  let host: string | undefined;
+  let cleared: string | undefined;
   return {
     kind: 'memory',
     files: () => [...scopes].flatMap(([scope, paths]) => [...paths.keys()].map((path) => ({ scope, path }))),
@@ -211,7 +265,14 @@ export function createVectorsInMemory(): VectorIndex {
       scopes.get(scope)?.delete(path);
     },
     dim: () => texts.values().next().value?.vector.length,
-    clear,
+    clear(day) {
+      clear();
+      cleared = day;
+    },
+    clearedOn: () => cleared,
+    sweep: () => undefined,
+    agreed: () => host,
+    agree: (to) => void (host = to),
     async scan(query) {
       const nearest = best(query);
       let compared = 0;

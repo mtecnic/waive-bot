@@ -18,7 +18,7 @@ export function MeaningSection() {
   const chosen = useAppStore((s) => s.settings?.roles.memory);
   // The services as far as they matter here: another one connected, switched off or moved means another list.
   const services = useAppStore((s) => JSON.stringify((s.settings?.providers ?? []).map((p) => [p.id, p.label, p.enabled, p.baseUrl, p.local, p.location, p.adapter, p.preset])));
-  const ended = useAppStore((s) => s.meaningEnded);
+  const changed = useAppStore((s) => s.meaningEnded);
   const download = useAppStore((s) => s.modelDownload);
   const seen = useAppStore((s) => s.modelDownloadSeen);
   const [listing, setListing] = useState<Listing>({ state: 'reading' });
@@ -41,12 +41,14 @@ export function MeaningSection() {
   }, []);
   // A download that is over changes what Ollama has.
   const arrived = download.state === 'done' ? download.run : null;
-  useEffect(read, [read, services, arrived]);
+  // An Ollama that passes the chosen model on by now has another place for it in the list, too.
+  const passedOnBy = status?.passedOnBy ?? null;
+  useEffect(read, [read, services, arrived, passedOnBy]);
   // What the list and an open question say about where the memory would go was true of the services as they were.
   useEffect(() => {
     setAsked(null);
     setListing({ state: 'reading' });
-  }, [services]);
+  }, [services, passedOnBy]);
 
   // And so does a service that is back: what it has was missing from the list.
   const trouble = status?.trouble ?? null;
@@ -96,6 +98,8 @@ export function MeaningSection() {
   // While Ollama fetches the model, and until the owner has seen how that ended.
   const downloading = own && (download.state === 'running' || download.run !== seen);
   const offer = downloading || (listing.state === 'ready' && models.length === 0 && listing.ollamaHere);
+  // The settings do not say that Ollama passes a model on; the part that asks for it found out.
+  const ended = changed ?? (passedOnBy !== null ? ({ service: passedOnBy, why: 'passed-on' } as const) : null);
   const says = chosen !== undefined && status !== null && status.model === chosen ? statusWords(status) : null;
 
   return (

@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startAgentHost } from '../../../src/agent-host/index';
 import type { AgentHost } from '../../../src/agent-host/index';
 import type { ParentPortLike } from '../../../src/agent-host/mainLink';
-import { HostEvent } from '../../../src/shared/ipc';
+import { openSqlite } from '../../../src/agent-host/storage/sqlite';
+import { HostControlRequest, HostEvent } from '../../../src/shared/ipc';
 import { mockEmbeddings } from '../../fixtures/mockEmbeddings';
 import type { MockEmbeddings } from '../../fixtures/mockEmbeddings';
 import { removeTempDirAsync } from '../../fixtures/platform';
@@ -80,6 +81,30 @@ describe('finding by meaning in the agent host', () => {
     expect((await rpc({ method: 'memory.meaning' }))['value']).toMatchObject({ model: null });
     expect(existsSync(join(dir, 'memory', 'vectors.sqlite'))).toBe(false);
     expect((await rpc({ method: 'memory.search', scope: 'shared', query: 'a complaint' }))['value']).toEqual([]);
+  });
+
+  it('has main end the choice when Ollama passes the model on to the internet, unless the owner picked it from a list that said so', async () => {
+    service.models = [{ id: 'nomic-embed-text:latest', remoteHost: 'https://gateway.example.net' }];
+    start(MODEL);
+    await vi.waitFor(() => expect(sent.filter((m) => m.type === 'meaning.passedOn')).toEqual([{ type: 'meaning.passedOn', model: MODEL }]), 10_000);
+    expect(HostControlRequest.safeParse({ type: 'meaning.passedOn', model: MODEL }).success).toBe(true);
+    expect(events('memory.meaning').at(-1)?.['status']).toMatchObject({ model: null, passedOnBy: 'Ollama' });
+    expect(service.calls).toEqual([]);
+
+    deliver({ type: 'settings.changed', settings: settings() });
+    expect((await rpc({ method: 'memory.meaningModels' }))['value']).toMatchObject({ models: [{ ref: MODEL, where: 'online', host: 'gateway.example.net', passedOn: true }] });
+    deliver({ type: 'settings.changed', settings: settings(MODEL) });
+    await ready(1);
+    expect(sent.filter((m) => m.type === 'meaning.passedOn')).toHaveLength(1);
+  });
+
+  it('takes what the owner deleted out of the index at once', async () => {
+    start(MODEL);
+    await ready(1);
+    expect((await rpc({ method: 'memory.reset', scope: 'shared' }))['ok']).toBe(true);
+    const db = openSqlite(join(dir, 'memory', 'vectors.sqlite'));
+    expect(db.prepare('SELECT count(*) AS n FROM memory_vectors').get()).toEqual({ n: 0 });
+    db.close();
   });
 
   it('ends its request when the app is closed, and closes its file', async () => {

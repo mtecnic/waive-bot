@@ -60,6 +60,8 @@ export interface MockModel {
 
 export interface MockEmbeddings {
   calls: EmbedCall[];
+  /** The models Ollama was asked about (/api/show), in order. */
+  shown: string[];
   /** Every text that was sent, in order. */
   texts(): string[];
   /** Asked before every answer; undefined answers properly. */
@@ -68,6 +70,8 @@ export interface MockEmbeddings {
   dim: number;
   /** Leave the count of tokens out of the answer. */
   silentTokens: boolean;
+  /** Give no answer to /api/show. */
+  showFails: boolean;
   /** How many requests that were left hanging were broken off by the app. */
   cutOff: number;
   models: MockModel[];
@@ -96,8 +100,10 @@ export function mockEmbeddings(options: { models?: MockModel[] } = {}): MockEmbe
     if (method === 'GET' && path === '/api/version') return json({ version: '0.14.0' });
     if (method === 'GET' && path === '/v1/models') return json({ object: 'list', data: mock.models.map((m) => ({ id: m.id, object: 'model' })) });
     if (method === 'POST' && path === '/api/show') {
+      mock.shown.push(String(body['model']));
+      if (mock.showFails) return 'drop';
       const model = mock.models.find((m) => m.id === body['model']);
-      return model === undefined ? { status: 404, headers: {}, body: '{}' } : json({ ...(model.capabilities !== undefined ? { capabilities: model.capabilities } : {}), model_info: {} });
+      return model === undefined ? { status: 404, headers: {}, body: '{}' } : json({ ...(model.capabilities !== undefined ? { capabilities: model.capabilities } : {}), ...(model.remoteHost !== undefined ? { remote_host: model.remoteHost, remote_model: model.id } : {}), model_info: {} });
     }
     if (method === 'POST' && path === '/api/pull') {
       // Ollama's answer is one JSON object per line, the last of them "success".
@@ -137,10 +143,12 @@ export function mockEmbeddings(options: { models?: MockModel[] } = {}): MockEmbe
 
   const mock: MockEmbeddings = {
     calls: [],
+    shown: [],
     texts: () => mock.calls.flatMap((call) => call.input),
     behave: () => undefined,
     dim: MOCK_DIM,
     silentTokens: false,
+    showFails: false,
     cutOff: 0,
     models: options.models ?? [{ id: 'nomic-embed-text:latest' }],
 

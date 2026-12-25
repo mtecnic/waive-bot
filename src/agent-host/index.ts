@@ -764,9 +764,9 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
     const words = createMemoryStore(join(dir, 'memory'), {
       openDb: openSqlite,
       now,
-      onChange: () => {
+      onChange: (cleared) => {
         link.notify({ type: 'event', event: 'memory.changed' });
-        meaning.memoryChanged();
+        meaning.memoryChanged(cleared);
       },
     });
     const meaningWaits = testOverrides.memoryMeaning;
@@ -780,6 +780,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       yieldToChat: (signal) => runs.yieldToChat(signal),
       working: () => runs.activeWorkers() > 0,
       onStatus: (status) => link.notify({ type: 'event', event: 'memory.meaning', status }),
+      switchOff: (model) => link.meaningPassedOn(model),
       now,
       log,
       waits: {
@@ -2468,8 +2469,11 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         return null;
       case 'memory.meaning':
         return requireParts().meaning.look();
-      case 'memory.meaningModels':
-        return listMeaningModels({ settings: getSettings(), access: (provider) => providerAccess(provider) });
+      case 'memory.meaningModels': {
+        const list = await listMeaningModels({ settings: getSettings(), access: (provider) => providerAccess(provider) });
+        requireParts().meaning.listed(list.models);
+        return list;
+      }
 
       case 'routines.list':
         return requireParts().services.scheduler.list();

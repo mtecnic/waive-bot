@@ -24,8 +24,11 @@ import type { AdapterContext } from './types';
 
 /** Kept loaded between questions, as for chat: loading the model again is what would make a search too slow. */
 const KEEP_ALIVE = '30m';
-/** Far above what a full batch of the longest vectors takes as JSON. */
-const MAX_ANSWER_BYTES = 32 * 1024 * 1024;
+/**
+ * The longest answer that is read, by what was asked for: above what the longest vectors take as JSON, and small
+ * enough that reading nonsense of that size does not hold up everything else in this process.
+ */
+export const maxAnswerBytes = (texts: number): number => 64 * 1024 + texts * 256 * 1024;
 export const MAX_DIMENSIONS = 8192;
 
 export type EmbedFailure = 'key' | 'no-model' | 'unreachable' | 'slow' | 'refused' | 'bad-answer' | 'aborted';
@@ -36,7 +39,7 @@ export type EmbedResult =
       /** One per text, in the order of the texts, each of length 1. */
       vectors: Float32Array[];
       dim: number;
-      /** What the service counted, when it said so. */
+      /** What the service counted, when it gave a sensible figure, and never more than the bytes it was sent. */
       tokens?: number;
     }
   | {
@@ -44,7 +47,7 @@ export type EmbedResult =
       reason: EmbedFailure;
       /** The service may have done the work all the same, and may charge for it. */
       maybeCounted: boolean;
-      /** It refused what was sent, not the caller: one of the texts may be the reason, and the others may pass. */
+      /** One of the texts may be the reason, and the others may pass: it was turned down, the service failed over it, or the answer is of no use. */
       aboutTheTexts?: true;
       retryAfterMs?: number;
     };
@@ -67,7 +70,8 @@ function normalised(raw: unknown, dim: number | undefined): Float32Array | undef
   return out;
 }
 
-const countOf = (value: unknown): number | undefined => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined);
+/** A count of tokens, or undefined for anything that cannot be one. Nothing was sent for nothing, so 0 is none either. */
+const countOf = (value: unknown): number | undefined => (typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined);
 
 /** The answer as vectors in the order of the texts, or undefined when its shape is wrong in any way. */
 export function readVectors(format: EmbedFormat, answer: unknown, count: number): { vectors: Float32Array[]; dim: number; tokens?: number } | undefined {
@@ -99,8 +103,8 @@ export function readVectors(format: EmbedFormat, answer: unknown, count: number)
   return dim === undefined ? undefined : { vectors, dim, ...(tokens !== undefined ? { tokens } : {}) };
 }
 
-/** The body as text, or undefined once it is larger than any honest answer. */
-async function readBounded(response: Response): Promise<string | undefined> {
+/** The body as text, or undefined once it is larger than `most`. */
+async function readBounded(response: Response, most: number): Promise<string | undefined> {
   if (response.body === null) return '';
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -109,7 +113,7 @@ async function readBounded(response: Response): Promise<string | undefined> {
     const { done, value } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > MAX_ANSWER_BYTES) {
+    if (size > most) {
       await reader.cancel().catch(() => undefined);
       return undefined;
     }
@@ -123,7 +127,8 @@ function refusal(status: number, headers: Headers): Extract<EmbedResult, { ok: f
   const base = { ok: false as const, maybeCounted: false, ...(wait !== undefined ? { retryAfterMs: wait } : {}) };
   if (status === 401 || status === 403) return { ...base, reason: 'key' };
   if (status === 404) return { ...base, reason: 'no-model' };
-  if (status === 400 || status === 413 || status === 422) return { ...base, reason: 'refused', aboutTheTexts: true };
+  // A server that fails over one text answers 500 as well.
+  if (status === 400 || status === 413 || status === 422 || status === 500) return { ...base, reason: 'refused', aboutTheTexts: true };
   // Everything else, a redirect included: the address was checked and saved by the owner, and is not left for another.
   return { ...base, reason: 'refused' };
 }
@@ -143,11 +148,13 @@ export async function embedTexts(ctx: AdapterContext, format: EmbedFormat, model
     return deadline.aborted ? { ok: false, reason: 'slow', maybeCounted: true } : undefined;
   };
   if (signal.aborted) return { ok: false, reason: 'aborted', maybeCounted: false };
+  const sent = JSON.stringify(body);
+  let answering = false;
   try {
     const response = await doFetch(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json', ...providerAuthHeaders(ctx.config, ctx.apiKey) },
-      body: JSON.stringify(body),
+      body: sent,
       signal: AbortSignal.any([signal, deadline]),
       redirect: 'manual',
     });
@@ -155,7 +162,8 @@ export async function embedTexts(ctx: AdapterContext, format: EmbedFormat, model
       await response.body?.cancel().catch(() => undefined);
       return refusal(response.status, response.headers);
     }
-    const text = await readBounded(response);
+    answering = true;
+    const text = await readBounded(response, maxAnswerBytes(texts.length));
     let answer: unknown;
     try {
       answer = text === undefined ? undefined : JSON.parse(text);
@@ -163,8 +171,11 @@ export async function embedTexts(ctx: AdapterContext, format: EmbedFormat, model
       answer = undefined;
     }
     const read = readVectors(format, answer, texts.length);
-    return read === undefined ? { ok: false, reason: 'bad-answer', maybeCounted: true } : { ok: true, ...read };
+    if (read === undefined) return { ok: false, reason: 'bad-answer', maybeCounted: true, aboutTheTexts: true };
+    const { vectors, dim, tokens } = read;
+    return { ok: true, vectors, dim, ...(tokens !== undefined ? { tokens: Math.min(tokens, Buffer.byteLength(sent, 'utf8')) } : {}) };
   } catch (err) {
-    return ended() ?? (classifyThrown(err).kind === 'timeout' ? { ok: false, reason: 'slow', maybeCounted: true } : { ok: false, reason: 'unreachable', maybeCounted: false });
+    // An answer that began and broke off was worked for.
+    return ended() ?? (classifyThrown(err).kind === 'timeout' ? { ok: false, reason: 'slow', maybeCounted: true } : { ok: false, reason: 'unreachable', maybeCounted: answering });
   }
 }

@@ -1,4 +1,5 @@
 import type { MemorySearchHit } from '../../shared/memory';
+import { emptyWal } from '../storage/sqlite';
 import type { SqliteDb } from '../storage/sqlite';
 import { fileKey, indexableLines, queryTerms, snippetOf } from './invertedIndex';
 import type { MemoryIndex } from './invertedIndex';
@@ -9,8 +10,11 @@ import type { MemoryIndex } from './invertedIndex';
  * layout, a file written by a newer build) is the same step: drop what is
  * there and build this layout, and the next `sync` fills it again. A new
  * layout raises this number; nothing else is needed.
+ *
+ * Version 2 has the same tables as 1. A file of version 1 can still hold words
+ * of lines that were deleted, in its free pages; it is made anew once.
  */
-export const FTS_SCHEMA_VERSION = 1;
+export const FTS_SCHEMA_VERSION = 2;
 
 function userVersion(db: SqliteDb): number {
   const row = db.prepare('PRAGMA user_version').get();
@@ -20,6 +24,8 @@ function userVersion(db: SqliteDb): number {
 
 /** Brings the database to the current layout. Returns the version it was found at. */
 export function migrateFtsIndex(db: SqliteDb): number {
+  // For this connection, so each time: what is deleted is overwritten, not only unlinked (as in mail/store.ts).
+  db.exec('PRAGMA secure_delete = ON');
   const found = userVersion(db);
   if (found === FTS_SCHEMA_VERSION) return found;
   db.transaction(() => {
@@ -31,8 +37,19 @@ export function migrateFtsIndex(db: SqliteDb): number {
     db.exec(
       "CREATE VIRTUAL TABLE memory_lines USING fts5(scope UNINDEXED, path UNINDEXED, line UNINDEXED, body, tokenize = 'unicode61 remove_diacritics 2')",
     );
+    try {
+      // The index keeps the words of deleted rows until its parts are merged; with this it overwrites them at once.
+      db.exec("INSERT INTO memory_lines (memory_lines, rank) VALUES ('secure-delete', 1)");
+    } catch {
+      // An SQLite from before that option.
+    }
     db.exec(`PRAGMA user_version = ${FTS_SCHEMA_VERSION}`);
   });
+  if (found !== 0) {
+    // Whatever an earlier layout left in pages that are not in use.
+    db.exec('VACUUM');
+    emptyWal(db);
+  }
   return found;
 }
 
@@ -64,6 +81,7 @@ export function createFtsIndex(db: SqliteDb): MemoryIndex {
       const keep = new Set(files.map((file) => fileKey(file.scope, file.path)));
       const gone = [...known.entries()].filter(([key]) => !keep.has(key)).map(([, file]) => file);
       if (changed.length === 0 && gone.length === 0) return;
+      const deletes = gone.length > 0 || changed.some((file) => known.has(fileKey(file.scope, file.path)));
       db.transaction(() => {
         for (const file of [...gone, ...changed]) {
           dropLines.run(file.scope, file.path);
@@ -74,6 +92,7 @@ export function createFtsIndex(db: SqliteDb): MemoryIndex {
           for (const { line, text } of indexableLines(file.content)) putLine.run(file.scope, file.path, line, text);
         }
       });
+      if (deletes) emptyWal(db);
     },
 
     search(scope, query, limit) {

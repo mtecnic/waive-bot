@@ -1660,6 +1660,11 @@ export const HostControlRequest = z.union([
     modelId: z.string().min(1).max(256),
     learned: LearnedCompat,
   }),
+  /**
+   * No reply. The model chosen for finding memory by meaning is passed on to a service on the internet by now
+   * (shared/meaning.ts). Main takes the choice out of the settings, if it is still this one; it can only end it.
+   */
+  z.object({ type: z.literal('meaning.passedOn'), model: ModelRef }),
   /** One job for the isolated parser, which only main can start. The bytes are already in quarantine under `job.sha256`. Answered by `parser.done`. */
   z.object({ type: z.literal('parser.run'), requestId: RequestId, job: ParserJob }),
   /** A picture in quarantine, checked and shrunk to fit by the image worker. Answered by `image.prepared`. */

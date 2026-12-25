@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { embedTexts, readVectors } from '../../../src/providers/embeddings';
+import { embedTexts, maxAnswerBytes, readVectors } from '../../../src/providers/embeddings';
 import { embedFormat } from '../../../src/shared/meaning';
 import { ProviderConfig } from '../../../src/shared/settings';
 import { MOCK_DIM, mockEmbeddings } from '../../fixtures/mockEmbeddings';
@@ -94,6 +94,57 @@ describe.each(['ollama', 'openai'] as const)('asking for vectors: %s', (format) 
         ),
       );
     expect(await embedTexts({ config: provider(format), apiKey: null, fetch: endless }, format, 'm', ['one'], new AbortController().signal, 20_000)).toMatchObject({ ok: false, reason: 'bad-answer' });
+  });
+
+  it('reads no more than vectors for these texts can take', async () => {
+    const said = (texts: number, bytes: number): Behaviour => {
+      const rows = Array.from({ length: texts }, () => [1, 2]);
+      const answer = JSON.stringify(format === 'ollama' ? { embeddings: rows } : { data: rows.map((embedding, index) => ({ index, embedding })) });
+      return { kind: 'body', body: answer.padEnd(bytes, ' ') };
+    };
+    for (const n of [1, 32]) {
+      const texts = Array.from({ length: n }, (_, i) => `text ${i}`);
+      expect(maxAnswerBytes(n)).toBe(64 * 1024 + n * 256 * 1024);
+      service.behave = () => said(n, maxAnswerBytes(n));
+      expect(await ask(format, texts)).toMatchObject({ ok: true });
+      service.behave = () => said(n, maxAnswerBytes(n) + 1);
+      expect(await ask(format, texts)).toMatchObject({ ok: false, reason: 'bad-answer', maybeCounted: true, aboutTheTexts: true });
+    }
+  });
+
+  it('counts an answer that breaks off in the middle, and not a request that got none', async () => {
+    const broken: typeof fetch = () => Promise.resolve(new Response(new ReadableStream({ start: (c) => c.enqueue(new Uint8Array(8).fill(32)), pull: (c) => c.error(new TypeError('terminated')) })));
+    const one = (via: typeof fetch): ReturnType<typeof embedTexts> => embedTexts({ config: provider(format), apiKey: null, fetch: via }, format, 'm', ['one'], new AbortController().signal, 5000);
+    expect(await one(broken)).toMatchObject({ ok: false, reason: 'unreachable', maybeCounted: true });
+    expect(await one(() => Promise.reject(new TypeError('fetch failed')))).toMatchObject({ ok: false, reason: 'unreachable', maybeCounted: false });
+  });
+
+  it('says of a refusal whether the texts may be the reason', async () => {
+    const about = async (behaviour: Behaviour): Promise<boolean> => {
+      service.behave = () => behaviour;
+      const answer = await ask(format, ['one']);
+      return !answer.ok && answer.aboutTheTexts === true;
+    };
+    for (const status of [400, 413, 422, 500]) expect(await about({ kind: 'status', status })).toBe(true);
+    for (const status of [401, 404, 429, 502, 503]) expect(await about({ kind: 'status', status })).toBe(false);
+    expect(await about({ kind: 'body', body: '{}' })).toBe(true);
+    expect(await about({ kind: 'drop' })).toBe(false);
+  });
+
+  it.each<[string, unknown, number | undefined]>([
+    ['a sensible number', 3, 3],
+    ['nothing', undefined, undefined],
+    ['0', 0, undefined],
+    ['less than nothing', -5, undefined],
+    ['half a token', 2.5, undefined],
+    ['a text', '3', undefined],
+    ['a number beyond all measure', 1e300, undefined],
+    ['more than the bytes that were sent', 1e12, -1],
+  ])('takes %s from the service for what it is', async (_name, figure, counted) => {
+    service.behave = () => ({ kind: 'body', body: JSON.stringify(format === 'ollama' ? { embeddings: [[1, 2]], prompt_eval_count: figure } : { data: [{ index: 0, embedding: [1, 2] }], usage: { prompt_tokens: figure } }) });
+    const answer = await ask(format, ['one']);
+    if (!answer.ok) throw new Error(answer.reason);
+    expect(answer.tokens).toBe(counted === -1 ? JSON.stringify(service.calls[0]!.body).length : counted);
   });
 });
 

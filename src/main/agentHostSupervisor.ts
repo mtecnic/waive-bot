@@ -35,7 +35,7 @@ import { MANAGED_PROVIDER_ID } from '../shared/runtime';
 import type { HardwareInfo } from '../shared/runtime';
 import type { SandboxPolicy } from '../shared/sandbox';
 import { ProviderConfig } from '../shared/settings';
-import type { Settings } from '../shared/settings';
+import type { ModelRef, Settings } from '../shared/settings';
 import type { SkillContent, SkillIndexEntry, SkillInstallResult } from '../shared/skills';
 import type { TrustAnswer } from '../shared/trust';
 import { mergeLearned } from '../providers/compatLearning';
@@ -533,6 +533,11 @@ export class AgentHostSupervisor {
           console.error('[agent-host] could not store a learned setting', err instanceof Error ? err.name : typeof err);
         });
         return;
+      case 'meaning.passedOn':
+        void this.onMeaningPassedOn(message.model).catch((err: unknown) => {
+          console.error('[agent-host] could not switch finding by meaning off', err instanceof Error ? err.name : typeof err);
+        });
+        return;
       case 'runtime.provider':
         void this.onRuntimeProvider(message).catch((err: unknown) => {
           console.error('[agent-host] could not record the model runner', err instanceof Error ? err.name : typeof err);
@@ -674,7 +679,7 @@ export class AgentHostSupervisor {
   }
 
   private async onControlRequest(
-    message: Exclude<HostControlRequest, { type: 'approval.cancel' | 'approval.cancelRun' | 'compat.learned' | 'runtime.provider' | 'exec.changed' | 'broker.fetch' | 'broker.abort' }>,
+    message: Exclude<HostControlRequest, { type: 'approval.cancel' | 'approval.cancelRun' | 'compat.learned' | 'meaning.passedOn' | 'runtime.provider' | 'exec.changed' | 'broker.fetch' | 'broker.abort' }>,
   ): Promise<void> {
     const child = this.child;
     /** Never answer a process other than the one that asked: the answer may be a secret or an approval. */
@@ -1071,6 +1076,16 @@ export class AgentHostSupervisor {
     if (message.scope === 'connector') return settings.connectors.find((entry) => entry.id === message.connectorId)?.kind === 'google-sheets';
     if (message.scope !== undefined && message.scope !== 'provider') return false;
     return settings.providers.find((p) => p.id === message.key)?.signIn !== undefined;
+  }
+
+  /** The host never writes settings, and can end this one choice of the owner's, never make it. The host itself has stopped already. */
+  private async onMeaningPassedOn(model: ModelRef): Promise<void> {
+    if (this.options.store.get().roles.memory !== model) return;
+    await this.options.store.update((settings) => {
+      if (settings.roles.memory !== model) return settings;
+      const { memory: _ended, ...roles } = settings.roles;
+      return { ...settings, roles };
+    });
   }
 
   /** The host never writes settings. What it learned about a model's server is merged in here. */

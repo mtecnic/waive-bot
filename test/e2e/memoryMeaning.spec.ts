@@ -18,7 +18,7 @@ const MEANT = 'Mrs. Keller was unhappy with a late delivery';
 const WORDS = 'Mr. Aydin runs a bakery in Bern';
 const search = { toolCalls: [{ name: 'memory_search', args: { query: QUESTION } }] };
 
-async function start(options: { models?: MockModel[]; service?: Record<string, unknown>; turns?: number } = {}): Promise<Harness & { service: MockEmbeddings; port: number }> {
+async function start(options: { models?: MockModel[]; service?: Record<string, unknown>; turns?: number; memory?: string } = {}): Promise<Harness & { service: MockEmbeddings; port: number }> {
   const service = mockEmbeddings({ models: options.models ?? [{ id: 'nomic-embed-text:latest' }] });
   const { root, port } = await service.listen();
   onClose(() => service.close());
@@ -26,7 +26,7 @@ async function start(options: { models?: MockModel[]; service?: Record<string, u
   const h = await launch({
     env: scanTargets({ localPorts: [port] }),
     hostOverrides: { memoryMeaning: { startMs: 0, changeMs: 20, retryMs: 300 }, modelDownload: { memoryBytes: 16 * 1024 ** 3, freeBytes: 500_000_000_000 } },
-    settings: { providers: [mockProvider('mock', server, 'none'), { id: 'ollama', label: 'Ollama', adapter: 'ollama-chat', baseUrl: options.service === undefined ? root : `${root}/v1`, auth: 'none', local: true, enabled: true, ...options.service }] },
+    settings: { ...(options.memory !== undefined ? { roles: { memory: options.memory } } : {}), providers: [mockProvider('mock', server, 'none'), { id: 'ollama', label: 'Ollama', adapter: 'ollama-chat', baseUrl: options.service === undefined ? root : `${root}/v1`, auth: 'none', local: true, enabled: true, ...options.service }] },
   });
   onClose(() => server.close());
   const folder = join(h.dir, 'memory', 'assistant');
@@ -167,6 +167,37 @@ test('a service that is moved to another address gets no memory there before the
   await expect(status(page)).toHaveAttribute('data-ready', 'true');
   await expect(page.getByTestId('memory-meaning-ended')).toHaveCount(0);
   expect(other.texts()).toContain(`Customers: ${MEANT}`);
+});
+
+test('a model that Ollama passes on to the internet by now is switched off at the start, and the page asks before it is used again', async () => {
+  const { page, dir, service } = await start({ models: [{ id: 'nomic-embed-text:latest', remoteHost: 'https://gateway.example.net' }], memory: 'ollama/nomic-embed-text:latest' });
+  await openPlace(page, 'memory');
+  await expect(page.getByTestId('memory-meaning-ended')).toHaveText('Ollama now passes the chosen model on to a service on the internet, so finding by meaning was switched off. Choose the model again to go on.');
+  await expect.poll(() => memoryRole(dir)).toBeUndefined();
+  await expect(model(page)).toHaveValue('');
+  await expect(model(page).locator('option')).toHaveText(['Off', 'nomic-embed-text:latest, on the internet']);
+  expect(service.calls).toEqual([]);
+  await model(page).selectOption('ollama/nomic-embed-text:latest');
+  await expect(page.getByTestId('memory-meaning-ask')).toContainText('to the internet service behind Ollama (gateway.example.net)');
+  expect(service.calls).toEqual([]);
+  await page.getByTestId('memory-meaning-yes').click();
+  await expect(status(page)).toHaveAttribute('data-ready', 'true');
+  await expect(page.getByTestId('memory-meaning-ended')).toHaveCount(0);
+  expect(service.texts()).toContain(`Customers: ${MEANT}`);
+});
+
+test('a list that is out of date does not get the memory to the internet, and is read again', async () => {
+  const { page, dir, service } = await start();
+  await openPlace(page, 'memory');
+  await expect(model(page).locator('option')).toHaveText(['Off', 'nomic-embed-text:latest']);
+  service.models = [{ id: 'nomic-embed-text:latest', remoteHost: 'https://gateway.example.net' }];
+  // For the page it still runs here, so it asks nothing.
+  await model(page).selectOption('ollama/nomic-embed-text:latest');
+  await expect(page.getByTestId('memory-meaning-ended')).toContainText('Ollama now passes the chosen model on');
+  await expect(model(page).locator('option')).toHaveText(['Off', 'nomic-embed-text:latest, on the internet']);
+  await expect(model(page)).toHaveValue('');
+  await expect.poll(() => memoryRole(dir)).toBeUndefined();
+  expect(service.calls).toEqual([]);
 });
 
 test('without such a model, one press has Ollama download a small one, and one more puts it to use', async () => {

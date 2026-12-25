@@ -2,11 +2,11 @@ import { createHash } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { embedTexts } from '../../providers/embeddings';
-import type { EmbedResult } from '../../providers/embeddings';
+import type { EmbedFailure, EmbedResult } from '../../providers/embeddings';
 import { findProvider } from '../../providers/registry';
 import { estimateTextTokens } from '../../providers/tokens';
 import { embedFormat, MEANING_OFF, MAX_MEANING_LINES } from '../../shared/meaning';
-import type { EmbedFormat, MeaningStatus, MeaningTrouble } from '../../shared/meaning';
+import type { EmbedFormat, MeaningModel, MeaningStatus, MeaningTrouble } from '../../shared/meaning';
 import { MemoryScopeId } from '../../shared/memory';
 import type { MemorySearchHit } from '../../shared/memory';
 import { splitModelRef } from '../../shared/settings';
@@ -15,15 +15,17 @@ import { localDay } from '../budgets/usageStore';
 import type { BudgetMeterHandle } from '../budgets/meter';
 import { PAUSED_LIMIT } from '../budgets/meter';
 import type { Log, MemorySearchBy, MemoryStore } from '../contracts';
-import { closeIfRefused } from '../storage/sqlite';
+import { closeIfRefused, sqliteTrouble } from '../storage/sqlite';
 import type { SqliteDb } from '../storage/sqlite';
 import { fileKey, snippetOf } from './invertedIndex';
 import type { IndexedFile } from './invertedIndex';
 import { clipText, inOrderOfWorth, meaningLines } from './meaningLines';
 import type { MeaningLine } from './meaningLines';
-import { mergeByRank } from './mergeByRank';
-import { searchLimit } from './store';
+import { showModel, whereOf } from './meaningModels';
+import { addByMeaning } from './mergeByRank';
+import { searchLimit, wasUnread } from './store';
 import type { MemoryStoreHandle } from './store';
+import { createTextTries } from './textTries';
 import { createSqliteVectors, createVectorsInMemory, nextTurn } from './vectorIndex';
 import type { VectorIndex } from './vectorIndex';
 
@@ -37,14 +39,17 @@ import type { VectorIndex } from './vectorIndex';
  *
  * In the background each line of memory is sent to the model once and its vector kept. A pass first brings the
  * index in step with the files without asking anybody (lines that went, moved, or read like one it knows), then
- * sends what is new in small batches, one at a time, behind every turn that is running. It starts a while after
- * the app, waits longer after every failure, stands still while the owner has paused all bots, and stops with the
- * app.
+ * sends what is new in small batches, one at a time, behind every turn that is running. What goes into a batch is
+ * read from the files right before it is sent. The pass starts a while after the app, waits longer after every
+ * failure, stands still while the owner has paused all bots, and stops with the app.
+ *
+ * After a failure the first thing sent is a word of ours, never the lines again; textTries.ts counts how often a
+ * line may be sent in vain. A search asks for itself and never makes the lines go sooner.
  */
 
 /** Whom the usage is counted for when no bot asked: indexing, and the owner's own search. No bot id can contain a colon. */
 export const MEANING_USER = 'app:memory';
-/** Sent to see whether the service is back, when no line is waiting to be sent. */
+/** Sent to see whether the service works, before any line is sent after a failure. */
 const PROBE = 'memory';
 
 /** Lines sent in one request. A model on this PC gets fewer, so that a turn never waits long behind one. */
@@ -68,8 +73,15 @@ const PUBLISH_EVERY_MS = 500;
 const MAX_RESTARTS = 3;
 /** Requests are cut off when the app closes; this is for one that does not notice. */
 const STOP_WAIT_MS = 2000;
-/** While lines are being sent, the files are looked at again this often, and whenever the app itself changed one. */
-const LOOK_AT_FILES_MS = 10_000;
+/** An index that cannot be opened is tried so often before it is held in memory. A virus scanner lets go of a file sooner. */
+const OPEN_TRIES = 3;
+/** Found damaged for the second time, it is not made anew on the disk again. */
+const MAX_DAMAGES = 2;
+/** How long it holds that a model runs where it ran when Ollama was last asked. */
+const PLACE_HOLDS_MS = 3_600_000;
+const PLACE_TIMEOUT_MS = 10_000;
+/** What is in the way here and not at the service. An answer from the service changes nothing about these. */
+const OWN_TROUBLES: ReadonlySet<MeaningTrouble> = new Set(['budget', 'not-saved', 'once-a-day']);
 /** How long this process works on the files before it lets something else have a turn. */
 const SLICE_MS = 8;
 
@@ -91,9 +103,14 @@ export interface MeaningWaits {
   retryMs: readonly number[];
   /** How long, in all, indexing waits behind work that is not a chat before it goes on beside it. */
   politeMs: number;
+  /**
+   * How long the vectors of a file are kept after it was found gone, when it was not the app that deleted it. A
+   * folder that is moved, restored or synchronised is back soon, and would be sent again as a whole.
+   */
+  goneMs: number;
 }
 
-const WAITS: MeaningWaits = {
+export const MEANING_WAITS: MeaningWaits = {
   startMs: 15_000,
   changeMs: 2000,
   searchMs: 3000,
@@ -101,6 +118,7 @@ const WAITS: MeaningWaits = {
   batchMs: 120_000,
   retryMs: [30_000, 60_000, 120_000, 300_000, 900_000, 1_800_000],
   politeMs: 600_000,
+  goneMs: 600_000,
 };
 
 export interface MeaningDeps {
@@ -112,11 +130,13 @@ export interface MeaningDeps {
   settings(): Settings;
   /** The provider's key, or a stand-in for it with the fetch it is good on: the same as for chat. */
   access(provider: ProviderConfig): Promise<{ apiKey: string | null; fetch?: typeof fetch }>;
-  meter: Pick<BudgetMeterHandle, 'check' | 'record' | 'ready'>;
+  meter: Pick<BudgetMeterHandle, 'check' | 'record' | 'ready' | 'totals'>;
   yieldToChat(signal: AbortSignal): Promise<void>;
   /** Whether any bot is at work right now. */
   working(): boolean;
   onStatus(status: MeaningStatus): void;
+  /** The chosen model is passed on to the internet by now, and nobody said yes to that: the choice is to be taken out of the settings. */
+  switchOff(model: ModelRef): void;
   now(): Date;
   log?: Log;
   waits?: Partial<MeaningWaits>;
@@ -130,7 +150,10 @@ export interface MeaningSearch {
   status(): MeaningStatus;
   /** The owner opened the page. The same answer, and when something is wrong, another try soon. */
   look(): MeaningStatus;
-  memoryChanged(): void;
+  /** The page was given this list. What it says of a model is what the owner says yes to by picking it. */
+  listed(models: readonly MeaningModel[]): void;
+  /** `cleared`: the owner deleted all of this memory. */
+  memoryChanged(cleared?: MemoryScopeId): void;
   settingsChanged(): void;
   /** Resolves once nothing is being sent and nothing waits to be done now. For tests. */
   settled(): Promise<void>;
@@ -181,10 +204,11 @@ interface FileState {
 }
 
 type Payer = MemorySearchBy;
+type Access = Awaited<ReturnType<MeaningDeps['access']>>;
 
 export function createMeaningSearch(deps: MeaningDeps): MeaningSearch {
   const log: Log = deps.log ?? (() => undefined);
-  const waits: MeaningWaits = { ...WAITS, ...deps.waits };
+  const waits: MeaningWaits = { ...MEANING_WAITS, ...deps.waits };
   const maxLines = deps.maxLines ?? MAX_MEANING_LINES;
   const indexFile = join(deps.dir, 'vectors.sqlite');
 
@@ -195,32 +219,64 @@ export function createMeaningSearch(deps: MeaningDeps): MeaningSearch {
   let target: Target | null = null;
   /** Ends everything that belongs to the chosen model. A new one for every choice. */
   let era = new AbortController();
-  /** Ends the pass alone: the owner paused all bots. */
-  let passStop = new AbortController();
+  /** Ends what is being asked, and nothing else: the owner paused all bots. A new one when they go on. */
+  let pauseStop = new AbortController();
 
   let index: { key: string; vectors: VectorIndex } | null = null;
-  let indexFailures = 0;
+  /** Goes up when the index is closed or emptied. Whatever was bringing it in step then starts over. */
+  let generation = 0;
+  let damages = 0;
+  let openTries = 0;
+  /** There is no keeping it on the disk; it is made anew at every start. */
+  let inMemory = false;
+  /** An index in memory got the go-ahead to be filled by a service that may charge for it. */
+  let filling = false;
+  /** Came back from the service and is not in the index yet. */
+  let unsaved = new Map<string, Float32Array>();
   let files = new Map<string, FileState>();
+  /** `files` is what the index was last brought in step with. */
+  let inStep = false;
+  /** Files the index has lines of and that are not there any more, and since when. */
+  let goneSince = new Map<string, number>();
+  /** Memories the owner deleted: what the index has of them goes at once. */
+  const cleared = new Set<string>();
   /** Lines beyond the maximum, as of the last look at the files. */
   let leftOut = 0;
-  /** The app changed a file since the last look. */
+  /** Something changed a file, or the bots, since the last look. */
   let filesChanged = true;
   let parsed = new Map<string, { hash: string; lines: MeaningLine[]; byLine: Map<number, MeaningLine> }>();
-  /** Texts the service would not take, although it takes others. */
-  let skipped = new Set<string>();
-  /** Texts sent one at a time, because a batch with one of them was refused. */
-  let alone = new Set<string>();
+  let tries = createTextTries();
   /** How often the index was emptied because the vectors came back with another length. */
   let restarts = 0;
 
   let trouble: MeaningTrouble | null = null;
+  /** Of requests in the background, since lines last got through. */
   let failures = 0;
+  /** Before this, nothing is sent in the background. */
   let retryAt = 0;
+  /** The last request failed: a word of ours goes before the lines. */
+  let askFirst = false;
+  /** Somebody opened the page and wants to know: that word goes out now, however long was left to wait. */
+  let askNow = false;
+  /** The service asked to be left alone until then, by everybody. */
+  let serviceFrom = 0;
+  /** Its last answer was of no use, or without end. Until then no search asks for another one. */
+  let searchesFrom = 0;
   let triedAt = 0;
   let counts = { ...NO_COUNTS };
   let waiting = 0;
   let patience = waits.politeMs;
   const calls = new Set<Promise<unknown>>();
+
+  /** The host behind an Ollama the owner said yes to, or undefined when the model was picked as one that runs there. */
+  let agreed: string | undefined;
+  /** What the page was last shown: the models an Ollama passes on, and to whom. */
+  let offered = new Map<string, string>();
+  let placeSeenAt = -Infinity;
+  let placeLook: Promise<EmbedFailure | null> | null = null;
+  /** Switched off here because it is passed on. Until the settings say so as well, it stays off. */
+  let turnedOff: ModelRef | null = null;
+  let passedOnBy: string | null = null;
 
   // ---------------------------------------------------------------------------
   // What the page is told
@@ -231,7 +287,8 @@ export function createMeaningSearch(deps: MeaningDeps): MeaningSearch {
   let toldAt = 0;
   let tellLater: ReturnType<typeof setTimeout> | null = null;
 
-  const status = (): MeaningStatus => (target === null ? { ...MEANING_OFF } : { model: target.ref, ...counts, trouble: paused ? 'paused' : trouble });
+  const status = (): MeaningStatus =>
+    target === null ? { ...MEANING_OFF, passedOnBy } : { model: target.ref, ...counts, saved: index?.vectors.kind !== 'memory', trouble: paused ? 'paused' : trouble, passedOnBy: null };
   const tell = (): void => {
     if (tellLater !== null) clearTimeout(tellLater);
     tellLater = null;
@@ -250,24 +307,57 @@ export function createMeaningSearch(deps: MeaningDeps): MeaningSearch {
     else tellLater ??= setTimeout(tell, wait);
   };
 
-  /** A question that finds what the background knows already does not make it wait any longer. */
-  const failed = (reason: MeaningTrouble, retryAfterMs = 0, asked = false): void => {
-    const known = trouble !== null;
-    trouble = reason;
-    if (asked && known) return tell();
-    const wait = Math.max(waits.retryMs[Math.min(failures, waits.retryMs.length - 1)] ?? 0, Math.min(retryAfterMs, LONGEST_WAIT_MS));
-    failures += 1;
-    retryAt = Date.now() + wait;
-    tell();
-    schedule(wait);
+  /** After the first failure in a row, the second, and so on. */
+  const usualWait = (after: number): number => waits.retryMs[Math.min(after, waits.retryMs.length - 1)] ?? 0;
+  const leaveAlone = (ms = 0): void => {
+    if (ms > 0) serviceFrom = Math.max(serviceFrom, Date.now() + Math.min(ms, LONGEST_WAIT_MS));
   };
+  /** Work in the background came to nothing. It waits longer each time. */
+  const failed = (reason: MeaningTrouble, retryAfterMs?: number): void => {
+    trouble = reason;
+    leaveAlone(retryAfterMs);
+    retryAt = Math.max(Date.now() + usualWait(failures), serviceFrom);
+    failures += 1;
+    if (!OWN_TROUBLES.has(reason)) askFirst = true;
+    if (reason === 'bad-answer') searchesFrom = Math.max(searchesFrom, retryAt);
+    tell();
+    schedule(retryAt - Date.now());
+  };
+  /** The service does what it should. */
   const worked = (): void => {
     failures = 0;
     retryAt = 0;
-    if (trouble === null) return;
+    answers(null);
+  };
+  const answers = (still: 'slow' | null): void => {
+    askFirst = false;
+    serviceFrom = 0;
+    searchesFrom = 0;
+    trouble = still;
+    tell();
+  };
+  /**
+   * A question came to nothing. The page is told, and a while later the background looks whether that is still so. A
+   * question that finds what is known already changes nothing about when that is.
+   */
+  const searchFailed = (reason: MeaningTrouble, retryAfterMs?: number): void => {
+    const known = trouble !== null;
+    trouble = reason;
+    leaveAlone(retryAfterMs);
+    // If the background finds the same it waits longer each time, and searches with it (`failed`).
+    if (reason === 'bad-answer') searchesFrom = Date.now() + usualWait(0);
+    if (!OWN_TROUBLES.has(reason)) askFirst = true;
+    if (!known) {
+      retryAt = Math.max(retryAt, serviceFrom, Date.now() + usualWait(0));
+      schedule(retryAt - Date.now());
+    }
+    tell();
+  };
+  /** A question was answered. That says nothing about the lines: when they go is left as it is. */
+  const searchWorked = (): void => {
+    if (trouble === null || OWN_TROUBLES.has(trouble)) return;
     trouble = null;
     tell();
-    schedule(0);
   };
 
   // ---------------------------------------------------------------------------
@@ -283,6 +373,11 @@ export function createMeaningSearch(deps: MeaningDeps): MeaningSearch {
       }
     }
   };
+  const forgetFiles = (): void => {
+    generation += 1;
+    files = new Map();
+    inStep = false;
+  };
   const closeIndex = (): void => {
     try {
       index?.vectors.close();
@@ -290,50 +385,84 @@ export function createMeaningSearch(deps: MeaningDeps): MeaningSearch {
       // Already closed.
     }
     index = null;
-    files = new Map();
+    forgetFiles();
   };
-  const openVectors = (key: string): VectorIndex => {
-    const { openDb } = deps;
-    // A damaged file is thrown away once: everything in it can be made again.
-    for (let attempt = 0; openDb !== undefined && indexFailures < 2 && attempt < 2; attempt += 1) {
-      try {
-        const db = openDb(indexFile);
-        return closeIfRefused(db, () => createSqliteVectors(db, key));
-      } catch (err) {
-        log('the index for finding memory by meaning could not be opened', err);
-        removeFiles();
-      }
-    }
-    return createVectorsInMemory();
-  };
+  /** The index of the chosen model. Throws when it is there and cannot be used right now. Only called while that model is the chosen one. */
   const vectorsFor = (key: string): VectorIndex => {
     if (index === null || index.key !== key) {
       closeIndex();
-      index = { key, vectors: openVectors(key) };
+      const { openDb } = deps;
+      if (openDb === undefined || inMemory || damages >= MAX_DAMAGES) {
+        index = { key, vectors: createVectorsInMemory() };
+        filling = false;
+      } else {
+        const db = openDb(indexFile);
+        index = { key, vectors: closeIfRefused(db, () => createSqliteVectors(db, key)) };
+        openTries = 0;
+      }
+      agreed ??= index.vectors.agreed();
     }
     return index.vectors;
   };
-  /** The database failed while it was used. It is made anew, and held in memory if that happens again. */
-  const indexBroke = (err: unknown): void => {
+  /**
+   * The database failed. True when the work can go on at once: a damaged file was thrown away and is made anew, or
+   * it is held in memory from now on. False when it has to wait: another program holds the file, or the disk is
+   * full. Then what is in it stays, and so does what came back from the service.
+   */
+  const indexBroke = (err: unknown): boolean => {
     // There is nothing simpler to fall back to than the index in memory.
     if (index?.vectors.kind === 'memory') throw err;
-    log('the index for finding memory by meaning failed and is made anew', err);
-    indexFailures += 1;
-    closeIndex();
-    removeFiles();
+    const what = sqliteTrouble(err);
+    log(`the index for finding memory by meaning failed (${what})`, err);
+    if (what === 'damaged') {
+      damages += 1;
+      closeIndex();
+      removeFiles();
+      return true;
+    }
+    if (index === null && what !== 'held') {
+      openTries += 1;
+      inMemory = what === 'missing' || openTries >= OPEN_TRIES;
+      if (inMemory) return true;
+    }
+    failed('not-saved');
+    return false;
   };
+
+  /** A model on this computer, and not one that an Ollama here only passes on. */
+  const costsNothing = (reach: Target['reach']): boolean => reach?.provider.local === true && agreed === undefined;
 
   /**
    * The vectors come back with another length than those in the index: the model behind the name was replaced, and
    * the old numbers mean nothing beside the new ones. They go, and are made again; a service that does this all the
-   * time is given up on. False when it is.
+   * time is given up on, and one that may charge gets the whole memory for this reason once a day at most, however
+   * often the app starts. False when it stays as it is.
    */
   const startAfresh = (vectors: VectorIndex): boolean => {
-    if (restarts >= MAX_RESTARTS) return false;
+    const day = localDay(deps.now());
+    if (restarts >= MAX_RESTARTS || (!costsNothing(target?.reach) && vectors.clearedOn() === day)) return false;
     restarts += 1;
-    vectors.clear();
-    files = new Map();
+    vectors.clear(day);
+    unsaved = new Map();
+    forgetFiles();
     return true;
+  };
+  /** Whether vectors of this length can go into the index, after it was emptied for them if need be. */
+  const makeFit = (vectors: VectorIndex, dim: number): boolean => {
+    const length = vectors.dim();
+    return length === undefined || length === dim || startAfresh(vectors);
+  };
+
+  /** The owner deleted this memory. What the index has of it goes now, and not only with the next look at the files: the app may be closed before that. */
+  const dropAtOnce = (scope: MemoryScopeId): void => {
+    if (index === null) return;
+    try {
+      for (const file of index.vectors.files()) if (file.scope === scope) index.vectors.dropFile(file.scope, file.path);
+      index.vectors.sweep();
+    } catch (err) {
+      log('the index for finding memory by meaning could not be emptied right now', err);
+    }
+    forgetFiles();
   };
 
   const linesOf = (file: IndexedFile): { hash: string; lines: MeaningLine[]; byLine: Map<number, MeaningLine> } => {
@@ -349,22 +478,28 @@ export function createMeaningSearch(deps: MeaningDeps): MeaningSearch {
 
   /**
    * Brings the index in step with the files as they are now, asking nobody: rows of lines that went or read
-   * differently go, and a line whose text is known from another one gets the same vector.
+   * differently go, and a line whose text is known from another one gets the same vector. Only the shared memory
+   * and those of the bots there are count; a folder left behind by a bot that was deleted does not. False when it
+   * was `over` before it came to its end.
    */
-  const bringInStep = async (vectors: VectorIndex, snapshot: readonly IndexedFile[], signal: AbortSignal): Promise<void> => {
+  const bringInStep = async (vectors: VectorIndex, everything: readonly IndexedFile[], unread: ReadonlySet<string>, over: () => boolean): Promise<boolean> => {
+    const scopes = new Set<string>(['shared', ...deps.settings().bots.map((bot) => bot.id)]);
+    const snapshot = everything.filter((file) => scopes.has(file.scope));
+    const emptied = [...cleared];
     let since = Date.now();
     const breathe = async (): Promise<void> => {
       if (Date.now() - since < SLICE_MS) return;
       await nextTurn();
       since = Date.now();
     };
+    let same = inStep && goneSince.size === 0 && snapshot.length === files.size;
     const next = new Map<string, FileState>();
     let room = maxLines;
     let beyond = 0;
     const present = new Set<string>();
     for (const file of inOrderOfWorth(snapshot)) {
       await breathe();
-      if (signal.aborted) return;
+      if (over()) return false;
       const key = fileKey(file.scope, file.path);
       present.add(key);
       const all = linesOf(file).lines;
@@ -376,6 +511,7 @@ export function createMeaningSearch(deps: MeaningDeps): MeaningSearch {
         next.set(key, before);
         continue;
       }
+      same = false;
       const have = vectors.linesOf(file.scope, file.path);
       const put: { line: number; hash: string; vector: Float32Array }[] = [];
       const state: FileState = { scope: file.scope, path: file.path, hash: file.hash, lines: lines.length, missing: new Map() };
@@ -394,11 +530,34 @@ export function createMeaningSearch(deps: MeaningDeps): MeaningSearch {
       vectors.update(file.scope, file.path, [...have.keys()].filter((line) => !right.has(line)), put);
       next.set(key, state);
     }
-    for (const { scope, path } of vectors.files()) if (!present.has(fileKey(scope, path))) vectors.dropFile(scope, path);
+    for (const scope of emptied) cleared.delete(scope);
+    // Nothing changed since the last time, as before most requests: that is all there was to find out.
+    if (same) return true;
+    let again = Infinity;
+    const gone = new Map<string, number>();
+    for (const { scope, path } of vectors.files()) {
+      const key = fileKey(scope, path);
+      if (present.has(key)) continue;
+      if (scopes.has(scope) && !emptied.includes(scope)) {
+        // There, and not to be read right now: nothing is known about it, so its time does not begin.
+        const since = wasUnread(unread, scope, path) ? Date.now() : (goneSince.get(key) ?? Date.now());
+        const left = since + waits.goneMs - Date.now();
+        if (left > 0) {
+          gone.set(key, since);
+          again = Math.min(again, left);
+          continue;
+        }
+      }
+      vectors.dropFile(scope, path);
+    }
     for (const key of parsed.keys()) if (!present.has(key)) parsed.delete(key);
+    goneSince = gone;
+    if (again < Infinity) schedule(again);
     files = next;
+    inStep = true;
     leftOut = beyond;
     count();
+    return true;
   };
 
   /**
@@ -423,36 +582,116 @@ export function createMeaningSearch(deps: MeaningDeps): MeaningSearch {
       now.ready += state.lines;
       for (const [hash, { lines }] of state.missing) {
         now.ready -= lines.length;
-        if (skipped.has(hash)) now.skipped += lines.length;
+        if (tries.isAside(hash)) now.skipped += lines.length;
       }
     }
     counts = now;
     tellSoon();
   };
 
+  const save = (vectors: VectorIndex): void => {
+    if (unsaved.size === 0) return;
+    keep(vectors, unsaved);
+    unsaved = new Map();
+  };
+
+  /** Looks at the files and brings the index in step with them. False when it is over, or has to wait: then it was seen to that this is tried again. */
+  const lookAtFiles = async (key: string, gone: AbortSignal): Promise<boolean> => {
+    while (!gone.aborted) {
+      let vectors: VectorIndex | undefined;
+      let mine = generation;
+      try {
+        vectors = vectorsFor(key);
+        mine = generation;
+        filesChanged = false;
+        const unread = new Set<string>();
+        const snapshot = await deps.words.snapshot(unread);
+        const over = (): boolean => gone.aborted || mine !== generation;
+        if (over() || !(await bringInStep(vectors, snapshot, unread, over))) continue;
+        save(vectors);
+        if (agreed !== undefined && vectors.agreed() !== agreed) vectors.agree(agreed);
+        vectors.sweep();
+        if (trouble === 'not-saved') {
+          trouble = target?.reach === undefined ? 'no-service' : null;
+          failures = 0;
+          retryAt = 0;
+          tell();
+        }
+        return true;
+      } catch (err) {
+        if (gone.aborted) return false;
+        // Closed or emptied by a search meanwhile.
+        if (vectors !== undefined && mine !== generation) continue;
+        if (!indexBroke(err)) return false;
+      }
+    }
+    return false;
+  };
+
   // ---------------------------------------------------------------------------
   // One request
   // ---------------------------------------------------------------------------
 
-  const theApp = (purpose: 'memory-index' | 'memory-search'): Payer => {
+  const theApp = (purpose: 'memory-index' | 'memory-search' | 'memory-check'): Payer => {
     // One "task" a day, so that the limit for a task holds for a day's indexing and not for ever.
     const taskId = `${purpose}-${localDay(deps.now())}`;
     return { botId: MEANING_USER, runId: taskId, taskId, sessionId: purpose };
   };
   const allowed = (payer: Payer): ReturnType<BudgetMeterHandle['check']> => deps.meter.check({ runId: payer.runId, taskId: payer.taskId, botId: payer.botId, depth: 0, activeWorkers: 0 });
 
-  /** Asks the service, and writes down what it used like any other model call. Never rejects. */
-  const ask = async (reach: NonNullable<Target['reach']>, modelId: string, texts: readonly string[], payer: Payer, signal: AbortSignal, timeoutMs: number): Promise<EmbedResult & { tookMs: number }> => {
-    const { provider, format } = reach;
-    const begun = Date.now();
-    triedAt = begun;
-    let access: { apiKey: string | null; fetch?: typeof fetch };
+  const placeIsOld = ({ reach }: Target): boolean => reach?.format === 'ollama' && whereOf(reach.provider) !== 'online' && Date.now() - placeSeenAt >= PLACE_HOLDS_MS;
+  /**
+   * An Ollama can begin to pass a model on to a service on the internet, under the same name. The owner picked it
+   * as one that runs here, so before anything is sent Ollama is asked where the model runs: at each start of the
+   * app, and again when the last time was an hour ago. If it is passed on to somebody the owner did not say yes
+   * to, finding by meaning is switched off as after a change of the address. Null when all is as it was.
+   */
+  const placeHolds = (chosen: Target, access: Access, own: AbortController): Promise<EmbedFailure | null> => {
+    const { reach, modelId, ref } = chosen;
+    if (reach === undefined || !placeIsOld(chosen)) return Promise.resolve(null);
+    if (placeLook !== null) return placeLook;
+    const look = (async (): Promise<EmbedFailure | null> => {
+      const shown = await showModel({ config: reach.provider, ...access }, modelId, AbortSignal.any([own.signal, AbortSignal.timeout(PLACE_TIMEOUT_MS)]));
+      if (own.signal.aborted) return 'aborted';
+      // Without an answer nothing is known, and nothing is sent.
+      if (!shown.ok) return shown.reason;
+      if (shown.passedOnTo !== undefined && shown.passedOnTo !== agreed) {
+        take(null);
+        turnedOff = ref;
+        passedOnBy = reach.provider.label.slice(0, 200);
+        tell();
+        deps.switchOff(ref);
+        return 'aborted';
+      }
+      placeSeenAt = Date.now();
+      return null;
+    })().finally(() => {
+      if (placeLook === look) placeLook = null;
+    });
+    placeLook = look;
+    return look;
+  };
+
+  /** What it takes to ask the service: its key, and that the model still runs where the owner was told. Never rejects. */
+  const approach = async (chosen: Target, provider: ProviderConfig, own: AbortController, signal: AbortSignal): Promise<{ ok: true; access: Access } | { ok: false; reason: EmbedFailure }> => {
+    triedAt = Date.now();
+    let access: Access;
     try {
       access = await deps.access(provider);
     } catch {
       access = { apiKey: null };
     }
-    if (provider.auth !== 'none' && (access.apiKey === null || access.apiKey === '')) return { ok: false, reason: 'key', maybeCounted: false, tookMs: 0 };
+    if (signal.aborted) return { ok: false, reason: 'aborted' };
+    if (provider.auth !== 'none' && (access.apiKey === null || access.apiKey === '')) return { ok: false, reason: 'key' };
+    const reason = await placeHolds(chosen, access, own);
+    if (signal.aborted) return { ok: false, reason: 'aborted' };
+    return reason === null ? { ok: true, access } : { ok: false, reason };
+  };
+
+  /** Asks the service, and writes down what it used like any other model call. Never rejects. */
+  const ask = async (reach: NonNullable<Target['reach']>, access: Access, modelId: string, texts: readonly string[], payer: Payer, signal: AbortSignal, timeoutMs: number): Promise<EmbedResult & { tookMs: number }> => {
+    const { provider, format } = reach;
+    const begun = Date.now();
     const answer = await embedTexts({ config: provider, ...access }, format, modelId, texts, signal, timeoutMs);
     const tookMs = Date.now() - begun;
     const estimate = (): number => texts.reduce((sum, text) => sum + estimateTextTokens(text), 0);
@@ -498,11 +737,14 @@ export function createMeaningSearch(deps: MeaningDeps): MeaningSearch {
 
   function schedule(ms: number): void {
     if (stopped || !started || target === null) return;
-    const at = Math.max(Date.now() + ms, earliest);
-    if (timer !== null && timerAt <= at) return;
+    const now = Date.now();
+    const at = Math.max(now + ms, earliest);
+    // Overdue: the computer slept, and the time that is left on the timer did not go on meanwhile.
+    const overdue = timer !== null && timerAt < now;
+    if (timer !== null && timerAt <= at && !overdue) return;
     if (timer !== null) clearTimeout(timer);
-    timerAt = at;
-    timer = setTimeout(run, Math.max(0, at - Date.now()));
+    timerAt = overdue ? now : at;
+    timer = setTimeout(run, timerAt - now);
   }
 
   function run(): void {
@@ -542,55 +784,49 @@ export function createMeaningSearch(deps: MeaningDeps): MeaningSearch {
     if (!deps.working()) patience = waits.politeMs;
   };
 
-  /** What is sent next: a few lines, or one that has to go alone. */
-  const nextBatch = (size: number): Map<string, string> => {
-    const batch = new Map<string, string>();
-    for (const state of files.values()) {
-      for (const [hash, { text }] of state.missing) {
-        if (skipped.has(hash) || batch.has(hash)) continue;
-        if (alone.has(hash)) {
-          if (batch.size === 0) return new Map([[hash, text]]);
-          continue;
-        }
-        batch.set(hash, text);
-        if (batch.size >= size) return batch;
-      }
-    }
-    return batch;
+  const missing = function* (): Generator<readonly [string, string]> {
+    for (const state of files.values()) for (const [hash, { text }] of state.missing) yield [hash, text];
+  };
+  const nextBatch = (size: number): Map<string, string> => tries.pick(missing(), size, Date.now());
+
+  /**
+   * An index in memory is empty at every start. A service that may charge for it is not asked to do the whole
+   * memory over and over: once a day at most, as the usage of the day says. False when that was today.
+   */
+  const mayFill = (reach: NonNullable<Target['reach']>): boolean => {
+    if (index?.vectors.kind !== 'memory' || filling || costsNothing(reach)) return true;
+    filling = deps.meter.totals({ taskId: theApp('memory-index').taskId }).input === 0;
+    return filling;
+  };
+  const untilTomorrow = (): number => {
+    const now = deps.now();
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime() - now.getTime() + 1000;
   };
 
   async function pass(): Promise<void> {
     const chosen = target;
     const own = era;
-    passStop = new AbortController();
-    const signal = AbortSignal.any([own.signal, passStop.signal]);
     if (chosen === null || chosen.key === undefined || own.signal.aborted) return;
-    const size = chosen.reach?.provider.local === true ? BATCH_LOCAL : BATCH_ONLINE;
-    let lookedAt = 0;
-    for (;;) {
-      let vectors: VectorIndex;
-      let batch = nextBatch(size);
-      try {
-        vectors = vectorsFor(chosen.key);
-        if (lookedAt === 0 || filesChanged || batch.size === 0 || Date.now() - lookedAt > LOOK_AT_FILES_MS) {
-          filesChanged = false;
-          const snapshot = await deps.words.snapshot();
-          if (own.signal.aborted) return;
-          await bringInStep(vectors, snapshot, own.signal);
-          lookedAt = Date.now();
-          batch = nextBatch(size);
-        }
-      } catch (err) {
-        if (own.signal.aborted) return;
-        indexBroke(err);
-        lookedAt = 0;
-        continue;
+    const { key, reach, modelId } = chosen;
+    const signal = AbortSignal.any([own.signal, pauseStop.signal]);
+    const size = reach?.provider.local === true ? BATCH_LOCAL : BATCH_ONLINE;
+    for (let first = true; ; first = false) {
+      // What is left to do: the last look at the files says so, except in the beginning and before this ends.
+      if (first || filesChanged || nextBatch(size).size === 0) {
+        if (!(await lookAtFiles(key, own.signal))) return;
       }
-      if (signal.aborted || paused || chosen.reach === undefined) return;
-
-      if (batch.size === 0 && trouble === null) return;
-      const wait = retryAt - Date.now();
-      if (wait > 0) return schedule(wait);
+      if (signal.aborted || paused || reach === undefined) return;
+      const lines = nextBatch(size).size > 0;
+      if (!lines && trouble === null) {
+        // Nothing to send. If it is passed on by now the owner still hears of it now, and not with the next question.
+        if (placeIsOld(chosen)) await approach(chosen, reach.provider, own, signal);
+        if (signal.aborted) return;
+        const next = tries.nextChance([...missing()].map(([hash]) => hash));
+        return next === undefined ? undefined : schedule(next - Date.now());
+      }
+      const wait = Math.max(retryAt, serviceFrom) - Date.now();
+      if (wait > 0 && !askNow) return schedule(wait);
+      askNow = false;
 
       try {
         await quiet(signal);
@@ -599,58 +835,85 @@ export function createMeaningSearch(deps: MeaningDeps): MeaningSearch {
       }
       await deps.meter.ready();
       if (signal.aborted) return;
-      const payer = theApp('memory-index');
-      const verdict = allowed(payer);
+      const verdict = allowed(theApp('memory-index'));
       if (!verdict.allowed) {
         if (verdict.limit !== PAUSED_LIMIT) failed('budget');
         return;
       }
+      if (lines && !mayFill(reach)) {
+        trouble = 'once-a-day';
+        tell();
+        return schedule(untilTomorrow());
+      }
+      if (trouble === 'budget' || trouble === 'once-a-day') {
+        trouble = null;
+        tell();
+        if (!lines) continue;
+      }
+      const way = await approach(chosen, reach.provider, own, signal);
+      if (signal.aborted) return;
+      if (!way.ok) return failed(asTrouble(way.reason));
+      const send = (texts: string[], purpose: 'memory-index' | 'memory-check'): ReturnType<typeof ask> => tracked(ask(reach, way.access, modelId, texts, theApp(purpose), signal, waits.batchMs));
 
-      const { reach } = chosen;
-      const send = (texts: string[]): ReturnType<typeof ask> => tracked(ask(reach, chosen.modelId, texts, payer, signal, waits.batchMs));
-      if (batch.size === 0) {
-        // Nothing to send, and something was wrong: one word shows whether it still is.
-        const answer = await send([PROBE]);
+      if (askFirst || !lines) {
+        // Something was wrong. One word shows whether it still is, and it is none of the owner's.
+        const answer = await send([PROBE], 'memory-check');
         if (signal.aborted) return;
         if (!answer.ok) return failed(asTrouble(answer.reason), answer.retryAfterMs);
-        if (answer.tookMs > waits.searchMs) return failed('slow');
-        const length = vectors.dim();
-        if (length !== undefined && length !== answer.dim && !startAfresh(vectors)) return failed('bad-answer');
-        return worked();
+        if (index !== null && !makeFit(index.vectors, answer.dim)) return failed('bad-answer');
+        const slow = answer.tookMs > waits.searchMs;
+        if (slow && !lines) return failed('slow');
+        // How long it waits after the next failure is settled by the lines, and not by a word that got through.
+        if (lines) answers(slow ? 'slow' : null);
+        else worked();
+        continue;
       }
 
-      let texts = [...batch];
-      let answer = await send(texts.map(([, text]) => text));
+      // The files as they are now. Between this and the request nothing is waited for.
+      if (!(await lookAtFiles(key, own.signal))) return;
       if (signal.aborted) return;
-      if (!answer.ok && answer.aboutTheTexts === true) {
-        // Is it one of the lines, or everything? The shortest line, or a word where there was only one, tells.
-        const shortest = texts.length > 1 ? texts.reduce((a, b) => (b[1].length < a[1].length ? b : a)) : undefined;
-        const check = await send([shortest?.[1] ?? PROBE]);
+      if (filesChanged) continue;
+      const batch = nextBatch(size);
+      if (batch.size === 0) continue;
+      const hashes = [...batch.keys()];
+      const answer = await send([...batch.values()], 'memory-index');
+      if (signal.aborted) return;
+
+      if (!answer.ok) {
+        if (answer.reason === 'key' || answer.reason === 'no-model') return failed(answer.reason, answer.retryAfterMs);
+        tries.failed(hashes, Date.now());
+        count();
+        if (answer.aboutTheTexts !== true || answer.retryAfterMs !== undefined) return failed(asTrouble(answer.reason), answer.retryAfterMs);
+        const [only] = hashes.length === 1 ? hashes : [];
+        // By itself it gets a second try before it is blamed: a service can fail now and then.
+        if (only !== undefined && !tries.refusedAlone(only)) continue;
+        // Is it the lines, or everything? A word of ours tells.
+        const check = await send([PROBE], 'memory-check');
         if (signal.aborted) return;
         if (!check.ok) return failed(asTrouble(check.reason), check.retryAfterMs);
-        for (const [hash] of texts) if (shortest === undefined) skipped.add(hash);
-        else if (hash !== shortest[0]) alone.add(hash);
-        if (shortest === undefined) continue;
-        answer = check;
-        texts = [shortest];
+        if (only !== undefined) tries.setAside(only, Date.now());
+        else tries.separate(hashes);
+        count();
+        continue;
       }
-      if (!answer.ok) return failed(asTrouble(answer.reason), answer.retryAfterMs);
 
-      const dim = vectors.dim();
-      if (dim !== undefined && dim !== answer.dim && !startAfresh(vectors)) return failed('bad-answer');
-      const fresh = new Map<string, Float32Array>();
-      texts.forEach(([hash], at) => {
-        const vector = answer.ok ? answer.vectors[at] : undefined;
-        if (vector !== undefined) fresh.set(hash, vector);
+      if (index !== null && !makeFit(index.vectors, answer.dim)) {
+        tries.failed(hashes, Date.now());
+        return failed('bad-answer');
+      }
+      hashes.forEach((hash, at) => {
+        const vector = answer.vectors[at];
+        if (vector !== undefined) unsaved.set(hash, vector);
       });
       try {
-        keep(vectors, fresh);
+        // After the index was emptied, the next look at the files says where they belong.
+        if (index !== null && inStep) save(index.vectors);
       } catch (err) {
-        indexBroke(err);
-        lookedAt = 0;
+        if (!indexBroke(err)) return;
       }
       // A service a search found too slow is only taken for well again when it was quick.
       if (trouble !== 'slow' || answer.tookMs <= waits.searchMs) worked();
+      else failures = 0;
     }
   }
 
@@ -660,49 +923,61 @@ export function createMeaningSearch(deps: MeaningDeps): MeaningSearch {
   // Searching
   // ---------------------------------------------------------------------------
 
-  /** What lies close to the question in meaning, nearest first, or null when that cannot be said. Never rejects. */
-  const byMeaning = async (chosen: Target, scope: MemoryScopeId, question: string, by: Payer | undefined, step: { asking: boolean }): Promise<MemorySearchHit[] | null> => {
+  /**
+   * What lies close to the question in meaning, nearest first, or null when that cannot be said. `own` belongs to
+   * the choice of the moment the search began: once it is ended, nothing is sent, opened or made any more. Never
+   * rejects.
+   */
+  const byMeaning = async (chosen: Target, own: AbortController, scope: MemoryScopeId, question: string, by: Payer | undefined, step: { asking: boolean }): Promise<MemorySearchHit[] | null> => {
     const { key, reach, modelId } = chosen;
-    if (key === undefined || reach === undefined) return null;
-    const own = era;
+    // Also ended by "Pause all bots", while it waits for the key as well as while it is under way.
+    const signal = AbortSignal.any([own.signal, pauseStop.signal]);
+    if (key === undefined || reach === undefined || signal.aborted) return null;
+    if (Date.now() < Math.max(serviceFrom, searchesFrom)) return null;
     try {
       const vectors = vectorsFor(key);
       // Nothing to compare with yet, so there is nothing to ask for either.
       if (vectors.dim() === undefined) return null;
       await deps.meter.ready();
-      if (own.signal.aborted) return null;
-      const verdict = allowed(by ?? theApp('memory-search'));
+      if (signal.aborted) return null;
+      const payer = by ?? theApp('memory-search');
+      const verdict = allowed(payer);
       if (!verdict.allowed) {
         // A limit of this one bot or task is its own affair; the page speaks of what holds for the app.
         const forAll = allowed(theApp('memory-search'));
-        if (!forAll.allowed && forAll.limit !== PAUSED_LIMIT) failed('budget', 0, true);
+        if (!forAll.allowed && forAll.limit !== PAUSED_LIMIT) searchFailed('budget');
         return null;
       }
       // One that was already found too slow is still out: this one would only wait for nothing as well.
       if (waiting >= MAX_WAITING || (waiting > 0 && trouble === 'slow')) return null;
       waiting += 1;
       step.asking = true;
-      const answer = await tracked(ask(reach, modelId, [clipText(question)], by ?? theApp('memory-search'), own.signal, waits.lateMs)).finally(() => (waiting -= 1));
+      const begun = Date.now();
+      const asked = async (): ReturnType<typeof ask> => {
+        const way = await approach(chosen, reach.provider, own, signal);
+        if (!way.ok) return { ok: false, reason: way.reason, maybeCounted: false, tookMs: 0 };
+        return ask(reach, way.access, modelId, [clipText(question)], payer, signal, waits.lateMs);
+      };
+      const answer = await tracked(asked()).finally(() => (waiting -= 1));
       step.asking = false;
-      if (own.signal.aborted) return null;
+      if (signal.aborted) return null;
       if (!answer.ok) {
-        failed(asTrouble(answer.reason), answer.retryAfterMs, true);
+        searchFailed(asTrouble(answer.reason), answer.retryAfterMs);
         return null;
       }
-      if (answer.tookMs > waits.searchMs) {
-        // Too late for this question. It may have been loading the model, so it is asked again soon.
-        retryAt = 0;
-        schedule(0);
-        return null;
-      }
+      // Too late for this question; the page was told when its time was up.
+      if (Date.now() - begun > waits.searchMs) return null;
       const vector = answer.vectors[0];
-      if (vector === undefined || vectors.dim() !== vector.length) {
+      const length = index?.vectors === vectors ? vectors.dim() : undefined;
+      if (vector === undefined || length === undefined) return null;
+      if (length !== vector.length) {
         if (startAfresh(vectors)) schedule(0);
-        else failed('bad-answer', 0, true);
+        else searchFailed('bad-answer');
         return null;
       }
-      worked();
+      searchWorked();
       const now = new Map((await deps.words.snapshot()).map((file) => [fileKey(file.scope, file.path), file]));
+      if (signal.aborted) return null;
       const lineNow = (inScope: string, path: string, line: number): MeaningLine | undefined => {
         const file = now.get(fileKey(inScope, path));
         return file === undefined ? undefined : linesOf(file).byLine.get(line);
@@ -715,6 +990,7 @@ export function createMeaningSearch(deps: MeaningDeps): MeaningSearch {
         minScore: MIN_SIMILARITY,
         current: (inScope, path, line, hash) => lineNow(inScope, path, line)?.hash === hash,
       });
+      if (signal.aborted) return null;
       // The words come from the file, as in every search. The index holds none, and the service sent none.
       return near.flatMap(({ scope: inScope, path, line, score }) => {
         const found = lineNow(inScope, path, line);
@@ -722,18 +998,16 @@ export function createMeaningSearch(deps: MeaningDeps): MeaningSearch {
       });
     } catch (err) {
       if (own.signal.aborted) return null;
-      try {
-        indexBroke(err);
-        schedule(0);
-      } catch {
-        log('finding memory by meaning: a search failed', err);
-      }
+      // Held by another program, or full: the background waits for that, and says so. A damaged one is made anew.
+      if (index?.vectors.kind !== 'memory' && sqliteTrouble(err) === 'damaged' && indexBroke(err)) schedule(0);
+      else log('finding memory by meaning: a search failed', err);
       return null;
     }
   };
 
   const search: MeaningSearch['search'] = async (scope, query, limit, by) => {
     const chosen = target;
+    const own = era;
     const question = query.trim();
     if (chosen === null || stopped || question === '' || !MemoryScopeId.safeParse(scope).success) return deps.words.search(scope, query, limit);
     const max = searchLimit(limit);
@@ -744,10 +1018,10 @@ export function createMeaningSearch(deps: MeaningDeps): MeaningSearch {
     const late = new Promise<'late'>((resolve) => {
       bell = setTimeout(() => resolve('late'), Math.max(0, waits.searchMs - (Date.now() - begun)));
     });
-    const near = await Promise.race([byMeaning(chosen, scope, question, by, step), late]);
+    const near = await Promise.race([byMeaning(chosen, own, scope, question, by, step), late]);
     clearTimeout(bell);
-    if (near === 'late' && step.asking && target === chosen) failed('slow', 0, true);
-    return near === null || near === 'late' || near.length === 0 ? words.slice(0, max) : mergeByRank([words, near], max);
+    if (near === 'late' && step.asking && !own.signal.aborted && !paused) searchFailed('slow');
+    return near === null || near === 'late' ? words.slice(0, max) : addByMeaning(words, near, max);
   };
 
   // ---------------------------------------------------------------------------
@@ -758,20 +1032,33 @@ export function createMeaningSearch(deps: MeaningDeps): MeaningSearch {
     era.abort();
     era = new AbortController();
     const other = target !== null && target.key !== next?.key;
+    // Picked now, by somebody who was shown where the model runs. After a start, the index says what was agreed to.
+    if (target === null || other) agreed = next === null ? undefined : offered.get(next.ref);
     target = next;
     trouble = next !== null && next.reach === undefined ? 'no-service' : null;
     failures = 0;
     retryAt = 0;
-    skipped = new Set();
-    alone = new Set();
+    askFirst = false;
+    askNow = false;
+    serviceFrom = 0;
+    searchesFrom = 0;
+    tries = createTextTries();
     restarts = 0;
     counts = { ...NO_COUNTS };
-    files = new Map();
+    unsaved = new Map();
+    goneSince = new Map();
+    forgetFiles();
+    placeSeenAt = -Infinity;
+    placeLook = null;
+    turnedOff = null;
+    passedOnBy = null;
     if (next === null || (other && next.key !== undefined)) {
       // Off, or another model: what the old one made is of no use to anybody.
       closeIndex();
       parsed = new Map();
-      indexFailures = 0;
+      damages = 0;
+      openTries = 0;
+      inMemory = false;
       removeFiles();
     }
     if (timer !== null) clearTimeout(timer);
@@ -784,6 +1071,7 @@ export function createMeaningSearch(deps: MeaningDeps): MeaningSearch {
       started = true;
       earliest = Date.now() + waits.startMs;
       paused = deps.settings().background.paused;
+      if (paused) pauseStop.abort();
       take(targetOf(deps.settings()));
       schedule(0);
     },
@@ -793,13 +1081,22 @@ export function createMeaningSearch(deps: MeaningDeps): MeaningSearch {
 
     look() {
       if (trouble !== null && Date.now() - triedAt > LOOK_AGAIN_MS) {
-        retryAt = 0;
+        askFirst = true;
+        askNow = true;
         schedule(0);
       }
       return status();
     },
 
-    memoryChanged() {
+    listed(models) {
+      offered = new Map(models.flatMap((model) => (model.passedOn === true ? [[model.ref, model.host] as const] : [])));
+    },
+
+    memoryChanged(scope) {
+      if (scope !== undefined) {
+        cleared.add(scope);
+        dropAtOnce(scope);
+      }
       filesChanged = true;
       schedule(waits.changeMs);
     },
@@ -809,10 +1106,16 @@ export function createMeaningSearch(deps: MeaningDeps): MeaningSearch {
       const settings = deps.settings();
       const wasPaused = paused;
       paused = settings.background.paused;
-      if (paused && !wasPaused) passStop.abort();
+      if (paused && !wasPaused) pauseStop.abort();
+      if (!paused && wasPaused) pauseStop = new AbortController();
       const next = targetOf(settings);
-      if (next?.identity !== target?.identity) take(next);
-      else if (trouble !== null && trouble !== 'no-service') retryAt = 0;
+      if (next === null) turnedOff = null;
+      if (next === null || next.ref !== turnedOff) {
+        if (next?.identity !== target?.identity) take(next);
+        else if (trouble !== null && trouble !== 'no-service') retryAt = 0;
+      }
+      // A bot may be new, or gone.
+      filesChanged = true;
       tell();
       schedule(waits.changeMs);
     },

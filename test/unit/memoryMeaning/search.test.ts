@@ -44,7 +44,7 @@ describe('finding memory by meaning', () => {
     expect(plain.some((hit) => hit.snippet === KELLER)).toBe(false);
     expect(r.service.calls).toEqual([]);
     expect(existsSync(join(r.dir, 'vectors.sqlite'))).toBe(false);
-    expect(r.meaning.status()).toEqual({ model: null, looked: false, lines: 0, ready: 0, leftOut: 0, skipped: 0, trouble: null });
+    expect(r.meaning.status()).toEqual({ model: null, looked: false, lines: 0, ready: 0, leftOut: 0, skipped: 0, saved: true, trouble: null, passedOnBy: null });
   });
 
   it.each([LOCAL_MODEL, HOSTED_MODEL])('with %s, finds a line that shares no word with the question, beside what the words find', async (model) => {
@@ -57,6 +57,24 @@ describe('finding memory by meaning', () => {
     expect(new Set(hits.map((hit) => `${hit.scope}/${hit.path}:${String(hit.line)}`)).size).toBe(hits.length);
     expect(r.meaning.status()).toMatchObject({ model, trouble: null, ready: 9, lines: 9 });
     expect(MeaningStatus.safeParse(r.meaning.status()).success).toBe(true);
+  });
+
+  it('never loses a line the words found: what meaning adds comes on top, or fills up', async () => {
+    // Every text looks the same to this model, so that the lines it finds are any lines.
+    const about = (n: number, text: string): string => Array.from({ length: n }, (_, i) => `- ${text} ${i}\n- Something else ${i}\n`).join('');
+    const r = await open({ files: { 'books/MEMORY.md': about(8, 'Invoice from Keller') }, model: LOCAL_MODEL, start: false });
+    r.service.behave = (call) => ({ kind: 'body', body: JSON.stringify({ embeddings: call.input.map(() => [1, 1]) }) });
+    r.meaning.start();
+    await r.meaning.settled();
+    const plain = await r.store.search('books', 'Keller invoice');
+    expect(plain).toHaveLength(8);
+    const hits = await r.meaning.search('books', 'Keller invoice');
+    expect(hits.map((hit) => hit.snippet)).toEqual(expect.arrayContaining(plain.map((hit) => hit.snippet)));
+    expect(hits).toHaveLength(12);
+    // The words found 3 lines where 8 may be shown: meaning fills the other five.
+    await r.put('books', 'MEMORY.md', about(3, 'Invoice from Keller') + about(5, 'Late delivery'));
+    expect(await r.store.search('books', 'Keller invoice')).toHaveLength(3);
+    expect(await r.meaning.search('books', 'Keller invoice')).toHaveLength(8);
   });
 
   it('puts the heading a line stands under in front of what is sent', async () => {
@@ -230,7 +248,20 @@ describe('when finding by meaning does not work, the words answer', () => {
     expect(r.statuses.at(-1)?.trouble).toBe(reason);
     // And it is over as soon as the service answers properly again.
     r.service.behave = () => undefined;
-    expect((await r.meaning.search('books', QUESTION)).some((hit) => hit.snippet === KELLER)).toBe(true);
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      if (reason === 'bad-answer') {
+        // Reading an answer that is no use costs everybody time. It is not asked for again before the usual wait is over.
+        const asked = r.service.calls.length;
+        expect(await r.meaning.search('books', QUESTION)).toEqual(plain);
+        expect(r.service.calls).toHaveLength(asked);
+        const later = Date.now() + 3_600_001;
+        clock.mockImplementation(() => later);
+      }
+      expect((await r.meaning.search('books', QUESTION)).some((hit) => hit.snippet === KELLER)).toBe(true);
+    } finally {
+      clock.mockRestore();
+    }
     expect(r.statuses.at(-1)?.trouble).toBeNull();
   });
 
@@ -279,6 +310,26 @@ describe('when finding by meaning does not work, the words answer', () => {
     const sent = r.service.calls.length;
     await r.meaning.settled();
     expect(r.service.calls).toHaveLength(sent);
+  });
+
+  it('sends the whole memory to a hosted service again once a day at most, however often the app starts, when questions and lines get other lengths', async () => {
+    const r = await open({ files: FILES, model: HOSTED_MODEL });
+    const once = r.service.texts().length;
+    const sentSince = async (day: number): Promise<number> => {
+      r.service.calls.length = 0;
+      for (let start = 0; start < 3; start += 1) {
+        await r.restart({ now: () => new Date(2026, 11, day, 10, 0, 0) });
+        for (let i = 0; i < 4; i += 1) {
+          expect((await r.meaning.search('books', QUESTION)).length).toBeGreaterThan(0);
+          await r.meaning.settled();
+        }
+      }
+      return r.service.texts().filter((text) => text !== QUESTION && text !== 'memory').length;
+    };
+    r.service.behave = (call) => void (r.service.dim = call.input.includes(QUESTION) ? 40 : 32) as undefined;
+    expect(await sentSince(25)).toBe(once);
+    expect(r.meaning.status().trouble).toBe('bad-answer');
+    expect(await sentSince(26)).toBe(once);
   });
 
   it('says when no key is saved, and when the service was switched off, removed or has no such interface', async () => {

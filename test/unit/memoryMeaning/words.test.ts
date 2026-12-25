@@ -14,6 +14,9 @@ describe('what the Memory page says about finding by meaning', () => {
     expect(words.ask(hosted)).toMatch(/may charge/);
     expect(words.ask({ ...hosted, where: 'network' })).not.toMatch(/charge/);
     expect(words.ask({ ...hosted, service: 'Ollama', passedOn: true })).toMatch(/internet service behind Ollama \(api\.example\.com\)/);
+    // What Ollama says is no address: no name is made up for it.
+    expect(words.ask({ ...hosted, service: 'Ollama', passedOn: true, host: '' })).toMatch(/to a service on the internet that Ollama does not name\. /);
+    expect(words.ended({ service: 'Ollama', why: 'passed-on' })).toMatch(/^Ollama now passes the chosen model on to a service on the internet, so finding by meaning was switched off\./);
   });
 
   it('has one sentence of its own for every reason, and each says that words still work', () => {
@@ -32,6 +35,9 @@ describe('what the Memory page says about finding by meaning', () => {
     expect(statusWords({ ...on, ready: 9, skipped: 1 })).toMatchObject({ main: expect.stringMatching(/^It is on/), more: [expect.stringMatching(/did not take 1 line/)] });
     expect(statusWords({ ...on, leftOut: 5 }).more[0]).toMatch(new RegExp(`more than ${MAX_MEANING_LINES.toLocaleString('en-US')} lines[^]*oldest 5`));
     expect(statusWords({ ...on, lines: 0, ready: 0 }).main).toMatch(/nothing in memory yet/);
+    // An index that cannot be kept is one sentence more, and not said twice.
+    expect(statusWords({ ...on, saved: false })).toEqual({ main: 'It is on. 10 lines of memory are found by meaning too.', more: [words.unsaved] });
+    expect(statusWords({ ...on, saved: false, trouble: 'once-a-day' })).toEqual({ main: expect.stringMatching(/cannot save[^]*only once a day/), more: [] });
     // Before it looked, it does not claim that.
     expect(statusWords({ ...on, looked: false, lines: 0, ready: 0 }).main).toBe(words.starting);
   });

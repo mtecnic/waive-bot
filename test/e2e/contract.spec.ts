@@ -394,7 +394,7 @@ test('the new calls answer through the bridge, and none of them returns a secret
   expect(answers.hasSecret).toBe(false);
   expect(Array.isArray(answers.memory)).toBe(true);
   // Finding by meaning is off until the owner picks a model.
-  expect(answers.meaning).toEqual({ model: null, looked: false, lines: 0, ready: 0, leftOut: 0, skipped: 0, trouble: null });
+  expect(answers.meaning).toEqual({ model: null, looked: false, lines: 0, ready: 0, leftOut: 0, skipped: 0, saved: true, trouble: null, passedOnBy: null });
   expect(answers.meaningModels).toEqual({ models: [], silent: [], ollamaHere: false });
   expect(answers.usage).toMatchObject({ byBot: {} });
 

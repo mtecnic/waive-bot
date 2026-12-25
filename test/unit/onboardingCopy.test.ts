@@ -83,16 +83,16 @@ allStrings(
 );
 // "Find by meaning" on the Memory page. Its templates take a model or a status.
 const MODEL = { ref: 'hosted/embed', name: 'embed', service: 'Hosted AI', where: 'online', host: 'api.example.com' } as const;
-const STATUS = { model: 'hosted/embed', looked: true, lines: 1200, ready: 300, leftOut: 0, skipped: 0, trouble: null } as const;
+const STATUS = { model: 'hosted/embed', looked: true, lines: 1200, ready: 300, leftOut: 0, skipped: 0, saved: true, trouble: null, passedOnBy: null } as const;
 allStrings(
   {
     ...meaningWords,
     silent: [meaningWords.silent(['One']), meaningWords.silent(['One', 'Two'])],
     place: [MODEL, { ...MODEL, where: 'network' as const }, { ...MODEL, where: 'this-pc' as const }].map(meaningWords.place),
     askTitle: meaningWords.askTitle(MODEL),
-    ask: [MODEL, { ...MODEL, where: 'network' as const }, { ...MODEL, passedOn: true as const }].map(meaningWords.ask),
+    ask: [MODEL, { ...MODEL, where: 'network' as const }, { ...MODEL, passedOn: true as const }, { ...MODEL, passedOn: true as const, host: '' }].map(meaningWords.ask),
     yes: meaningWords.yes(MODEL),
-    ended: (['moved', 'removed'] as const).map((why) => meaningWords.ended({ service: 'Hosted AI', why })),
+    ended: (['moved', 'removed', 'passed-on'] as const).map((why) => meaningWords.ended({ service: 'Hosted AI', why })),
     working: meaningWords.working(STATUS),
     ready: [0, 1, 5].map((n) => meaningWords.ready({ ...STATUS, lines: n, ready: n })),
     leftOut: [meaningWords.leftOut(1), meaningWords.leftOut(3)],
