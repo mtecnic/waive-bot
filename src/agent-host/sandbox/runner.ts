@@ -13,7 +13,7 @@ import type { FoundShell, Probe } from './interpreters';
 import { DEFAULT_MAX_STDERR_BYTES, DEFAULT_MAX_STDOUT_BYTES, HARD_MAX_TIMEOUT_MS, spawnBounded } from './proc';
 import type { SpawnSpec } from './proc';
 import { CmdLineError } from './winCommand';
-import { CONTAINER_CHECKING, CONTAINER_NOTES, containedFailure, createWindowsContainer, HELPER_EXIT_BASE, HELPER_EXIT_LAST, windowsContainer } from './winContainer';
+import { CONTAINER_CHECKING, CONTAINER_NOTES, containedFailure, createWindowsContainer, HELPER_EXIT_BASE, HELPER_EXIT_LAST, NOT_PREPARED, windowsContainer } from './winContainer';
 import type { ContainedLaunch, GrantInput, WindowsContainer, WindowsContainerOptions } from './winContainer';
 
 export interface CommandRunnerOptions {
@@ -55,6 +55,7 @@ export const RUNNER_TEXTS = {
   tooLong: 'The command was not run: it is too long to pass together with input. Put the long part in a file and run that instead.',
   notContained: 'The command was not run: the protective container around it could not be set up, and commands are never run without it here.',
   notStarted: 'The command was not run: the app could not prepare a place to run it.',
+  rulesChanged: 'The command was not run: the folders this bot may use were changed while it was at work on this answer. Its commands run again from its next answer on.',
   badPath: 'The command was not run: one of the folders in this bot’s settings has a name the container cannot handle.',
   cwdInside: 'The command was not run: PowerShell could not start in its working folder inside the protective container, and a command is never run in another folder than the one it was meant for.',
   outsideNotAllowed: 'The command was not run: it was meant to run outside the protective container, and that is not possible on this computer at the moment.',
@@ -655,6 +656,12 @@ function windowsToolFiles(): Promise<string[]> {
     .catch(() => []));
 }
 
+/** The same for a bot's commands, whatever they start. Its folder need not be there yet: what it may use is known all the same. */
+export async function commandGrants(policy: SandboxPolicy): Promise<GrantInput> {
+  const real = (path: string): Promise<string> => realpath(path).catch(() => path);
+  return grantsFor(policy, await real(policy.workspaceRoot), await real(policy.scratchDir));
+}
+
 /** What a policy lets a contained program reach, with every folder resolved and the missing ones left out. */
 async function grantsFor(policy: SandboxPolicy, workspaceRoot: string, scratchDir: string, extraReadable: readonly string[] = []): Promise<GrantInput> {
   return {
@@ -712,7 +719,7 @@ export function windowsSandboxRunner(log: Log, container: WindowsContainer | nul
           // A program started without a shell may still call the shell itself.
           const shellFile = (await host.shell())?.file;
           launch = await container.prepare(
-            { owner: policy.botId, file: spec.file, args: spec.args, cwd: spec.cwd, env: spec.env, grants: await grantsFor(policy, workspaceRoot, scratchDir), network: policy.network.mode, timeoutMs: spec.timeoutMs },
+            { owner: policy.botId, file: spec.file, args: spec.args, cwd: spec.cwd, env: spec.env, grants: await grantsFor(policy, workspaceRoot, scratchDir), network: policy.network.mode, timeoutMs: spec.timeoutMs, signal },
             [...(await windowsToolFiles()), ...(shellFile !== undefined ? [shellFile] : [])],
           );
         } catch (err) {
@@ -721,7 +728,9 @@ export function windowsSandboxRunner(log: Log, container: WindowsContainer | nul
         }
         if (!launch.ok) {
           log(`windows container: the command was not started: ${launch.reason}`);
-          return failure(launch.reason === 'The program was not found.' ? launch.reason : RUNNER_TEXTS.notContained);
+          if (launch.reason === NOT_PREPARED.stopped) return { ...failure(''), cancelled: true };
+          if (launch.reason === NOT_PREPARED.rulesChanged) return failure(RUNNER_TEXTS.rulesChanged);
+          return failure(launch.reason === NOT_PREPARED.notFound ? launch.reason : RUNNER_TEXTS.notContained);
         }
         let result: CommandResult;
         try {
@@ -972,7 +981,7 @@ export async function prepareServiceLaunch(
     }
     if (!launch.ok) {
       options.log(`add-on program: it could not be prepared for the container: ${launch.reason}`);
-      return { ok: false, message: launch.reason === 'The program was not found.' ? 'The add-on program could not be started. Check that the program is installed and its name is spelled as it is on this computer.' : SERVICE_TEXTS.containerFailed };
+      return { ok: false, message: launch.reason === NOT_PREPARED.notFound ? 'The add-on program could not be started. Check that the program is installed and its name is spelled as it is on this computer.' : SERVICE_TEXTS.containerFailed };
     }
     return {
       ok: true,

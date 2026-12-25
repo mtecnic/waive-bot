@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -561,12 +562,17 @@ describe('the supervisor and phase 3: review copies, the desktop, the browser ch
     // The profile and the temporary folder are protected places; the bot's folder must lie outside both.
     const w = await start({}, { policyEnv: { platform: process.platform, homeDir: join(dir, 'home'), documentsDir: join(dir, 'docs'), userDataDir: join(dir, 'profile'), tempDir: join(dir, 'tmp'), env: {} } });
     const workspace = join(dir, 'docs', 'waivebot', 'assistant');
+    // Only a look: the same answer, and no folder is made.
+    w.child.say({ type: 'policy.sandbox', requestId: 'look', botId: 'assistant', look: true });
+    await vi.waitFor(() => expect(w.child.of('policy.sandbox')).toHaveLength(1), WAIT);
+    const root = w.child.of('policy.sandbox').at(-1)?.policy?.workspaceRoot ?? '';
+    expect(root.endsWith(join('docs', 'waivebot', 'assistant'))).toBe(true);
+    expect(existsSync(root)).toBe(false);
     w.child.say({ type: 'policy.sandbox', requestId: 'plain', botId: 'assistant' });
     // The answer waits for the bot's folder to be made on disk.
-    await vi.waitFor(() => expect(w.child.of('policy.sandbox')).toHaveLength(1), WAIT);
-    const plain = w.child.of('policy.sandbox').at(-1);
-    const root = plain?.policy?.workspaceRoot ?? '';
-    expect(root.endsWith(join('docs', 'waivebot', 'assistant'))).toBe(true);
+    await vi.waitFor(() => expect(w.child.of('policy.sandbox')).toHaveLength(2), WAIT);
+    expect(w.child.of('policy.sandbox').at(-1)?.policy?.workspaceRoot).toBe(root);
+    expect(existsSync(root)).toBe(true);
     await mkdir(join(workspace, '.git', 'waivebot-worktrees', 'review-1'), { recursive: true });
 
     w.child.say({ type: 'policy.sandbox', requestId: 'moved', botId: 'assistant', worktreeId: 'review-1' });
@@ -574,7 +580,7 @@ describe('the supervisor and phase 3: review copies, the desktop, the browser ch
     w.child.say({ type: 'policy.sandbox', requestId: 'nobody', botId: 'no-such-bot', worktreeId: 'review-1' });
     // Not an id at all: the message is dropped before anything looks at a folder.
     w.child.say({ type: 'policy.sandbox', requestId: 'escape', botId: 'assistant', worktreeId: '../../..' });
-    await vi.waitFor(() => expect(w.child.of('policy.sandbox')).toHaveLength(4), WAIT);
+    await vi.waitFor(() => expect(w.child.of('policy.sandbox')).toHaveLength(5), WAIT);
     await settle();
     const byId = Object.fromEntries(w.child.of('policy.sandbox').map((answer) => [answer.requestId, answer.policy]));
     expect(byId.moved?.workspaceRoot).toBe(join(root, '.git', 'waivebot-worktrees', 'review-1'));

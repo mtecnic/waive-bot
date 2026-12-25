@@ -9,8 +9,8 @@ import { buildChildEnv } from '../../src/agent-host/sandbox/env';
 import { runHostProgram } from '../../src/agent-host/sandbox/hostProgram';
 import { containedDiagnosticLines, containedPowershellDiagnostics } from '../../src/agent-host/sandbox/interpreters';
 import { spawnBounded } from '../../src/agent-host/sandbox/proc';
-import { createCommandRunner, createHostProbe, createHostWindowsContainer, restrictedProcessRunner, windowsSandboxRunner } from '../../src/agent-host/sandbox/runner';
-import type { WindowsContainer } from '../../src/agent-host/sandbox/winContainer';
+import { commandGrants, createCommandRunner, createHostProbe, createHostWindowsContainer, restrictedProcessRunner, windowsSandboxRunner } from '../../src/agent-host/sandbox/runner';
+import type { CurrentRules, GrantInput, WindowsContainer } from '../../src/agent-host/sandbox/winContainer';
 import { REAL_WIN_TREE_OPS } from '../../src/agent-host/sandbox/winTree';
 import { botWritableRoots, commandUsesGit } from '../../src/agent-host/tools/builtin/gitRoute';
 import { classifyCommand } from '../../src/agent-host/tools/builtin/shellClassifier';
@@ -52,6 +52,10 @@ const log = (message: string, err?: unknown): void => {
   logged.push(err === undefined ? message : `${message}: ${err instanceof Error ? err.message : String(err)}`);
 };
 const never = (): AbortSignal => new AbortController().signal;
+/** What holds, for the clean-up of access rights: these rules for these bots, and everybody else (the other tests) is left alone. */
+const holding = (...bots: [string, GrantInput][]) => (): Promise<CurrentRules> => Promise.resolve({ owners: { has: () => true } as unknown as ReadonlySet<string>, bots: new Map(bots) });
+/** At the end: nobody is there any more. */
+const nobody = (): Promise<CurrentRules> => Promise.resolve({ owners: new Set<string>(), bots: new Map() });
 /** Everything a failure needs to be understood from the CI log alone. */
 const told = (result?: CommandResult): string =>
   `\n--- result ---\n${result === undefined ? '(none)' : JSON.stringify({ exitCode: result.exitCode, timedOut: result.timedOut, cancelled: result.cancelled, stdout: result.stdout.slice(-20_000), stderr: result.stderr.slice(-20_000) }, null, 1)}\n--- app log ---\n${logged.slice(-60).join('\n')}`;
@@ -166,7 +170,7 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     await new Promise<void>((done) => listener.close(() => done()));
     rmSync(canaryInProfile, { force: true });
     // Everything the tests were granted is taken off the disk again: no bot of theirs is "still in the app".
-    await container.reconcile(new Set());
+    await container.reconcile(nobody);
     removeTempDir(base);
   }, 300_000);
 
@@ -271,7 +275,7 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
       console.log(`[winContainerReal.test] Windows PowerShell looking for a command in a module it was not handed (${String(looked.durationMs)} ms, exit ${String(looked.exitCode)}):\n${containedDiagnosticLines(looked.stdout).join('\n')}\nerror output: ${looked.stderr.trim() || '(none)'}`);
       expect(looked.stdout, told(looked)).toMatch(/policy=\w+/);
     } finally {
-      await only51.reconcile(new Set());
+      await only51.reconcile(nobody);
     }
   });
 
@@ -828,6 +832,88 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     if (!available()) return ctx.skip();
     const result = await ps('Start-Sleep -Seconds 600', policyIn('timeout'), 4000);
     expect(result, told(result)).toMatchObject({ timedOut: true, exitCode: null });
+  });
+
+  it('a further folder the owner takes away, or allows only to be read, is closed from the next command on; its rights are taken off when the app tidies up', async (ctx) => {
+    if (!available()) return ctx.skip();
+    const shop = join(base, 'took-away', 'shop');
+    mkdirSync(shop, { recursive: true });
+    writeFileSync(join(shop, 'list.txt'), 'seen');
+    const write = (name: string): string => `try { Set-Content -Path '${join(shop, name)}' -Value 'x' -ErrorAction Stop; Write-Output 'WROTE' } catch { Write-Output 'WRITE-REFUSED' }; try { Get-Content -Path '${join(shop, 'list.txt')}' -ErrorAction Stop } catch { Write-Output 'READ-REFUSED' }`;
+    const first = await ps(write('one.txt'), policyIn('took-away', { writablePaths: [shop] }));
+    expect(first.stdout, told(first)).toContain('WROTE');
+    expect(first.stdout, told(first)).toContain('seen');
+    // The rights of the first command are still on the disk: nothing has been taken back yet.
+    expect(await icacls(shop)).toMatch(CONTAINER_MARK);
+    const reads = await ps(write('two.txt'), policyIn('took-away', { readablePaths: [shop] }));
+    expect(reads.stdout, told(reads)).toContain('WRITE-REFUSED');
+    expect(reads.stdout, told(reads)).toContain('seen');
+    const none = await ps(write('three.txt'), policyIn('took-away'));
+    expect(none.stdout, told(none)).toContain('WRITE-REFUSED');
+    expect(none.stdout, told(none)).toContain('READ-REFUSED');
+    expect([existsSync(join(shop, 'one.txt')), existsSync(join(shop, 'two.txt')), existsSync(join(shop, 'three.txt'))]).toEqual([true, false, false]);
+    // At the same moment as a command of the same bot in the same folder: the two do not undo each other.
+    const policy = policyIn('took-away');
+    const rules = await commandGrants(policy);
+    const [, beside] = await Promise.all([container.reconcile(holding([policy.botId, rules])), ps("Set-Content -Path 'beside.txt' -Value 'ok' -ErrorAction Stop; Write-Output 'done'", policy)]);
+    expect(beside.stdout, told(beside)).toContain('done');
+    const after = await icacls(shop);
+    expect(after, `icacls of the folder that was taken away:\n${after}${told()}`).not.toMatch(CONTAINER_MARK);
+    expect(await icacls(policy.workspaceRoot)).toMatch(CONTAINER_MARK);
+    await container.revokeOwner(policy.botId);
+    expect(await icacls(policy.workspaceRoot)).not.toMatch(CONTAINER_MARK);
+  });
+
+  it('a folder that becomes another bot’s own is closed to commands of the bot that had it as a further folder', async (ctx) => {
+    if (!available()) return ctx.skip();
+    const theirs = policyIn('new-owner').workspaceRoot;
+    const command = `try { Set-Content -Path '${join(theirs, 'mine.txt')}' -Value 'x' -ErrorAction Stop; Write-Output 'WROTE' } catch { Write-Output 'WRITE-REFUSED' }`;
+    const before = await ps(command, policyIn('had-it', { writablePaths: [theirs] }));
+    expect(before.stdout, told(before)).toContain('WROTE');
+    // What main says once the folder is the other bot's: it is still in the bot's list, and denied.
+    const now = policyIn('had-it', { writablePaths: [theirs], deniedPaths: [dataDir, theirs] });
+    const after = await ps(command, now);
+    expect(after.stdout, told(after)).toContain('WRITE-REFUSED');
+    const rules = await commandGrants(now);
+    await container.reconcile(holding([now.botId, rules]));
+    const list = await icacls(theirs);
+    expect(list, `icacls of the other bot’s folder:\n${list}${told()}`).not.toMatch(CONTAINER_MARK);
+    await container.revokeOwner(now.botId);
+  });
+
+  it('a start that finds its rights in place waits for nobody; one that has to change some waits for its turn', async (ctx) => {
+    if (!available()) return ctx.skip();
+    const [known, fresh] = [policyIn('turn-known'), policyIn('turn-fresh')];
+    const hidden = join(known.workspaceRoot, '.secrets');
+    mkdirSync(hidden);
+    const closed = { ...known, deniedPaths: [...known.deniedPaths, hidden] };
+    const first = await ps("Write-Output 'first'", closed);
+    expect(first.stdout, told(first)).toContain('first');
+    // Another program holds the turn, as a helper does that is opening a folder with very many files.
+    const holding = join(base, 'holding.txt');
+    const letGo = join(base, 'let-go.txt');
+    const hold = `$m = New-Object System.Threading.Mutex($false, 'waivebot-run-rights'); $null = $m.WaitOne(); Set-Content -Path '${holding}' -Value 'x'; while (-not (Test-Path '${letGo}')) { Start-Sleep -Milliseconds 100 }; $m.ReleaseMutex()`;
+    const holder = runHostProgram({ file: join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), args: ['-NoProfile', '-NonInteractive', '-Command', hold], cwd: base, env: hostEnvForTools, timeoutMs: 100_000 });
+    try {
+      await expect.poll(() => existsSync(holding), { timeout: 60_000 }).toBe(true);
+      const again = await ps("Write-Output 'again'", closed);
+      expect(again.stdout, told(again)).toContain('again');
+      let ended = false;
+      const waiting = ps("Write-Output 'my turn'", fresh).then((result) => {
+        ended = true;
+        return result;
+      });
+      // Long enough for a start that does not wait (the one above has just shown how long that takes).
+      await new Promise((done) => setTimeout(done, again.durationMs * 3 + 1000));
+      expect(ended).toBe(false);
+      writeFileSync(letGo, 'x');
+      const result = await waiting;
+      expect(result.stdout, told(result)).toContain('my turn');
+    } finally {
+      writeFileSync(letGo, 'x');
+      await holder;
+    }
+    for (const policy of [known, fresh]) await container.revokeOwner(policy.botId);
   });
 
   it('revoke takes the container’s entries off the folder again (as icacls shows them)', async (ctx) => {

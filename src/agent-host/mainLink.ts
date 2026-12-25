@@ -310,10 +310,10 @@ export class MainLink {
   }
 
   /** The containment rules for a bot, as main resolved them. Null when the bot does not exist. */
-  async sandboxPolicy(botId: string, opts?: { worktreeId?: string }): Promise<SandboxPolicy | null> {
+  async sandboxPolicy(botId: string, opts?: { worktreeId?: string; look?: true }): Promise<SandboxPolicy | null> {
     // With a worktree id main answers with the rules moved onto that review copy, or with nothing when there is no
     // such copy under the bot's own folder. The host names an id only; it cannot name a path.
-    const response = await this.request((requestId) => ({ type: 'policy.sandbox', requestId, botId, ...(opts?.worktreeId !== undefined ? { worktreeId: opts.worktreeId } : {}) }), 'policy.sandbox');
+    const response = await this.request((requestId) => ({ type: 'policy.sandbox', requestId, botId, ...(opts?.worktreeId !== undefined ? { worktreeId: opts.worktreeId } : {}), ...(opts?.look === true ? { look: true as const } : {}) }), 'policy.sandbox');
     return response.type === 'policy.sandbox' ? response.policy : null;
   }
 

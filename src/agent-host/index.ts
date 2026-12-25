@@ -147,8 +147,9 @@ import { createSearchService } from './web/search/index';
 import { createTurnStateStore } from './runs/turnState';
 import { detectTools } from './sandbox/interpreters';
 import { botWritableRoots, commandLineUsesGit, GIT_CHECK_REFUSED, gitNeedsOutside } from './tools/builtin/gitRoute';
-import { containProgram, createCommandRunner, createHostProbe, createHostWindowsContainer, RUNNER_TEXTS } from './sandbox/runner';
+import { commandGrants, containProgram, createCommandRunner, createHostProbe, createHostWindowsContainer, RUNNER_TEXTS } from './sandbox/runner';
 import { containerOwners, setWindowsContainer, windowsContainer } from './sandbox/winContainer';
+import type { CurrentRules, GrantInput } from './sandbox/winContainer';
 import { createScheduler } from './scheduler/engine';
 import { routineOutcome } from './scheduler/outcome';
 import { openSchedulerStore } from './scheduler/store';
@@ -600,14 +601,13 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
             : null;
         setWindowsContainer(container);
         if (container !== null) {
-          // Access rights a container was given stay on the disk. Those of a bot or add-on that is no longer in
-          // the app, or of a folder that is gone, are taken off again at each start.
-          const live = containerOwners(settings);
           // The self-test is started now, not at the first question: on a first start every turn waits for its
           // answer, and the seconds it takes are better spent while the window is still opening. (A test that
           // forces another runner never asks for it, and does not pay for it.)
           if (testOverrides.forceRunner === undefined) void container.probe().catch(() => undefined);
-          void container.reconcile(live).catch((err: unknown) => log('windows container: old access rights could not be tidied', err));
+          // Behind the check of the container, which commands are waiting for.
+          const checked = testOverrides.forceRunner === undefined ? container.checked().catch(() => undefined) : Promise.resolve();
+          void checked.then(() => container.reconcile(currentRules, { unused: true })).catch((err: unknown) => log('windows container: old access rights could not be tidied', err));
         }
         store = new TranscriptStore(init.userDataDir);
         parts = buildParts(init.userDataDir);
@@ -639,13 +639,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         settings = withTestEndpoints(next);
         const container = windowsContainer();
         if (container !== null) {
-          // A bot that was deleted, or given another folder, keeps no rights in the old one.
-          const moved = before === null ? [] : before.bots.filter((bot) => next.bots.some((now) => now.id === bot.id && now.workspaceRoot !== bot.workspaceRoot)).map((bot) => bot.id);
-          const live = containerOwners(next);
-          void (async () => {
-            for (const owner of moved) await container.revokeOwner(owner);
-            await container.reconcile(live);
-          })().catch((err: unknown) => log('windows container: old access rights could not be tidied', err));
+          // A bot that was deleted, given another folder or lost one keeps no rights in the old one.
+          void container.reconcile(currentRules).catch((err: unknown) => log('windows container: old access rights could not be tidied', err));
         }
         discord?.onSettingsChanged(settings);
         if (parts !== null && next.background.paused && before?.background.paused !== true) {
@@ -1809,6 +1804,26 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       const status = err instanceof ProviderFailure ? err.status : undefined;
       return status !== undefined && status < 500;
     }
+  }
+
+  /**
+   * Who a container may be for and what each bot may use, as it holds now (Windows only). With this the container
+   * takes off what an earlier command was given and the bot may not use any more: at each start, because the
+   * settings may have changed while the app was closed or a folder could not be reached the last time, and whenever
+   * the settings change. What a bot may use is what main says, as for its commands.
+   */
+  async function currentRules(): Promise<CurrentRules> {
+    const bots = new Map<string, GrantInput>();
+    for (const bot of settings?.bots ?? []) {
+      // Only a look: a bot that has not run yet, or whose folder is gone, gets none made for this. Without an answer
+      // the bot is left out, which says that its rules are not known.
+      const policy = await link.sandboxPolicy(bot.id, { look: true }).catch(() => null);
+      if (policy !== null) bots.set(bot.id, await commandGrants(policy));
+    }
+    // Last, so that a bot that was made in the meantime is among them.
+    const now = settings as Settings | null;
+    if (now === null) throw new Error('the settings are not there yet');
+    return { owners: containerOwners(now), bots };
   }
 
   /** The bot's containment rules as main resolved them, or null when the bot is unknown. */
