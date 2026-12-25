@@ -590,6 +590,10 @@ Added for phase 2. Each single-file JSON store carries a `version` and gets a mi
 | `timing/commands.json` | host | How long kinds of commands took: kinds and durations, never a command line (phase 3) |
 | `relay/state.json`, `relay/usage.json` | main | Paired devices (public parts only) and counters against plan limits; keys are in the vault (phase 3) |
 | `signin/revoked.json` | main, read only | Sign-ins the app must no longer use (phase 3) |
+| `backup/state.json` | main | How the last restore went, for the window: when the backup was made, where what was here before is, and what is left to do (section 27). `backup/work-*` holds copies of the databases while a backup is made |
+| `restore/<id>/`, `restore.json` | main | A backup that was opened and is being looked at, and the note that it is to be put in place at the next start. Both are gone afterwards (section 27.6) |
+| `before-restore-<time>/` | main | What this PC had before a restore. The app never deletes it |
+| `audit-earlier/<time>/` | main | The activity log of the PC a restored backup was made on, as a record. Never joined to this PC's own |
 | `<workspace>/research/<slug>/` | host | A bot's research folder (brief, notes, sources), inside the bot's own folder (phase 3) |
 | Electron's own session storage for the partition `persist:` + bot | main (Chromium) | A bot's browser sign-ins, only when the owner switched "keep sign-ins" on; otherwise the partition is in memory |
 
@@ -2969,3 +2973,91 @@ Unit: `modelOffers.test.ts` (the list, the arithmetic, the schemas), `ollamaPull
 A stand-in for the site (`WAIVEBOT_TEST_RELEASES`, http on this computer only) is ignored in the installed app, as every test switch is.
 
 **Limits.** The app relies on the form of GitHub's answer. Should that change, or should the project move, Settings says that no usable answer came, and no bar appears. The app cannot tell that a version was withdrawn once it has seen it, until the next look.
+
+## 27. A backup in one locked file, and moving to another PC (as built, 2026-12-25)
+
+Settings has a section "Backup and moving". The owner makes one file, `waivebot-<date>.waivebackup`, locked with a password of at least 12 characters, and restores it on this PC or on another. Both begin with the owner's click in the window and with nothing else: no tool, no message and no bot has a way to either, and no model is told that they exist. The page names no path: the places come from the system's own windows, in main.
+
+| Part | File | What it does |
+|---|---|---|
+| Rules and types | `shared/backup.ts` | What the page may ask for, what it is told, and the sentences for each way it can fail. |
+| The table | `main/backup/table.ts` | Every entry of the data folder once: what of it is in a backup, what a restore does with the one that is here (`replace`, `clear`, `keep`), and why. Reading a backup goes by the same table: a file no row allows is refused. |
+| The file | `format.ts`, `content.ts`, `names.ts` | The locked outside, what stands inside it, and which file names are taken. |
+| Making | `make.ts`, `files.ts`, `databases.ts`, `secrets.ts` | Reads the data folder while the app runs and writes `<name>.part`, which gets its name when it is whole. |
+| What does not travel | `clean.ts` | Takes every standing yes out of the settings and the conversations, when a backup is made and again when one is opened. |
+| Opening | `open.ts`, `places.ts` | Checks the whole file, unpacks it into `restore/<id>/`, and lists what is in it and which places it names. |
+| Getting ready | `prepare.ts`, `marker.ts`, `digest.ts`, `notes.ts` | Puts the bots' files in their folders, writes the settings with all bots paused, and leaves the note for the next start. |
+| Putting in place | `swap.ts` | Runs at the start, before anything opens a file in the data folder. |
+| The bridge | `backup:*` in `main/ipc.ts`, `main/backup/service.ts` | One thing at a time, with progress and cancel. |
+| The window | `renderer/src/features/backup/` | The section in Settings, and the bar after a restore. |
+
+### 27.1 What is in the file
+
+Settings, saved keys and passwords, memory, conversations with their state, scheduled tasks and reminders, goals, workflow runs, background tasks and their reports, usage, drafts and the record of what was sent, skills, add-on packages, what the owner has remembered from messaging services, and the files from outside that a conversation or a draft refers to. With a tick, also the files in the bots' own folders; the page says first how much that adds.
+
+Never in it: `approvals/` and `trust/`, the browser's sign-ins, paired devices with their keys, the copy of the mailboxes (it is fetched again), traces, scratch files, undo data, waiting reviews, the model runner and its models, and what was measured about this PC. A test reads the source of main and of the agent host and fails when either uses an entry of the data folder that the table does not name.
+
+Some yeses are not in `approvals/` but in the settings. `clean.ts` takes these out as well: rules for sending mail without asking are switched off, and the ticks for adding rows to a spreadsheet, the accepted risks of a bot, and "run without the container" are removed. A conversation whose own level was above "ask" is set to "ask". A bot's level is a setting and stays, so the summary names it before the owner confirms ("Books: Full auto").
+
+**The activity log** is one chain per PC, and two chains cannot be joined without breaking what the chain proves. So this PC's `audit/` stays where it is and goes on. The other PC's log, with the file of its newest hash, is put into `audit-earlier/<time>/` as a record.
+
+### 27.2 The format, version 1
+
+`magic (12 bytes) | version (2) | length of the header (2) | header (JSON) | chunks`
+
+- *Key.* scrypt with N = 2^17, r = 8, p = 1 and a random salt of 16 bytes. The password is brought to Unicode form NFC first, so the same letters typed on two systems are the same. A reader takes N = 2^17 or 2^18 and nothing else, so a made-up file cannot make the app use up the memory.
+- *Chunks.* 64 KiB each, AES-256-GCM. The nonce is 7 random bytes from the header, the number of the chunk (4 bytes) and one byte that is 1 for the last chunk only. Everything before the first chunk is associated data of every chunk. So a file that was cut short, a chunk that was moved, repeated or taken from another file, a changed header and anything added at the end are all noticed.
+- *Inside:* a manifest (when, which app version, which kind of system, the home and Documents folder there, the layout numbers of the settings and databases), then the entries, then an end with their number. An entry has its bytes, one byte that says whether it counts, and a SHA-256. It does not count when the file changed while it was read; it then comes again, and after a few tries it is left out and named to the owner.
+- Nothing is compressed. That keeps the reader simple, and no small file can unpack into a huge one.
+
+Nothing that was opened is used before the tag of its chunk was checked, and nothing of the old state is touched before the last chunk was. The content is still read as something from outside, because whoever knows the password can write such a file by hand: names are plain relative ones that both kinds of system can hold (no `..`, no drive, no reserved Windows name, no two that differ in capitals only), numbers and sizes are limited, settings go through their schema, databases with triggers or views are refused and checked, and a kept file has to have the hash it is named by. A backup of a newer app version or a newer layout is refused with a sentence that says so.
+
+### 27.3 Taken while the app runs
+
+The agent host is neither paused nor asked. Its files are written so that they survive a power cut, and the backup reads them under the same rule: a small file in one go, a transcript up to its last complete line and after the notes that stand beside it, a database through SQLite's own copy. What is in the backup is what this PC would have found after a power cut at that moment. The first start after a restore puts it right in the same way (an unfinished turn is shown as interrupted).
+
+Keys and passwords are read from the vault in main, one by one, with what each is bound to, and are written into the locked stream only. They are never on the disk in plain text and never reach the page or the agent host. On the other PC they are locked again by that PC's secure storage.
+
+### 27.4 Nothing twice
+
+The old PC may still be running, and the backup may be a day old. So:
+
+- all bots are paused after a restore (`background.paused`), and the bar says to close waivebot on the old PC before pressing Resume;
+- a mail that was waiting for approval comes back as a draft, and what was sent stays marked as sent;
+- a scheduled task whose time has passed is written down as missed and moved to its next time; one that was to run once is switched off; mail and webhook events in the queue are dropped;
+- results waiting to be sent to the owner are dropped, and a background result a bot would have carried on with waits for the owner;
+- how far mail and messaging services had been read stays behind.
+
+The page lists what was held back, along with everything that has to be said or signed in again.
+
+### 27.5 Places on the other PC
+
+Paths in the settings (bots' folders, extra folders, watched folders, databases, programs) are never taken over silently, also not when the same path exists here. A place under the old home or Documents folder is offered under the new one, with a tick the owner can take away. Everything else is chosen again: until then the bot has no folder (`folderToChoose` in its settings holds the old path as a reminder, and its page says so), and the database or program is off.
+
+The bots' files are only ever put into a folder that is empty or not there. Otherwise they go into a new one beside it, "<name> (from the backup of <date>)", and the list says where. This happens before the restart. If the restore is put back at the next start, these files stay where they were put.
+
+### 27.6 The restart
+
+`restore.json` says "at the next start, put this in place". Whoever could write it could replace the owner's settings, so it is trusted for little:
+
+- It carries an HMAC-SHA256 over its text, made with a random key. That key is locked by the system's secure storage. A note without a right code is not carried out; it is removed, and the app says that nothing was restored.
+- The code covers a digest of everything that is to be put in place, which is compared again right before the first move.
+- It is good for 24 hours, names only entries the table allows, and names no path outside the data folder.
+- Without secure storage no code can be made. A window of the system then asks at the start, with "No" as the way out, and saved keys and passwords are not restored. The summary says so before.
+
+Then every entry is moved in two renames: what is here goes to `before-restore-<time>/`, and what was prepared takes its place. Before the first one the note is written again with the list of what this PC had. From that list and from where an entry is now follows what was done with it, so a start that was cut off after any step is finished by the next one. When a step fails, everything is put back. When that fails too, the app says so and does not start, because a mixture of two states could damage both; each later start tries again. The app never deletes `before-restore-<time>/`; Settings says where it is.
+
+The activity log has `backup / made` (size and kinds, no name of a key), `prepared`, and `done` or `put-back`.
+
+### 27.7 Limits
+
+- Anyone who has the file and guesses the password has everything in it, saved keys included. There is no way back in without the password.
+- Whoever knows the password can also write a file that opens. Its bots, tasks and add-on servers would be theirs, though paused and with nothing allowed unasked. Only restore a file you made yourself.
+- `before-restore-<time>/` holds the old settings, conversations and permissions, and the old `vault.json`, which only this PC can open. It takes as much room as they did.
+- If the power goes while a backup is being saved, `<name>.part` may stay beside the chosen place. It is locked like the finished file.
+- If a restore was cut off in the middle and the secure storage no longer opens its own key afterwards, the note is refused and nothing more is moved. waivebot then runs with a mixture. The window says that the restore could not be finished, and that the rest of the old state is in `before-restore-<time>/`.
+- A file in a bot's folder that is being written all the time is left out and named. Links are not followed.
+- One backup holds at most 500,000 files and 256 GB.
+- Not tried: Windows and macOS, a move between two kinds of system on real machines, folders on another disk, and network folders.
+
+**Tests.** `test/unit/backup/` (the format with every kind of damage, files made by hand, the table, a restore cut off before and after each step, and one in which each step fails), `test/unit/vault.test.ts`, and `test/e2e/backup.spec.ts` with two data folders. `WAIVEBOT_TEST_PICK_BACKUP` stands in for the system's windows and is ignored in the installed app.

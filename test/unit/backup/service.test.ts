@@ -1,0 +1,161 @@
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { AuditInput } from '../../../src/shared/audit';
+import { BACKUP_TEXTS, BackupMakeReq, RestoreApplyReq } from '../../../src/shared/backup';
+import type { BackupStatus } from '../../../src/shared/backup';
+import { createBackupService } from '../../../src/main/backup/service';
+import type { BackupService } from '../../../src/main/backup/service';
+import { finishRestore } from '../../../src/main/backup/swap';
+import { botFolder, dropPc, fillPc, makeDeps, makePc, PASSWORD, placesOf, PLANTED, put } from './fixture';
+import type { Pc } from './fixture';
+
+const NOW = new Date('2026-12-25T10:30:00Z');
+
+let pc: Pc;
+let audit: AuditInput[];
+let told: BackupStatus[];
+let picked: string | null;
+let restarts: number;
+let logged: string[];
+
+beforeEach(async () => {
+  pc = makePc('here');
+  await fillPc(pc, NOW);
+  audit = [];
+  told = [];
+  logged = [];
+  restarts = 0;
+  picked = join(pc.root, 'mine.waivebackup');
+});
+afterEach(() => dropPc(pc));
+
+function service(): BackupService {
+  const base = makeDeps(pc, NOW);
+  return createBackupService({
+    dir: pc.dir,
+    settings: base.settings,
+    vault: base.vault,
+    cipher: pc.cipher,
+    audit: { append: (entry) => Promise.resolve(void audit.push(entry)) },
+    appVersion: '1.2.3',
+    here: placesOf(pc),
+    botFolder: (settings, id) => botFolder(pc, settings, id),
+    defaultFolder: (id) => join(pc.documents, 'waivebot', id),
+    usableFolder: () => true,
+    pickTarget: () => Promise.resolve(picked),
+    pickSource: () => Promise.resolve(picked),
+    onChanged: (status) => told.push(status),
+    restart: () => (restarts += 1),
+    now: () => NOW,
+    log: (message, err) => logged.push(`${message} ${String(err)}`),
+  });
+}
+
+describe('backups as the page sees them', () => {
+  it('makes one, opens it, and prepares the restart', async () => {
+    const backups = service();
+    const sizes = await backups.sizes();
+    expect(sizes.botFiles).toEqual({ files: 3, bytes: 43 });
+    expect(sizes.dataBytes).toBeGreaterThan(1000);
+
+    const made = await backups.make({ password: PASSWORD, botFiles: false });
+    expect(made).toMatchObject({ ok: true, made: { name: 'mine.waivebackup', bytes: statSync(picked ?? '').size } });
+    expect(told.map((status) => status.phase)).toContain('making');
+    expect(backups.status()).toMatchObject({ phase: 'idle' });
+
+    expect(await backups.choose()).toEqual({ ok: true });
+    expect(backups.status().chosen).toEqual({ name: 'mine.waivebackup', bytes: statSync(picked ?? '').size });
+    expect(await backups.open({ password: 'not that one' })).toEqual({ ok: false, message: BACKUP_TEXTS.password });
+    expect(await backups.open({ password: PASSWORD })).toEqual({ ok: true });
+    const contents = backups.status().contents;
+    // Bots that work in the folder every bot has are told that it is in use here already.
+    expect(contents?.places.filter((place) => place.what === 'bot-folder').map((place) => [place.owner, place.exists ?? false])).toEqual([['Books', true], ['Helper', true]]);
+
+    expect(await backups.apply({ id: 'f'.repeat(16), accept: [] })).toEqual({ ok: false, message: BACKUP_TEXTS.gone });
+    expect(await backups.apply({ id: contents?.id ?? '', accept: ['p0'] })).toEqual({ ok: true });
+    expect(restarts).toBe(1);
+    expect(backups.status().phase).toBe('restarting');
+    // From here on nothing else can be started.
+    expect(await backups.make({ password: PASSWORD, botFiles: false })).toEqual({ ok: false, message: BACKUP_TEXTS.busy });
+    await backups.stop();
+    expect(existsSync(join(pc.dir, 'restore.json'))).toBe(true);
+    expect(await finishRestore({ dir: pc.dir, cipher: pc.cipher, now: () => NOW, ask: () => Promise.resolve(false), log: () => undefined })).toBe('done');
+
+    const next = service();
+    await next.started();
+    await next.started();
+    expect(audit.map(({ kind, action, status }) => [kind, action, status])).toEqual([
+      ['backup', 'backup', 'made'],
+      ['backup', 'restore', 'prepared'],
+      ['backup', 'restore', 'done'],
+    ]);
+    const note = await next.restored();
+    expect(note).toMatchObject({ outcome: 'done', seen: false });
+    expect(note?.before?.startsWith(join(pc.dir, 'before-restore-'))).toBe(true);
+    expect(await next.restoredSeen()).toMatchObject({ seen: true });
+    // Neither the log of what was done nor the program's own log holds a password, a secret or the name of one.
+    const written = JSON.stringify(audit) + logged.join('\n');
+    for (const word of [PASSWORD, PLANTED, 'openai', 'mail-password', 'not that one']) expect(written).not.toContain(word);
+  });
+
+  it('is told nothing by the page but a password, a tick and an id', () => {
+    expect(BackupMakeReq.safeParse({ password: PASSWORD, botFiles: true, target: '/x' }).success).toBe(false);
+    expect(BackupMakeReq.safeParse({ password: 'elevenchars', botFiles: true }).success).toBe(false);
+    // Eleven letters, however many characters it takes to write them.
+    expect(BackupMakeReq.safeParse({ password: 'a\u0308'.repeat(11), botFiles: true }).success).toBe(false);
+    expect(RestoreApplyReq.safeParse({ id: '../../../../etc', accept: [] }).success).toBe(false);
+    expect(RestoreApplyReq.safeParse({ id: 'f'.repeat(16), accept: ['/etc'] }).success).toBe(false);
+  });
+
+  it('does one thing at a time, and can be cancelled', async () => {
+    const backups = service();
+    const first = backups.make({ password: PASSWORD, botFiles: true });
+    expect(await backups.make({ password: PASSWORD, botFiles: true })).toEqual({ ok: false, message: BACKUP_TEXTS.busy });
+    expect(await backups.choose()).toEqual({ ok: false, message: BACKUP_TEXTS.busy });
+    await expect.poll(() => backups.status().phase).toBe('making');
+    backups.cancel();
+    expect(await first).toEqual({ ok: false, cancelled: true, message: BACKUP_TEXTS.cancelled });
+    expect(existsSync(picked ?? '')).toBe(false);
+    expect(backups.status().phase).toBe('idle');
+    picked = null;
+    expect(await backups.make({ password: PASSWORD, botFiles: true })).toMatchObject({ cancelled: true });
+    expect(audit).toEqual([]);
+  });
+
+  it('refuses a place inside its own data folder, and says so when a place cannot be written to', async () => {
+    const backups = service();
+    picked = join(pc.dir, 'x.waivebackup');
+    expect(await backups.make({ password: PASSWORD, botFiles: false })).toEqual({ ok: false, message: BACKUP_TEXTS.insideData });
+    picked = join(pc.root, 'no such folder', 'x.waivebackup');
+    expect(await backups.make({ password: PASSWORD, botFiles: false })).toEqual({ ok: false, message: BACKUP_TEXTS.writeFailed });
+  });
+
+  it('gives the file its ending, but never turns the name into that of a file that is there', async () => {
+    const backups = service();
+    picked = join(pc.root, 'named');
+    expect(await backups.make({ password: PASSWORD, botFiles: false })).toMatchObject({ ok: true, made: { name: 'named.waivebackup' } });
+    writeFileSync(join(pc.root, 'other.waivebackup'), 'mine');
+    picked = join(pc.root, 'other');
+    expect(await backups.make({ password: PASSWORD, botFiles: false })).toMatchObject({ ok: true, made: { name: 'other' } });
+    expect(readFileSync(join(pc.root, 'other.waivebackup'), 'utf8')).toBe('mine');
+  });
+
+  it('puts an opened backup away, and clears up when the app quits', async () => {
+    const backups = service();
+    expect(await backups.open({ password: PASSWORD })).toEqual({ ok: false, message: BACKUP_TEXTS.noFile });
+    await backups.make({ password: PASSWORD, botFiles: false });
+    await backups.choose();
+    await backups.open({ password: PASSWORD });
+    await backups.discard();
+    expect(backups.status()).toEqual({ phase: 'idle', doneBytes: expect.any(Number) as number, totalBytes: expect.any(Number) as number });
+    await backups.choose();
+    await backups.open({ password: PASSWORD });
+    await backups.stop();
+    expect(existsSync(join(pc.dir, 'restore'))).toBe(false);
+    mkdirSync(join(pc.dir, 'backup', 'work-abc'), { recursive: true });
+    put(pc.dir, 'backup/work-abc/scheduler.sqlite', 'left behind');
+    await service().started();
+    expect(existsSync(join(pc.dir, 'backup', 'work-abc'))).toBe(false);
+  });
+});

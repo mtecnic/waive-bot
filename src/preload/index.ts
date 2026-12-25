@@ -40,6 +40,17 @@ const IPC: typeof SharedIpc = {
   updatesOpen: 'updates:open',
   updatesChanged: 'updates:changed',
   appHostReady: 'app:hostReady',
+  backupStatus: 'backup:status',
+  backupSizes: 'backup:sizes',
+  backupMake: 'backup:make',
+  backupCancel: 'backup:cancel',
+  backupChoose: 'backup:choose',
+  backupOpen: 'backup:open',
+  backupDiscard: 'backup:discard',
+  backupApply: 'backup:apply',
+  backupRestored: 'backup:restored',
+  backupRestoredSeen: 'backup:restoredSeen',
+  backupChanged: 'backup:changed',
   sessionsList: 'sessions:list',
   sessionsRead: 'sessions:read',
   sessionsRemove: 'sessions:remove',
@@ -378,6 +389,23 @@ const api: WaivebotApi = {
     look: () => ipcRenderer.invoke(IPC.updatesLook),
     open: () => ipcRenderer.invoke(IPC.updatesOpen),
     onChanged: (cb) => subscribe(IPC.updatesChanged, cb),
+  },
+  backup: {
+    status: () => ipcRenderer.invoke(IPC.backupStatus),
+    sizes: () => ipcRenderer.invoke(IPC.backupSizes),
+    make: (req) => ipcRenderer.invoke(IPC.backupMake, { password: req.password, botFiles: req.botFiles }),
+    cancel: async () => {
+      await ipcRenderer.invoke(IPC.backupCancel);
+    },
+    choose: () => ipcRenderer.invoke(IPC.backupChoose),
+    open: (req) => ipcRenderer.invoke(IPC.backupOpen, { password: req.password }),
+    discard: async () => {
+      await ipcRenderer.invoke(IPC.backupDiscard);
+    },
+    apply: (req) => ipcRenderer.invoke(IPC.backupApply, { id: req.id, accept: req.accept }),
+    restored: () => ipcRenderer.invoke(IPC.backupRestored),
+    restoredSeen: () => ipcRenderer.invoke(IPC.backupRestoredSeen),
+    onChanged: (cb) => subscribe(IPC.backupChanged, cb),
   },
   sessions: {
     list: () => ipcRenderer.invoke(IPC.sessionsList),

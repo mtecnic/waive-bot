@@ -6,7 +6,9 @@ import { tooLargeMessage } from '../shared/attachmentLimits';
 import { IMAGE_MAX_BYTES, IMAGE_MAX_EDGE } from '../shared/attachments';
 import type { ExtractionResult, ParserReply, PreviewResult } from '../shared/attachments';
 import { AuditListReq } from '../shared/audit';
+import { BackupMakeReq, RestoreApplyReq, RestoreOpenReq } from '../shared/backup';
 import type { BackgroundPage, BackgroundStatus } from '../shared/background';
+import type { BackupService } from './backup/service';
 import type { VersionNotice } from './updates/versionNotice';
 import type { DavCheckResult } from '../shared/dav';
 import { discordOff } from '../shared/discord';
@@ -216,6 +218,8 @@ export interface IpcDeps {
   background?: { statusNow(): Promise<BackgroundStatus>; takePendingPage(): BackgroundPage | null };
   /** Being told about a newer version of the app (updates/versionNotice.ts). */
   updates: Pick<VersionNotice, 'status' | 'look' | 'open'>;
+  /** Making a backup and restoring one (backup/service.ts). Its own windows name the files; nothing the page sends does. */
+  backup: Omit<BackupService, 'started' | 'stop'>;
   /** What the system said about the quick-entry shortcut the last time it was registered; undefined when it is active or off. */
   quickEntryProblem?(): string | undefined;
   /**
@@ -624,6 +628,16 @@ export function registerIpc(deps: IpcDeps): () => void {
   handle(IPC.updatesStatus, () => deps.updates.status());
   handle(IPC.updatesLook, () => deps.updates.look());
   handle(IPC.updatesOpen, () => deps.updates.open());
+  handle(IPC.backupStatus, () => deps.backup.status());
+  handle(IPC.backupSizes, () => deps.backup.sizes());
+  handle(IPC.backupMake, (payload) => deps.backup.make(BackupMakeReq.parse(payload)));
+  handle(IPC.backupCancel, () => deps.backup.cancel());
+  handle(IPC.backupChoose, () => deps.backup.choose());
+  handle(IPC.backupOpen, (payload) => deps.backup.open(RestoreOpenReq.parse(payload)));
+  handle(IPC.backupDiscard, () => deps.backup.discard());
+  handle(IPC.backupApply, (payload) => deps.backup.apply(RestoreApplyReq.parse(payload)));
+  handle(IPC.backupRestored, () => deps.backup.restored());
+  handle(IPC.backupRestoredSeen, () => deps.backup.restoredSeen());
   handle(IPC.appStartupNotices, async () => {
     let found: string[] = [];
     try {

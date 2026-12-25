@@ -601,6 +601,23 @@ Gaps: no version has been published yet, so there is nothing it could tell you a
 
 State: Works (tested here, against a stand-in)
 
+### A backup, and moving to a new PC
+
+In Settings, under "Backup and moving".
+
+1. **Make a backup.** Type a password twice (at least 12 characters) and choose where to save the file. Everything waivebot holds goes into this one locked file: bots and settings, saved keys and passwords, conversations, memory, tasks, reminders and drafts. With a tick, the files in the bots' own folders too; the page says first how much that adds. Write the password down and keep it apart from the file. **Without it nobody can open the file, us included.**
+2. **Close waivebot on the old PC** (Quit in the icon's menu). With both running, both would answer messages and run your tasks twice.
+3. **Restore on the new PC.** Install waivebot, choose the file and type the password. You see what is inside, what each bot may do and which folders are meant, before anything changes. Then press "Replace what is on this PC". waivebot closes and opens again with everything in place.
+4. **All bots are paused.** Go through the list of what is left to do, then press Resume.
+
+You do these again on the new PC: whatever you had allowed without asking, trusted folders, sign-ins in the bots' browser, paired devices, downloaded models, and folders that are not there. Mailboxes are fetched again. A mail that was waiting for your yes comes back as a draft.
+
+What was on the PC before a restore is kept in a folder beside it. waivebot never deletes it, and Settings says where it is.
+
+Gaps: tried on Linux only, never on Windows and never between two real PCs. There is no backup by schedule.
+
+State: Works (tested here)
+
 ### Bringing a Hermes or OpenClaw setup across
 
 Hermes and OpenClaw are two other open-source agent apps. There is no screenshot of this part.
@@ -678,6 +695,7 @@ This is the single reference for the state of every feature. The tour sections a
 | Desktop control | Interface only | No driver for any system |
 | Docker for commands | Interface only | Never run against Docker |
 | Hermes and OpenClaw import | Tested against mock services only | Hand-written folders only |
+| Backup in one locked file, and moving to a new PC | Works (tested here) | On Linux only; never run on Windows or between two real PCs. No backup by schedule |
 | Traces and the friction report | Works (tested here) | Sending traces out was tried against a stand-in only |
 | A Windows service, or anything that runs while the app does not | Not built | The app stays in the notification area instead; when it quits, everything stops |
 | Windows command container | Works (tested here), on the hosted Windows CI runner only | Release-blocking until tried on real desktops (Windows 10 and 11, arm64, per-user tool installs, security products) |

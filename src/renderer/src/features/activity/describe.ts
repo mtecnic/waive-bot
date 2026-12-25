@@ -38,6 +38,7 @@ const KIND_LABELS: Record<AuditKind, string> = {
   relay: 'Relay',
   signin: 'Sign-in',
   model: 'Model',
+  backup: 'Backup',
 };
 
 /** One plain sentence per kind of entry, for the owner who wonders what a row in the list is about. */
@@ -76,6 +77,7 @@ export const KIND_SENTENCES: Record<AuditKind, string> = {
   relay: 'A device was paired or removed, a licence was checked, or a message from the relay was dropped.',
   signin: 'You signed in to, or out of, a service with your own account. No sign-in detail is written here.',
   model: 'A request to the model failed. Its size and settings are written here, never what it said.',
+  backup: 'You made a backup, or restored one.',
 };
 
 export function kindSentence(kind: AuditKind): string {

@@ -430,7 +430,14 @@ export function BotsView() {
   const pickWorkspace = async (): Promise<void> => {
     try {
       const folder = await window.waivebot.app.pickFolder('workspace');
-      if (folder !== null) patch({ workspaceRoot: folder });
+      if (folder === null) return;
+      setDraft((d) => {
+        if (d === null) return d;
+        // Choosing one answers the question a restore left open.
+        const { folderToChoose: _open, ...rest } = d;
+        return { ...rest, workspaceRoot: folder };
+      });
+      setNote(null);
     } catch {
       setNote({ ok: false, text: 'The folder could not be chosen. Please try again.' });
     }
@@ -630,17 +637,17 @@ export function BotsView() {
               <span>Its folder</span>
               <div className="row">
                 <span className="mono" data-testid="bot-workspace-path">
-                  {draft.workspaceRoot ?? (folderInfo?.path != null ? `A folder of its own (${folderInfo.path})` : `A folder of its own (waivebot/${draft.id})`)}
+                  {draft.workspaceRoot ?? (draft.folderToChoose !== undefined ? 'No folder yet' : folderInfo?.path != null ? `A folder of its own (${folderInfo.path})` : `A folder of its own (waivebot/${draft.id})`)}
                 </span>
                 <button type="button" data-testid="bot-workspace" onClick={() => void pickWorkspace()}>
                   Choose a folder…
                 </button>
-                {draft.workspaceRoot !== undefined && (
+                {(draft.workspaceRoot !== undefined || draft.folderToChoose !== undefined) && (
                   <button
                     type="button"
                     data-testid="bot-workspace-default"
                     onClick={() => {
-                      const { workspaceRoot: _dropped, ...rest } = draft;
+                      const { workspaceRoot: _dropped, folderToChoose: _open, ...rest } = draft;
                       setDraft(rest);
                     }}
                   >
@@ -648,8 +655,13 @@ export function BotsView() {
                   </button>
                 )}
               </div>
+              {draft.workspaceRoot === undefined && draft.folderToChoose !== undefined && (
+                <span role="note" data-testid="bot-folder-to-choose">
+                  Choose a folder for this bot. On the PC the backup was made on it was {draft.folderToChoose}. Until then it cannot work with files or commands.
+                </span>
+              )}
               <span className="muted">The bot works with files in this folder only. Pick one made for it, not a folder that holds everything you own.</span>
-              {folderInfo?.synced != null && (
+              {folderInfo?.synced != null && draft.folderToChoose === undefined && (
                 <span className="muted" role="note" data-testid="bot-folder-synced">
                   {syncedFolderNote(folderInfo.synced)}
                 </span>

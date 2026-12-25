@@ -38,6 +38,13 @@ export const BotDefinition = z.object({
   memoryScope: MemoryScopeKind.default('bot'),
   /** Absolute path. Unset means <Documents>/waivebot/<botId>, resolved by the main process. */
   workspaceRoot: z.string().min(1).max(4096).optional(),
+  /**
+   * Set when the bot came from another PC in a backup and its folder there has no place here that the owner agreed
+   * to: the folder as it was called there. While it is set and `workspaceRoot` is not, the bot has no folder at all,
+   * and none of its tools for files and commands works; choosing a folder on its page takes it away. Optional, so a file written before it
+   * existed is read unchanged.
+   */
+  folderToChoose: z.string().min(1).max(4096).optional(),
   extraFolders: z
     .array(z.object({ path: z.string().min(1).max(4096), write: z.boolean() }))
     .max(32)

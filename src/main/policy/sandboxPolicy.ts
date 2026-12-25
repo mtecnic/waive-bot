@@ -231,10 +231,13 @@ export function resolveServicePolicy(settings: Settings, kind: 'mcp', id: string
 
 /**
  * The bot's own folder, else its default one: `<Documents>/waivebot/<botId>`, or `<home>/waivebot/<botId>` for a
- * new bot where Documents is kept inside OneDrive (see defaultFolder.ts). Null when it is not a usable absolute path.
+ * new bot where Documents is kept inside OneDrive (see defaultFolder.ts). Null when it is not a usable absolute path,
+ * and for a bot whose folder is still to be chosen after moving from another PC (src/main/backup/places.ts).
  */
 function workspaceOf(bot: BotDefinition, env: PolicyEnv): string | null {
   if (bot.workspaceRoot !== undefined) return resolveFolder(bot.workspaceRoot, env);
+  // Its folder was on another PC and the owner has not chosen one here yet: no folder, so no policy.
+  if (bot.folderToChoose !== undefined) return null;
   const folder = defaultWorkspaceOf(bot.id, env);
   return folder === null ? null : resolveFolder(folder, env);
 }

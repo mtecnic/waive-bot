@@ -213,6 +213,8 @@ export const BRIDGE_MEMBERS: Record<string, string[]> = {
   vault: ['available', 'deleteSecret', 'hasSecret', 'onChanged', 'setSecret'],
   background: ['onNavigate', 'pendingPage', 'status'],
   updates: ['look', 'onChanged', 'open', 'status'],
+  // The page starts a backup or a restore and is told how it goes. It names no file and is handed no secret.
+  backup: ['apply', 'cancel', 'choose', 'discard', 'make', 'onChanged', 'open', 'restored', 'restoredSeen', 'sizes', 'status'],
   providers: [
     'applyContextFix',
     'cancelHealthCheck',

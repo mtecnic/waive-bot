@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const AuditKind = z.enum(['tool', 'approval', 'guard', 'grant', 'secret', 'schedule', 'memory', 'budget', 'policy', 'mail', 'calendar', 'connector', 'trigger', 'credential', 'attachment', 'gateway', 'browser', 'mcp', 'skill', 'plugin', 'trust', 'broker', 'webhook', 'import', 'runtime', 'fleet', 'engine', 'desktop', 'review', 'flow', 'voice', 'relay', 'signin', 'model']);
+export const AuditKind = z.enum(['tool', 'approval', 'guard', 'grant', 'secret', 'schedule', 'memory', 'budget', 'policy', 'mail', 'calendar', 'connector', 'trigger', 'credential', 'attachment', 'gateway', 'browser', 'mcp', 'skill', 'plugin', 'trust', 'broker', 'webhook', 'import', 'runtime', 'fleet', 'engine', 'desktop', 'review', 'flow', 'voice', 'relay', 'signin', 'model', 'backup']);
 export type AuditKind = z.infer<typeof AuditKind>;
 
 /**

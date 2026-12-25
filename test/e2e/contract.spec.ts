@@ -219,6 +219,12 @@ test('every new channel refuses a malformed payload', async () => {
       'botSecrets.set': () => w.botSecrets.set('assistant', 'crm', 'http://insecure.example', 'value'),
       'botSecrets.has': () => w.botSecrets.has('Bad Bot', 'crm'),
       'botSecrets.remove': () => w.botSecrets.remove('assistant', 'Bad Name'),
+      'backup.make': () => w.backup.make({ password: 'short', botFiles: false }),
+      'backup.make (no answer about the files)': () => w.backup.make({ password: 'a long enough password' }),
+      'backup.open': () => w.backup.open({ password: '' }),
+      // What is put in place is named by the number the app gave it, never by a path.
+      'backup.apply': () => w.backup.apply({ id: '../0123456789abcd', accept: [] }),
+      'backup.apply (a path as a place)': () => w.backup.apply({ id: '0123456789abcdef', accept: ['/etc'] }),
       'memory.list': () => w.memory.list('../escape'),
       'memory.read': () => w.memory.read('shared', '../../vault.json'),
       'memory.write': () => w.memory.write('shared', 'MEMORY.md', 42),
@@ -322,7 +328,7 @@ test('every new channel refuses a malformed payload', async () => {
     return out;
   })()`)) as Record<string, string>;
   expect(Object.values(outcomes).filter((v) => v !== 'refused')).toEqual([]);
-  expect(Object.keys(outcomes)).toHaveLength(104);
+  expect(Object.keys(outcomes)).toHaveLength(109);
 
   // Connecting a mailbox with bad details is answered, not thrown: the form shows the sentence.
   const imap = (await page.evaluate(`window.waivebot.mail.connectImap({ label: '', address: 'nobody', imap: {}, password: '', features: {} })`)) as { ok: boolean; code?: string };

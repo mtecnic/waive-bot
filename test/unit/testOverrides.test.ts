@@ -372,8 +372,8 @@ describe('readTestOverrides: messaging, search, the model runner, the browser an
   });
 
   it('the picker switches answer every new picker, and are still ignored when packaged', () => {
-    const env = { WAIVEBOT_TEST_PICK_FOLDER: '/tmp/a-skill', WAIVEBOT_TEST_PICK_FILE: '/tmp/llama-server' };
-    expect(readTestOverrides(env, false)).toEqual({ host: {}, pickFolder: '/tmp/a-skill', pickFile: '/tmp/llama-server' });
+    const env = { WAIVEBOT_TEST_PICK_FOLDER: '/tmp/a-skill', WAIVEBOT_TEST_PICK_FILE: '/tmp/llama-server', WAIVEBOT_TEST_PICK_BACKUP: '/tmp/a.waivebackup' };
+    expect(readTestOverrides(env, false)).toEqual({ host: {}, pickFolder: '/tmp/a-skill', pickFile: '/tmp/llama-server', pickBackup: '/tmp/a.waivebackup' });
     expect(readTestOverrides(env, true)).toEqual({ host: {} });
   });
 });
@@ -398,6 +398,7 @@ describe('every test switch, taken from the source itself (phase 3 integration)'
     WAIVEBOT_TEST_OAUTH: JSON.stringify({ browser: 'fetch' }),
     WAIVEBOT_TEST_PARSER: JSON.stringify({ wallMs: 500 }),
     WAIVEBOT_TEST_PICK_FILE: '/tmp/picked.txt',
+    WAIVEBOT_TEST_PICK_BACKUP: '/tmp/picked.waivebackup',
     WAIVEBOT_TEST_PICK_FOLDER: '/tmp/picked',
     WAIVEBOT_TEST_PROVIDER_URLS: JSON.stringify({ 'https://api.openai.com/v1': 'http://127.0.0.1:9100/v1' }),
     WAIVEBOT_TEST_RELEASES: 'http://127.0.0.1:9300/',

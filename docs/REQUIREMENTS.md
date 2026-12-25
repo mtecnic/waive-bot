@@ -1437,3 +1437,32 @@ On Windows a bot's commands run in a container, and a folder is opened to it by 
 **Requirement whose status changed:** none.
 
 **Tests.** `winContainer.test.ts` with a made-up disk and a helper that writes down what it is asked, `worktreePolicy.test.ts` (a review copy's folders), and `winContainerReal.test.ts` with the real helper, which only the Windows job runs: a bot writes in an extra folder, then may only read it, then may not enter it, and the entries go while another command of the same bot is running; the same for a folder that becomes another bot's; and with the turn held by another program, a start that has nothing to change runs, and one that has waits. **Existing tests changed:** the calls of `containerNameFor` name the further folders, and those of `reconcile` the rules of the bots.
+
+## A backup in one locked file, and moving to a new PC (2026-12-25)
+
+Until now, moving to a new PC meant starting over: the data folder cannot simply be copied, because saved keys and passwords are locked to the PC they were saved on. Now Settings has a section "Backup and moving". Everything waivebot holds goes into one file locked with a password, and comes back out of it on this PC or on another. How it is built is in `ARCHITECTURE.md` section 27, what the file protects and what not in `SECURITY.md`.
+
+**What it does.**
+
+- *Making.* A password typed twice, a window of the system for the place, one file. The files in the bots' own folders come along with a tick, which is off as the app comes; the page says first how much they add. It shows progress, can be cancelled, and says at the end what is and what is not inside.
+- *Restoring.* The owner sees what is inside before anything changes: when it was made and on which kind of system, which bots with which level, how many conversations, mailboxes and keys, which folders and programs it names and where they would be here. Then "Replace what is on this PC". The app starts again in the restored state.
+- *Afterwards.* All bots are paused. A bar says once to close waivebot on the old PC before pressing Resume. Settings keeps the list of what is left to do, and says where the folder is with what was here before.
+
+**What was decided.**
+
+- *Nothing that lets something run without asking travels.* That is more than the folder `approvals/`: rules for sending mail, ticks for spreadsheets, accepted risks, "run without the container" and a higher level in a single conversation are taken out of the settings and conversations too. A bot's own level stays and is shown before the owner confirms.
+- *Nothing happens twice.* Mail waiting for a yes becomes a draft, tasks whose time has passed are noted as missed, and results and events waiting to be sent or worked on are dropped or held.
+- *Folders are never taken over silently.* One under the old home or Documents folder is offered under the new one; any other is chosen again. The bots' files never go into a folder that has something in it.
+- *The old activity log comes along as a record.* It is not joined to the log of this PC, whose chain would no longer prove anything.
+- *One table says what each entry of the data folder is.* A test fails when the app starts to use one that the table does not name.
+- *No compression, and no pause while a backup is made.* Section 27 says why.
+
+**Left out.** Backups by schedule, a backup of single bots, joining a backup with what is already here, keeping it in an online storage, and moving the browser's sign-ins.
+
+**Not proven.** All of it ran on one Linux machine. Not tried: Windows (locks on open files, long paths, the real secure storage there), macOS, a real move between two PCs, folders on another disk, network folders, and a data folder that has grown for months. The largest file tried had 1.5 GB: ten seconds to make, fourteen to open.
+
+**Requirement whose status changed:** none.
+
+**Tests.** `test/unit/backup/`, `test/unit/vault.test.ts` and `test/e2e/backup.spec.ts`. **Existing tests changed:** `test/e2e/helpers.ts` lists the calls of the page, `contract.spec.ts` sends five more malformed calls (109 instead of 104), and `testOverrides.test.ts` knows the new test switch.
+
+**Runs on 2026-12-25,** on one Linux machine: both type checks, lint and `npm run build` clean; 10,468 unit tests passed, 86 skipped, 2 marked to do; end to end `backup`, `contract`, `updates`, `background` and `bots`, 44 passed, 1 skipped (Windows only). The rest of the end-to-end suite was not run.

@@ -1,5 +1,5 @@
-import { app, powerMonitor, shell, utilityProcess } from 'electron';
-import type { BrowserWindow } from 'electron';
+import { app, dialog, powerMonitor, shell, utilityProcess } from 'electron';
+import type { BrowserWindow, OpenDialogOptions, SaveDialogOptions } from 'electron';
 import { readFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,9 +13,15 @@ import type { FireResult, Routine, SchedulerStatus } from '../shared/routines';
 import { commandsAreContained, commandsFullyContained, programsHeldOffline, RunnerCapabilities } from '../shared/sandbox';
 import type { TrifectaFacts } from '../shared/trifecta';
 import { grantFor } from '../shared/mail';
+import { BACKUP_EXTENSION, BACKUP_WINDOWS, RESTORE_ASK, RESTORE_STUCK } from '../shared/backup';
+import { BotDefinition } from '../shared/bots';
 import type { Settings } from '../shared/settings';
 import type { PolicyEnv } from './policy/protectedPaths';
-import { resolveSandboxPolicy } from './policy/sandboxPolicy';
+import { HIDDEN_ARG } from './background/closeBehaviour';
+import { createBackupService } from './backup/service';
+import type { BackupService } from './backup/service';
+import { finishRestore } from './backup/swap';
+import { defaultWorkspaceOf, resolveSandboxPolicy } from './policy/sandboxPolicy';
 import { SignInRouteId } from '../shared/signin';
 import { AgentHostSupervisor } from './agentHostSupervisor';
 import { DiscordApprovalPosted } from '../shared/discordApprovals';
@@ -90,6 +96,8 @@ const BROKER_ENFORCED = ['bot', 'provider', 'connector', 'search', 'mcp', 'gatew
 
 let mainWindow: BrowserWindow | null = null;
 let supervisor: AgentHostSupervisor | null = null;
+/** Making and restoring backups. Null until the app has started. */
+let backups: BackupService | null = null;
 /** The parser children and the hidden picture window, ended with the app. */
 let disposeHelpers: (() => void) | null = null;
 /** The icon in the notification area and what goes with it. Null until the app has started. */
@@ -129,9 +137,24 @@ async function main(): Promise<void> {
   await app.whenReady();
 
   const dir = userDataDir();
+  const cipher = selectCipher();
+  // Before anything opens a file in there: a restore the owner started in the window is put in place now.
+  const swapped = await finishRestore({
+    dir,
+    cipher,
+    now: () => new Date(),
+    ask: async (what) => (await dialog.showMessageBox({ type: 'warning', title: 'waivebot', message: RESTORE_ASK[what].message, detail: RESTORE_ASK.detail, buttons: [RESTORE_ASK[what].yes, RESTORE_ASK.no], defaultId: 1, cancelId: 1, noLink: true })).response === 0,
+    log: (message, err) => console.error(`[main] ${message}`, err instanceof Error ? err.message : (err ?? '')),
+  });
+  if (swapped === 'stuck') {
+    // Half of one state and half of another: starting with that could damage both. Every start tries again.
+    dialog.showErrorBox(RESTORE_STUCK.title, RESTORE_STUCK.text);
+    app.exit(1);
+    return;
+  }
   const store = new SettingsStore(dir);
   await store.load();
-  const vault = new Vault(dir, selectCipher());
+  const vault = new Vault(dir, cipher);
   // Before any window exists: keys saved by a build without endpoint bindings
   // are tied to where their provider points now.
   const startupSettings = store.get();
@@ -588,6 +611,44 @@ async function main(): Promise<void> {
     now: () => Date.now(),
     ...(overrides.releasesOrigin !== undefined ? { origin: overrides.releasesOrigin } : {}),
   });
+  // Backups and restoring begin with the owner's click in the window and with nothing else: only ipc.ts is handed this.
+  const botFolderOf = (settings: Settings, botId: string): string | null => resolveSandboxPolicy(settings, botId, policyEnv)?.workspaceRoot ?? null;
+  const backupService = createBackupService({
+    dir,
+    settings: () => store.get(),
+    vault,
+    cipher,
+    audit,
+    appVersion: OWN_VERSION,
+    here: { platform: process.platform, home: homedir(), documents: documentsDir() },
+    botFolder: botFolderOf,
+    defaultFolder: (botId) => defaultWorkspaceOf(botId, policyEnv),
+    usableFolder: (path) => botFolderOf({ ...store.get(), bots: [BotDefinition.parse({ id: 'check', name: 'check', workspaceRoot: path })] }, 'check') !== null,
+    pickTarget: async (name) => {
+      if (overrides.pickBackup !== undefined) return overrides.pickBackup;
+      const options: SaveDialogOptions = { title: BACKUP_WINDOWS.save, defaultPath: join(documentsDir(), name), filters: [{ name: BACKUP_WINDOWS.kind, extensions: [BACKUP_EXTENSION] }], properties: ['createDirectory', 'showOverwriteConfirmation'] };
+      const picked = mainWindow === null ? await dialog.showSaveDialog(options) : await dialog.showSaveDialog(mainWindow, options);
+      return picked.canceled || picked.filePath === '' ? null : picked.filePath;
+    },
+    pickSource: async () => {
+      if (overrides.pickBackup !== undefined) return overrides.pickBackup;
+      const options: OpenDialogOptions = { title: BACKUP_WINDOWS.open, filters: [{ name: BACKUP_WINDOWS.kind, extensions: [BACKUP_EXTENSION] }], properties: ['openFile'] };
+      const picked = mainWindow === null ? await dialog.showOpenDialog(options) : await dialog.showOpenDialog(mainWindow, options);
+      return picked.canceled ? null : (picked.filePaths[0] ?? null);
+    },
+    onChanged: (status) => tellWindow(IPC.backupChanged, status),
+    restart: () => {
+      // A moment for the page to say so. Without the switch of a quiet start: whoever restores wants to see a window.
+      setTimeout(() => {
+        app.relaunch({ args: process.argv.slice(1).filter((arg) => arg !== HIDDEN_ARG) });
+        app.quit();
+      }, 400);
+    },
+    now: () => new Date(),
+    log,
+  });
+  backups = backupService;
+  void backupService.started().catch((err: unknown) => log('the note about the last restore could not be read', err));
   // The microphone may be used by the app's own page only while the owner has voice switched on.
   setVoiceSwitch(() => store.get().voice.enabled);
   // Who may use which mailbox is part of the settings; every change of it is written to the activity log (E18).
@@ -830,6 +891,7 @@ async function main(): Promise<void> {
     quickEntryProblem: () => quickEntry.problem(),
     background: { statusNow: () => service.statusNow(), takePendingPage: () => service.takePendingPage() },
     updates: versionNotice,
+    backup: backupService,
     startupNotices: async () => {
       const notice = await browserNotice;
       // The quick-entry key may be held by another program; said once at start, where the owner will see it.
@@ -903,7 +965,8 @@ if (!app.requestSingleInstanceLock()) {
     event.preventDefault();
     if (hostStopping) return;
     hostStopping = true;
-    void host.shutdown(HOST_SHUTDOWN_WAIT_MS).finally(() => {
+    // A backup being written ends as well, and takes its unfinished file with it.
+    void Promise.allSettled([host.shutdown(HOST_SHUTDOWN_WAIT_MS), backups?.stop()]).finally(() => {
       hostStopped = true;
       app.quit();
     });

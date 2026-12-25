@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import type { IntegrationId } from '../shared/ipc';
-import { integrationBinding, integrationSecretKey, isIntegrationKey } from './secretBinding';
+import { INTEGRATION_ORIGINS, integrationBinding, integrationSecretKey, isIntegrationKey } from './secretBinding';
 import { quarantineFile, readFileIfExists, writeFileAtomic } from './settingsStore';
 
 export interface Cipher {
@@ -92,6 +92,8 @@ function isReservedKey(key: string): boolean {
   return isIntegrationKey(key) || isBotSecretKey(key) || isScopedSecretKey(key);
 }
 
+const INTEGRATION_KEYS: ReadonlySet<string> = new Set((Object.keys(INTEGRATION_ORIGINS) as IntegrationId[]).map(integrationSecretKey));
+
 /** How many values `releasedValues` remembers. */
 const MAX_RELEASED = 500;
 
@@ -102,6 +104,13 @@ interface VaultEntry {
    * Opaque description of where the secret may be sent (see secretBinding.ts).
    * Absent only on entries written before bindings existed.
    */
+  boundTo?: string;
+}
+
+/** One secret on its way into a backup, or out of one. In memory only. */
+export interface PortableSecret {
+  key: string;
+  value: string;
   boundTo?: string;
 }
 
@@ -357,6 +366,56 @@ export class Vault {
     return this.remove(integrationSecretKey(id));
   }
 
+  /**
+   * For a backup (src/main/backup/), and nothing else: every stored secret with the destination it is bound to,
+   * one at a time, so that no more than one is in the caller's hands at once. `each` writes it into the locked
+   * file. Entries whose key `skip` names are passed over. Returns the keys of entries that could not be decrypted:
+   * names only. A value handed out here counts as released, like any other.
+   */
+  async exportEach(each: (secret: PortableSecret) => Promise<void>, skip: (key: string) => boolean): Promise<string[]> {
+    const keys = await this.enqueue(async () => [...(await this.read()).keys()]);
+    const unreadable: string[] = [];
+    for (const key of keys) {
+      if (skip(key)) continue;
+      const secret = await this.enqueue(async (): Promise<PortableSecret | null | undefined> => {
+        const stored = (await this.read()).get(key);
+        // Deleted meanwhile: it is not in the backup, and nothing is missing.
+        if (stored === undefined) return undefined;
+        try {
+          const { value } = await this.cipher.decrypt(Buffer.from(stored.data, 'base64'));
+          this.remember(value);
+          return { key, value, ...(stored.boundTo !== undefined ? { boundTo: stored.boundTo } : {}) };
+        } catch {
+          return null;
+        }
+      });
+      if (secret === null) unreadable.push(key);
+      else if (secret !== undefined) await each(secret);
+    }
+    return unreadable;
+  }
+
+  /**
+   * For a restore, and nothing else: fills an EMPTY vault with secrets that came out of a backup, locked with this
+   * PC's own cipher, in one write. Throws VaultUnavailableError when this PC cannot keep secrets, and refuses to
+   * touch a vault that holds anything. Keys the app does not make are left out; returns how many were stored.
+   */
+  importAll(secrets: readonly PortableSecret[]): Promise<number> {
+    return this.enqueue(async () => {
+      if (!(await this.available())) throw new VaultUnavailableError();
+      if ((await this.read()).size > 0) throw new Error('Only an empty vault can be filled from a backup.');
+      const entries = new Map<string, VaultEntry>();
+      for (const { key, value, boundTo } of secrets) {
+        this.remember(value);
+        if (value === '' || !isKnownKey(key)) continue;
+        entries.set(key, { data: (await this.cipher.encrypt(value)).toString('base64'), ...(boundTo !== undefined ? { boundTo } : {}) });
+      }
+      await this.persist(entries);
+      this.entries = entries;
+      return entries.size;
+    });
+  }
+
   private remove(key: string): Promise<void> {
     return this.enqueue(async () => {
       const entries = await this.read();
@@ -413,6 +472,14 @@ export class Vault {
 
 function isScopedTail(ns: ScopedNamespace, key: string): boolean {
   return SCOPED_NAMESPACES.includes(ns) && SCOPED_KEY_TAIL[ns].test(key);
+}
+
+/** Whether a key is one this app makes: a provider's bare id, or one of the namespaces with a fitting rest. */
+function isKnownKey(key: string): boolean {
+  if (isBotSecretKey(key)) return TWO_IDS.test(key.slice(BOT_SECRET_KEY_PREFIX.length));
+  if (isIntegrationKey(key)) return INTEGRATION_KEYS.has(key);
+  const ns = SCOPED_NAMESPACES.find((name) => key.startsWith(`${name}:`));
+  return ns !== undefined ? SCOPED_KEY_TAIL[ns].test(key.slice(ns.length + 1)) : ONE_ID.test(key);
 }
 
 /** A bare string is the format from before bindings existed. */

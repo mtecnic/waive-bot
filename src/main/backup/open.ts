@@ -1,0 +1,273 @@
+import { randomBytes } from 'node:crypto';
+import type { FileHandle } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, rm, statfs, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { z } from 'zod';
+import { OUTBOX_SCHEMA_VERSION } from '../../agent-host/mail/outbox';
+import { SCHEDULER_SCHEMA_VERSION } from '../../agent-host/scheduler/store';
+import type { BackupContents, DoAgain } from '../../shared/backup';
+import { levelAtLeast } from '../../shared/sandbox';
+import { Settings, SETTINGS_VERSION } from '../../shared/settings';
+import { isNewerVersion } from '../../shared/updates';
+import { removeWithRetry } from '../fsRetry';
+import { Vault } from '../vault';
+import type { Cipher, PortableSecret } from '../vault';
+import { cleanFile, cleanSettings, isEdited } from './clean';
+import { MAX_BOT_FILE_BYTES, MAX_DATA_FILE_BYTES, readContent } from './content';
+import type { EntryTarget, Manifest } from './content';
+import { settleOutbox, settleScheduler } from './databases';
+import { walk } from './files';
+import { BackupError, deriveKey, openChunks, readHeader } from './format';
+import { RESTORE_DIR } from './marker';
+import { isPlainName, NameBook } from './names';
+import { offerPlaces } from './places';
+import type { PlaceWorld } from './places';
+import { secretParts, travels } from './secrets';
+import { partOf } from './table';
+
+/**
+ * Opens a backup and prepares a restore, without touching anything the app
+ * uses: everything goes into a new folder of its own,
+ * `<data folder>/restore/<id>/`, and is checked there. What cannot be read to
+ * its very end, or holds anything the table does not name, is thrown away.
+ */
+
+export interface OpenDeps {
+  dir: string;
+  cipher: Cipher;
+  appVersion: string;
+  /** This PC, for the places the settings name. The other PC is in the backup. */
+  world(there: PlaceWorld['there']): PlaceWorld;
+  /** Every value that passes is made known to the activity log, which takes it out wherever it turns up. */
+  noteReleased(value: string): void;
+  now(): Date;
+  log(message: string, err?: unknown): void;
+}
+
+export interface OpenRequest {
+  source: string;
+  password: string;
+  signal: AbortSignal;
+  progress(done: number, total: number): void;
+}
+
+export interface BotFolderInside {
+  bots: string[];
+  was: string;
+  files: number;
+  bytes: number;
+}
+
+/** A backup that was read to the end, checked, and lies ready. */
+export interface OpenedBackup {
+  id: string;
+  /** Its folder in `restore/`; below it `new/` and `bots/<number>/`. */
+  folder: string;
+  manifest: Manifest;
+  /** Cleaned and valid, with the places still as they were on the other PC. */
+  settings: Settings;
+  folders: BotFolderInside[];
+  world: PlaceWorld;
+  contents: BackupContents;
+}
+
+const SecretBody = z.object({ key: z.string().min(1).max(200), value: z.string().min(1).max(128 * 1024), boundTo: z.string().max(4096).optional() }).strict();
+
+/** Room that stays free on the disk whatever is restored. */
+const SPARE_BYTES = 256 * 1024 * 1024;
+
+/** Puts lists of the same thing together, in the order they first came. */
+export function mergeAgain(...lists: readonly (readonly DoAgain[])[]): DoAgain[] {
+  const out = new Map<DoAgain['what'], DoAgain>();
+  for (const item of lists.flat()) {
+    const known = out.get(item.what);
+    if (known === undefined) {
+      out.set(item.what, item);
+      continue;
+    }
+    const names = [...new Set([...(known.names ?? []), ...(item.names ?? [])])];
+    const count = Math.max(known.count ?? 0, item.count ?? 0, names.length);
+    out.set(item.what, { what: item.what, ...(names.length > 0 ? { names: names.slice(0, 200) } : {}), ...(count > 0 ? { count } : {}) });
+  }
+  return [...out.values()];
+}
+
+export async function openBackup(deps: OpenDeps, req: OpenRequest): Promise<OpenedBackup> {
+  const id = randomBytes(8).toString('hex');
+  const folder = join(deps.dir, RESTORE_DIR, id);
+  const file = await open(req.source, 'r');
+  let kept = false;
+  try {
+    const info = await file.stat();
+    if (!info.isFile()) throw new BackupError('not-a-backup');
+    const head = await readHeader(file, info.size);
+    const free = await statfs(deps.dir).catch(() => null);
+    if (free !== null && free.bavail * free.bsize < info.size + SPARE_BYTES) throw new BackupError('no-space');
+    const key = await deriveKey(req.password, head.header);
+    try {
+      req.signal.throwIfAborted();
+      await mkdir(folder, { recursive: true, mode: 0o700 });
+      const opened = await unpack(deps, req, id, folder, counted(openChunks(file, info.size, head, key), req, info.size));
+      kept = true;
+      return opened;
+    } finally {
+      key.fill(0);
+    }
+  } finally {
+    await file.close();
+    if (!kept) await removeWithRetry(folder).catch((err: unknown) => deps.log('restore: a prepared folder could not be removed', err));
+  }
+}
+
+async function* counted(chunks: AsyncGenerator<Buffer>, req: OpenRequest, total: number): AsyncGenerator<Buffer> {
+  let done = 0;
+  for await (const chunk of chunks) {
+    req.signal.throwIfAborted();
+    done += chunk.length;
+    req.progress(Math.min(done, total), total);
+    yield chunk;
+  }
+}
+
+/** A new file, never one that is there, open for this app's owner alone. */
+async function newFile(path: string, sync: boolean, after: (counts: boolean, bytes: number, sha256: string) => void): Promise<EntryTarget> {
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const out: FileHandle = await open(path, 'wx', 0o600);
+  let bytes = 0;
+  return {
+    async write(data) {
+      let at = 0;
+      while (at < data.length) at += (await out.write(data, at, data.length - at)).bytesWritten;
+      bytes += data.length;
+    },
+    async close(counts, sha256) {
+      if (counts && sync) await out.sync();
+      await out.close();
+      if (!counts) await rm(path);
+      after(counts, bytes, sha256);
+    },
+    abort: () => out.close().catch(() => undefined),
+  };
+}
+
+async function unpack(deps: OpenDeps, req: OpenRequest, id: string, folder: string, chunks: AsyncGenerator<Buffer>): Promise<OpenedBackup> {
+  const fresh = join(folder, 'new');
+  await mkdir(fresh, { mode: 0o700 });
+  const book = new NameBook();
+  const secrets: PortableSecret[] = [];
+  let manifest: Manifest | null = null;
+  let folders: BotFolderInside[] = [];
+  let leftOut: string[] = [];
+
+  await readContent(chunks, {
+    manifest(read) {
+      const { layouts } = read;
+      if (isNewerVersion(read.app, deps.appVersion) || layouts.settings > SETTINGS_VERSION || layouts.scheduler > SCHEDULER_SCHEMA_VERSION || layouts.outbox > OUTBOX_SCHEMA_VERSION) throw new BackupError('newer-app');
+      manifest = read;
+      folders = (read.folders ?? []).map((entry) => ({ bots: entry.bots, was: entry.was, files: 0, bytes: 0 }));
+      return Promise.resolve();
+    },
+    async file(name, size) {
+      const [kind = '', ...parts] = name.split('/');
+      const below = parts.join('/');
+      if (!isPlainName(name) || !book.add(name)) throw new BackupError('contents');
+      const again = (counts: boolean): void => {
+        if (!counts) book.forget(name);
+      };
+      if (kind === 'data' && partOf(below) !== null) {
+        if (size > MAX_DATA_FILE_BYTES) throw new BackupError('too-large');
+        return newFile(join(fresh, ...parts), true, (counts, _bytes, sha256) => {
+          again(counts);
+          // A kept file is called after its content, and the app relies on that wherever it opens one.
+          if (counts && below.startsWith('attachments/quarantine/') && parts.at(-1) !== sha256) throw new BackupError('contents');
+        });
+      }
+      const [number = '', ...inner] = parts;
+      const home = /^(?:0|[1-9]\d?)$/.test(number) ? folders[Number(number)] : undefined;
+      if (kind !== 'bots' || home === undefined || inner.length === 0) throw new BackupError('contents');
+      if (size > MAX_BOT_FILE_BYTES) throw new BackupError('too-large');
+      return newFile(join(folder, 'bots', number, ...inner), false, (counts, bytes) => {
+        again(counts);
+        if (counts) {
+          home.files += 1;
+          home.bytes += bytes;
+        }
+      });
+    },
+    secret(body) {
+      let parsed;
+      try {
+        parsed = SecretBody.parse(JSON.parse(body.toString('utf8')));
+      } catch {
+        throw new BackupError('contents');
+      }
+      body.fill(0);
+      if (!travels(parsed.key)) return;
+      deps.noteReleased(parsed.value);
+      for (const value of secretParts(parsed.value)) deps.noteReleased(value);
+      secrets.push({ key: parsed.key, value: parsed.value, ...(parsed.boundTo !== undefined ? { boundTo: parsed.boundTo } : {}) });
+    },
+    end(names) {
+      leftOut = names;
+    },
+  });
+  // From here on the whole file has been read and every check in it has passed.
+  if (manifest === null) throw new BackupError('contents');
+  const read: Manifest = manifest;
+
+  const clean = cleanSettings(await settingsIn(fresh));
+  await cleanFiles(fresh);
+  const settled: DoAgain[] = [];
+  const present = new Set((await walk(fresh, { max: Number.MAX_SAFE_INTEGER })).files.map((file) => file.path));
+  if (present.has('scheduler/scheduler.sqlite')) settled.push(...settleScheduler(join(fresh, 'scheduler', 'scheduler.sqlite'), deps.now()));
+  if (present.has('mail/outbox.sqlite')) settled.push(...settleOutbox(join(fresh, 'mail', 'outbox.sqlite'), deps.now(), DRAFT_NOTE));
+
+  // Locked again with this PC's own secure storage, before anything is said to be ready.
+  const secretsKept = await deps.cipher.isAvailable();
+  let stored = 0;
+  if (secretsKept) stored = await new Vault(fresh, deps.cipher).importAll(secrets);
+  secrets.length = 0;
+  req.signal.throwIfAborted();
+
+  const world = deps.world({ platform: read.system, home: read.home, documents: read.documents });
+  const settings = clean.settings;
+  const contents: BackupContents = {
+    id,
+    madeAt: read.madeAt,
+    system: read.system === 'win32' ? 'windows' : read.system === 'darwin' ? 'mac' : 'linux',
+    appVersion: read.app,
+    bots: settings.bots.map((bot) => ({ name: bot.name, level: bot.preset, acts: levelAtLeast(bot.preset, 'auto') })),
+    conversations: [...present].filter((path) => /^sessions\/[^/]+\.jsonl$/.test(path)).length,
+    mailboxes: settings.mail.mailboxes.length,
+    secrets: stored,
+    secretsKept,
+    ...(read.folders !== undefined ? { botFiles: { files: folders.reduce((sum, entry) => sum + entry.files, 0), bytes: folders.reduce((sum, entry) => sum + entry.bytes, 0) } } : {}),
+    places: offerPlaces(settings, world),
+    again: mergeAgain(read.again, clean.again, settled, secretsKept ? [] : [{ what: 'no-secrets' }], leftOut.length > 0 ? [{ what: 'secrets', names: leftOut, count: leftOut.length }] : []),
+  };
+  return { id, folder, manifest: read, settings, folders, world, contents };
+}
+
+const DRAFT_NOTE = 'This waited for your yes on the other PC. Check there that it was not sent before you send it here.';
+
+async function settingsIn(fresh: string): Promise<Settings> {
+  try {
+    return Settings.parse(JSON.parse(await readFile(join(fresh, 'settings.json'), 'utf8')));
+  } catch {
+    throw new BackupError('contents');
+  }
+}
+
+/** Applies to the unpacked files what was applied when the backup was made: a file made by something else is no way around it. */
+async function cleanFiles(fresh: string): Promise<void> {
+  for (const top of await readdir(fresh)) {
+    const { files } = await walk(join(fresh, top), { max: Number.MAX_SAFE_INTEGER }).catch(() => ({ files: [] }));
+    for (const { path } of files) {
+      if (!isEdited(`${top}/${path}`)) continue;
+      const file = join(fresh, top, ...path.split('/'));
+      const text = cleanFile(`${top}/${path}`, await readFile(file, 'utf8'));
+      if (text === null) await rm(file);
+      else await writeFile(file, text, { mode: 0o600, flush: true });
+    }
+  }
+}
