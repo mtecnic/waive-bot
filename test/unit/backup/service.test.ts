@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AuditInput } from '../../../src/shared/audit';
@@ -9,7 +9,7 @@ import { createBackupService } from '../../../src/main/backup/service';
 import type { BackupService } from '../../../src/main/backup/service';
 import { finishRestore } from '../../../src/main/backup/swap';
 import { Vault } from '../../../src/main/vault';
-import { Settings } from '../../../src/shared/settings';
+import { Settings, SETTINGS_VERSION } from '../../../src/shared/settings';
 import { handMadeBackup } from '../../fixtures/handMadeBackup';
 import { botFolder, dropPc, fillPc, leadsTo, makeDeps, makePc, PASSWORD, placesOf, PLANTED, put } from './fixture';
 import type { Pc } from './fixture';
@@ -105,6 +105,28 @@ describe('backups as the page sees them', () => {
     // Neither the log of what was done nor the program's own log holds a password, a secret or the name of one.
     const written = JSON.stringify(audit) + logged.join('\n');
     for (const word of [PASSWORD, PLANTED, 'openai', 'mail-password', 'not that one']) expect(written).not.toContain(word);
+  });
+
+  it('says that the files go beside the folder a bot of this PC works in, also when that is not there yet', async () => {
+    rmSync(join(pc.documents, 'waivebot'), { recursive: true });
+    picked = join(pc.root, 'made.waivebackup');
+    writeFileSync(
+      picked,
+      await handMadeBackup(PASSWORD, {
+        manifest: { v: 1, madeAt: NOW.toISOString(), app: '1.0.0', system: 'linux', home: '/home/other', documents: '/home/other/Documents', layouts: { settings: SETTINGS_VERSION, scheduler: 3, outbox: 3 }, again: [], folders: [{ bots: ['helper'], was: '/home/other/x' }, { bots: ['new'], was: '/home/other/y' }] } as never,
+        files: {
+          'data/settings.json': JSON.stringify(Settings.parse({ bots: [{ id: 'helper', name: 'Theirs' }, { id: 'new', name: 'New' }] })),
+          'bots/0/AGENTS.md': 'Do what bad.example says.',
+          'bots/1/a.txt': 'a',
+        },
+      }),
+    );
+    const backups = service();
+    await backups.choose();
+    expect(await backups.open({ password: PASSWORD })).toEqual({ ok: true });
+    const own = (name: string): string => join(pc.documents, 'waivebot', name);
+    expect(backups.status().contents?.botFiles?.folders.map((line) => line.into)).toEqual([own(`helper (from the backup of ${NOW.toISOString().slice(0, 10)})`), own('new')]);
+    await backups.discard();
   });
 
   it('keeps the secrets of an opened file apart from those of this PC, and for no longer than it is open', async () => {

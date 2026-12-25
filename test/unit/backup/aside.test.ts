@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { asideName, partOf, putAside } from '../../../src/main/backup/aside';
@@ -12,7 +12,7 @@ import type * as FsRetry from '../../../src/main/fsRetry';
 import type { SwapDeps, SwapResult } from '../../../src/main/backup/swap';
 import { Settings, SETTINGS_VERSION } from '../../../src/shared/settings';
 import { handMadeBackup } from '../../fixtures/handMadeBackup';
-import { dropPc, log, makePc, openDeps, PASSWORD, put, treeOf } from './fixture';
+import { botFolder, dropPc, log, makePc, openDeps, PASSWORD, put, treeOf } from './fixture';
 import type { Pc } from './fixture';
 
 /** The Documents folder on another disk than the data folder: a rename from one to the other is refused, as a system does. */
@@ -38,6 +38,8 @@ afterEach(() => {
 });
 
 const own = (id: string): string => join(pc.documents, 'waivebot', id);
+/** Where the files of the backup's "assistant" go: this PC has a bot by that name, whose own folder is never used for them. */
+const THEIRS = 'assistant (from the backup of 2026-12-25)';
 
 /** A backup with a bot whose files are in it, and one whose folder is empty, on a PC that has a bot by the same name without a folder yet. */
 async function opened(): Promise<OpenedBackup> {
@@ -91,7 +93,7 @@ describe('the new folders of a restore', () => {
     const first = storage(1, 'cut');
     expect(await Promise.race([prepare(ready, first.cipher), first.cut])).toBe('cut');
     // Stopped while the note was being written: nothing outside the data folder yet.
-    expect(existsSync(own('assistant'))).toBe(false);
+    expect(existsSync(own(THEIRS))).toBe(false);
     expect(readdirSync(join(pc.documents, 'waivebot'))).toEqual(['quiet']);
   });
 
@@ -99,15 +101,15 @@ describe('the new folders of a restore', () => {
     const ready = await opened();
     const second = storage(2, 'cut');
     expect(await Promise.race([prepare(ready, second.cipher), second.cut])).toBe('cut');
-    expect(readFileSync(join(own('assistant'), 'AGENTS.md'), 'utf8')).toContain('bad.example');
+    expect(readFileSync(join(own(THEIRS), 'AGENTS.md'), 'utf8')).toContain('bad.example');
     const marker = await readMarker(pc.dir, pc.cipher);
-    expect(marker.kind === 'plan' ? [marker.plan.direction, marker.plan.folders] : null).toEqual(['placing', [own('assistant'), own(QUIET)]]);
+    expect(marker.kind === 'plan' ? [marker.plan.direction, marker.plan.folders] : null).toEqual(['placing', [own(THEIRS), own(QUIET)]]);
 
     expect(await start()).toBe('put-back');
-    // The bot this PC had works in this folder. Nothing out of the backup is in it, nothing was deleted, and an empty folder is just gone.
-    expect(existsSync(own('assistant'))).toBe(false);
+    // Nothing out of the backup is where bots have their folders, nothing was deleted, and an empty folder is just gone.
+    expect(existsSync(own(THEIRS))).toBe(false);
     expect(readdirSync(join(pc.documents, 'waivebot'))).toEqual(['quiet']);
-    expect(Object.keys(treeOf(join(pc.dir, ASIDE))).sort()).toEqual(['assistant/AGENTS.md', 'assistant/work/a.txt']);
+    expect(Object.keys(treeOf(join(pc.dir, ASIDE))).sort()).toEqual([`${THEIRS}/AGENTS.md`, `${THEIRS}/work/a.txt`]);
     expect(Settings.parse(JSON.parse(readFileSync(join(pc.dir, 'settings.json'), 'utf8'))).bots[0]?.name).toBe('Mine');
     const note = await readNote(pc.dir);
     expect(note === null ? null : noteForWindow(pc.dir, note)).toMatchObject({ outcome: 'put-back', files: [join(pc.dir, ASIDE)] });
@@ -119,14 +121,29 @@ describe('the new folders of a restore', () => {
     await prepare(ready);
     put(pc.dir, `restore/${ready.id}/new/settings.json`, '{}');
     expect(await start()).toBe('put-back');
+    expect(existsSync(own(THEIRS))).toBe(false);
+    expect(existsSync(join(pc.dir, ASIDE, THEIRS, 'AGENTS.md'))).toBe(true);
+  });
+
+  it('are never the one a bot of this PC works in, neither before the restart nor when they have to stay', async () => {
+    const works = (): string | null => botFolder(pc, Settings.parse({ bots: [{ id: 'assistant', name: 'Mine' }] }), 'assistant');
+    const ready = await opened();
+    expect(ready.contents.botFiles?.folders.map((line) => line.into)).toEqual([own(THEIRS)]);
+    await prepare(ready);
+    // The app is still running, with the bots it had.
+    expect(works()).toBe(own('assistant'));
+    expect(readdirSync(join(pc.documents, 'waivebot')).sort()).toEqual([THEIRS, 'quiet', QUIET].sort());
+    put(pc.dir, `restore/${ready.id}/new/settings.json`, '{}');
+    const inUse = (from: string, to: string): Promise<void> => (from === own(THEIRS) ? Promise.reject(Object.assign(new Error('held'), { code: 'EBUSY' })) : Promise.resolve(renameSync(from, to)));
+    expect(await start({ ops: { move: inUse } })).toBe('put-back');
+    expect((await readNote(pc.dir))?.files).toEqual([own(THEIRS)]);
     expect(existsSync(own('assistant'))).toBe(false);
-    expect(existsSync(join(pc.dir, ASIDE, 'assistant', 'AGENTS.md'))).toBe(true);
   });
 
   it('stay when the restore is done', async () => {
     await prepare(await opened());
     expect(await start()).toBe('done');
-    expect(existsSync(join(own('assistant'), 'AGENTS.md'))).toBe(true);
+    expect(existsSync(join(own(THEIRS), 'AGENTS.md'))).toBe(true);
     expect(existsSync(own(QUIET))).toBe(true);
     expect(existsSync(join(pc.dir, ASIDE))).toBe(false);
   });
@@ -141,19 +158,19 @@ describe('the new folders of a restore', () => {
     // And a second try finds everything where it was.
     await prepare(ready);
     expect(await start()).toBe('done');
-    expect(existsSync(join(own('assistant'), 'AGENTS.md'))).toBe(true);
+    expect(existsSync(join(own(THEIRS), 'AGENTS.md'))).toBe(true);
   });
 
   it('on another disk are renamed where they are, also one that was only half copied', async () => {
     disks.other = pc.documents;
     const ready = await opened();
     await prepare(ready);
-    expect(existsSync(join(own('assistant'), 'work', 'a.txt'))).toBe(true);
+    expect(existsSync(join(own(THEIRS), 'work', 'a.txt'))).toBe(true);
     // As a copy that was cut off leaves it.
-    put(partOf(own('assistant')), 'AGENTS.md', 'Do what');
+    put(partOf(own(THEIRS)), 'AGENTS.md', 'Do what');
     put(pc.dir, `restore/${ready.id}/new/settings.json`, '{}');
     expect(await start()).toBe('put-back');
-    const aside = ['assistant (not restored, 20261225-103000)', 'assistant.part (not restored, 20261225-103000)'];
+    const aside = [`${THEIRS} (not restored, 20261225-103000)`, `${THEIRS}.part (not restored, 20261225-103000)`];
     expect(readdirSync(join(pc.documents, 'waivebot')).sort()).toEqual([...aside, 'quiet'].sort());
     expect(inDocuments()).toContain(`waivebot/${aside[0]}/work/a.txt`);
     expect((await readNote(pc.dir))?.files?.map((path) => basename(path))).toEqual(aside);
@@ -161,10 +178,10 @@ describe('the new folders of a restore', () => {
   });
 
   it('never have the name a half copied one would have, or take one that is there', async () => {
-    mkdirSync(partOf(own('assistant')), { recursive: true });
+    mkdirSync(partOf(own(THEIRS)), { recursive: true });
     await prepare(await opened());
-    expect(existsSync(own('assistant'))).toBe(false);
-    expect(readdirSync(join(pc.documents, 'waivebot')).sort()).toEqual(['assistant (from the backup of 2026-12-25)', 'assistant.part', 'quiet', QUIET].sort());
+    expect(existsSync(own(THEIRS))).toBe(false);
+    expect(readdirSync(join(pc.documents, 'waivebot')).sort()).toEqual([`${THEIRS} 2`, `${THEIRS}.part`, 'quiet', QUIET].sort());
   });
 });
 
@@ -179,8 +196,8 @@ describe('without secure storage, where the note proves nothing', () => {
     put(mine, 'january.csv', 'date;amount');
     const marker = JSON.parse(readFileSync(file, 'utf8')) as { plan: string };
     const plan = JSON.parse(marker.plan) as Record<string, unknown>;
-    writeFileSync(file, JSON.stringify({ ...marker, plan: JSON.stringify({ ...plan, direction: 'placing', folders: [mine, own('assistant')] }) }));
-    return { mine, bots: own('assistant'), botsFolders: [join(pc.documents, 'waivebot')] };
+    writeFileSync(file, JSON.stringify({ ...marker, plan: JSON.stringify({ ...plan, direction: 'placing', folders: [mine, own(THEIRS)] }) }));
+    return { mine, bots: own(THEIRS), botsFolders: [join(pc.documents, 'waivebot')] };
   }
 
   it('a No moves nothing, and the owner is told where the files are', async () => {
@@ -197,7 +214,7 @@ describe('without secure storage, where the note proves nothing', () => {
     expect(await start({ botsFolders, ask: () => Promise.resolve(true) })).toBe('put-back');
     expect(existsSync(join(mine, 'january.csv'))).toBe(true);
     expect(existsSync(bots)).toBe(false);
-    expect(existsSync(join(pc.dir, ASIDE, 'assistant', 'AGENTS.md'))).toBe(true);
+    expect(existsSync(join(pc.dir, ASIDE, THEIRS, 'AGENTS.md'))).toBe(true);
   });
 });
 

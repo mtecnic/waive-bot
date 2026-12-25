@@ -9,7 +9,7 @@ import { openSqlite } from '../../../src/agent-host/storage/sqlite';
 import type { SqliteDb } from '../../../src/agent-host/storage/sqlite';
 import { copyDatabase, outbox, SCHEDULE, settleOutbox, settleScheduler } from '../../../src/main/backup/databases';
 import { BackupError } from '../../../src/main/backup/format';
-import { MAX_CELL } from '../../../src/main/backup/rows';
+import { MAX_CELL, MAX_NAMED } from '../../../src/main/backup/rows';
 import type { Layout } from '../../../src/main/backup/rows';
 import { Routine } from '../../../src/shared/routines';
 
@@ -178,7 +178,7 @@ describe('a backup made by the app', () => {
     });
     const before = everything();
     expect(settleOutbox(file, NOW, NOTE)).toEqual([{ what: 'mail-files', count: 1 }]);
-    expect(everything()).toEqual({ ...before, releases: [], send_log: before['send_log']?.map((row) => ({ ...row, server_id: null, server_folder: null })) });
+    expect(everything()).toEqual({ ...before, releases: [], send_log: before['send_log']?.map((row, index) => ({ ...row, seq: index + 1, server_id: null, server_folder: null })) });
   });
 
   it('has a decision for every table there is', () => {
@@ -257,6 +257,26 @@ describe('what the app does not make is not a backup', () => {
     expect(code(() => settleOutbox(file, NOW, NOTE))).toBe('contents');
   });
 
+  it('a list of tables so long that reading it holds up the app, also one that is long in a single entry', () => {
+    const more = (count: number, column: string) =>
+      schedule((db) => {
+        db.transaction(() => {
+          for (let n = 0; n < count; n += 1) db.exec(`CREATE TABLE more_${n} (${column})`);
+        });
+      });
+    // Refused before SQLite is asked anything, so a million of them take no longer.
+    more(MAX_NAMED + 1, 'a');
+    expect(() => settleScheduler(file, NOW)).toThrow(BackupError);
+    rmSync(file);
+    more(1, `a /* ${'x'.repeat(1_100_000)} */`);
+    expect(() => settleScheduler(file, NOW)).toThrow(BackupError);
+    rmSync(file);
+    // A list on many pages is read right: tables the app does not know do no harm, and are not taken.
+    more(300, `a /* ${'x'.repeat(400)} */`);
+    expect(settleScheduler(file, NOW).tasks.total).toBe(1);
+    expect(Object.keys(everything())).not.toContain('more_1');
+  });
+
   it('something else altogether', () => {
     writeFileSync(file, 'not a database'.repeat(100));
     expect(code(() => settleScheduler(file, NOW))).toBe('contents');
@@ -308,6 +328,24 @@ describe('a row the app would not write', () => {
     });
     expect(settleOutbox(file, NOW, NOTE)).toEqual([{ what: 'drafts-lost', count: 6 }]);
     expect(everything()).toMatchObject({ drafts: [{ id: 'd-1' }], send_log: [], send_counts: [] });
+  });
+
+  it('has no number after which there is none for the next one', () => {
+    schedule((db) => put(db, 'runs', { ...RUN, seq: Number.MAX_SAFE_INTEGER }));
+    settleScheduler(file, NOW);
+    within((db) => put(db, 'runs', { ...RUN, id: 'the-next' }));
+    expect(everything()['runs']?.map((row) => [row['seq'], row['id']])).toEqual([
+      [1, RUN.id],
+      [2, 'the-next'],
+    ]);
+    rmSync(file);
+    mail((db) => put(db, 'send_log', { ...SENT, seq: Number.MAX_SAFE_INTEGER }));
+    settleOutbox(file, NOW, NOTE);
+    within((db) => put(db, 'send_log', { ...SENT, draft_id: 'the-next' }));
+    expect(everything()['send_log']?.map((row) => [row['seq'], row['draft_id']])).toEqual([
+      [1, SENT.draft_id],
+      [2, 'the-next'],
+    ]);
   });
 
   it('a second one with the same name is one of them, where the file has no rule against it', () => {

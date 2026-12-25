@@ -15,6 +15,7 @@ import { MARKER_FILE, RESTORE_DIR } from './marker';
 import { noteForWindow, readNote, writeNote } from './notes';
 import { openBackup } from './open';
 import type { OpenedBackup } from './open';
+import { foldersOf } from './places';
 import type { PcPlaces, PlaceWorld } from './places';
 import { prepareRestore } from './prepare';
 import { OpenedSecrets } from './secrets';
@@ -189,6 +190,7 @@ export function createBackupService(deps: BackupServiceDeps): BackupService {
     usable: (path) => deps.usableFolder(path),
     leadsTo: (path) => deps.leadsTo(path),
     defaultFolder: (botId) => deps.defaultFolder(botId),
+    foldersHere: () => foldersOf(deps.settings().bots, deps.defaultFolder),
   });
 
   const putAway = async (): Promise<void> => {

@@ -92,7 +92,7 @@ export async function prepareRestore(deps: PrepareDeps, opened: OpenedBackup, ac
       const [first] = bots;
       if (inside.files === 0 || first === undefined) continue;
       const names = bots.map((bot) => shownName(bot.name)).join(', ');
-      const to = free.next(first.id);
+      const to = free.next(first.id, true);
       if (to === null) {
         lists['files-left-out'].push(names);
         continue;

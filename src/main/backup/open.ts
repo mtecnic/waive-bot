@@ -292,7 +292,7 @@ async function unpack(deps: OpenDeps, req: OpenRequest, id: string, folder: stri
               const bots = settings.bots.filter((bot) => entry.bots.includes(bot.id));
               const [first] = bots;
               if (first === undefined || entry.files === 0) return [];
-              const into = free.next(first.id);
+              const into = free.next(first.id, true);
               return [{ bots: bots.map((bot) => shownName(bot.name)), was: shownLine(entry.was), files: entry.files, bytes: entry.bytes, ...(into !== null ? { into: shownLine(into) } : {}) }];
             }),
           },

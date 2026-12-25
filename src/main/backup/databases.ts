@@ -97,9 +97,11 @@ export const SCHEDULE: Layout = {
       },
     },
     runs: {
+      // Numbered anew, in the order they were read, which is that of the old numbers. After the highest number there is
+      // none for the next run, and then no task would run any more.
       take: (row) =>
         isName(row['id']) && isName(row['routine_id']) && isStatus(row['status']) && isTime(row['scheduled_for']) && noneOr(row['started_at'], isTime) && noneOr(row['finished_at'], isTime) && noneOr(row['late_by_ms'], isCount) && noneOr(row['session_id'], isSession)
-          ? { ...row, notified: row['notified'] === 0 ? 0 : 1 }
+          ? { ...row, seq: null, notified: row['notified'] === 0 ? 0 : 1 }
           : null,
     },
     rate_windows: { take: (row) => (isName(row['key']) && isTime(row['window_start']) && isCount(row['count']) ? row : null) },
@@ -136,7 +138,7 @@ export const outbox = (now: Date, note: string, waited: () => void): Layout => (
     send_log: {
       // The number the mail service gave a message shows the app that a mail it finds later is the owner's own and not
       // somebody else's words. That is not for a file to say, so such a mail counts as one that came in.
-      take: (row) => (isName(row['draft_id']) && isMailId(row['mailbox_id']) && noneOr(row['bot_id'], isBot) && isTime(row['sent_at']) ? { ...row, server_id: null, server_folder: null } : null),
+      take: (row) => (isName(row['draft_id']) && isMailId(row['mailbox_id']) && noneOr(row['bot_id'], isBot) && isTime(row['sent_at']) ? { ...row, seq: null, server_id: null, server_folder: null } : null),
     },
     send_counts: { take: (row) => (isMailId(row['mailbox_id']) && isName(row['window_day']) && isTime(row['window_opened_at']) && isCount(row['count']) ? row : null) },
   },

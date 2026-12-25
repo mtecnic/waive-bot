@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { openOutboxStore } from '../../../src/agent-host/mail/outbox';
@@ -8,6 +8,7 @@ import { openSqlite } from '../../../src/agent-host/storage/sqlite';
 import { AuditLog } from '../../../src/main/audit/auditLog';
 import type { MakeDeps } from '../../../src/main/backup/make';
 import type { OpenDeps } from '../../../src/main/backup/open';
+import { foldersOf } from '../../../src/main/backup/places';
 import type { PcPlaces, PlaceWorld } from '../../../src/main/backup/places';
 import type { PolicyEnv } from '../../../src/main/policy/protectedPaths';
 import { openPlaceOf, resolveSandboxPolicy } from '../../../src/main/policy/sandboxPolicy';
@@ -128,6 +129,11 @@ export function worldOf(pc: Pc, there: PcPlaces): PlaceWorld {
     usable: (path) => botFolder(pc, Settings.parse({ bots: [{ id: 'check', name: 'check', workspaceRoot: path }] }), 'check') !== null,
     leadsTo: (path) => leadsTo(pc, path),
     defaultFolder: (id) => join(pc.documents, 'waivebot', id),
+    // The app is running when a backup is opened, so there are settings; without a file they are the ones it starts out with.
+    foldersHere: () => {
+      const file = join(pc.dir, 'settings.json');
+      return foldersOf(Settings.parse(existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}).bots, (id) => join(pc.documents, 'waivebot', id));
+    },
   };
 }
 

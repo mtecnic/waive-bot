@@ -145,6 +145,8 @@ export interface PlaceWorld {
   leadsTo(path: string): string | null;
   /** The folder a bot has on this PC when none was chosen for it. Null when there is no such place. */
   defaultFolder(botId: string): string | null;
+  /** The folders the bots this PC has now work in, there or not. */
+  foldersHere(): readonly string[];
 }
 
 /** What the owner is shown: every place, and what is there in its part on this PC. */
@@ -188,24 +190,34 @@ function asShown(offer: PlaceOffer, mapped: readonly PathHere[]): boolean {
   return shown.length === mapped.length && shown.every(({ was, here, leads }, index) => here !== undefined && was === mapped[index]?.was && here === mapped[index].here && leads === mapped[index].leads);
 }
 
+/** Every folder these bots work in, or would: the one that was chosen, the one they get without a choice, and those given on top. */
+export function foldersOf(bots: Settings['bots'], defaultFolder: (botId: string) => string | null): string[] {
+  return bots.flatMap((bot) => [bot.workspaceRoot, defaultFolder(bot.id), ...bot.extraFolders.map(({ path }) => path)].filter((path) => typeof path === 'string'));
+}
+
 /** New folders for the bots of one backup, all below the folder bots have by default, whatever the backup says. */
 export class NewFolders {
   private readonly given = new Set<string>();
 
   constructor(
-    private readonly world: Pick<PlaceWorld, 'here' | 'taken' | 'usable' | 'defaultFolder'>,
+    private readonly world: Pick<PlaceWorld, 'here' | 'taken' | 'usable' | 'defaultFolder' | 'foldersHere'>,
     private readonly madeAt: string,
   ) {}
 
-  /** A folder for this bot whose name nothing has yet, and that was not given out before. Null when there can be none on this PC. */
-  next(botId: string): string | null {
+  /**
+   * A folder for this bot whose name nothing has yet, and that was not given out before. Null when there can be none on this PC.
+   * `files`: files out of the backup go into it. They are there before the restart, and may stay when the restore is
+   * put back, so it is never one that a bot of this PC works in.
+   */
+  next(botId: string, files = false): string | null {
+    const theirs = new Set(files ? this.world.foldersHere().map((path) => path.toLowerCase()) : []);
     const usual = this.world.defaultFolder(botId);
     if (usual === null) return null;
     const { dirname, basename, join } = pathApiFor(this.world.here.platform);
     const name = isPlainName(basename(usual)) ? basename(usual) : 'bot';
     for (let n = 0; n < 1000; n += 1) {
       const path = n === 0 ? join(dirname(usual), name) : join(dirname(usual), `${name} (from the backup of ${this.madeAt.slice(0, 10)})${n === 1 ? '' : ` ${n}`}`);
-      if (this.given.has(path.toLowerCase()) || this.world.taken(path) || this.world.taken(partOf(path))) continue;
+      if (theirs.has(path.toLowerCase()) || this.given.has(path.toLowerCase()) || this.world.taken(path) || this.world.taken(partOf(path))) continue;
       if (!this.world.usable(path)) return null;
       this.given.add(path.toLowerCase());
       return path;

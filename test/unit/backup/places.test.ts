@@ -1,7 +1,7 @@
 import { mkdirSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { applyPlaces, NewFolders, offerPlaces, samePlaceHere } from '../../../src/main/backup/places';
+import { applyPlaces, foldersOf, NewFolders, offerPlaces, samePlaceHere } from '../../../src/main/backup/places';
 import type { PcPlaces, PlaceWorld } from '../../../src/main/backup/places';
 import { SHOWN_LINE } from '../../../src/shared/backup';
 import { Settings } from '../../../src/shared/settings';
@@ -74,6 +74,7 @@ const world = (folders: string[] = [], files: string[] = [], links: Record<strin
   usable: (path) => path !== 'C:\\Users\\new',
   leadsTo: (path) => (Object.hasOwn(links, path) ? (links[path] ?? null) : path),
   defaultFolder: (id) => `C:\\Users\\new\\waivebot\\${id}`,
+  foldersHere: () => [],
 });
 
 describe('the places in the settings', () => {
@@ -236,6 +237,20 @@ describe('new folders for the bots of a backup', () => {
     const free = new NewFolders(world([`${OWN}b`, `${OWN}c`, `${OWN}c (from the backup of 2026-12-25)`]), '2026-12-25T10:30:00Z');
     expect(['a', 'b', 'c', 'a'].map((id) => free.next(id))).toEqual([`${OWN}a`, `${OWN}b (from the backup of 2026-12-25)`, `${OWN}c (from the backup of 2026-12-25) 2`, `${OWN}a (from the backup of 2026-12-25)`]);
     expect(offerPlaces(settings, world()).map((offer) => offer.was)).not.toContain(`${OWN}a`);
+  });
+
+  it('are never the folder of a bot this PC has, there or not, when files of the backup go in', () => {
+    const { bots } = Settings.parse({
+      bots: [
+        { id: 'a', name: 'A' },
+        { id: 'chosen', name: 'Chosen', workspaceRoot: `${OWN}B`, extraFolders: [{ path: `${OWN}c`, write: false }] },
+      ],
+    });
+    const free = (): NewFolders => new NewFolders({ ...world(), foldersHere: () => foldersOf(bots, world().defaultFolder) }, '2026-12-25T10:30:00Z');
+    expect(['a', 'b', 'c'].map((id) => free().next(id, true))).toEqual(['a', 'b', 'c'].map((id) => `${OWN}${id} (from the backup of 2026-12-25)`));
+    expect(free().next('d', true)).toBe(`${OWN}d`);
+    // An empty one may have the name.
+    expect(free().next('a')).toBe(`${OWN}a`);
   });
 
   it('are none where a bot may have no folder', () => {

@@ -1,4 +1,4 @@
-import { constants, copyFileSync, rmSync, statSync } from 'node:fs';
+import { closeSync, constants, copyFileSync, openSync, readSync, rmSync, statSync } from 'node:fs';
 import { openSqlite } from '../../agent-host/storage/sqlite';
 import type { SqliteDb } from '../../agent-host/storage/sqlite';
 import { BackupError } from './format';
@@ -14,7 +14,7 @@ import { BackupError } from './format';
  * While it is read, nothing in the file is run: it may hold ordinary tables
  * and nothing else, no index of it is used, and a cell is looked at only when
  * it is of the right kind and not too long. How large the file is, how many
- * rows are read and how much text comes out of them is limited, so that a
+ * rows are read, how many tables it names and how much text comes out of it is limited, so that a
  * file made by hand can neither hold up nor fill the main process.
  */
 
@@ -23,6 +23,9 @@ export const MAX_DATABASE_BYTES = 1024 ** 3;
 /** Rows read from one file, of all its tables together, and characters in one cell. */
 export const MAX_ROWS = 500_000;
 export const MAX_CELL = 2 * 1024 * 1024;
+/** Tables and indexes one file may name, and the characters that say what they are. The app's own have about twenty. */
+export const MAX_NAMED = 500;
+const MAX_NAMED_BYTES = 1024 * 1024;
 
 export type Cell = string | number | null;
 export type Row = Readonly<Record<string, Cell>>;
@@ -62,6 +65,55 @@ const quoted = (name: string): string => `"${name.replaceAll('"', '""')}"`;
 const refuse = (): never => {
   throw new BackupError('contents');
 };
+
+/**
+ * SQLite reads the whole list of tables before it answers the first question, and with a million of them that takes
+ * many minutes in which the app stands still. So the length of that list is looked up in the file itself first
+ * (https://www.sqlite.org/fileformat2.html): it is the tree that begins on the first page. An index page (5) names
+ * other pages, a leaf (13) has the entries, each with its size in front.
+ */
+function namesFew(file: string, size: number): void {
+  if (size === 0) return;
+  const fd = openSync(file, 'r');
+  try {
+    const head = Buffer.alloc(100);
+    if (readSync(fd, head, 0, 100, 0) !== 100 || head.toString('latin1', 0, 16) !== 'SQLite format 3\0') refuse();
+    const pageSize = head.readUInt16BE(16) === 1 ? 65_536 : head.readUInt16BE(16);
+    if (pageSize < 512 || (pageSize & (pageSize - 1)) !== 0) refuse();
+    const page = Buffer.alloc(pageSize);
+    const open = [1];
+    let [pages, names, bytes] = [0, 0, 0];
+    for (let number = open.pop(); number !== undefined; number = open.pop()) {
+      pages += 1;
+      if (pages > MAX_NAMED || number === 0 || readSync(fd, page, 0, pageSize, (number - 1) * pageSize) !== pageSize) refuse();
+      const at = number === 1 ? 100 : 0;
+      const [kind, cells] = [page[at], page.readUInt16BE(at + 3)];
+      if (kind !== 5 && kind !== 13) refuse();
+      const list = at + (kind === 5 ? 12 : 8);
+      if (list + cells * 2 > pageSize) refuse();
+      if (kind === 5) open.push(page.readUInt32BE(at + 8));
+      else names += cells;
+      if (names > MAX_NAMED || cells > MAX_NAMED) refuse();
+      for (let n = 0; n < cells; n += 1) {
+        const cell = page.readUInt16BE(list + n * 2);
+        if (cell + 4 > pageSize) refuse();
+        if (kind === 5) open.push(page.readUInt32BE(cell));
+        else {
+          // Seven bits of the size in each byte, the highest first. The eighth says that there is one more.
+          let length = 0;
+          for (let i = cell; i < cell + 8; i += 1) {
+            length = length * 128 + ((page[i] ?? 0) & 127);
+            if ((page[i] ?? 0) < 128) break;
+          }
+          bytes += length;
+        }
+      }
+      if (bytes > MAX_NAMED_BYTES) refuse();
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
 
 interface Column {
   name: string;
@@ -121,6 +173,7 @@ const wanted = ({ name, kind }: Column): string => {
 export function madeAnew(file: string, layout: Layout): Taken {
   const size = statSync(file).size;
   if (size > MAX_DATABASE_BYTES) throw new BackupError('too-large');
+  namesFew(file, size);
   const fresh = `${file}.made`;
   let old: Reader | null = null;
   let own: SqliteDb | null = null;
