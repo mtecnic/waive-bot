@@ -275,9 +275,11 @@
 
 .run-badge {
   display: inline-flex;
+  /* Next to the meters as long as a few words of the name fit; the rest of the name is cut. */
+  flex: 1 1 200px;
   gap: var(--space-2);
   align-items: center;
-  padding: var(--space-1) 10px;
+  padding: var(--space-1) 0;
   font-size: var(--text-sm);
 }
 
