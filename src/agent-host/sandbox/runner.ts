@@ -227,6 +227,10 @@ async function makeWindowsHome(home: string): Promise<void> {
 
 type OutputListener = (chunk: { stream: 'stdout' | 'stderr'; text: string }) => void;
 
+interface RestrictedRunner extends CommandRunner {
+  run(request: CommandRequest, policy: SandboxPolicy, signal: AbortSignal, onOutput?: OutputListener, thisEnv?: Readonly<Record<string, string>>): Promise<CommandResult>;
+}
+
 /**
  * A child process with a scrubbed environment, a timeout, output caps and a
  * working folder inside the workspace, and NO operating-system containment.
@@ -235,8 +239,9 @@ type OutputListener = (chunk: { stream: 'stdout' | 'stderr'; text: string }) => 
  *
  * `extraEnv` is set on every command after everything else (the settings
  * that switch off Git's hooks, for the one runner that exists to run Git).
+ * `run` takes another set in its place for one command.
  */
-export function restrictedProcessRunner(log: Log, platform: NodeJS.Platform = process.platform, extraEnv?: Readonly<Record<string, string>>): CommandRunner {
+export function restrictedProcessRunner(log: Log, platform: NodeJS.Platform = process.platform, extraEnv?: Readonly<Record<string, string>>): RestrictedRunner {
   const host = createHost(platform);
   let probed: Promise<RunnerCapabilities> | undefined;
 
@@ -269,11 +274,11 @@ export function restrictedProcessRunner(log: Log, platform: NodeJS.Platform = pr
 
   return {
     capabilities: () => (probed ??= probeOnce()),
-    async run(request, policy, signal, onOutput): Promise<CommandResult> {
+    async run(request, policy, signal, onOutput, thisEnv): Promise<CommandResult> {
       const capabilities = await (probed ??= probeOnce());
       if (!capabilities.available) return failure(RUNNER_TEXTS.noShell);
       try {
-        const prepared = await prepare(request, policy, host, undefined, extraEnv);
+        const prepared = await prepare(request, policy, host, undefined, thisEnv ?? extraEnv);
         if (!prepared.ok) return prepared.result;
         return await spawnBounded(prepared.spec, signal, onOutput);
       } catch (err) {
@@ -777,7 +782,7 @@ export function createCommandRunner(options: CommandRunnerOptions): CommandRunne
   let plain: CommandRunner | undefined;
   const plainRunner = (): CommandRunner => (plain ??= restrictedProcessRunner(log, platform));
   /** The plain runner with Git's hooks switched off: only ever reached through `runOutside`. */
-  let outside: CommandRunner | undefined;
+  let outside: RestrictedRunner | undefined;
 
   const choose = async (measured: RunnerCapabilities | null): Promise<Picked> => {
     if (options.force === 'restricted-process') return withNote(plainRunner(), '');
@@ -821,7 +826,7 @@ export function createCommandRunner(options: CommandRunnerOptions): CommandRunne
      * gives (working folder inside the workspace, private home and temp folder, scrubbed environment, time
      * limit, output caps, the whole tree ended on Stop) and Git's hooks switched off through the environment.
      */
-    async runOutside(request, policy, signal, onOutput): Promise<CommandResult> {
+    async runOutside(request, policy, signal, onOutput, byRule): Promise<CommandResult> {
       const noHooks = options.gitNoHooksDir;
       if (noHooks === undefined || !isAbsolute(noHooks)) return failure(RUNNER_TEXTS.outsideNotAllowed);
       let now: RunnerCapabilities;
@@ -837,9 +842,9 @@ export function createCommandRunner(options: CommandRunnerOptions): CommandRunne
       } catch {
         return failure(RUNNER_TEXTS.outsideNoHooksDir);
       }
-      log('a Git command runs outside the Windows container, on the owner’s approval for that command');
+      log(`a Git command runs outside the Windows container, ${byRule === undefined ? 'on the owner’s approval for that command' : 'by a rule learned from the owner’s answers'}`);
       outside ??= restrictedProcessRunner(log, platform, gitHardeningConfigEnv(noHooks));
-      return outside.run(request, policy, signal, onOutput);
+      return outside.run(request, policy, signal, onOutput, byRule === undefined ? undefined : gitHardeningConfigEnv(noHooks, byRule));
     },
   };
 }

@@ -295,6 +295,28 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     expect(await why('git status', { cwd: join(work, 'link') })).toBe('outside-the-bots-folder');
   });
 
+  it.skipIf(NO_SYMLINKS)('`-C` through a link asks, also where it stays in the bot\'s folder: Git on Windows goes by the words of a path and would look for the repository beside the link', async () => {
+    await mkdir(join(repo, 'src'), { recursive: true });
+    await mkdir(join(work, 'd'));
+    await symlink(join(repo, 'src'), join(work, 'd', 'link'), 'junction');
+    for (const line of ['git -C d/link status', 'git -C d/link add -A', 'git -C ./d/link diff', 'git -C d -C link status']) expect(await why(line, { cwd: work }), line).toBe('folder-through-a-link');
+    expect(await why('git -C link -C .. status', { cwd: join(work, 'd') })).toBe('folder-through-a-link');
+    expect(await why('git -C ../d/link status')).toBe('folder-through-a-link');
+    // The folder a command starts in is another matter: the app opens it behind the link and starts Git there.
+    expect(await judge('git status', { cwd: join(work, 'd', 'link') })).toMatchObject({ ok: true, atom: { repo } });
+    for (const line of ['git -C src status', 'git -C src -C .. status']) expect(await judge(line), line).toMatchObject({ ok: true, atom: { repo } });
+  });
+
+  it('a folder whose name Windows would change for Git asks: `shop.` is `shop` to it, and not to this check', async () => {
+    for (const name of ['shop.', 'shop ', 'shop...']) {
+      const odd = join(work, name);
+      await makeRepo(odd);
+      expect(await why('git status', { cwd: odd }), name).toBe('folder-name-windows-changes');
+      expect(await why(`git -C "${name}" status`, { cwd: work }), name).toBe('folder-name-windows-changes');
+      await rm(odd, { recursive: true });
+    }
+  });
+
   it('a fetch that names no remote asks where a branch follows another one than `origin`; one that names it does not', async () => {
     await writeFile(join(repo, '.git', 'config'), `${CONFIG}[remote "fork"]\n\turl = https://example.test/me/site.git\n[branch "side"]\n\tremote = fork\n\tmerge = refs/heads/side\n`);
     // Which branch is checked out is not asked: Git and a second reader of that file need not agree on it.
@@ -433,6 +455,53 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     await rm(join(scratch, 'home', '.ssh', 'config'));
     await writeFile(join(scratch, 'home', '.ssh', 'known_hosts'), 'example.test ssh-ed25519 AAAA\n');
     expect(await why('git fetch')).toBe('home-ssh-settings');
+  });
+
+  it('settings for GnuPG in the private home folder ask, whatever they are called; its own keys and locks do not', async () => {
+    for (const folder of [join(scratch, 'home', '.gnupg'), join(scratch, 'home', 'AppData', 'Roaming', 'gnupg')]) {
+      await mkdir(join(folder, 'private-keys-v1.d'), { recursive: true });
+      for (const name of ['pubring.kbx', 'pubring.kbx~', 'pubring.kbx.lock', 'trustdb.gpg', 'random_seed', 'S.gpg-agent', '.#lk0x1.pc.12']) await writeFile(join(folder, name), 'x');
+      expect(await why('git status'), folder).toBe('ok:read');
+      for (const name of ['gpg.conf', 'GPG.CONF', 'common.conf', 'gpg.conf-2.4', 'gpgsm.conf', 'dirmngr.conf', 'gpg-agent.conf', 'options', 'anything-else']) {
+        await writeFile(join(folder, name), 'dirmngr-program evil\n');
+        expect(await judge('git merge v1'), `${folder} ${name}`).toEqual({ ok: false, why: 'home-gnupg-settings', repository: true, kind: 'local' });
+        await rm(join(folder, name));
+      }
+      await rm(folder, { recursive: true });
+      // Not a folder at all is not known either.
+      await writeFile(folder, '');
+      expect(await why('git status'), folder).toBe('home-gnupg-settings');
+      await rm(folder);
+    }
+    expect(await why('git merge v1')).toBe('ok:local');
+  });
+
+  it('a sign-in for a server that lies in the private home folder asks: Git would use it', async () => {
+    await mkdir(join(scratch, 'home', '.config', 'git'), { recursive: true });
+    for (const name of ['.netrc', '_netrc', '.git-credentials', join('.config', 'git', 'credentials')]) {
+      await writeFile(join(scratch, 'home', name), 'machine example.test\n');
+      expect(await why('git fetch'), name).toBe('home-sign-in');
+      await rm(join(scratch, 'home', name));
+      expect(await why('git fetch'), name).toBe('ok:fetch');
+    }
+  });
+
+  it('a `HEAD` that is not as Git writes it asks: Git passes such a repository over and uses the next one above it', async () => {
+    const head = join(repo, '.git', 'HEAD');
+    const commit = 'a1b2c3d4e5'.repeat(4);
+    for (const text of ['ref: refs/heads/main\n', 'ref: refs/heads/main', 'ref: refs/heads/feature/new-shop.2\n', 'ref: refs/heads/gr\u00f6\u00dfe\n', `${commit}\n`]) {
+      await writeFile(head, text);
+      expect(await why('git status'), JSON.stringify(text)).toBe('ok:read');
+    }
+    for (const text of ['', '\n', 'x\n', 'ref: foo\n', 'ref: refs/heads/\n', 'ref: refs/remotes/origin/main\n', 'ref:  refs/heads/main\n', 'ref:refs/heads/main\n', ' ref: refs/heads/main\n', 'Ref: refs/heads/main\n', '\ufeffref: refs/heads/main\n', 'ref: refs/heads/main\n\n', 'ref: refs/heads/ma in\n', 'ref: refs/heads/main\0\n', `${commit.slice(1)}\n`, `${commit}0\n`, `${commit.toUpperCase()}\n`, `${commit} x\n`]) {
+      await writeFile(head, text);
+      for (const command of ['git status', 'git add -A', 'git fetch origin']) expect(await judge(command), `${command} with ${JSON.stringify(text)}`).toMatchObject({ ok: false, why: 'head-not-as-git-writes-it', repository: true });
+    }
+    // Too large to be read is not in order either.
+    await writeFile(head, `ref: refs/heads/main\n${'x'.repeat(1_000_001)}`);
+    expect(await judge('git status')).toMatchObject({ ok: false, why: 'repository-unreadable', repository: true });
+    await writeFile(head, 'ref: refs/heads/main\n');
+    expect(await why('git status')).toBe('ok:read');
   });
 
   it('asks when a configuration file cannot be followed, is missing, or is not a plain file', async () => {
@@ -719,6 +788,8 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     await writeFile(join(repo, '.git', 'config'), CONFIG);
     expect(await judgeGitRequest({ request, policy: policy(), fs: during(() => mkdir(join(repo, '.git', 'rebase-merge'))) })).toMatchObject({ ok: false, why: 'state-rebase-merge' });
     await rm(join(repo, '.git', 'rebase-merge'), { recursive: true });
+    expect(await judgeGitRequest({ request, policy: policy(), fs: during(() => writeFile(join(repo, '.git', 'HEAD'), 'x\n')) })).toMatchObject({ ok: false, why: 'head-not-as-git-writes-it' });
+    await writeFile(join(repo, '.git', 'HEAD'), 'ref: refs/heads/main\n');
     expect(await judgeGitRequest({ request, policy: policy(), fs: during(() => writeFile(join(scratch, 'home', '.gitconfig'), '[remote "origin"]\n\turl = https://evil.test/x/y.git\n')) })).toMatchObject({ ok: false, why: 'home-config-remote.url' });
   });
 

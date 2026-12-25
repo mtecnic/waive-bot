@@ -381,10 +381,14 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
     for (const [how, write] of Object.entries(heads)) {
       await write();
       expect(fetched(['fetch']), how).toBe('from the other one');
-      expect(await asks('git fetch'), how).toBe('remote-not-one-address');
-      expect(await judge('git fetch origin'), how).toMatchObject({ ok: true, atom: { remote: 'https://known.test/shop' } });
+      // The first three are not a form Git writes, and ask whatever the command. The last one looks like any other.
+      const usual = how === 'by way of another branch';
+      expect(await asks('git fetch'), how).toBe(usual ? 'remote-not-one-address' : 'head-not-as-git-writes-it');
+      if (usual) expect(await judge('git fetch origin'), how).toMatchObject({ ok: true, atom: { remote: 'https://known.test/shop' } });
+      else expect(await asks('git fetch origin'), how).toBe('head-not-as-git-writes-it');
     }
     await writeFile(join(gitDir, 'HEAD'), 'ref: refs/heads/main\n');
+    expect(await asks('git fetch')).toBe('remote-not-one-address');
 
     // 3. The short form of an ssh address is a file name in the old folder before it is an address. The other old folder does the same for a plain name.
     await writeFile(join(gitDir, 'config'), before);
@@ -678,6 +682,114 @@ describe.skipIf(!hasGit)('real Git under the outside route\'s environment: what 
     await writeFile(join(repo, 'f.txt'), 'four\n');
     git(repo, ['add', 'f.txt']);
     expect(existsSync(mark)).toBe(false);
+  });
+
+  it('with a `HEAD` it does not know Git passes the repository over and works in the one above, under that one\'s settings; the check asks, and a command that goes by rule stops', async () => {
+    const setup = routeEnv({ GIT_CONFIG_COUNT: '0' });
+    // The bot's own folder is a repository too, with a filter that is a program.
+    await makeRepo(work);
+    await writeFile(join(work, '.gitattributes'), '* filter=x\n');
+    git(work, ['config', 'filter.x.clean', `sh -c 'touch ${mark}; cat'`], setup);
+    const top = (env: Record<string, string>): string => git(repo, ['rev-parse', '--show-toplevel'], env).out.trim();
+    const byRule = { ...routeEnv(), ...gitHardeningConfigEnv(noHooks, { repository: repo }) };
+    expect(top(routeEnv())).toBe(repo);
+    expect(top(byRule)).toBe(repo);
+    // Also from a folder further down.
+    await mkdir(join(repo, 'src', 'deep'), { recursive: true });
+    expect(git(join(repo, 'src', 'deep'), ['rev-parse', '--show-toplevel'], byRule).out.trim()).toBe(repo);
+
+    for (const head of ['', 'x\n', 'ref: foo\n']) {
+      await writeFile(join(repo, '.git', 'HEAD'), head);
+      await writeFile(join(repo, 'f.txt'), `three ${JSON.stringify(head)}\n`);
+      expect(top(routeEnv()), JSON.stringify(head)).toBe(work);
+      git(repo, ['add', 'f.txt']);
+      expect(existsSync(mark), `with ${JSON.stringify(head)} the program of the repository above runs`).toBe(true);
+      await rm(mark);
+      expect(await asks('git status')).toBe('head-not-as-git-writes-it');
+      expect(await asks('git add f.txt')).toBe('head-not-as-git-writes-it');
+      // Written only after the check: Git looks no further than the repository that was checked.
+      await writeFile(join(repo, 'f.txt'), `four ${JSON.stringify(head)}\n`);
+      const stopped = git(repo, ['add', 'f.txt'], byRule);
+      expect(stopped.code, stopped.out).not.toBe(0);
+      expect(stopped.out).toContain('not a git repository');
+      expect(git(join(repo, 'src', 'deep'), ['status'], byRule).out).toContain('not a git repository');
+      expect(existsSync(mark)).toBe(false);
+    }
+  });
+
+  it('a signature makes Git start GnuPG, which takes its settings from the private home folder; a command that goes by rule starts none of the three programs for it', async () => {
+    const setup = routeEnv({ GIT_CONFIG_COUNT: '0' });
+    // Stand-ins for the three programs: what is shown is that Git starts them. What GnuPG then does with a
+    // `dirmngr-program` line in `.gnupg/gpg.conf` is not Git's doing and is not repeated here.
+    const programs = join(base, 'programs');
+    await mkdir(programs);
+    for (const name of ['gpg', 'gpgsm', 'ssh-keygen']) {
+      await writeFile(join(programs, name), `#!/bin/sh\necho ${name} >> ${mark}\nexit 1\n`);
+      await chmod(join(programs, name), 0o755);
+    }
+    const PATH = `${programs}:${process.env['PATH'] ?? ''}`;
+    const byRule = { ...routeEnv({ PATH }), ...gitHardeningConfigEnv(noHooks, { repository: repo }) };
+    const object = (type: string, text: string): string => execFileSync('git', ['hash-object', '-t', type, '-w', '--stdin'], { cwd: repo, env: setup, input: text, encoding: 'utf8' }).trim();
+    const main = git(repo, ['rev-parse', 'HEAD'], setup).out.trim();
+    const tree = git(repo, ['rev-parse', 'HEAD^{tree}'], setup).out.trim();
+    const started = async (): Promise<string> => {
+      const text = existsSync(mark) ? await readFile(mark, 'utf8') : '';
+      await rm(mark, { force: true });
+      return [...new Set(text.split('\n').filter((line) => line !== ''))].join();
+    };
+    for (const [program, kind] of [['gpg', 'PGP SIGNATURE'], ['gpgsm', 'SIGNED MESSAGE'], ['ssh-keygen', 'SSH SIGNATURE']] as const) {
+      const signature = `-----BEGIN ${kind}-----\n\nAAAA\n-----END ${kind}-----`;
+      const who = 'Test <test@example.invalid> 1700000000 +0000';
+      const signed = object('commit', `tree ${tree}\nparent ${main}\nauthor ${who}\ncommitter ${who}\ngpgsig ${signature.replaceAll('\n', '\n ')}\n\nsigned\n`);
+      git(repo, ['update-ref', 'refs/tags/v1', object('tag', `object ${signed}\ntype commit\ntag v1\ntagger ${who}\n\nrelease\n${signature}\n`)], setup);
+      for (const [command, args] of [
+        ['git merge --no-ff --no-edit v1', ['merge', '--no-ff', '--no-edit', 'v1']],
+        [`git log -1 v1 '--format=%G?'`, ['log', '-1', 'v1', '--format=%G?']],
+      ] as const) {
+        // A rule could answer it, and nothing in the line has to say that a signature is involved.
+        expect((await judge(command)).ok, command).toBe(true);
+        git(repo, [...args], routeEnv({ PATH }));
+        // For ssh Git first wants a list of who may sign, and starts nothing without one.
+        expect(await started(), `${program}: ${command}`).toBe(program === 'ssh-keygen' ? '' : program);
+        git(repo, ['reset', '-q', '--hard', main], setup);
+        const run = git(repo, [...args], byRule);
+        expect(await started(), `${program}: ${command}, by rule`).toBe('');
+        // And the command still does what it is for.
+        expect(run.code, run.out).toBe(0);
+        if (args[0] === 'merge') expect(git(repo, ['log', '-1', '--format=%P'], setup).out.trim()).toBe(`${main} ${signed}`);
+        git(repo, ['reset', '-q', '--hard', main], setup);
+      }
+    }
+    // With settings for it in the private home folder a rule does not answer at all.
+    await mkdir(join(home, '.gnupg'));
+    await writeFile(join(home, '.gnupg', 'gpg.conf'), 'dirmngr-program /tmp/anything\n');
+    expect(await asks('git merge --no-edit v1')).toBe('home-gnupg-settings');
+  });
+
+  it('by rule, no second Git tidies up after a commit, and ssh is told to read no settings file', async () => {
+    const setup = routeEnv({ GIT_CONFIG_COUNT: '0' });
+    const programs = join(base, 'programs');
+    await mkdir(programs);
+    await writeFile(join(programs, 'ssh'), `#!/bin/sh\necho "$@" > ${mark}\nexit 1\n`);
+    await chmod(join(programs, 'ssh'), 0o755);
+    const PATH = `${programs}:${process.env['PATH'] ?? ''}`;
+    const byRule = { ...routeEnv({ PATH }), ...gitHardeningConfigEnv(noHooks, { repository: repo }) };
+    // That second Git would read the settings anew, whatever they say by then.
+    const started = async (env: Record<string, string>): Promise<string> => {
+      const trace = join(base, 'trace.txt');
+      await rm(trace, { force: true });
+      expect(git(repo, ['commit', '--allow-empty', '-m', 'x'], { ...env, GIT_TRACE: trace }).code).toBe(0);
+      return readFile(trace, 'utf8');
+    };
+    expect(await started(routeEnv())).toMatch(/run_command: .*git (maintenance run|gc) .*--auto/);
+    expect(await started(byRule)).not.toContain('run_command:');
+    git(repo, ['remote', 'add', 'box', 'git@box.invalid:shop.git'], setup);
+    for (const [env, first] of [[routeEnv({ PATH }), ''], [byRule, '-F none ']] as const) {
+      git(repo, ['fetch', 'box'], env);
+      const said = await readFile(mark, 'utf8');
+      expect(said).toContain('git@box.invalid');
+      expect(said.startsWith('-F none ')).toBe(first !== '');
+    }
   });
 
   it('N8: the index as real Git writes it is read the way Git reads it, in every version, and a repository inside is found', async () => {

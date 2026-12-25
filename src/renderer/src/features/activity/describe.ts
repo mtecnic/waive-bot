@@ -262,6 +262,8 @@ export function describeEntry(entry: Pick<AuditEntry, 'kind' | 'status' | 'tool'
           return `${bot} was let through to ${what} by a standing permission you gave.`;
         case 'allowed-by-learned-rule':
           return `${bot} was let through to ${what} without asking, because you chose to stop being asked for exactly that.`;
+        case 'learned-rule-lapsed':
+          return `${bot} was let through to ${what} without asking, and then had to wait its turn. By then something had changed, so it was not done. It can ask again.`;
         case 'allowed-by-sheet-tick':
           return `${bot} was let through to ${what} without asking, because you ticked "Bots may add rows here without asking" for that spreadsheet.`;
         case 'denied-by-user':

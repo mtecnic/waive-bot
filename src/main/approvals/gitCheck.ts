@@ -1,5 +1,5 @@
 import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { botWritableRoots, isGitPart } from '../../agent-host/tools/builtin/gitRoute';
 import { classifyCommand } from '../../agent-host/tools/builtin/shellClassifier';
 import type { CommandClassification, CommandPart } from '../../agent-host/tools/builtin/shellClassifier';
@@ -22,8 +22,11 @@ import type { SandboxPolicy } from '../../shared/sandbox';
  * is not known, and whatever cannot be established, is a reason to ask the owner; nothing here ever turns
  * "unknown" into "fine".
  *
- * This runs at the moment the main process decides, immediately before it would answer without asking. The
- * time between this look and the command starting is the time it takes to hand the answer to the agent host.
+ * This runs at the moment the main process decides, immediately before it would answer without asking, and once
+ * more when the command is about to start and has its folder to itself (`redeem`, inbox.ts; agent-host/tools/
+ * folderTurns.ts): no tool call of a bot's writes there from then on until the command has ended. What is found here
+ * is also held to when the command runs: the answer names the repository that was looked at, and Git is told to
+ * use that one (`gitHardeningConfigEnv`, sandbox/hostProgram.ts).
  */
 
 /** The file calls this needs. Swapped in tests. */
@@ -124,8 +127,26 @@ function insideOf(parent: string, child: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
+/** Two spellings of one place. Windows tells no upper from lower case. */
+const samePath = (a: string, b: string): boolean => a === b || (sep === '\\' && a.toLowerCase() === b.toLowerCase());
+
 /** A folder on another computer or a device (`\\host\share`, `//host/share`, `\\.\`, `\\?\`): never opened from here. */
 const elsewhere = (path: string): boolean => /^[\\/]{2}/.test(path);
+
+/**
+ * What `.git/HEAD` holds in a repository Git has made: the branch that is checked out, or a commit. With anything
+ * else there Git does not take the folder for a repository at all: it says nothing and goes on to the folder above,
+ * so the command would run in another repository, under settings nobody has looked at. Only the form is checked, and
+ * it is narrower than what Git accepts. Which branch it names is never read from here.
+ */
+const HEAD_AS_GIT_WRITES_IT = /^(?:ref: refs\/heads\/[^\0-\x20\x7f~^:?*[\\]+|[0-9a-f]{40})\n?$/;
+
+/**
+ * What GnuPG keeps for itself in its folder: keys, what is known of them, sockets and locks. Anything else there is
+ * a settings file (`gpg.conf`, `common.conf`, `gpgsm.conf`, `gpg.conf-2.4`…), and a setting can name a program to
+ * start. Git starts GnuPG for a signed tag that is merged and for a signature somebody wants to see.
+ */
+const GNUPG_OWN_FILES = /^(?:(?:pubring|secring)\.(?:kbx|gpg)|trustdb\.gpg|tofu\.db|random_seed|private-keys-v1\.d|public-keys\.d|openpgp-revocs\.d|crls\.d|S\.[a-z.-]+|\.gpg-v21-migrated)(?:~|\.lock|\.tmp)?$|^\.#lk/i;
 
 /** The command of a request as the command tool describes it, or null when the payload is not one. */
 function commandOf(payload: unknown): { command: string; cwd: string; shell: 'sh' | 'powershell' } | null {
@@ -378,9 +399,10 @@ async function walkGitFolder(fs: GitCheckFs, gitDir: string): Promise<string | n
  *    (recorded in the index), and the whole working folder (another `.git`, attributes files, any link);
  * 5. last, immediately before the answer, what a rule most depends on: the private home folder commands are
  *    given (its Git settings files may say who a commit is by and nothing else; no attributes file; nothing
- *    under `.ssh`), what in `.git` points Git at another folder or another address or holds a half-done step
- *    (a `config.worktree` and anything in `remotes` or `branches` among it), and `config`, which may hold only
- *    settings on the list;
+ *    under `.ssh`; no settings for GnuPG; no saved sign-in), what in `.git` points Git at another folder or
+ *    another address or holds a half-done step (a `config.worktree` and anything in `remotes` or `branches`
+ *    among it), that `HEAD` has the form Git writes (with another one Git passes this repository over and uses
+ *    the next one above it), and `config`, which may hold only settings on the list;
  * 6. for a command that fetches: the one address it comes from, which must be https or ssh. Where the command
  *    names no remote, every remote it could go to must be that one address (`unnamedRemoteAddress`).
  */
@@ -467,12 +489,20 @@ async function inspectPlaceInner(
     start = await fs.realpath(cwd);
     if (!insideOf(root, start)) return no('outside-the-bots-folder');
     for (const dir of dirs) {
-      start = await fs.realpath(resolve(start, dir));
+      // Git on Windows goes by the words of a path: `-C d/link` is a folder in `d` for it, wherever the junction
+      // `link` leads, and it looks for the repository upwards from there, in `d`. Followed here, that would be
+      // another one than the one behind the link. So a step that is not where its words say asks.
+      const named = resolve(start, dir);
+      start = await fs.realpath(named);
       if (!insideOf(root, start)) return no('outside-the-bots-folder');
+      if (!samePath(start, named)) return no('folder-through-a-link');
     }
   } catch {
     return no('folder-not-found');
   }
+  // Windows drops a dot or a blank at the end of a name, for Git and not for this process: `shop.` can be a folder of
+  // its own here and `shop` for Git.
+  if (relative(root, start).split(/[\\/]/).some((name) => /[. ]$|:/.test(name))) return no('folder-name-windows-changes');
 
   // The repository: the nearest folder upwards that has a real `.git` folder, never above the bot's own folder.
   // A folder on the way that is itself laid out as a repository would be the one Git uses, with its own settings.
@@ -544,6 +574,16 @@ async function inspectPlaceInner(
     if ((await fs.kind(join(home, '.gitattributes'))) !== null) return repo('home-attributes');
     const ssh = await fs.kind(join(home, '.ssh'));
     if (ssh !== null && (ssh !== 'dir' || (await fs.entries(join(home, '.ssh'))).length > 0)) return repo('home-ssh-settings');
+    // GnuPG looks in the first folder, and one installed for Windows by itself in the second.
+    for (const path of [join(home, '.gnupg'), join(home, 'AppData', 'Roaming', 'gnupg')]) {
+      const kind = await fs.kind(path);
+      if (kind === null) continue;
+      if (kind !== 'dir' || (await fs.entries(path)).some((entry) => entry.kind === 'link' || !GNUPG_OWN_FILES.test(entry.name))) return repo('home-gnupg-settings');
+    }
+    // A name and password for a server, which Git or what it connects with would take from here.
+    for (const path of [join(home, '.netrc'), join(home, '_netrc'), join(home, '.git-credentials'), join(home, '.config', 'git', 'credentials')]) {
+      if ((await fs.kind(path)) !== null) return repo('home-sign-in');
+    }
   } catch {
     return repo('home-config-unreadable');
   }
@@ -556,8 +596,10 @@ async function inspectPlaceInner(
       if (EMPTY_SAYS_NOTHING.has(name) && kind === 'dir' && (await fs.entries(join(gitDir, name))).length === 0) continue;
       return repo(`state-${name.replace(/[^A-Za-z]+/g, '-').toLowerCase()}`);
     }
+    const head = await fs.read(join(gitDir, 'HEAD'));
+    if (head === null || !HEAD_AS_GIT_WRITES_IT.test(head)) return repo('head-not-as-git-writes-it');
   } catch {
-    return no('folder-not-found');
+    return repo('repository-unreadable');
   }
 
   // 4. The settings, last of all.

@@ -434,6 +434,11 @@ export interface ToolSpec<A = unknown> {
   category: ToolCategory;
   /** 'write' tools change something; they run one at a time and are never run from a cut-off call. */
   effect: 'read' | 'write';
+  /**
+   * A tool that saves files in a folder of the bot's although its `effect` is 'read', or its category is one that works
+   * elsewhere (mail): it waits its turn like any other that writes there (folderTurns.ts).
+   */
+  writesFiles?: true;
   /** The tool only keeps the model's own notes (todo list, notes): it is not progress and is not counted as work. */
   bookkeeping?: boolean;
   schema: z.ZodType<A>;
@@ -484,6 +489,11 @@ export interface ToolRunContext {
    * the executor like content a tool brought in (learned trust, `facts.untrusted`).
    */
   outsideInput?: boolean;
+  /**
+   * While a tool runs: how the main process allowed this call. `repository` comes with a learned rule for a Git
+   * command (`ApprovalDecision`). Set by the executor and never by a caller; absent for a call nobody was asked about.
+   */
+  allowed?: { via: 'user' | 'grant' | 'rule'; repository?: string } | undefined;
   signal: AbortSignal;
   policy: SandboxPolicy;
   workspace: WorkspaceAccess;
@@ -603,13 +613,16 @@ export interface CommandRunner {
    * that command (tools/builtin/gitRoute.ts). The runner checks the case itself and refuses anything else; it
    * keeps what does not need the container (the bot's folder as working folder, the time limit, the output
    * caps, the scrubbed environment, ending everything the command started) and switches off Git's hooks.
-   * Left out by a runner that has no such route. Never called without the owner's yes for that command.
+   * Left out by a runner that has no such route. Never called without the owner's yes for that command, or a rule
+   * learned from the owner's answers. `byRule` is given in the second case, with the repository the main process
+   * looked at: Git then stays with that one and starts no program for signatures.
    */
   runOutside?(
     request: CommandRequest,
     policy: SandboxPolicy,
     signal: AbortSignal,
     onOutput?: (chunk: { stream: 'stdout' | 'stderr'; text: string }) => void,
+    byRule?: { repository: string },
   ): Promise<CommandResult>;
 }
 
