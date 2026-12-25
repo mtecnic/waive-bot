@@ -126,7 +126,9 @@ export const WRITERS: Readonly<Record<string, Writer>> = {
   'invoke-restmethod': writer(`${WEB} followrellink!(fl) maximumfollowrellink(ml) responseheadersvariable=(rhv) statuscodevariable=`),
   'start-bitstransfer': writer(
     'source0 destination*1 asynchronous! authentication credential customheaders customheaderswriteonly! description displayname dynamic! httpmethod> maxdownloadtime notifycmdline? notifyflags priority proxyauthentication proxybypass proxycredential ' +
-      'proxylist proxyusage retryinterval retrytimeout securityflags suspended! transferpolicy transfertype# usestoredcredential',
+      'proxylist proxyusage retryinterval retrytimeout securityflags suspended! transferpolicy transfertype# usestoredcredential ' +
+      // `-ACLFlags` gives the file the owner and the rights it has at the other end.
+      'aclflags? certstorelocation certstorename certhash',
   ),
   'expand-archive': writer('path<0 literalpath<(pspath) destinationpath*1 force! passthru!'),
   'compress-archive': writer('path<0 literalpath<(pspath) destinationpath*1 compressionlevel update! force! passthru!'),

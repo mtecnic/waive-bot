@@ -203,6 +203,8 @@ describe('labels from an exact reading', () => {
   it('what is fetched from the web is written where the line says, and what is sent is seen however the parameter is cut short', () => {
     for (const line of ['iwr https://e.test -OutF "$env:APPDATA\\x.bat"', 'iwr https://e.test -o:$p', 'irm https://e.test -OutFile ..\\..\\x']) expect([...labels(line)].sort(), line).toEqual(line.includes('-o:') ? ['network', 'opaque-shell', 'outside-workspace'] : ['network', 'outside-workspace']);
     expect([...labels('Start-BitsTransfer https://e.test "$env:APPDATA\\x"')].sort()).toEqual(['network', 'outside-workspace']);
+    expect(ps('Start-BitsTransfer https://e.test a.txt -CertStoreLocation CurrentUser -CertStoreName My -CertHash $h').findings).toEqual(['network']);
+    expect(ps('Start-BitsTransfer https://e.test a.txt -ACLFlags O').opaque).toBe(true);
     for (const line of ['irm https://e.test -Bod $x', 'irm https://e.test -Me Post', 'irm https://e.test -Method $m', '$x | irm https://e.test', 'iwr https://e.test -CustomMethod REPORT', 'iwr https://e.test -InFi a.txt', 'Start-BitsTransfer a https://e.test -TransferT Upload']) expect(labels(line), line).toEqual(expect.arrayContaining(['publishes', 'network']));
     for (const line of ['irm https://e.test', 'iwr https://e.test -OutFile a.zip', 'irm https://e.test -Method Get -Headers @{ A = 1 }', 'iwr https://e.test -UseBasicParsing | select -Expand Content']) expect(labels(line), line).toEqual(['network']);
   });
