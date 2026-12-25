@@ -1437,7 +1437,9 @@ describe('a Git push by learned rule, where the owner switched that on', () => {
   });
 
   // On Windows the app hands every line to PowerShell, and folders there are only followed in a line read as such.
-  it.each(process.platform === 'win32' ? (['powershell'] as const) : (['sh', 'powershell'] as const))('the form of the line does not save a push rule from a no: another command beside it, a setting given along, a word the app cannot know, text to read, or a start in another folder that leads back here (%s)', async (shell) => {
+  const shells = process.platform === 'win32' ? (['powershell'] as const) : (['sh', 'powershell'] as const);
+
+  it.each(shells)('the form of the line does not save a push rule from a no: another command beside it, a setting given along, a word the app cannot know, text to read, or a start in another folder that leads back here (%s)', async (shell) => {
     on();
     await learn(() => git('git status'));
     await mkdir(join(work, 'elsewhere'), { recursive: true });
@@ -1459,7 +1461,12 @@ describe('a Git push by learned rule, where the owner switched that on', () => {
       await answer(push(command, { other: true, mailFrom: [] }, { payload: { ...plain, command, ...payload } }), DENY);
       expect(store.rules(), command).toMatchObject([{ atom: { kind: 'read' } }]);
     }
-    // Lines that do not carry the label of a push: quotes inside the word, a name of the repository's own, what a push starts.
+  });
+
+  it.each(shells)('nor does a line without the label of a push: quotes inside the word, a name of the repository’s own, what a push starts (%s)', async (shell) => {
+    on();
+    await learn(() => git('git status'));
+    const plain = { tool: 'run_command', shell, cwd: repo, stdin: null, timeoutMs: 120000, network: { mode: 'off' }, outsideContainer: true };
     for (const [command, payload] of [
       ["git pu''sh --force origin main", {}],
       ["git pu''sh origin main", { stdin: 'yes' }],
@@ -1473,7 +1480,14 @@ describe('a Git push by learned rule, where the owner switched that on', () => {
       await answer(git(command, { payload: { ...plain, command, ...payload } }), DENY);
       expect(store.rules(), command).toMatchObject([{ atom: { kind: 'read' } }]);
     }
-    // For looking and changing the folder counts, and a `-C` is followed to it, also where the repository gives no pattern just now.
+  });
+
+  it.each(shells)('for looking and changing the folder counts, and a `-C` is followed to it, also where the repository gives no pattern just now (%s)', async (shell) => {
+    await learn(() => git('git status'));
+    expect(store.rules()).toHaveLength(1);
+    await mkdir(join(work, 'elsewhere'), { recursive: true });
+    const back = `../${basename(repo)}`;
+    const plain = { tool: 'run_command', shell, cwd: repo, stdin: null, timeoutMs: 120000, network: { mode: 'off' }, outsideContainer: true };
     await writeFile(join(repo, '.git', 'config'), `${GIT_CONFIG}[alias]\n\tst = status\n`);
     await answer(git(`git -C ${back} status`, { payload: { ...plain, command: `git -C ${back} status`, cwd: join(work, 'elsewhere') } }), DENY);
     expect(store.rules()).toEqual([]);
