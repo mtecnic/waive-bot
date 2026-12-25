@@ -789,7 +789,7 @@ class Reader {
     let known = true;
     for (;;) {
       if (this.is('$(')) {
-        this.primary();
+        this.within();
         text += '$( )';
         known = false;
       } else if (this.is('$')) {
@@ -1086,8 +1086,18 @@ class Reader {
     return { ...word, quotes: [[0, word.text.length]] };
   }
 
+  /**
+   * `$( … )` in a text on one line, or in the middle of a word. A doubled quote counts as one there before what is in
+   * the brackets is read at all, so `"$(git log "a"";calc;""b")"` runs calc.
+   */
+  private within(): void {
+    const from = this.at;
+    this.primary();
+    if (/["\u201c-\u201e]{2}|`["\u201c-\u201e]/.test(this.text.slice(from, this.at))) this.no();
+  }
+
   /** The inside of a text in which variables count. `ends` looks at a sign the pattern does not take: true at the end, false for one that stands for itself, null for one it does not know. */
-  private worked(letters: RegExp, ends: () => boolean | null): PsWord {
+  private worked(letters: RegExp, ends: () => boolean | null, long = false): PsWord {
     let text = '';
     let known = true;
     let exact = true;
@@ -1098,7 +1108,8 @@ class Reader {
         continue;
       }
       if (this.is('$(')) {
-        this.primary();
+        if (long) this.primary();
+        else this.within();
         text += '$( )';
         known = false;
         exact = false;
@@ -1155,7 +1166,7 @@ class Reader {
       const text = this.text.slice(from, found.index).replace(/^\r?\n/, '');
       return { text, quotes: [[0, text.length]], known: true, exact: false };
     }
-    const word = this.worked(/[^\r\n$`]+|\r?\n(?!["\u201c-\u201e]@)/y, () => (this.take(/\r?\n"@/y) !== null ? true : null));
+    const word = this.worked(/[^\r\n$`]+|\r?\n(?!["\u201c-\u201e]@)/y, () => (this.take(/\r?\n"@/y) !== null ? true : null), true);
     const text = word.text.replace(/^\r?\n/, '');
     return { text, quotes: [[0, text.length]], known: word.known, exact: false };
   }

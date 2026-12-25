@@ -228,7 +228,7 @@ export const ODD_LINES: readonly string[] = [
   // Redirections.
   'git a>b', 'git a >b c', "git a >'x'c", 'git a 2>&1', 'git a 2>&1b', 'git a 2>x', 'git a 7>x', 'git a 12>x', 'git a *>x', 'git a**>x', 'git a>&git evil', 'git a >&1', 'git a >& git evil', 'git a 1>&2', 'git a<b', 'git a 2>>x c', 'git a > $y c',
   // Variables, brackets, and what is worked out first.
-  'git $y#;git evil', "git $y#'\ngit evil #'", 'git $y`;git evil', 'git ${y`}}', "git ${y`}'}; git evil; ${z`}'}", 'git "${y}";git evil', 'git "$(git evil)"', 'git "a$(\'b"c\')d";git evil', 'git a$(git evil)b', 'git {git evil}', 'git a{git evil}', 'git (git evil)', 'git a@(git evil)', 'git @y', '& {git evil}', 'if(1){git evil}',
+  'git $y#;git evil', "git $y#'\ngit evil #'", 'git $y`;git evil', 'git ${y`}}', "git ${y`}'}; git evil; ${z`}'}", 'git "${y}";git evil', 'git "$(git evil)"', 'git "$(git "a"";git evil;""b")"', "git \"$(git 'a\"\"b')\"", 'git "$(git "$(git "a;git evil;b")")"', 'git "$(git \u201ca\u201d\u201d;git evil;\u201c\u201cb\u201d)"', "git \"$(git 'a`\"b')\"", 'git a$(git "b"";git evil;""c")', '@"\n$(git "a"";git evil;""b")\n"@', 'git "a$(\'b"c\')d";git evil', 'git a$(git evil)b', 'git {git evil}', 'git a{git evil}', 'git (git evil)', 'git a@(git evil)', 'git @y', '& {git evil}', 'if(1){git evil}',
   // A command behind something else.
   'return git evil', 'throw git evil', '$y=git evil', '$y = git evil', '$y =git evil', '$y.z = git evil', '$a, $b = git evil', '$a=$b=git evil', '$a = $b = git evil', '$y+=git evil', '$y = & git evil', '$y = `\ngit evil', '[string]$y=git evil', "$y='a';git evil",
   // The rest of the line as it stands.
@@ -422,7 +422,7 @@ export function builtLines(count: number, seed: number): string[] {
     one(
       [
         () => pick(['1', '2.5', '1kb', '0x1']), () => pick(["'a'", '"a."', "'a.'", '"$x."', "'IO.StreamWriter'", '"a$x"', "''"]), () => pick(['$x', '$x', '$_', '$x.y', '$env:Q', '$alias:g', '${x}']), () => pick(['$env:Q++', '$x++', '$alias:g--']),
-        () => `(${statement()})`, () => `(${statement()})`, () => `$(${statement()})`, () => `@(${statement()})`, () => `"a$(${statement()})"`, () => `{ ${statement()} }`, table,
+        () => `(${statement()})`, () => `(${statement()})`, () => `$(${statement()})`, () => `@(${statement()})`, () => `"a$(${statement()})"`, () => `"$(calc "a"";${statement()};""b")"`, () => `"$(calc 'a""b')"`, () => `calc a$(calc "a"";${statement()};""b")`, () => `"$(calc 'a\`"b' $(${statement()}))"`, () => `{ ${statement()} }`, table,
         () => `${operand()}.${member()}${pick(['', '()', '()', `(${value()})`, '.Length'])}`, () => `${operand()}.${member()}${pick(['()', `(${value()})`])}`, () => `${operand()}[${value()}]`, () => `${operand()}::${member()}${pick(['', '()'])}`,
         () => `[${type()}]${operand()}`, () => `${pick(["'x'", '"y"'])}.a${pick(['=', ' = ', ' += '])}${command()}`, () => `(${value()}).a${pick(['=', ' = '])}${command()}`, () => `[${type()}]${pick(['::new()', '::a'])}`, () => `[${type()}]`,
       ],

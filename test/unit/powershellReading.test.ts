@@ -58,8 +58,10 @@ function difference(line: string, real: Reading): string | null {
   if (read.opaque) return null;
   // `& { … }` is a call of the block, which is read itself.
   const blocks = read.parts.filter((part) => part.program === 'block').length;
+  // `[math]::Delete()`, `[string]::Delete()`: there is no such thing, and PowerShell only says so.
+  const ofNoType = real.statics.some((full) => full.endsWith('::delete') && PLAIN_TYPES.has(short(full.slice(0, -'::delete'.length))));
   const unknown = real.names.filter((called) => called === '(unknown)').length > blocks;
-  const unread = real.names.find((called) => (called === '(unknown)' && unknown) || /\.ps1$/.test(called)) ?? real.calls.find((called) => called === '(unknown)' || (called === 'delete' && !real.statics.includes('math::delete')));
+  const unread = real.names.find((called) => (called === '(unknown)' && unknown) || /\.ps1$/.test(called)) ?? real.calls.find((called) => called === '(unknown)' || (called === 'delete' && !ofNoType));
   if (unread !== undefined) return `the app says it can read it, but PowerShell runs ${unread}`;
   // Every command by its name, as often as PowerShell runs it.
   if (real.names.filter((called) => !NO_COMMAND.has(nameFor(called))).length > read.parts.filter((part) => !NO_COMMAND.has(part.program)).length) return `PowerShell runs ${JSON.stringify(real.names)}, and the app saw less`;
@@ -126,7 +128,7 @@ function exactDifference(line: string, real: Reading): string | null {
   for (const full of real.statics) {
     const cut = full.lastIndexOf('::');
     const [type, name] = [short(full.slice(0, cut)), full.slice(cut + 2)];
-    if (!(name === 'new' ? mayBeMade(type) : PLAIN_TYPES.has(type) && name !== 'gettempfilename' && name !== 'frombase64string') && !PLAIN_FUNCTIONS.has(`${type}::${name}`)) return `PowerShell calls ${full}`;
+    if (!(name === 'new' ? mayBeMade(type) : PLAIN_TYPES.has(type) && name !== 'gettempfilename' && name !== 'frombase64string' && name !== 'compiletoassembly') && !PLAIN_FUNCTIONS.has(`${type}::${name}`)) return `PowerShell calls ${full}`;
     calls.splice(calls.indexOf(name), 1);
   }
   const call = calls.find((name) => !METHODS.has(name) && name !== 'where' && name !== 'foreach');

@@ -54,6 +54,8 @@ describe('what it does not know', () => {
       "'f' -as 'IO.StreamWriter'", "'f' -as $t", "[IO.StreamWriter]'f'", "1 -is [IO.StreamWriter]'f'", "$x[[IO.StreamWriter]'f']", "[Collections.Generic.List[IO.StreamWriter]]'f'", "[int][IO.StreamWriter]'f'", "[IO.StreamWriter] -join 'f'", "$x -is [IO.StreamWriter] -join 'f'", "[IO.StreamWriter]::new('f')", '[scriptblock]::Create($x)', "[ref]$x", "[IO.Path]::GetTempFileName()",
       // A word that begins or ends somewhere else than it looks.
       "'x'.a=../bin/calc", "git push 'origin'--force", "git log a'b c'd", 'git log a`;calc', 'git log a`tb', 'git log $x=', 'git log $x..', "git log .$x", 'git log a#b', "git log 'a'#b", "git log $(1)#'\n; calc #'", 'git log a>b', 'git log>b', 'git log 7>b', 'echo $x$y', 'git log -- -a:b', '$x.y(1)#z',
+      // In a text a doubled quote is one quote for what stands in the brackets, too, and ends a word there.
+      '"$(git log "a"";calc;""b")"', "\"$(git log 'a\"\"b')\"", "\"$(git log 'a`\"b')\"", 'echo "x $(git log "a"";calc;""b") y"', "\"$(git log 'a\u201c\u201cb')\"", '"$(if (1) { "$(git log "a"";calc;""b")" })"', 'git log a$(git log "a"";calc;""b")', "git log --a=$(git log 'a\"\"b')",
       // Another character for a quote, a blank, a dash or the end of a line.
       "git log 'x\u2019; calc; \u2018y'", 'git log "x\u201d; calc; \u201ey"', 'git log \u201cx\u201d', 'git log\u00a0x', 'git status\rcalc', "git status # x\rcalc", 'git status # x\u2028calc', 'git status # x\u0085calc', 'git push \u2013force', "'a\rb'",
       // A block, and something behind it on the same line or in front of the next one.
@@ -70,6 +72,9 @@ describe('what it does not know', () => {
       'Import-Csv a | Select-Object b | % { $_.c = 1 }', "Import-Csv a | % { $b = { $_.c = 1 }; gi d | % $b }", 'Import-Csv a > b | % { $_.c = 1 }', '$x = [pscustomobject]$y; $x.a = 1', '$env:x.a = 1', 'Import-Csv a | % -Parallel { $_.c = 1 }', "$x = Import-Csv a && gi b; $x.c = 1", '$x = Import-Csv a; $x.b.c = gi d; $x.b.c = 1',
       // The same through a method that puts something in.
       "(gi $p).Value.Add('a', 1)", '[Diagnostics.Trace]::Listeners.Add(1)', '$x = gi a; $x.Value.Add(1)', '$x.Add(1)', '$x = gi a; $x.Insert(0, 1)', '$x = New-Object IO.FileInfo a; $x.a = 1', "$x = New-Object 'IO.FileInfo'; $x.Add(1)", '$x = New-Object $t; $x.Add(1)', "$j = '{}' | ConvertFrom-Json; $j.a.Add((gi b)); $j.a.c = 1", "[regex]::CompileToAssembly(@(), 'a')", '[Diagnostics.Trace]::Listeners.a = 1',
+      // Something missing, or something too much behind it.
+      '(2 3 * 4', 'ls <# x #>b', '<# x #>calc', 'a <# calc', 'do { ls } (1)', 'try { ls }; calc', 'function { ls }', 'function f { param($x) $x calc }', 'function f([IO.StreamWriter]$x) { }', "& 'calc'{}", 'ls -a{}', 'ls {1}{2}', '!0x1', '-not 1', '2 +', '[int]::', '@{ "a$x" = 1 }', '@{ = 1 }', '@{ a = 1 b = 2 }',
+      '++$env:x', '$v = ++$env:x', '"$x:y"', '"$function:git"', '"`u{41}"',
       // Forms of the language that are rare, and each of which runs something in its own way.
       'trap { calc }', 'class A { A() { calc } }', 'enum A { b }', 'data { calc }', 'filter f { calc }', 'begin { calc }', 'param($x)', 'using module x', ':a while (1) { }', 'workflow w { }', 'switch -File f { a { } }', 'function f { process { calc } }', '. ./x.ps1', ". { calc }", '& $x', '& (gcm git)', '&', 'git --% x', "git log --% 'x", 'calc <x', 'calc >&2', 'calc 1>&2', 'calc &', '| calc', 'return return calc', 'a && return calc', 'a || throw calc', 'break a', '1 | return',
       '[ValidateScript({ calc })]$x = 1', 'function f([ValidateScript({ calc })]$x) { }', '#requires -Module x\r', "@'\nx\n '@", '@"\nx"@', '"', "'", '(', '{', '$(', '@{', '[', '<#', '"$(', '$x[', 'a |', 'a &&', '$x =', '`',
