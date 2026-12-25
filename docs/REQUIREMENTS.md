@@ -1511,6 +1511,8 @@ A bot that was asked "What did the customer in Bern complain about?" did not fin
 
 The same reviewer looked at the result, found all twelve gone, and named five smaller ones, which are changed as well: with a full disk a hosted service got the whole memory at every start; the clean-up of an older word index was not done again when it had failed once; a memory deleted in the first seconds after a start stayed in the index of vectors until the next one; a change in a very long file held up the bots for half a second (now 18 ms); and a question about where the memory would go stayed open while the list of models was read again.
 
+The Windows job then found a fault that was older than this change: when several searches came first at the same moment, the word index was opened once for each, and all but one of the files stayed open. It is opened once now, and not at all after the store was closed. Two tests about waiting run on a clock of their own instead of real milliseconds; what they expect is the same.
+
 And one thing the review had left open: a model that ran on this computer when it was picked, and that Ollama passes on to the internet later. Ollama is asked at every start and once an hour before anything is sent; if so, finding by meaning is switched off as after a new address, and the page says why.
 
 **Decided while building, for the owner to look at.**

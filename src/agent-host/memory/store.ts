@@ -236,6 +236,10 @@ export function createMemoryStore(dir: string, options: MemoryStoreOptions): Mem
     if (options.openDb === undefined) return useFallback(undefined);
     try {
       await mkdir(dir, { recursive: true, mode: 0o700 });
+      // Meanwhile another search may have opened it. A second handle would stay open: nobody knows of it.
+      if (index !== null) return index;
+      // A search that was still under way when the store was closed: answered without the file.
+      if (closed) return createInvertedIndex();
       db = options.openDb(indexFile);
       if (!hasFts5(db)) return useFallback(new Error('This SQLite has no full-text search.'));
       index = createFtsIndex(db);

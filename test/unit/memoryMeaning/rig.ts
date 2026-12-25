@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { vi } from 'vitest';
@@ -14,6 +14,7 @@ import type { MeaningStatus } from '../../../src/shared/meaning';
 import { ProviderConfig, Settings } from '../../../src/shared/settings';
 import { mockEmbeddings } from '../../fixtures/mockEmbeddings';
 import type { MockEmbeddings } from '../../fixtures/mockEmbeddings';
+import { removeTempDirAsync } from '../../fixtures/platform';
 
 export const LOCAL = ProviderConfig.parse({ id: 'ollama', label: 'Ollama', adapter: 'ollama-chat', baseUrl: 'http://127.0.0.1:11434', auth: 'none', local: true });
 export const HOSTED = ProviderConfig.parse({ id: 'hosted', label: 'Hosted AI', adapter: 'openai-chat', baseUrl: 'https://api.example.com/v1', auth: 'bearer', local: false });
@@ -49,6 +50,11 @@ export interface RigOptions extends Partial<Omit<MeaningDeps, 'waits'>> {
   files?: Record<string, string>;
   key?: string | null;
   start?: boolean;
+}
+
+/** Until that is so. Moves no clock, so it can be used in `withClock`; what never comes about ends with the time a test has. */
+export async function until(so: () => boolean): Promise<void> {
+  while (!so()) await new Promise((resolve) => setImmediate(resolve));
 }
 
 /**
@@ -166,7 +172,7 @@ export async function rig(options: RigOptions = {}): Promise<Rig> {
       await self.meaning.stop();
       self.meaning.close();
       self.store.close();
-      await rm(dir, { recursive: true, force: true });
+      await removeTempDirAsync(dir);
     },
   };
   Object.assign(self, build({}));

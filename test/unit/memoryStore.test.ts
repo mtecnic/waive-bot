@@ -211,6 +211,29 @@ describe('search is kept in step with the files (X-21)', () => {
     expect(await store.search('books', 'accountant')).toEqual([]);
   });
 
+  it('opens the index file once, however many searches come first at the same moment, and not at all after it was closed', async () => {
+    await mkdir(join(dir, 'memory', 'books'), { recursive: true });
+    await writeFile(join(dir, 'memory', 'books', 'MEMORY.md'), '- The accountant is Dana.\n');
+    let opened = 0;
+    let closed = 0;
+    const openDb: MemoryStoreOptions['openDb'] = (file) => {
+      opened += 1;
+      const db = openSqlite(file);
+      return { ...db, close: () => ((closed += 1), db.close()) };
+    };
+    const store = open({ openDb });
+    for (const hits of await Promise.all(Array.from({ length: 8 }, () => store.search('books', 'accountant')))) expect(hits).toHaveLength(1);
+    expect(store.indexKind()).toBe('fts');
+    store.close();
+    expect([opened, closed]).toEqual([1, 1]);
+
+    const ending = open({ openDb });
+    const under = ending.search('books', 'accountant');
+    ending.close();
+    expect(await under).toHaveLength(1);
+    expect([opened, closed]).toEqual([1, 1]);
+  });
+
   it('falls back to the built-in index when the database fails in the middle of use', async () => {
     let broken = false;
     const store = open({

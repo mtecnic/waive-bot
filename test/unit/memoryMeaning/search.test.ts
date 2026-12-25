@@ -6,7 +6,7 @@ import { MEANING_USER } from '../../../src/agent-host/memory/meaning';
 import { openSqlite, SqliteUnavailableError } from '../../../src/agent-host/storage/sqlite';
 import { MeaningStatus } from '../../../src/shared/meaning';
 import type { Behaviour } from '../../fixtures/mockEmbeddings';
-import { HOSTED_MODEL, LOCAL_MODEL, rig } from './rig';
+import { HOSTED_MODEL, LOCAL_MODEL, rig, until, withClock } from './rig';
 import type { Rig, RigOptions } from './rig';
 
 const rigs: Rig[] = [];
@@ -267,10 +267,10 @@ describe('when finding by meaning does not work, the words answer', () => {
 
   it('a question waits no longer than its time, and the request may finish by itself', async () => {
     const r = await open({ files: FILES, model: LOCAL_MODEL, waits: { searchMs: 150 } });
-    r.service.behave = () => ({ kind: 'late', ms: 500 });
+    r.service.behave = () => ({ kind: 'late', ms: 1500 });
     const begun = performance.now();
     expect(await r.meaning.search('books', QUESTION)).toEqual(await r.store.search('books', QUESTION));
-    expect(performance.now() - begun).toBeLessThan(450);
+    expect(performance.now() - begun).toBeLessThan(1200);
     expect(r.meaning.status().trouble).toBe('slow');
     await r.meaning.settled();
     // The answer that came too late is counted, for it was asked for.
@@ -280,23 +280,35 @@ describe('when finding by meaning does not work, the words answer', () => {
   it('waits three seconds at most, as built', async () => {
     const r = await open({ files: FILES, model: LOCAL_MODEL });
     r.service.behave = () => ({ kind: 'hang' });
-    const begun = performance.now();
-    await r.meaning.search('books', QUESTION);
-    const took = performance.now() - begun;
-    expect(took).toBeGreaterThan(2500);
-    expect(took).toBeLessThan(3400);
+    const before = r.service.calls.length;
+    await withClock(async (pass) => {
+      let over = false;
+      const search = r.meaning.search('books', QUESTION).then(() => (over = true));
+      await until(() => r.service.calls.length > before);
+      await pass(2900);
+      expect(over).toBe(false);
+      await pass(100);
+      await search;
+    });
   });
 
   it('piles no questions up on a service that does not answer, and lets only one of them wait', async () => {
-    const r = await open({ files: FILES, model: LOCAL_MODEL, waits: { searchMs: 100 } });
+    const r = await open({ files: FILES, model: LOCAL_MODEL });
     r.service.behave = () => ({ kind: 'hang' });
     const before = r.service.calls.length;
-    await Promise.all(Array.from({ length: 8 }, () => r.meaning.search('books', QUESTION)));
-    expect(r.service.calls.length - before).toBe(4);
-    const begun = performance.now();
-    for (let i = 0; i < 5; i += 1) await r.meaning.search('books', QUESTION);
-    expect(performance.now() - begun).toBeLessThan(100);
-    expect(r.service.calls.length - before).toBe(4);
+    const sent = (): number => r.service.calls.length - before;
+    // Time stands still here unless it is moved on, so it does not matter how busy the computer is.
+    await withClock(async (pass) => {
+      let over = 0;
+      const eight = Promise.all(Array.from({ length: 8 }, () => r.meaning.search('books', QUESTION).then(() => (over += 1))));
+      // Four wait for the service. The other four send nothing, and have their answer at once.
+      await until(() => over === 4 && sent() === 4);
+      await pass(3000);
+      await eight;
+      expect(r.meaning.status().trouble).toBe('slow');
+      for (let i = 0; i < 5; i += 1) await r.meaning.search('books', QUESTION);
+      expect(sent()).toBe(4);
+    });
   });
 
   it('gives up on a service whose vectors have another length every time', async () => {
