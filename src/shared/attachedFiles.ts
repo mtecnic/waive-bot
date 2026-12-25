@@ -21,13 +21,14 @@ export function typedWords(message: string): string {
 }
 
 /**
- * Whether a message carries more than the owner's own typing: a file, or a picture. A mail or a letter somebody sent
+ * Whether a message carries more than the owner's own typing: a file, a long text they pasted, or a picture. A mail or a letter somebody sent
  * them is no more the owner's words because the owner dropped it into the chat, so the conversation counts as one
  * that has read what other people wrote (learned trust; `TurnState.takenIn`). Which files are the owner's own work
  * nobody here can know, so each of them counts. Looked for in the message as it is stored, not in a word from the
  * page about it, so it also holds for a message sent while the bot was working and for one from an earlier version.
+ * The line behind a file is missing where a long message was cut, and behind a pasted text; the line in front is there.
  */
 export function carriesOutsideWords(content: string | readonly ContentPart[]): boolean {
-  if (typeof content === 'string') return content.includes(FILE_IS_DATA_LINE);
-  return content.some((part) => part.type === 'image' || part.text.includes(FILE_IS_DATA_LINE));
+  if (typeof content === 'string') return content.includes(FILE_IS_DATA_LINE) || typedWords(content) !== content;
+  return content.some((part) => part.type === 'image' || carriesOutsideWords(part.text));
 }

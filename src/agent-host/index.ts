@@ -18,6 +18,7 @@ import { isDavUse } from '../shared/mailAccess';
 import type { ContextFixOffer, ContextFixResult, SelfCheckRow } from '../shared/providersExtra';
 import type { SandboxPolicy } from '../shared/sandbox';
 import { MANAGED_PROVIDER_ID } from '../shared/runtime';
+import type { HardwareInfo } from '../shared/runtime';
 import { discordModel, slackModel, telegramModel } from '../shared/settings';
 import type { ModelRef, ProviderConfig, Settings } from '../shared/settings';
 import { telegramOwner } from '../shared/telegramOwner';
@@ -58,6 +59,7 @@ import { runChatTurn } from './chatSession';
 import type { ChatSessionDeps } from './chatSession';
 import { databaseHandler, browseSchema } from './connectors/db/index';
 import { createFolderWatcher, filesHandler } from './connectors/files/index';
+import { createSheetsHandler } from './connectors/sheets/index';
 import type { FolderWatcher } from './connectors/files/index';
 import { createHttpApiHandler } from './connectors/http/index';
 import { importOpenApi } from './connectors/openapi/index';
@@ -126,6 +128,8 @@ import { createSubagentRunner } from './roster/subagent';
 import { createLedger } from './runs/ledger';
 import { APP_CLOSING_REASON, createRunRegistry } from './runs/runRegistry';
 import { createManagedRuntime } from './runtime/supervisor';
+import { createModelDownloads, ollamaFreeBytes } from './modelDownload';
+import type { ModelDownloads } from './modelDownload';
 import type { ManagedRuntime } from './runtime/supervisor';
 import { baseHostEnv } from './sandbox/env';
 import { startLongProcess } from './sandbox/longProcess';
@@ -142,9 +146,10 @@ import { createTraceRecorder } from './traces/recorder';
 import { createSearchService } from './web/search/index';
 import { createTurnStateStore } from './runs/turnState';
 import { detectTools } from './sandbox/interpreters';
-import { commandLineUsesGit, GIT_CHECK_REFUSED, gitNeedsOutside } from './tools/builtin/gitRoute';
-import { containProgram, createCommandRunner, createHostProbe, createHostWindowsContainer, RUNNER_TEXTS } from './sandbox/runner';
+import { botWritableRoots, commandLineUsesGit, GIT_CHECK_REFUSED, gitNeedsOutside } from './tools/builtin/gitRoute';
+import { commandGrants, containProgram, createCommandRunner, createHostProbe, createHostWindowsContainer, RUNNER_TEXTS } from './sandbox/runner';
 import { containerOwners, setWindowsContainer, windowsContainer } from './sandbox/winContainer';
+import type { CurrentRules, GrantInput } from './sandbox/winContainer';
 import { createScheduler } from './scheduler/engine';
 import { routineOutcome } from './scheduler/outcome';
 import { openSchedulerStore } from './scheduler/store';
@@ -167,6 +172,7 @@ import { createTrash } from './tools/builtin/trash';
 import { setWatchDir, watchPageTool } from './tools/builtin/watchPage';
 import { setWebArchiveDir, webFetchTool } from './tools/builtin/webFetch';
 import { createToolExecutor } from './tools/executor';
+import { createFolderTurns } from './tools/folderTurns';
 import { createConcurrencyGate, createRateLimiter } from './tools/guardrails';
 import { createToolRegistry } from './tools/registry';
 import { SESSION_PREFIX, sessionKindOf, TranscriptStore } from './transcriptStore';
@@ -203,6 +209,8 @@ const HEALTH_CONTEXT_LOOKUP_TIMEOUT_MS = 5_000;
 /** Below main's own limit for the call. */
 const SELF_CHECK_TIMEOUT_MS = 110_000;
 const SCHEDULER_TICK_MS = 30_000;
+/** How long a workflow's check command waits for a Git command that has its folder to itself. */
+const CHECK_WAIT_MS = 270_000;
 /** How long "ready" and "stopped" wait for the model runner's provider entry to follow in the settings before they are said anyway. */
 const RUNNER_ENTRY_WAIT_MS = 5_000;
 /** Below main's own limits for these calls. */
@@ -303,6 +311,8 @@ interface HostParts {
   /** Starts a turn by itself when a background job comes back to a conversation nobody is writing in. */
   carryOn: CarryOn;
   runtime: ManagedRuntime;
+  /** The one model Ollama may be downloading for the owner. */
+  modelDownloads: ModelDownloads;
   folders: FolderWatcher;
   repairs: RepairStore;
   readiness: ReadinessWatch;
@@ -351,6 +361,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
   let userDataDir: string | null = null;
   let store: TranscriptStore | null = null;
   let testOverrides: HostTestOverrides = {};
+  let ollamaModelsDir: string | undefined;
   /** One scan at a time: a second request joins the one already sweeping the network. */
   let scanInFlight: Promise<unknown> | null = null;
   /** One entry per running turn; turn ids are unique across ports so events cannot be confused. */
@@ -558,6 +569,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
     {
       onInit(init) {
         testOverrides = init.testOverrides;
+        ollamaModelsDir = init.ollamaModelsDir;
         // On Windows: also trust the certificate authorities this computer trusts. Node's own reading of the store
         // first; when it has none, main is asked once. Until an answer is there the shipped authorities are used.
         if (loadSystemRootsFromNode() === null) {
@@ -589,14 +601,13 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
             : null;
         setWindowsContainer(container);
         if (container !== null) {
-          // Access rights a container was given stay on the disk. Those of a bot or add-on that is no longer in
-          // the app, or of a folder that is gone, are taken off again at each start.
-          const live = containerOwners(settings);
           // The self-test is started now, not at the first question: on a first start every turn waits for its
           // answer, and the seconds it takes are better spent while the window is still opening. (A test that
           // forces another runner never asks for it, and does not pay for it.)
           if (testOverrides.forceRunner === undefined) void container.probe().catch(() => undefined);
-          void container.reconcile(live).catch((err: unknown) => log('windows container: old access rights could not be tidied', err));
+          // Behind the check of the container, which commands are waiting for.
+          const checked = testOverrides.forceRunner === undefined ? container.checked().catch(() => undefined) : Promise.resolve();
+          void checked.then(() => container.reconcile(currentRules, { unused: true })).catch((err: unknown) => log('windows container: old access rights could not be tidied', err));
         }
         store = new TranscriptStore(init.userDataDir);
         parts = buildParts(init.userDataDir);
@@ -628,13 +639,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         settings = withTestEndpoints(next);
         const container = windowsContainer();
         if (container !== null) {
-          // A bot that was deleted, or given another folder, keeps no rights in the old one.
-          const moved = before === null ? [] : before.bots.filter((bot) => next.bots.some((now) => now.id === bot.id && now.workspaceRoot !== bot.workspaceRoot)).map((bot) => bot.id);
-          const live = containerOwners(next);
-          void (async () => {
-            for (const owner of moved) await container.revokeOwner(owner);
-            await container.reconcile(live);
-          })().catch((err: unknown) => log('windows container: old access rights could not be tidied', err));
+          // A bot that was deleted, given another folder or lost one keeps no rights in the old one.
+          void container.reconcile(currentRules).catch((err: unknown) => log('windows container: old access rights could not be tidied', err));
         }
         discord?.onSettingsChanged(settings);
         if (parts !== null && next.background.paused && before?.background.paused !== true) {
@@ -801,10 +807,10 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       },
       run: async (request, policy, signal, onOutput) => (await activeRunner()).run(request, policy, signal, onOutput),
       // Only the runner in force can say whether the route exists; one without it (Docker) refuses here.
-      async runOutside(request, policy, signal, onOutput) {
+      async runOutside(...args) {
         const active = await activeRunner();
         if (active.runOutside === undefined) return { exitCode: null, stdout: '', stderr: RUNNER_TEXTS.outsideNotAllowed, truncated: false, timedOut: false, cancelled: false, durationMs: 0 };
-        return active.runOutside(request, policy, signal, onOutput);
+        return active.runOutside(...args);
       },
     };
     // Main keeps its own copy of what the runner can do and decides by it whether a command must ask. It is told
@@ -975,7 +981,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         // A web service reached directly gets handles; a database or a tunnelled service needs the value itself
         // (their connections are made here, in protocols the broker does not speak).
         const connector = getSettings().connectors.find((entry) => entry.id === connectorId);
-        const direct = BROKERED.has('connector') && connector?.kind === 'http-api' && connector.tunnel === undefined;
+        // The token for Google Sheets is only ever given as a handle, whatever is brokered otherwise.
+        const direct = connector?.kind === 'google-sheets' || (BROKERED.has('connector') && connector?.kind === 'http-api' && connector.tunnel === undefined);
         const released = await link.resolveConnectorSecret(connectorId, botId, direct ? { via: 'broker' } : undefined);
         if (released.ok) return released.value;
         return released.reason === 'not-answering' ? 'not-answering' : null;
@@ -985,7 +992,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       now,
       log,
     };
-    const connectors = createConnectorService({ registry, handlers: [createHttpApiHandler({ audit, ...(BROKERED.has('connector') ? { brokerFetch } : {}) }), databaseHandler, filesHandler], deps: connectorDeps });
+    const connectors = createConnectorService({ registry, handlers: [createHttpApiHandler({ audit, ...(BROKERED.has('connector') ? { brokerFetch } : {}) }), databaseHandler, filesHandler, createSheetsHandler({ brokerFetch, ...(testOverrides.googleSheetsApiBase !== undefined ? { apiBase: testOverrides.googleSheetsApiBase } : {}) })], deps: connectorDeps });
 
     // ----- Phase 2 services. Each comes from its own factory; one that is still a placeholder is simply inert. -----
     /** An audit line from a service that has no run of its own. Never throws: recording must not break the work. */
@@ -1008,6 +1015,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       now,
       log,
     });
+    // Who is at work in which folders, for the tools of every bot and for the checks of workflows alike.
+    const folderTurns = createFolderTurns();
     const skills = createSkillService({
       list: (botId) => link.skillsList(botId),
       read: (botId, name, file) => link.skillsRead(botId, name, file),
@@ -1108,10 +1117,24 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       progress: (platform) => progressText(goals.list().find((goal) => goal.origin === platform)),
     };
     const group = createGroupChatRunner({ settings: getSettings, roster, runTurn: (request, emit, signal) => runAgentTurn(loop, request, emit, signal), transcripts, now, log });
+    const hardware = async (): Promise<HardwareInfo | null> => {
+      const read = await link.hardware();
+      const memoryBytes = testOverrides.modelDownload?.memoryBytes;
+      return read === null || memoryBytes === undefined ? read : { ...read, ramBytes: memoryBytes };
+    };
+    const modelDownloads = createModelDownloads({
+      detect: detectRuntimes,
+      memoryBytes: async () => (await hardware())?.ramBytes ?? 0,
+      freeBytes: () => (testOverrides.modelDownload?.freeBytes !== undefined ? Promise.resolve(testOverrides.modelDownload.freeBytes) : ollamaFreeBytes(ollamaModelsDir)),
+      onStatus: (status) => link.notify({ type: 'event', event: 'providers.modelDownload', status }),
+      audit: (entry) => void audit.append({ kind: 'model', ...entry }).catch((err: unknown) => log('an audit line could not be written', err)),
+      now: () => now().getTime(),
+      ...(testOverrides.modelDownload?.stallMs !== undefined ? { stallMs: testOverrides.modelDownload.stallMs } : {}),
+    });
     const runtime = createManagedRuntime({
       dir: join(dir, 'runtime'),
       settings: () => getSettings().runtime,
-      hardware: () => link.hardware(),
+      hardware,
       startProcess: (spec) => startLongProcess(spec),
       fetch: plainFetch,
       reportProvider: (info) => {
@@ -1295,7 +1318,14 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         if (decision.outcome === 'queued') return { ok: false, waiting: true, message: 'The check command is waiting for your OK in Approvals.' };
         if (decision.outcome !== 'approved') return { ok: false, message: 'The check command was not allowed.' };
         if (!(await services.approvals.redeem(decision.token, payload).catch(() => false))) return { ok: false, message: 'The approval for the check command could not be used.' };
-        return { ok: true, result: await runner.run(request, policy, signal) };
+        // Stopped while it waited: the command is then not started either, and says so itself.
+        const leave = await folderTurns.writing({ botId, folders: botWritableRoots(policy) }, CHECK_WAIT_MS, signal).catch(() => undefined);
+        if (leave === null) return { ok: false, message: 'The check command was not run: a Git command has had this folder for too long.' };
+        try {
+          return { ok: true, result: await runner.run(request, policy, signal) };
+        } finally {
+          leave?.();
+        }
       },
       audit: (entry) => note('flow', entry),
       onChanged: () => {
@@ -1386,6 +1416,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       registry,
       rateLimiter: createRateLimiter(() => Date.now()),
       gate: createConcurrencyGate(STANDARD_PROFILE.toolSlots),
+      folders: folderTurns,
       spill,
       profile: STANDARD_PROFILE,
       log,
@@ -1698,7 +1729,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       schedulerStore?.close();
       memory.close();
     };
-    return { services, registry, turnStates, loop, runs, scheduler, outbox, attachments, connectorDeps, gateway, telegram, gatewayGoals, knowledge, group, runtime, folders, repairs, readiness, mcp, worktrees, flows, voice, canvas, presummary, desktop, carryOn, closeFiles };
+    return { services, registry, turnStates, loop, runs, scheduler, outbox, attachments, connectorDeps, gateway, telegram, gatewayGoals, knowledge, group, runtime, modelDownloads, folders, repairs, readiness, mcp, worktrees, flows, voice, canvas, presummary, desktop, carryOn, closeFiles };
   }
 
   /**
@@ -1775,6 +1806,26 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       const status = err instanceof ProviderFailure ? err.status : undefined;
       return status !== undefined && status < 500;
     }
+  }
+
+  /**
+   * Who a container may be for and what each bot may use, as it holds now (Windows only). With this the container
+   * takes off what an earlier command was given and the bot may not use any more: at each start, because the
+   * settings may have changed while the app was closed or a folder could not be reached the last time, and whenever
+   * the settings change. What a bot may use is what main says, as for its commands.
+   */
+  async function currentRules(): Promise<CurrentRules> {
+    const bots = new Map<string, GrantInput>();
+    for (const bot of settings?.bots ?? []) {
+      // Only a look: a bot that has not run yet, or whose folder is gone, gets none made for this.
+      const policy = await link.sandboxPolicy(bot.id, { look: true }).catch(() => null);
+      const grants = policy === null ? null : await commandGrants(policy);
+      if (grants !== null) bots.set(bot.id, grants);
+    }
+    // Last, so that a bot that was made in the meantime is among them.
+    const now = settings as Settings | null;
+    if (now === null) throw new Error('the settings are not there yet');
+    return { owners: containerOwners(now), bots };
   }
 
   /** The bot's containment rules as main resolved them, or null when the bot is unknown. */
@@ -1990,6 +2041,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         ctx: { config: provider, ...access },
         modelId,
         ...(known.context !== undefined ? { knownContext: known.context } : {}),
+        ...(provider.local ? { rereadContext: () => knownContextFor(provider, modelId, access).then((now) => now.context) } : {}),
         ...(known.fix !== undefined ? { contextFix: known.fix } : {}),
         ...(coldLoadMs !== undefined ? { coldLoadMs } : {}),
         ...(testOverrides.healthLoadingHintMs !== undefined ? { loadingHintMs: testOverrides.healthLoadingHintMs } : {}),
@@ -2465,6 +2517,15 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         return result;
       }
 
+      // The owner's click, passed on by main: the only way to these three. The request was checked against the list there and on arrival here.
+      case 'providers.modelDownload':
+        return requireParts().modelDownloads.status();
+      case 'providers.startModelDownload':
+        return requireParts().modelDownloads.start(request.req);
+      case 'providers.cancelModelDownload':
+        requireParts().modelDownloads.cancel();
+        return null;
+
       case 'mail.status':
         return requireParts().services.mail.status();
       case 'mail.verifyImap':
@@ -2710,6 +2771,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       const built = parts;
       if (built !== null) {
         built.carryOn.stop();
+        // Closes the connection to Ollama, which is what makes it stop. First: nothing else depends on it.
+        await built.modelDownloads.shutdown().catch((err: unknown) => log('the model download did not stop cleanly', err));
         await built.scheduler.stop().catch((err: unknown) => log('scheduler did not stop cleanly', err));
         await built.services.mail.stop().catch((err: unknown) => log('mail did not stop cleanly', err));
         // A draft still being copied to its mailbox gets a moment; then the drafts file is closed so nothing is left half-written.

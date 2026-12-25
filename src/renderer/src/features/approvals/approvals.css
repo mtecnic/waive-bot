@@ -207,6 +207,31 @@
   overflow-wrap: anywhere;
 }
 
+/* Rows that will be added to a spreadsheet. A wide table scrolls sideways; a cell never runs into the next. */
+.approval-table {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.approval-table table {
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+
+.approval-table th,
+.approval-table td {
+  max-width: 320px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  text-align: start;
+  vertical-align: top;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 60px;
+}
+
 .approval-field-plain {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

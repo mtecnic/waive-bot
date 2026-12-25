@@ -18,6 +18,7 @@ import { RecentlyDeleted } from './features/files/RecentlyDeleted';
 import { FleetView } from './features/fleet/FleetView';
 import { GatewayView } from './features/gateway/GatewayView';
 import { McpView } from './features/mcp/McpView';
+import { ModelDownloadBar } from './features/modelDownload/ModelDownloadBar';
 import { PluginsView } from './features/plugins/PluginsView';
 import { SkillsView } from './features/skills/SkillsView';
 import { WebView } from './features/web/WebView';
@@ -26,6 +27,7 @@ import { MemoryView } from './features/memory/MemoryView';
 import { ReminderBar } from './features/reminders/ReminderBar';
 import { RoutinesView } from './features/routines/RoutinesView';
 import { SettingsPanel } from './features/settings/SettingsPanel';
+import { UpdateNotice } from './features/updates/UpdateNotice';
 import { NavRail } from './shell/NavRail';
 import { ShellHeader } from './shell/ShellHeader';
 import type { AppView } from './shell/navItems';
@@ -66,6 +68,10 @@ export function App() {
     const offHealth = window.waivebot.providers.onHealthProgress((update) => {
       useAppStore.getState().acceptHealthProgress(update.model, update.progress);
     });
+    const offDownload = window.waivebot.providers.onModelDownload((status) => {
+      useAppStore.getState().acceptModelDownload(status);
+    });
+    void app.refreshModelDownload();
     const offDiscord = window.waivebot.discord.onStatus((status) => {
       useAppStore.getState().acceptDiscordStatus(status);
     });
@@ -98,6 +104,7 @@ export function App() {
       offChat();
       offScan();
       offHealth();
+      offDownload();
       offDiscord();
       offApprovals();
       offAnswered();
@@ -189,6 +196,7 @@ export function App() {
         <div className="shell-main">
           <StartupNotices />
           <PausedNotice />
+          <UpdateNotice />
           <RoutineNotices />
           <ShellHeader />
           {/* The chat stays mounted while another place is open, so a half-typed message and first-run progress survive. */}
@@ -247,6 +255,7 @@ export function App() {
         {settingsOpen && <SettingsPanel settings={settings} />}
       </div>
       {/* Below every page, Settings included: a reminder is read, and a bot waiting for an answer is answered, from wherever the owner is. */}
+      <ModelDownloadBar />
       <ReminderBar />
       <LearnedNoticeBar />
       <ApprovalBar />

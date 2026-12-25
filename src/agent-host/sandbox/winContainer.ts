@@ -5,6 +5,7 @@ import { createServer } from 'node:net';
 import { release as osRelease } from 'node:os';
 import { dirname, join, win32 } from 'node:path';
 import { EngineId } from '../../shared/engines';
+import { WORKTREE_DIRNAME } from '../../shared/review';
 import { RunnerCapabilities as RunnerCapabilitiesSchema } from '../../shared/sandbox';
 import type { CommandResult, RunnerCapabilities, SandboxPolicy } from '../../shared/sandbox';
 import type { Log } from '../contracts';
@@ -327,6 +328,28 @@ function uniqueWin(paths: readonly string[]): string[] {
   return out;
 }
 
+/** Only a path that was written in full is ever looked at (see grantRefusal): a relative one names no place. */
+function written(paths: readonly string[]): string[] {
+  return paths.filter((path) => isFullWindowsPath(path) || /^[\\/]{2}/.test(path)).map(normalize);
+}
+
+/** The folders a container is opened to beside its own: what the owner added for the bot, or an add-on's. */
+export interface MoreFolders {
+  write: string[];
+  read: string[];
+}
+
+/**
+ * Those of the further folders that are really opened. One that is protected by now (it became another bot's own
+ * folder, or lies in one), is gone, or is a place no container is let into, is not among them.
+ */
+export function moreFolders(input: GrantInput, folders: WindowsFolders, disk: DiskLookup): MoreFolders {
+  const denied = written(input.deniedPaths);
+  const opened = (paths: readonly string[]): string[] => uniqueWin(written(paths)).filter((path) => !denied.some((hidden) => isInsideWin(path, hidden)) && grantRefusal(path, folders) === null && disk.exists(path));
+  const write = opened(input.writablePaths).filter((path) => disk.isDir(path));
+  return { write, read: opened(input.readablePaths).filter((path) => !write.some((other) => lower(other) === lower(path))) };
+}
+
 /**
  * What one start may reach, from the policy main resolved.
  *
@@ -343,8 +366,6 @@ function uniqueWin(paths: readonly string[]): string[] {
  * when the workspace itself is somewhere no container may be let into (a network share, a whole drive).
  */
 export function planGrants(input: GrantInput, folders: WindowsFolders, disk: DiskLookup): GrantPlanResult {
-  // Only a path that was written in full is ever looked at (see grantRefusal): a relative one names no place.
-  const written = (paths: readonly string[]): string[] => paths.filter((path) => isFullWindowsPath(path) || /^[\\/]{2}/.test(path)).map(normalize);
   const early = grantRefusal(input.workspaceRoot, folders);
   if (early !== null) return { ok: false, reason: `the bot’s folder cannot be opened to the container: ${early}` };
   const workspace = normalize(input.workspaceRoot);
@@ -354,10 +375,9 @@ export function planGrants(input: GrantInput, folders: WindowsFolders, disk: Dis
 
   // The scratch folder lies inside the app's data folder, which is on the denied list as a whole: it is opened
   // by name, as the file tools open it, and everything around it stays closed.
-  const rwCandidates = uniqueWin([workspace, scratch, ...written(input.writablePaths)]);
+  const more = moreFolders(input, folders, disk);
   const readWrite: string[] = [];
-  for (const path of rwCandidates) {
-    if (path !== scratch && path !== workspace && isDenied(path)) continue;
+  for (const path of uniqueWin([workspace, scratch, ...more.write])) {
     if (grantRefusal(path, folders) !== null || !disk.isDir(path)) continue;
     readWrite.push(path);
   }
@@ -366,7 +386,7 @@ export function planGrants(input: GrantInput, folders: WindowsFolders, disk: Dis
   const rw = readWrite.filter((path) => !readWrite.some((other) => lower(other) !== lower(path) && isInsideWin(path, other)));
 
   const readOnly: string[] = [];
-  for (const path of uniqueWin([...written(input.readablePaths), ...written(input.toolDirs)])) {
+  for (const path of uniqueWin([...more.read, ...written(input.toolDirs)])) {
     if (isDenied(path) || alreadyReadable(path, folders) || grantRefusal(path, folders) !== null || !disk.exists(path)) continue;
     if (rw.some((root) => isInsideWin(path, root))) continue;
     readOnly.push(path);
@@ -383,12 +403,15 @@ export function planGrants(input: GrantInput, folders: WindowsFolders, disk: Dis
 
 /**
  * The name of the AppContainer profile for one owner (a bot, an add-on server, a coding program) working in one
- * folder under one installation of the app. A different folder gives a different container, so a container
- * made for a bot's review copy never carries the rights of the container made for its real folder, and a bot
- * moved to a new folder does not take its old rights along.
+ * folder, with these further folders, under one installation of the app. A right stays on the disk under the
+ * container's name until it is taken off, so a start that may do less must not go by the same name: a container
+ * made for a bot's review copy never carries the rights of the container made for its real folder, a bot
+ * moved to a new folder does not take its old rights along, and one that lost a folder, or may only read it now,
+ * has no way into it from its next command on. The same holds for a task that may use fewer folders than its bot.
  */
-export function containerNameFor(dataDir: string, owner: string, workspaceRoot: string): string {
-  const key = [lower(normalize(dataDir)), owner, lower(normalize(workspaceRoot))].join('\n');
+export function containerNameFor(dataDir: string, owner: string, workspaceRoot: string, more: MoreFolders): string {
+  const names = (paths: readonly string[]): string => JSON.stringify(paths.map((path) => lower(normalize(path))).sort());
+  const key = [lower(normalize(dataDir)), owner, lower(normalize(workspaceRoot)), names(more.write), names(more.read)].join('\n');
   return `waivebot.${createHash('sha256').update(key, 'utf8').digest('hex').slice(0, 40)}`;
 }
 
@@ -453,6 +476,11 @@ export interface GrantRecord {
   paths: string[];
   /** Every protected place inside a granted folder that was ever closed for this container. Left out when there is none. */
   sealed?: string[];
+  /**
+   * The further folders its name stands for. Missing in a record of an earlier version of the app, which used one
+   * container whatever the folders were: nothing starts under such a name any more.
+   */
+  more?: MoreFolders;
 }
 
 export interface GrantRegistryData {
@@ -469,12 +497,13 @@ export function parseRegistry(text: string): GrantRegistryData {
     if (raw.version !== 1 || typeof raw.containers !== 'object' || raw.containers === null) return { version: 1, containers: {} };
     const containers: Record<string, GrantRecord> = {};
     for (const [name, value] of Object.entries(raw.containers as Record<string, unknown>)) {
-      const entry = value as { owner?: unknown; workspaceRoot?: unknown; paths?: unknown; sealed?: unknown } | null;
+      const entry = value as { owner?: unknown; workspaceRoot?: unknown; paths?: unknown; sealed?: unknown; more?: { write?: unknown; read?: unknown } | null } | null;
       if (!/^waivebot\.[a-z0-9.-]{1,54}$/.test(name) || entry === null || typeof entry !== 'object') continue;
       if (typeof entry.owner !== 'string' || typeof entry.workspaceRoot !== 'string' || !Array.isArray(entry.paths)) continue;
       const text = (list: unknown[]): string[] => list.filter((path): path is string => typeof path === 'string' && path !== '');
       const closed = Array.isArray(entry.sealed) ? text(entry.sealed) : [];
-      containers[name] = { owner: entry.owner, workspaceRoot: entry.workspaceRoot, paths: text(entry.paths), ...(closed.length > 0 ? { sealed: closed } : {}) };
+      const more = Array.isArray(entry.more?.write) && Array.isArray(entry.more.read) ? { write: text(entry.more.write), read: text(entry.more.read) } : undefined;
+      containers[name] = { owner: entry.owner, workspaceRoot: entry.workspaceRoot, paths: text(entry.paths), ...(closed.length > 0 ? { sealed: closed } : {}), ...(more !== undefined ? { more } : {}) };
     }
     return { version: 1, containers };
   } catch {
@@ -486,15 +515,16 @@ export function parseRegistry(text: string): GrantRegistryData {
  * The record with these places added for this container: `paths` carry an entry for it, `sealed` are protected
  * places closed for it. Returns the same object when nothing is new.
  */
-export function recordGrants(data: GrantRegistryData, container: string, owner: string, workspaceRoot: string, paths: readonly string[], sealed: readonly string[] = []): GrantRegistryData {
+export function recordGrants(data: GrantRegistryData, container: string, owner: string, workspaceRoot: string, paths: readonly string[], sealed: readonly string[] = [], more?: MoreFolders): GrantRegistryData {
   const existing = data.containers[container];
   const known = existing?.paths ?? [];
   const knownSealed = existing?.sealed ?? [];
   const added = uniqueWin(paths).filter((path) => !known.some((seen) => lower(seen) === lower(path)));
   const addedSealed = uniqueWin(sealed).filter((path) => !knownSealed.some((seen) => lower(seen) === lower(path)));
-  if (existing !== undefined && added.length === 0 && addedSealed.length === 0 && existing.owner === owner) return data;
+  if (existing !== undefined && added.length === 0 && addedSealed.length === 0 && existing.owner === owner && (more === undefined || existing.more !== undefined)) return data;
   const allSealed = [...knownSealed, ...addedSealed];
-  return { version: 1, containers: { ...data.containers, [container]: { owner, workspaceRoot, paths: [...known, ...added], ...(allSealed.length > 0 ? { sealed: allSealed } : {}) } } };
+  const standsFor = more ?? existing?.more;
+  return { version: 1, containers: { ...data.containers, [container]: { owner, workspaceRoot, paths: [...known, ...added], ...(allSealed.length > 0 ? { sealed: allSealed } : {}), ...(standsFor !== undefined ? { more: standsFor } : {}) } } };
 }
 
 /**
@@ -561,6 +591,44 @@ export function staleContainers(data: GrantRegistryData, liveOwners: ReadonlySet
  */
 export function containerOwners(settings: { bots: readonly { id: string }[]; mcp: { servers: readonly { id: string }[] } }): Set<string> {
   return new Set([...settings.bots.map((bot) => bot.id), ...settings.mcp.servers.map((server) => `mcp-${server.id}`), ...EngineId.options.map((id) => `engine-${id}`)]);
+}
+
+/** The containers of an earlier version of the app, whose names no start uses any more. */
+export function olderContainers(data: GrantRegistryData): string[] {
+  return Object.entries(data.containers)
+    .filter(([, record]) => record.more === undefined)
+    .map(([name]) => name);
+}
+
+/** What a bot's commands get in a review copy of its folder: main's `forWorktree`, for telling that container from one nobody uses. */
+export function reviewCopyGrants(grants: GrantInput, copy: string): GrantInput {
+  return { ...grants, workspaceRoot: copy, writablePaths: [], readablePaths: [...grants.readablePaths, grants.workspaceRoot, ...grants.writablePaths] };
+}
+
+function isReviewCopy(path: string, workspaceRoot: string): boolean {
+  const holding = lower(win32.join(normalize(workspaceRoot), '.git', WORKTREE_DIRNAME));
+  return lower(win32.dirname(normalize(path))) === holding;
+}
+
+/**
+ * The recorded containers of bots that no command would be started in by the rules of now. `tooMuch`: it is open to
+ * a folder the bot may not use any more, may only read now, or no longer works in. `unused`: it only has less than
+ * the bot has now (from before a folder was added, or of a task that may use fewer folders than its bot). A bot that is not in `bots` (its rules are not known at the moment) is left alone.
+ */
+export function surplusContainers(data: GrantRegistryData, bots: ReadonlyMap<string, GrantInput>, dataDir: string, folders: WindowsFolders, disk: DiskLookup): { tooMuch: string[]; unused: string[] } {
+  const out = { tooMuch: [] as string[], unused: [] as string[] };
+  const among = (paths: readonly string[], path: string): boolean => paths.some((other) => lower(normalize(other)) === lower(normalize(path)));
+  for (const [name, record] of Object.entries(data.containers)) {
+    const rules = bots.get(record.owner);
+    if (rules === undefined) continue;
+    const now = isReviewCopy(record.workspaceRoot, rules.workspaceRoot) ? reviewCopyGrants(rules, record.workspaceRoot) : rules;
+    const more = moreFolders(now, folders, disk);
+    if (name === containerNameFor(dataDir, record.owner, now.workspaceRoot, more)) continue;
+    const had = record.more;
+    const less = had !== undefined && among([now.workspaceRoot], record.workspaceRoot) && had.write.every((path) => among(more.write, path)) && had.read.every((path) => among([...more.write, ...more.read], path));
+    (less ? out.unused : out.tooMuch).push(name);
+  }
+  return out;
 }
 
 /** The containers of one owner (every folder it ever worked in). */
@@ -913,6 +981,8 @@ export interface WindowsContainerOptions {
    * made it a moment ago on this machine, and a second self-test beside every test would only slow the PC down.
    */
   trustRemembered?: boolean;
+  /** TESTS ONLY: what is on the disk, for trying Windows paths on another system. */
+  disk?: DiskLookup;
   log: Log;
 }
 
@@ -930,6 +1000,21 @@ export interface ContainedStart {
   timeoutMs: number;
   /** Ask the helper to say on standard error when the program is running (for a program that keeps running). */
   announceReady?: boolean;
+  /** Ends the wait for rights that are just being taken away. */
+  signal?: AbortSignal;
+}
+
+/** Why a start was not made, where whoever asked for it can be told more than that the container failed. */
+export const NOT_PREPARED = {
+  notFound: 'The program was not found.',
+  rulesChanged: 'The folders this bot may use were changed while it was at work.',
+  stopped: 'Stopped before it began.',
+} as const;
+
+/** What holds at the moment of asking: who a container may still be for (`containerOwners`), and what each bot may use. A bot whose rules are not known is missing, and its containers are left alone. */
+export interface CurrentRules {
+  owners: ReadonlySet<string>;
+  bots: ReadonlyMap<string, GrantInput>;
 }
 
 export type ContainedLaunch =
@@ -971,10 +1056,32 @@ export interface WindowsContainer {
   onChange(listener: (capabilities: RunnerCapabilities) => void): () => void;
   /** Writes the request for one start and records its grants. Starts nothing. */
   prepare(start: ContainedStart, tools: readonly string[]): Promise<ContainedLaunch>;
-  /** Takes every recorded right of this owner's containers off the disk and deletes their profiles. */
+  /** Takes every recorded right of this owner's containers off the disk and deletes their profiles, whatever it may use now. For tests. */
   revokeOwner(owner: string): Promise<void>;
-  /** Does the same for every container whose owner is not in `liveOwners` or whose folder is gone. */
-  reconcile(liveOwners: ReadonlySet<string>): Promise<void>;
+  /**
+   * Does the same for every container whose owner is gone or whose folder is, for those of an earlier version of the
+   * app, and for those that are open to more than their bot may use by the rules of now: a command that is running
+   * in one cannot open anything there any more. With `unused`, also for those of a bot that have less than it has
+   * now and in which nothing runs. `ask` says what holds; it is asked again before each container, and later when a
+   * start would use one, or has used one, that should be gone.
+   */
+  reconcile(ask: () => Promise<CurrentRules>, options?: { unused?: boolean }): Promise<void>;
+}
+
+/** Waits for `work`, or until Stop. */
+async function untilStopped(work: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+  if (signal === undefined) return work;
+  if (signal.aborted) return;
+  let stop: () => void = () => undefined;
+  const stopped = new Promise<void>((resolve) => {
+    stop = resolve;
+  });
+  signal.addEventListener('abort', stop, { once: true });
+  try {
+    await Promise.race([work, stopped]);
+  } finally {
+    signal.removeEventListener('abort', stop);
+  }
 }
 
 const HOST_DISK: DiskLookup = {
@@ -1039,6 +1146,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
   const hostEnv = options.env ?? process.env;
   // In the form the system itself gives back (long names, links followed), so that comparing it with a resolved
   // workspace compares like with like.
+  const disk = options.disk ?? HOST_DISK;
   const dataDir = HOST_DISK.real(options.dataDir);
   const stateDir = join(dataDir, 'win-container');
   const registryFile = join(stateDir, 'grants.json');
@@ -1092,13 +1200,33 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
     return next;
   };
 
+  /** Containers with a start that was prepared and has not ended, and how many. */
+  const inUse = new Map<string, number>();
+  /** Containers whose rights are just being taken away. A start by the same name waits for the end of it. */
+  const revoking = new Map<string, Promise<void>>();
+  /** What held when it was last asked, and how to ask again. Null until the first clean-up. */
+  let holds: { ask: () => Promise<CurrentRules>; rules: CurrentRules } | null = null;
+  let questions = 0;
+  let answered = 0;
+  const askAgain = async (ask: () => Promise<CurrentRules>): Promise<CurrentRules> => {
+    questions += 1;
+    const question = questions;
+    const rules = await ask();
+    // An answer that took long says less than one that was asked for after it.
+    if (holds !== null && question < answered) return holds.rules;
+    answered = question;
+    holds = { ask, rules };
+    return rules;
+  };
+
   /** Runs `--revoke` for one container. True when the helper said every entry is gone. */
   const revoke = async (container: string, paths: readonly string[], sealed: readonly string[] = []): Promise<boolean> => {
     await mkdir(stateDir, { recursive: true });
     const file = join(stateDir, `revoke-${randomBytes(6).toString('hex')}.json`);
     try {
       await writeFile(file, JSON.stringify({ container, paths, sealed, sealDir, deleteProfile: true }), 'utf8');
-      const result = await runHelper(['--revoke', file], 120_000);
+      // It may wait almost two minutes for its turn (`Turn` in WaivebotRun.cs), and a folder with many files takes a while itself.
+      const result = await runHelper(['--revoke', file], 240_000);
       if (result.exitCode !== 0) log(`windows container: rights of ${container} could not all be removed (exit ${String(result.exitCode)}): ${result.stderr.trim().slice(0, 4000)}`);
       return result.exitCode === 0;
     } catch (err) {
@@ -1109,15 +1237,50 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
     }
   };
 
-  const revokeRecorded = async (names: readonly string[]): Promise<void> => {
-    if (names.length === 0 || !existsSync(helperPath)) return;
-    const data = await readRegistry();
-    for (const name of names) {
-      const record = data.containers[name];
-      if (record === undefined) continue;
-      // The record is only dropped once the rights are really gone; otherwise the next start of the app tries again.
-      if (await revoke(name, record.paths, record.sealed ?? [])) await changeRegistry((current) => forgetContainer(current, name));
+  /**
+   * Takes the rights of one recorded container away. `idleOnly`: not while something runs in it. A start by the same
+   * name waits from the first line on; one that was there before may still add entries, so its record stays.
+   */
+  const revokeRecorded = async (name: string, idleOnly = false): Promise<void> => {
+    const busy = inUse.has(name);
+    if ((busy && idleOnly) || !existsSync(helperPath)) return;
+    const work = (async () => {
+      await registryQueue;
+      const record = (await readRegistry()).containers[name];
+      if (record === undefined) return;
+      // Nothing can be taken off a disk that is not connected.
+      const away = [...record.paths, ...(record.sealed ?? [])].some((path) => !disk.exists(win32.parse(path).root));
+      // The record is only dropped once the rights are really gone; otherwise the next clean-up tries again.
+      if ((await revoke(name, record.paths, record.sealed ?? [])) && !busy && !away) await changeRegistry((current) => forgetContainer(current, name));
+    })();
+    revoking.set(name, work.catch(() => undefined));
+    try {
+      await work;
+    } finally {
+      revoking.delete(name);
     }
+  };
+
+  const revokeAll = async (owner: string): Promise<void> => {
+    for (const name of containersOf(await readRegistry(), owner)) await revokeRecorded(name);
+  };
+
+  /** The containers in `data` that should have no rights by these rules. True: only where nothing runs in it, because it has no more than its bot has. */
+  const unwanted = (data: GrantRegistryData, rules: CurrentRules): Map<string, boolean> => {
+    const surplus = surplusContainers(data, rules.bots, dataDir, folders, disk);
+    // What matters more comes first.
+    const out = new Map([...surplus.tooMuch, ...staleContainers(data, rules.owners, (path) => disk.exists(path)), ...olderContainers(data)].map((name): [string, boolean] => [name, false]));
+    for (const name of surplus.unused) if (!out.has(name)) out.set(name, true);
+    return out;
+  };
+
+  /** Asks what holds now, and takes a container's rights away if it should have none by that. */
+  const tidy = async (name: string, ask: () => Promise<CurrentRules>, unused: boolean): Promise<void> => {
+    const rules = await askAgain(ask);
+    await registryQueue;
+    const idleOnly = unwanted(await readRegistry(), rules).get(name);
+    if (idleOnly === undefined || (idleOnly && !unused)) return;
+    await revokeRecorded(name, idleOnly);
   };
 
   // -------------------------------------------------------------------------
@@ -1149,20 +1312,62 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
     // finished line, exactly as for an uncontained start (winCommand.ts). A CmdLineError is the caller's to report.
     const lookup = hostSpawnLookup(start.env, start.cwd);
     const how = resolveSpawn(start.file, start.args, 'win32', lookup);
-    if (!win32.isAbsolute(how.file) || !HOST_DISK.exists(how.file)) return { ok: false, reason: 'The program was not found.' };
+    if (!win32.isAbsolute(how.file) || !disk.exists(how.file)) return { ok: false, reason: NOT_PREPARED.notFound };
     // The program itself, not what starts it: for a .cmd file `how.file` is cmd.exe, and it is the folder of the
     // .cmd file (an npm folder under the owner's profile, with the script it runs beside it) that must be readable.
     const program = findWindowsProgram(start.file, lookup) ?? how.file;
-    const toolDirs = collectToolDirs([program, how.file, ...tools], folders, HOST_DISK);
-    const planned = planGrants({ ...start.grants, toolDirs: [...start.grants.toolDirs, ...toolDirs] }, folders, HOST_DISK);
+    const toolDirs = collectToolDirs([program, how.file, ...tools], folders, disk);
+    const planned = planGrants({ ...start.grants, toolDirs: [...start.grants.toolDirs, ...toolDirs] }, folders, disk);
     if (!planned.ok) return { ok: false, reason: planned.reason };
-    const container = containerNameFor(dataDir, start.owner, start.grants.workspaceRoot);
+    const more = moreFolders(start.grants, folders, disk);
+    const container = containerNameFor(dataDir, start.owner, start.grants.workspaceRoot, more);
+    // The folders of a turn are settled when it begins. One that was taken from the bot since is closed all the same.
+    const own: GrantRegistryData = { version: 1, containers: { [container]: { owner: start.owner, workspaceRoot: start.grants.workspaceRoot, paths: [], more } } };
+    const tooMuch = (rules: CurrentRules): boolean => surplusContainers(own, rules.bots, dataDir, folders, disk).tooMuch.length > 0;
+    if (holds !== null && tooMuch(holds.rules) && tooMuch(await askAgain(holds.ask))) return { ok: false, reason: NOT_PREPARED.rulesChanged };
+    while (revoking.has(container)) {
+      await untilStopped(revoking.get(container) as Promise<void>, start.signal);
+      if (start.signal?.aborted === true) return { ok: false, reason: NOT_PREPARED.stopped };
+    }
+    const release = use(container, own);
+    try {
+      return await write(start, how, planned.plan, more, container, release);
+    } catch (err) {
+      release();
+      throw err;
+    }
+  };
+
+  /**
+   * Notes that a start uses this container. The answer says that it has ended; saying so twice counts once. If the
+   * container should have been gone by then, what the start may have added after the clean-up is taken off as well.
+   */
+  const use = (container: string, own: GrantRegistryData): (() => void) => {
+    inUse.set(container, (inUse.get(container) ?? 0) + 1);
+    let ended = false;
+    return () => {
+      if (ended) return;
+      ended = true;
+      const left = (inUse.get(container) ?? 1) - 1;
+      if (left > 0) {
+        inUse.set(container, left);
+        return;
+      }
+      inUse.delete(container);
+      if (holds === null || unwanted(own, holds.rules).get(container) !== false) return;
+      const { ask } = holds;
+      void exclusive(() => tidy(container, ask, false)).catch((err: unknown) => log('windows container: old access rights could not be tidied', err));
+    };
+  };
+
+  /** Writes the request for one start, and its grants into the record. */
+  const write = async (start: ContainedStart, how: ResolvedSpawn, wanted: GrantPlan, more: MoreFolders, container: string, release: () => void): Promise<ContainedLaunch> => {
     const nonce = randomBytes(12).toString('hex');
     // A place closed for another container in the same folder, which this one may enter, is named for it.
     await registryQueue;
     const recorded = await readRegistry();
-    const reopened = reopenedFor(planned.plan, recorded, container);
-    const plan: GrantPlan = { ...planned.plan, readWrite: [...planned.plan.readWrite, ...reopened.readWrite], readOnly: [...planned.plan.readOnly, ...reopened.readOnly] };
+    const reopened = reopenedFor(wanted, recorded, container);
+    const plan: GrantPlan = { ...wanted, readWrite: [...wanted.readWrite, ...reopened.readWrite], readOnly: [...wanted.readOnly, ...reopened.readOnly] };
     const request = buildHelperRequest({
       nonce,
       container,
@@ -1176,17 +1381,28 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
       protectedRoots: folders.protectedRoots,
       announceReady: start.announceReady === true,
       sealDir,
-      unseal: unsealedFor(planned.plan, recorded.containers[container]),
+      unseal: unsealedFor(wanted, recorded.containers[container]),
     });
     // Written down BEFORE the helper touches the disk: a grant that was made and not recorded could never be
     // taken off again, while a record of a grant that was never made costs nothing to revoke.
     // The same holds for a protected place that is about to be closed: the record is what lets `revoke` put it back.
-    await changeRegistry((data) => recordGrants(data, container, start.owner, start.grants.workspaceRoot, [...plan.readWrite, ...plan.readOnly], [...plan.denyAll, ...plan.denyWrite]));
+    await changeRegistry((data) => recordGrants(data, container, start.owner, start.grants.workspaceRoot, [...plan.readWrite, ...plan.readOnly], [...plan.denyAll, ...plan.denyWrite], more));
     const requestDir = join(stateDir, 'requests');
     await mkdir(requestDir, { recursive: true });
     const file = join(requestDir, `${nonce}.json`);
     await writeFile(file, JSON.stringify(request), 'utf8');
-    return { ok: true, file: helperPath, args: [file], env: helperEnv(), nonce, container, dispose: () => rm(file, { force: true }).catch(() => undefined) };
+    return {
+      ok: true,
+      file: helperPath,
+      args: [file],
+      env: helperEnv(),
+      nonce,
+      container,
+      dispose: async () => {
+        release();
+        await rm(file, { force: true }).catch(() => undefined);
+      },
+    };
   };
 
   // -------------------------------------------------------------------------
@@ -1321,7 +1537,8 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
           continue;
         }
         const began = Date.now();
-        const result = await spawnBounded({ file: launch.file, args: launch.args, cwd: workspace, env: launch.env, timeoutMs: 75_000, maxStdoutBytes: 256 * 1024, maxStderrBytes: 256 * 1024 }, noSignal());
+        // The helper may have to wait almost two minutes for its turn when a bot's command is just being given a big folder.
+        const result = await spawnBounded({ file: launch.file, args: launch.args, cwd: workspace, env: launch.env, timeoutMs: 190_000, maxStdoutBytes: 256 * 1024, maxStderrBytes: 256 * 1024 }, noSignal());
         await launch.dispose();
         const took = Date.now() - began;
         // Whole, never cut: on a PC nobody can log in to, these lines are all there is to go on.
@@ -1347,7 +1564,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
       }
       return { shell: null, tried };
     } finally {
-      await timed('taking the shell test’s rights off the disk again', async () => revokeRecorded(containersOf(await readRegistry(), owner)));
+      await timed('taking the shell test’s rights off the disk again', () => revokeAll(owner));
     }
   };
 
@@ -1547,8 +1764,16 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
       };
     },
     prepare,
-    revokeOwner: (owner) => exclusive(async () => revokeRecorded(containersOf(await readRegistry(), owner))),
-    reconcile: (liveOwners) => exclusive(async () => revokeRecorded(staleContainers(await readRegistry(), liveOwners, (path) => HOST_DISK.exists(path)))),
+    revokeOwner: (owner) => exclusive(() => revokeAll(owner)),
+    async reconcile(ask, { unused = false } = {}) {
+      // At once, for the starts of now, and again when it is this one's turn: that can take minutes.
+      await askAgain(ask);
+      await exclusive(async () => {
+        const rules = await askAgain(ask);
+        await registryQueue;
+        for (const [name, idleOnly] of unwanted(await readRegistry(), rules)) if (!idleOnly || unused) await tidy(name, ask, unused);
+      });
+    },
   };
 }
 

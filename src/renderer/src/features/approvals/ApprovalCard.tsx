@@ -33,6 +33,36 @@ interface DetailsProps {
   afterWhy?: ReactNode;
 }
 
+/** Rows that will be written, as a table. Each cell is set apart, so that a text written from right to left stays in its own. */
+function PayloadTable({ columns, rows }: { columns: string[]; rows: string[][] }) {
+  return (
+    <div className="approval-table" tabIndex={0} role="region" aria-label="The rows, as a table">
+      <table data-testid="approval-table">
+        <thead>
+          <tr>
+            {columns.map((column, index) => (
+              <th key={index} scope="col">
+                <bdi>{column}</bdi>
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row, index) => (
+            <tr key={index}>
+              {row.map((cell, at) => (
+                <td key={at}>
+                  <bdi>{cell}</bdi>
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 /** Who asked and why, the warnings, and the complete action. Everything between the summary line and the buttons. */
 export function ApprovalDetails({ item, titles, showSource, afterWhy }: DetailsProps) {
   const queued = item.state === 'queued';
@@ -109,7 +139,7 @@ export function ApprovalDetails({ item, titles, showSource, afterWhy }: DetailsP
           plain.map((field, index) => (
             <div key={`${index}-${field.label}`} className="approval-field" data-testid="approval-field">
               <div className="approval-field-name">{field.label}</div>
-              {field.exact ? <pre className="approval-field-text">{field.text}</pre> : <div className="approval-field-plain">{field.text}</div>}
+              {field.table !== undefined ? <PayloadTable {...field.table} /> : field.exact ? <pre className="approval-field-text">{field.text}</pre> : <div className="approval-field-plain">{field.text}</div>}
             </div>
           ))}
         {plain === null ? (

@@ -1,4 +1,5 @@
 import type { ApprovalItem } from './approvals';
+import { nameInQuotes } from './googleSheets';
 import { LEARN_HELD_WORDS } from './learnedTrust';
 import type { ShellFinding } from './tools';
 
@@ -30,7 +31,7 @@ export const OUTSIDE_CONTAINER_LABEL = 'This runs outside the protective contain
 
 /** Whether a request is asked about every single time, with no "for this task" and no "always": the main process honours neither for it. */
 export function askedEveryTime(item: Pick<ApprovalItem, 'kind' | 'facts'> & { action?: ApprovalItem['action'] }): boolean {
-  return item.kind === 'engine-run' || item.kind === 'desktop' || item.action === 'home-secure' || item.facts?.outsideContainer === true;
+  return item.kind === 'engine-run' || item.kind === 'desktop' || item.action === 'home-secure' || item.action === 'sheet-write' || item.facts?.outsideContainer === true;
 }
 
 const MANY_FILES = 200;
@@ -66,8 +67,11 @@ const REPOSITORY_CONCERNS: readonly (readonly [RegExp, string])[] = [
   [/^hooks-present$/, 'this repository holds a program that Git would normally start by itself (a hook); the app switches hooks off, but it is there'],
   [/^lfs-settings$|^attributes-filter$/, 'files in this repository are handed to another program on their way in or out (a filter, such as Git LFS)'],
   [/^attributes-/, 'this repository marks files to be handled in a way the app does not know to be harmless'],
+  [/^head-not-as-git-writes-it$/, 'Git may not take this folder for a repository, because its file HEAD is not as Git writes it, and would then use the next repository above it, with that one’s settings'],
   [/^folder-laid-out-as-a-repository$|^git-folder-is-not-a-folder$/, 'the folder this command starts in is not an ordinary repository: Git would take its settings from another place than it seems'],
   [/^home-ssh-settings$/, 'the private home folder commands are given holds settings for connections (ssh), which a bot could have written'],
+  [/^home-gnupg-settings$/, 'the private home folder commands are given holds settings for GnuPG, the program Git checks signatures with. A bot could have written them, and they can start another program'],
+  [/^home-sign-in$/, 'the private home folder commands are given holds a saved sign-in for a server, which a bot could have written'],
   [/^home-/, 'the private home folder commands are given holds Git settings a bot could have written'],
   [/^working-folder-too-large$/, 'this folder is too large for the app to look through for repositories inside it'],
   [/^push-sends-tags$/, 'this repository is set up to send its tags along with every push'],
@@ -158,14 +162,21 @@ const TOOL_GRANT_WORDS: Record<string, string> = {
 /**
  * What a standing permission for this rule key covers, in words. The key is shown as text; it is exact and covers
  * nothing else. One wording for the list of standing permissions on the Approvals page and for the line that
- * says, before "Always" is pressed, what that answer would allow from then on.
+ * says, before "Always" is pressed, what that answer would allow from then on. `sheetName` gives the name of a
+ * spreadsheet, which the key holds by its id.
  */
-export function grantWords(ruleKey: string): string {
+export function grantWords(ruleKey: string, sheetName?: (connectorId: string, spreadsheetId: string) => string | undefined): string {
   const key = ruleKey;
   if (key.startsWith('tool:')) return TOOL_GRANT_WORDS[key.slice(5)] ?? (key.startsWith('tool:delegate:') ? `Hand work to the bot “${key.slice('tool:delegate:'.length)}”` : `Use “${key.slice(5).replace(/_/g, ' ')}”`);
   if (key.startsWith('shell:')) return `Run the command “${key.slice(6)}”`;
   if (key.startsWith('net:')) return `Open pages on ${key.slice(4)}`;
   if (key.startsWith('mcp:')) return `Use the connected tool “${key.slice(4)}”`;
+  // For a Google spreadsheet (sheetRuleKey in ./googleSheets). There is no "always" for one, only "the next time".
+  const [, sheets, change, sheet] = /^connector:([^:]+):(add_rows|change_cells):([^:]+)$/.exec(key) ?? [];
+  if (sheets !== undefined && sheet !== undefined) {
+    const named = sheetName?.(sheets, sheet);
+    return `${change === 'add_rows' ? 'Add rows to' : 'Change cells in'} the Google spreadsheet ${nameInQuotes(named ?? sheet, 200)}`;
+  }
   // Only given for a smart home: for a kind of action, or for one device or scene (homeRuleKey in ./homeAssistant).
   const [, connection, action, device] = /^connector:([^:]+):([^:]+)(?::([^:]+))?$/.exec(key) ?? [];
   if (connection !== undefined && action !== undefined) return `Do “${action.replace(/_/g, ' ')}” through the connection “${connection}”, ${device !== undefined ? `for “${device}” only` : 'for every device of that kind'}`;

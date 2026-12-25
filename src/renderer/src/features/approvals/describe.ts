@@ -1,5 +1,7 @@
 import { isDeferredKind } from '../../../../shared/approvals';
 import type { ApprovalItem, Grant } from '../../../../shared/approvals';
+import type { ConnectorConfig } from '../../../../shared/connectors';
+import { dataInFull } from '../../../../shared/googleSheets';
 import { HOME_SECURE_WAIT_WORDS } from '../../../../shared/homeAssistant';
 import { describeAtoms, describeProgress, learnWarning } from '../../../../shared/learnedTrust';
 import type { RunnerCapabilities } from '../../../../shared/sandbox';
@@ -103,10 +105,12 @@ export function payloadFields(item: Pick<ApprovalItem, 'payload' | 'payloadText'
   const payload = item.payload;
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return [{ name: '', text: item.payloadText }];
   const fields: PayloadField[] = [];
+  // Cells, headings and tab names are other people's text: what cannot be seen in them is written as a code here too.
+  const fromSheet = 'spreadsheet' in payload && 'tab' in payload;
   for (const name of Object.keys(payload).sort()) {
     const value = (payload as Record<string, unknown>)[name];
     if (value === undefined) continue;
-    fields.push({ name, text: typeof value === 'string' ? value : (JSON.stringify(value, null, 2) ?? '') });
+    fields.push({ name, text: fromSheet ? dataInFull(value) : typeof value === 'string' ? value : (JSON.stringify(value, null, 2) ?? '') });
   }
   return fields.length === 0 ? [{ name: '', text: item.payloadText }] : fields;
 }
@@ -118,6 +122,8 @@ export interface ActionField {
   text: string;
   /** Shown in fixed-width type: commands, file contents, addresses. */
   exact: boolean;
+  /** Shown as a table; `text` holds the same rows as plain lines. */
+  table?: { columns: string[]; rows: string[][] };
 }
 
 const asRecord = (value: unknown): Record<string, unknown> | null => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null);
@@ -217,6 +223,10 @@ export function actionFields(item: Pick<ApprovalItem, 'payload' | 'kind'>, conte
   const described = describeApproval(item, context);
   if (described !== null) {
     for (const line of described.lines) add(line.label, line.value, true);
+    if (described.table !== undefined) {
+      const { label, columns, rows } = described.table;
+      fields.push({ label, text: [columns, ...rows].map((row) => row.join(' | ')).join('\n'), exact: true, table: { columns, rows } });
+    }
     if (described.body !== undefined) add('Text', described.body, true);
     // A describer with nothing to say leaves the request to be listed field by field, complete.
     return fields.length > 0 ? fields : null;
@@ -318,8 +328,11 @@ export function actionFields(item: Pick<ApprovalItem, 'payload' | 'kind'>, conte
 }
 
 /** What a standing permission covers, in words. The key is shown as text; it is exact and covers nothing else. */
-export function describeGrant(grant: Pick<Grant, 'ruleKey' | 'scope' | 'expiresAt'>): { what: string; howLong: string } {
-  const what = grantWords(grant.ruleKey);
+export function describeGrant(grant: Pick<Grant, 'ruleKey' | 'scope' | 'expiresAt'>, connectors: readonly ConnectorConfig[] = []): { what: string; howLong: string } {
+  const what = grantWords(grant.ruleKey, (connectorId, id) => {
+    const connector = connectors.find((entry) => entry.id === connectorId);
+    return connector?.kind === 'google-sheets' ? connector.spreadsheets.find((sheet) => sheet.id === id)?.name : undefined;
+  });
   const until = formatWhen(grant.expiresAt);
   let howLong: string;
   if (grant.scope === 'always-allow') howLong = GRANT_ALWAYS_WORDS;

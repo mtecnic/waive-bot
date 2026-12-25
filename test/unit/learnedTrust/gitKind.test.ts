@@ -255,9 +255,8 @@ describe('Git command kinds: fetching, and why sending is none', () => {
     it('a branch\'s file is a commit or it is not taken; a list of packed branches is read by whole names', () => {
       const commit = 'a'.repeat(40);
       expect(branchFileIsCommit(`${commit}\n`)).toBe(true);
-      expect(branchFileIsCommit('b'.repeat(64))).toBe(true);
       expect(branchFileIsCommit(`${commit}\r\n`)).toBe(true);
-      for (const text of ['', 'ref: refs/heads/other\n', `${commit} x`, 'a'.repeat(39), `${commit}\nref: refs/heads/other\n`, `${commit}\n\n`, `${commit} `]) expect(branchFileIsCommit(text), text).toBe(false);
+      for (const text of ['', 'ref: refs/heads/other\n', `${commit} x`, 'a'.repeat(39), `${commit}\nref: refs/heads/other\n`, `${commit}\n\n`, `${commit} `, 'b'.repeat(64)]) expect(branchFileIsCommit(text), text).toBe(false);
       // Nothing but zeros is "no commit": pushed, it deletes the branch over there.
       for (const zeros of ['0'.repeat(40), `${'0'.repeat(40)}\n`, '0'.repeat(64)]) expect(branchFileIsCommit(zeros), zeros).toBe(false);
       const packed = `# pack-refs with: peeled fully-peeled sorted \n${commit} refs/heads/main\n${commit} refs/tags/v1\n^${commit}\n${commit} refs/remotes/origin/feature\n`;

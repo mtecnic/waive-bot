@@ -311,6 +311,8 @@ namespace Waivebot
         public int MemoryLimitMb;
         public List<string> ProtectedRoots = new List<string>();
         public bool AnnounceReady;
+        /// <summary>Not part of the file: set by the self-test, whose folders are new and changed by nobody else, so it waits for no other start.</summary>
+        public bool Alone;
 
         public const int DefaultMaxProcesses = 512;
         public const int MaxPaths = 256;
@@ -830,11 +832,11 @@ namespace Waivebot
             FileSystemRights.Write | FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
 
         /// <summary>
-        /// Makes sure the path carries an entry for the container with at least these rights. Returns true when an
-        /// entry was added, false when one (its own or one inherited from a granted parent) was already there.
+        /// Makes sure the path carries an entry for the container with at least these rights. Returns true when none
+        /// was there, neither its own nor one inherited from a granted parent; with `write` one is then added.
         /// Only ever adds an entry for `sid`; no other entry is read for anything but comparison, or changed.
         /// </summary>
-        public static bool Ensure(string path, SecurityIdentifier sid, FileSystemRights rights, AccessControlType type)
+        public static bool Ensure(string path, SecurityIdentifier sid, FileSystemRights rights, AccessControlType type, bool write)
         {
             bool isDirectory = Directory.Exists(path);
             if (!isDirectory && !File.Exists(path)) throw new FileNotFoundException("it does not exist", path);
@@ -852,6 +854,7 @@ namespace Waivebot
                 if (isDirectory && (rule.InheritanceFlags & Inherit) != Inherit) continue;
                 return false;
             }
+            if (!write) return true;
 
             FileSystemAccessRule added = isDirectory
                 ? new FileSystemAccessRule(sid, rights, Inherit, PropagationFlags.None, type)
@@ -890,6 +893,54 @@ namespace Waivebot
         /// <summary>Applies every grant of a request. Throws a HelperException naming the first place that failed.</summary>
         public static void Apply(Request request, SecurityIdentifier sid)
         {
+            if (request.Alone)
+            {
+                Steps(request, sid, true);
+                return;
+            }
+            // Nearly every start finds everything as it needs it, and waits for nobody.
+            if (!Missing(request, sid)) return;
+            Mutex turn;
+            try
+            {
+                turn = Turn.Take();
+            }
+            catch (InvalidOperationException err)
+            {
+                throw new HelperException(ExitCodes.Grant, "grant", err.Message);
+            }
+            try
+            {
+                Steps(request, sid, true);
+            }
+            finally
+            {
+                Turn.Give(turn);
+            }
+        }
+
+        /// <summary>
+        /// Whether anything of the request is still to be done. Asked without waiting for a turn. That is safe beside
+        /// a "--revoke" of the same container, which takes the entries off the folders first and opens the closed
+        /// places after that: this looks at the closed places first, so entries it then finds on the folders were
+        /// there while the places were closed, and whatever is taken away later is not given again by this start.
+        /// </summary>
+        private static bool Missing(Request request, SecurityIdentifier sid)
+        {
+            try
+            {
+                return Steps(request, sid, false);
+            }
+            catch (Exception)
+            {
+                // Something could not be read, perhaps because it was just being written. The look in turn says what is wrong.
+                return true;
+            }
+        }
+
+        /// <summary>One after the other, everything a request asks for. Without `write` it only says whether something is still to be done.</summary>
+        private static bool Steps(Request request, SecurityIdentifier sid, bool write)
+        {
             // The protected places first: a place that is cut off before its folder is opened is never reached
             // by the folder's entry at all, not even for a moment. Closing opens nothing, so the rule about where
             // a grant may go does not apply to it. Any failure here ends the start: a program is never run with
@@ -899,21 +950,25 @@ namespace Waivebot
                 if (!IsDrivePath(raw)) throw new HelperException(ExitCodes.Grant, "grant", "a place to open again is not a full path on a drive");
                 try
                 {
-                    Seals.Release(Normalize(raw), request.Container, sid, request.SealDir, false);
+                    string path = Normalize(raw);
+                    if (!Seals.Holds(path, request.Container, request.SealDir)) continue;
+                    if (!write) return true;
+                    Seals.Release(path, request.Container, sid, request.SealDir, false);
                 }
                 catch (Exception err)
                 {
                     throw new HelperException(ExitCodes.Grant, "grant", "the place \"" + raw + "\", which is no longer protected, could not be put back as it was: " + err.Message);
                 }
             }
-            SealList(request.SealAll, request, sid, false, "hidden");
-            SealList(request.SealWrite, request, sid, true, "kept unchanged");
-            ApplyList(request.ReadWrite, request.ProtectedRoots, sid, FileSystemRights.Modify, AccessControlType.Allow, true, "read-write");
-            ApplyList(request.ReadOnly, request.ProtectedRoots, sid, FileSystemRights.ReadAndExecute, AccessControlType.Allow, true, "read-only");
+            if (SealList(request.SealAll, request, sid, false, "hidden", write) && !write) return true;
+            if (SealList(request.SealWrite, request, sid, true, "kept unchanged", write) && !write) return true;
+            if (ApplyList(request.ReadWrite, request.ProtectedRoots, sid, FileSystemRights.Modify, AccessControlType.Allow, true, "read-write", write) && !write) return true;
+            return ApplyList(request.ReadOnly, request.ProtectedRoots, sid, FileSystemRights.ReadAndExecute, AccessControlType.Allow, true, "read-only", write);
         }
 
-        private static void SealList(List<string> paths, Request request, SecurityIdentifier sid, bool readOnlyCopy, string what)
+        private static bool SealList(List<string> paths, Request request, SecurityIdentifier sid, bool readOnlyCopy, string what, bool write)
         {
+            bool missing = false;
             foreach (string raw in paths)
             {
                 if (!IsDrivePath(raw)) throw new HelperException(ExitCodes.Grant, "grant", "a " + what + " place is not a full path on a drive");
@@ -921,17 +976,19 @@ namespace Waivebot
                 try
                 {
                     path = Normalize(raw);
-                    Seals.Apply(path, request.Container, sid, readOnlyCopy, request.SealDir);
+                    if (Seals.Apply(path, request.Container, sid, readOnlyCopy, request.SealDir, write)) missing = true;
                 }
                 catch (Exception err)
                 {
                     throw new HelperException(ExitCodes.Grant, "grant", "the protected place \"" + raw + "\" (" + what + ") could not be closed to the container, so nothing was started: " + err.Message);
                 }
             }
+            return missing;
         }
 
-        private static void ApplyList(List<string> paths, List<string> protectedRoots, SecurityIdentifier sid, FileSystemRights rights, AccessControlType type, bool checkPlace, string what)
+        private static bool ApplyList(List<string> paths, List<string> protectedRoots, SecurityIdentifier sid, FileSystemRights rights, AccessControlType type, bool checkPlace, string what, bool write)
         {
+            bool missing = false;
             foreach (string raw in paths)
             {
                 string path;
@@ -951,13 +1008,56 @@ namespace Waivebot
                 }
                 try
                 {
-                    Ensure(path, sid, rights, type);
+                    if (Ensure(path, sid, rights, type, write)) missing = true;
                 }
                 catch (Exception err)
                 {
                     throw new HelperException(ExitCodes.Grant, "grant", "the access rights of \"" + path + "\" (" + what + ") could not be set: " + err.Message);
                 }
             }
+            return missing;
+        }
+    }
+
+    /// <summary>
+    /// One helper at a time changes access lists. A list is read, changed and written back as a whole, and writing
+    /// the one of a folder changes those of everything in it. Two helpers doing so at the same moment (two bots
+    /// that share a folder, one bot's folder inside another's, a start beside the taking away of rights) could each
+    /// write back what they read: an entry would be gone, or a closed place open again. So a start does everything
+    /// it has to change in one turn, and so does "--revoke".
+    /// </summary>
+    internal static class Turn
+    {
+        public static Mutex Take()
+        {
+            Mutex mutex = new Mutex(false, "waivebot-run-rights");
+            try
+            {
+                if (!mutex.WaitOne(110000))
+                {
+                    mutex.Dispose();
+                    throw new InvalidOperationException("another start is still busy with the access rights of a folder");
+                }
+            }
+            catch (AbandonedMutexException)
+            {
+                // The helper that held it was ended. What it left half done at a closed place is found in the
+                // records and done again; the lists it did not come to are as they were.
+            }
+            return mutex;
+        }
+
+        public static void Give(Mutex mutex)
+        {
+            try
+            {
+                mutex.ReleaseMutex();
+            }
+            catch (Exception)
+            {
+                // Not held any more; closing it is all that is left.
+            }
+            mutex.Dispose();
         }
     }
 
@@ -1060,11 +1160,17 @@ namespace Waivebot
         {
             string file = FileFor(sealDir, path);
             if (!File.Exists(file)) return null;
-            string[] lines = File.ReadAllLines(file, Encoding.UTF8);
-            if (lines.Length == 0 || lines[0] != "waivebot-seal 1") throw new InvalidOperationException("the record of this place is not one this program wrote");
+            // Read so that another helper can write or remove the record meanwhile: a look before a start has no turn (Grants.Missing).
+            List<string> lines = new List<string>();
+            using (FileStream stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (StreamReader reader = new StreamReader(stream, Encoding.UTF8))
+            {
+                for (string read = reader.ReadLine(); read != null; read = reader.ReadLine()) lines.Add(read);
+            }
+            if (lines.Count == 0 || lines[0] != "waivebot-seal 1") throw new InvalidOperationException("the record of this place is not one this program wrote");
             SealState state = new SealState();
             state.file = file;
-            for (int i = 1; i < lines.Length; i++)
+            for (int i = 1; i < lines.Count; i++)
             {
                 string line = lines[i];
                 int eq = line.IndexOf('=');
@@ -1323,94 +1429,64 @@ namespace Waivebot
             return true;
         }
 
-        /// <summary>Two starts must not rewrite the same place, or its record, at the same time.</summary>
-        private static Mutex Enter()
-        {
-            Mutex mutex = new Mutex(false, "waivebot-run-seals");
-            try
-            {
-                if (!mutex.WaitOne(60000))
-                {
-                    mutex.Dispose();
-                    throw new InvalidOperationException("another start is still busy with the protected places");
-                }
-            }
-            catch (AbandonedMutexException)
-            {
-                // The start that held it was ended. What it left half done is found in the records and done again.
-            }
-            return mutex;
-        }
-
-        private static void Leave(Mutex mutex)
-        {
-            try
-            {
-                mutex.ReleaseMutex();
-            }
-            catch (Exception)
-            {
-                // Not held any more; closing it is all that is left.
-            }
-            mutex.Dispose();
-        }
-
         /// <summary>
-        /// Closes one place to one container (see the head of this section). Does nothing when it is closed
-        /// already. Throws when the place cannot be closed or is still open afterwards; the caller refuses the start.
+        /// Closes one place to one container (see the head of this section). Returns false, and does nothing, when it
+        /// is closed already; without `write` it only says whether it is not. Throws when the place cannot be closed
+        /// or is still open afterwards; the caller refuses the start.
         /// </summary>
-        public static void Apply(string path, string container, SecurityIdentifier own, bool readOnlyCopy, string sealDir)
+        public static bool Apply(string path, string container, SecurityIdentifier own, bool readOnlyCopy, string sealDir, bool write)
         {
             bool isDirectory = Directory.Exists(path);
             if (!isDirectory && !File.Exists(path)) throw new FileNotFoundException("it does not exist", path);
             string mode = readOnlyCopy ? "write" : "all";
-            Mutex mutex = Enter();
-            try
+            RawSecurityDescriptor now = Read(path, isDirectory);
+            bool cutOff = IsProtected(now);
+            SealState state = SealState.Load(sealDir, path);
+            // Whether the list is known to be as the record says: taken down just now, or still exactly as
+            // this program last left it. Only then may the record later be put back as a whole.
+            bool known;
+            if (state == null || !cutOff)
             {
-                RawSecurityDescriptor now = Read(path, isDirectory);
-                bool cutOff = IsProtected(now);
-                SealState state = SealState.Load(sealDir, path);
-                // Whether the list is known to be as the record says: taken down just now, or still exactly as
-                // this program last left it. Only then may the record later be put back as a whole.
-                bool known;
-                if (state == null || !cutOff)
-                {
-                    // First time here; or the place takes what its folder hands down again (the owner opened it,
-                    // or an earlier start was ended before it wrote anything): what it looks like now is "before".
-                    SealState fresh = SealState.Fresh(sealDir, path);
-                    if (state != null) fresh.Containers = state.Containers;
-                    fresh.ProtectedBefore = cutOff;
-                    fresh.Before = Text(now);
-                    state = fresh;
-                    known = true;
-                }
-                else
-                {
-                    known = state.Written.Length > 0 && state.Written == Text(now);
-                }
-                RawAcl next = Sealed(now.DiscretionaryAcl, cutOff, own, readOnlyCopy, isDirectory);
-                string was;
-                if (cutOff && Same(now.DiscretionaryAcl, next) && state.Containers.TryGetValue(container, out was) && was == mode + " applied") return;
-
-                // Written down BEFORE the place is touched: a list that was changed and not recorded could never be put back.
-                state.Containers[container] = mode + " pending";
-                // Until the new list is read back, nothing is known about what is on the disk.
-                state.Written = "";
-                state.Save();
-                Write(path, next, true);
-
-                RawSecurityDescriptor after = Read(path, isDirectory);
-                if (!IsProtected(after)) throw new InvalidOperationException("it is still open to what its folder hands down");
-                string open = StillOpen(after.DiscretionaryAcl, own, readOnlyCopy);
-                if (open != null) throw new InvalidOperationException(open);
-                state.Containers[container] = mode + " applied";
-                state.Written = known ? Text(after) : "";
-                state.Save();
+                // First time here; or the place takes what its folder hands down again (the owner opened it,
+                // or an earlier start was ended before it wrote anything): what it looks like now is "before".
+                SealState fresh = SealState.Fresh(sealDir, path);
+                if (state != null) fresh.Containers = state.Containers;
+                fresh.ProtectedBefore = cutOff;
+                fresh.Before = Text(now);
+                state = fresh;
+                known = true;
             }
-            finally
+            else
             {
-                Leave(mutex);
+                known = state.Written.Length > 0 && state.Written == Text(now);
             }
+            RawAcl next = Sealed(now.DiscretionaryAcl, cutOff, own, readOnlyCopy, isDirectory);
+            string was;
+            if (cutOff && Same(now.DiscretionaryAcl, next) && state.Containers.TryGetValue(container, out was) && was == mode + " applied") return false;
+            if (!write) return true;
+
+            // Written down BEFORE the place is touched: a list that was changed and not recorded could never be put back.
+            state.Containers[container] = mode + " pending";
+            // Until the new list is read back, nothing is known about what is on the disk.
+            state.Written = "";
+            state.Save();
+            Write(path, next, true);
+
+            RawSecurityDescriptor after = Read(path, isDirectory);
+            if (!IsProtected(after)) throw new InvalidOperationException("it is still open to what its folder hands down");
+            string open = StillOpen(after.DiscretionaryAcl, own, readOnlyCopy);
+            if (open != null) throw new InvalidOperationException(open);
+            state.Containers[container] = mode + " applied";
+            state.Written = known ? Text(after) : "";
+            state.Save();
+            return true;
+        }
+
+        /// <summary>Whether the place is written down as closed for this container.</summary>
+        public static bool Holds(string path, string container, string sealDir)
+        {
+            SealState state = SealState.Load(sealDir, path);
+            return state != null && state.Containers.ContainsKey(container);
         }
 
         /// <summary>
@@ -1420,60 +1496,52 @@ namespace Waivebot
         /// </summary>
         public static void Release(string path, string container, SecurityIdentifier own, string sealDir, bool revoking)
         {
-            Mutex mutex = Enter();
-            try
+            bool isDirectory = Directory.Exists(path);
+            bool exists = isDirectory || File.Exists(path);
+            SealState state = SealState.Load(sealDir, path);
+            if (state == null || !state.Containers.ContainsKey(container))
             {
-                bool isDirectory = Directory.Exists(path);
-                bool exists = isDirectory || File.Exists(path);
-                SealState state = SealState.Load(sealDir, path);
-                if (state == null || !state.Containers.ContainsKey(container))
-                {
-                    // Not closed for this container (any more). Only when all its rights are being taken away
-                    // is an entry of its own, which the app may have asked for on this very place, removed.
-                    if (exists && revoking) Grants.Revoke(path, own);
-                    return;
-                }
-                state.Containers.Remove(container);
-                bool last = state.Containers.Count == 0;
-                if (exists)
-                {
-                    RawSecurityDescriptor now = Read(path, isDirectory);
-                    // Nobody changed the list since this program last wrote it.
-                    bool untouched = state.Written.Length > 0 && state.Written == Text(now);
-                    RawAcl before = state.Before.Length > 0 ? new RawSecurityDescriptor(state.Before).DiscretionaryAcl : null;
-                    if (!last || !IsProtected(now))
-                    {
-                        // Still needed by another container, or opened to its folder again by the owner in the
-                        // meantime: this container's own entry is all there is to take away.
-                        Grants.Revoke(path, own);
-                        state.Written = untouched ? Text(Read(path, isDirectory)) : "";
-                    }
-                    else if (untouched && before != null)
-                    {
-                        // The record is the truth (see "PUTTING IT BACK"). A place that was cut off before stays
-                        // cut off, with exactly the entries it had; any other is opened to its folder again.
-                        RawAcl exact = AsBefore(before, own, state.ProtectedBefore);
-                        if (!state.ProtectedBefore) Write(path, exact, false);
-                        else if (!Same(now.DiscretionaryAcl, exact)) Write(path, exact, true);
-                    }
-                    else if (state.ProtectedBefore)
-                    {
-                        // Cut off by the owner before this program came, and changed since: it stays cut off, as
-                        // it is now, without this container's entry.
-                        Grants.Revoke(path, own);
-                    }
-                    else
-                    {
-                        Write(path, Restored(now.DiscretionaryAcl, before, own), false);
-                    }
-                }
-                if (last) state.Delete();
-                else state.Save();
+                // Not closed for this container (any more). Only when all its rights are being taken away
+                // is an entry of its own, which the app may have asked for on this very place, removed.
+                if (exists && revoking) Grants.Revoke(path, own);
+                return;
             }
-            finally
+            state.Containers.Remove(container);
+            bool last = state.Containers.Count == 0;
+            if (exists)
             {
-                Leave(mutex);
+                RawSecurityDescriptor now = Read(path, isDirectory);
+                // Nobody changed the list since this program last wrote it.
+                bool untouched = state.Written.Length > 0 && state.Written == Text(now);
+                RawAcl before = state.Before.Length > 0 ? new RawSecurityDescriptor(state.Before).DiscretionaryAcl : null;
+                if (!last || !IsProtected(now))
+                {
+                    // Still needed by another container, or opened to its folder again by the owner in the
+                    // meantime: this container's own entry is all there is to take away.
+                    Grants.Revoke(path, own);
+                    state.Written = untouched ? Text(Read(path, isDirectory)) : "";
+                }
+                else if (untouched && before != null)
+                {
+                    // The record is the truth (see "PUTTING IT BACK"). A place that was cut off before stays
+                    // cut off, with exactly the entries it had; any other is opened to its folder again.
+                    RawAcl exact = AsBefore(before, own, state.ProtectedBefore);
+                    if (!state.ProtectedBefore) Write(path, exact, false);
+                    else if (!Same(now.DiscretionaryAcl, exact)) Write(path, exact, true);
+                }
+                else if (state.ProtectedBefore)
+                {
+                    // Cut off by the owner before this program came, and changed since: it stays cut off, as
+                    // it is now, without this container's entry.
+                    Grants.Revoke(path, own);
+                }
+                else
+                {
+                    Write(path, Restored(now.DiscretionaryAcl, before, own), false);
+                }
             }
+            if (last) state.Delete();
+            else state.Save();
         }
     }
 
@@ -1790,10 +1858,21 @@ namespace Waivebot
             bool deleteProfile = doc.TryGetValue("deleteProfile", out deleteValue) && deleteValue is bool && (bool)deleteValue;
 
             int failed = 0;
-            IntPtr sid = Container.DeriveSid(name);
+            Mutex turn;
             try
             {
+                turn = Turn.Take();
+            }
+            catch (InvalidOperationException err)
+            {
+                throw new HelperException(ExitCodes.Revoke, "revoke", err.Message);
+            }
+            IntPtr sid = IntPtr.Zero;
+            try
+            {
+                sid = Container.DeriveSid(name);
                 SecurityIdentifier identity = new SecurityIdentifier(sid);
+                // The folders first, the closed places after them: see Grants.Missing.
                 if (paths != null)
                 {
                     foreach (object item in paths)
@@ -1838,7 +1917,8 @@ namespace Waivebot
             }
             finally
             {
-                Native.FreeSid(sid);
+                if (sid != IntPtr.Zero) Native.FreeSid(sid);
+                Turn.Give(turn);
             }
             if (deleteProfile)
             {
@@ -1924,6 +2004,7 @@ namespace Waivebot
         {
             Request request = new Request();
             request.Nonce = "5e1f7e57";
+            request.Alone = true;
             request.Container = container;
             request.Program = copy;
             request.CommandLine = Launcher.Quote(copy) + " " + arguments;
@@ -1960,7 +2041,7 @@ namespace Waivebot
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(sealedFile));
                     File.WriteAllText(sealedFile, "closed");
-                    Seals.Apply(Path.GetDirectoryName(sealedFile), container, identity, false, sealDir);
+                    Seals.Apply(Path.GetDirectoryName(sealedFile), container, identity, false, sealDir, true);
                     Report("sealed-set", true, "");
                 }
                 catch (Exception err)
@@ -1970,7 +2051,7 @@ namespace Waivebot
                 try
                 {
                     File.WriteAllText(deniedFile, "denied");
-                    Grants.Ensure(deniedFile, identity, FileSystemRights.FullControl, AccessControlType.Deny);
+                    Grants.Ensure(deniedFile, identity, FileSystemRights.FullControl, AccessControlType.Deny, true);
                 }
                 catch (Exception)
                 {

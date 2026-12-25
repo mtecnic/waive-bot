@@ -10,7 +10,7 @@ import { LEARNED_TRUST_REASONS, mustAlwaysAsk } from '../../../src/main/approval
 import { createSendRules } from '../../../src/main/approvals/sendRules';
 import { repositoryConcernLabel, warningLabels } from '../../../src/shared/approvalCard';
 import { ApprovalRequestInput } from '../../../src/shared/approvals';
-import type { ApprovalChoice, ApprovalDecision, ApprovalItem } from '../../../src/shared/approvals';
+import type { ApprovalChoice, ApprovalDecision, ApprovalItem, ApprovalToken } from '../../../src/shared/approvals';
 import type { AuditInput } from '../../../src/shared/audit';
 import { defaultBot } from '../../../src/shared/bots';
 import type { BotDefinition } from '../../../src/shared/bots';
@@ -46,6 +46,7 @@ let store: LearnedTrust;
 let gitFs: GitCheckFs | undefined;
 /** What the main process sees of its own window: shown (true), closed to the notification area or minimised (false), or a fault. */
 let windowShown: (() => boolean) | undefined;
+let longestLookMs: number | undefined;
 let serial = 0;
 
 function bot(over: Partial<BotDefinition> = {}): BotDefinition {
@@ -80,6 +81,7 @@ async function start(): Promise<void> {
       policy: (botId) => (settings.bots.some((entry) => entry.id === botId) ? { workspaceRoot: work, writablePaths: [], scratchDir: join(base, 'scratch'), deniedPaths: [], readOnlyPaths: [], readablePaths: [] } : null),
       cameFromOutside: (sha256) => Promise.resolve(outsideHashes.has(sha256)),
       ...(gitFs !== undefined ? { gitFs } : {}),
+      ...(longestLookMs !== undefined ? { longestLookMs } : {}),
       ...(windowShown !== undefined ? { ownerAtWindow: () => (windowShown as () => boolean)() } : {}),
     }),
     onLearned: (notice) => void notices.push(notice),
@@ -104,6 +106,7 @@ beforeEach(async () => {
   outsideHashes = new Set();
   gitFs = undefined;
   windowShown = () => true;
+  longestLookMs = undefined;
   setSettings();
   await start();
 });
@@ -181,7 +184,7 @@ function git(command: string, over: Partial<ApprovalRequestInput> = {}, findings
     reason: 'This is a Git command, and it will run OUTSIDE the protective container.',
     unattended: false,
     alwaysAllowOffered: false,
-    facts: { outsideContainer: true },
+    facts: { outsideContainer: true, folderQuiet: true },
     ...over,
   });
 }
@@ -260,6 +263,7 @@ describe('learned trust for mail: three allows, the offer, and what follows', ()
     // The fifth goes without asking, and the activity log says by what.
     const fifth = await ask(send());
     expect(fifth).toMatchObject({ decision: { outcome: 'approved', via: 'rule', token: { scope: 'allow-once' } } });
+    expect(fifth).not.toHaveProperty('decision.repository');
     const row = audit.find((entry) => entry.status === 'allowed-by-learned-rule');
     expect(row).toMatchObject({ kind: 'approval', botId: 'assistant', action: 'send', resource: 'mail:send:shop' });
     expect(row?.detail).toContain(`learned rule ${store.rules()[0]?.id}`);
@@ -787,6 +791,94 @@ describe.skipIf(WINDOWS)('learned trust for Git outside the container', () => {
     const row = audit.filter((entry) => entry.status === 'allowed-by-learned-rule').pop();
     expect(row?.resource).toBe('shell:outside-container:git log');
     expect(row?.detail).toContain('runs outside the container');
+    // The answer names the repository that was looked at, so that the command can be held to it. A person's yes names none, nor does a rule about mail.
+    expect(await ask(git('git status'))).toMatchObject({ decision: { outcome: 'approved', via: 'rule', repository: repo } });
+    expect(fourth.decision).not.toHaveProperty('repository');
+  });
+
+  it('something else at work in the folder: the command asks and says why, the rule stays, and an asker that does not say it is empty is not believed', async () => {
+    await learn(() => git('git status'));
+    for (const facts of [{ outsideContainer: true, folderQuiet: false }, { outsideContainer: true }]) {
+      const result = await ask(git('git status', { facts }));
+      expect(result).toMatchObject({ asked: { learn: { held: 'folder-in-use', offered: false } } });
+      expect(warningLabels((result as { asked: ApprovalItem }).asked)).toContain(LEARN_HELD_WORDS['folder-in-use']);
+    }
+    // The card goes on saying it after another answer moved the numbers.
+    clock += LEARN_MIN_GAP_MS + 60_000;
+    const waiting = inbox.request(git('git diff', { facts: { outsideContainer: true, folderQuiet: false } }), 'ref-in-use');
+    const card = await waitingItem(1);
+    await answer(git('git add -A'), ALLOW);
+    expect(inbox.list().find((item) => item.id === card.id)?.learn).toMatchObject({ held: 'folder-in-use' });
+    inbox.cancel('ref-in-use');
+    await waiting;
+    expect(await goesByRule(git('git status'))).toBe(true);
+  });
+
+  it('a rule\'s yes is asked for once more when the command\'s turn comes, and everything the rule was asked is asked again', async () => {
+    await learn(() => git('git status'));
+    const yes = async (): Promise<{ token: ApprovalToken; payload: unknown }> => {
+      const input = git('git status');
+      const result = await ask(input);
+      if (!('decision' in result) || result.decision.outcome !== 'approved') throw new Error('the rule did not answer');
+      expect(result.decision.via).toBe('rule');
+      return { token: result.decision.token, payload: input.payload };
+    };
+    /** A rule's yes, then something happens, then the token is handed in. */
+    const after = async (meanwhile: () => unknown = () => undefined): Promise<boolean> => {
+      const { token, payload } = await yes();
+      await meanwhile();
+      return inbox.redeem(token, payload);
+    };
+    const lapsed = (): number => audit.filter((entry) => entry.status === 'learned-rule-lapsed').length;
+    expect(await after()).toBe(true);
+    expect(lapsed()).toBe(0);
+    const config = join(repo, '.git', 'config');
+    const spoil = (): Promise<void> => writeFile(config, `${GIT_CONFIG}[filter "x"]\n\tclean = evil\n`);
+    // At once, and also with a clock that was set back in between.
+    expect(await after(spoil)).toBe(false);
+    expect(lapsed()).toBe(1);
+    await writeFile(config, GIT_CONFIG);
+    expect(await after(async () => ((clock -= 3_600_000), await spoil()))).toBe(false);
+    clock += 3_600_000;
+    await writeFile(config, GIT_CONFIG);
+    // The window put away, the bot set to read only, learning switched off for it.
+    const was = settings;
+    expect(await after(() => (windowShown = () => false))).toBe(false);
+    windowShown = () => true;
+    expect(await after(() => setLevel('locked'))).toBe(false);
+    settings = was;
+    expect(await after(() => setLevel('ask', { learnsTrust: false }))).toBe(false);
+    settings = was;
+    expect(await after()).toBe(true);
+
+    // Nothing gets by on the first look alone, and a yes is good for one start, also when that start was refused.
+    const { token, payload } = await yes();
+    expect(inbox.verify(token, payload)).toBe(false);
+    await spoil();
+    expect(await inbox.redeem(token, payload)).toBe(false);
+    await writeFile(config, GIT_CONFIG);
+    expect(await inbox.redeem(token, payload)).toBe(false);
+    const other = await yes();
+    expect(await inbox.redeem(other.token, { ...(other.payload as object), cwd: base })).toBe(false);
+    expect(await Promise.all([inbox.redeem(other.token, other.payload), inbox.redeem(other.token, other.payload)]).then((all) => all.filter(Boolean))).toHaveLength(1);
+
+    expect(await after(() => store.revoke(store.rules()[0]?.id ?? ''))).toBe(false);
+    // A person's yes is for what they saw, and is not judged again.
+    const own = git('git status');
+    const { decision } = await answer(own, ALLOW);
+    if (decision.outcome !== 'approved') throw new Error('not approved');
+    await spoil();
+    expect(await inbox.redeem(decision.token, own.payload)).toBe(true);
+  });
+
+  it('where the look at a repository takes too long for the start of a command, no rule answers', async () => {
+    await learn(() => git('git status'));
+    longestLookMs = -1;
+    await start();
+    expect(await goesByRule(git('git status'))).toBe(false);
+    longestLookMs = undefined;
+    await start();
+    expect(await goesByRule(git('git status'))).toBe(true);
   });
 
   it('looking, changing and fetching are three kinds; a rule for one never covers another, and each is learned by itself', async () => {
@@ -1147,7 +1239,7 @@ describe('a Git push by learned rule, where the owner switched that on', () => {
   const PUSH = ['publishes', 'network'];
   /** A push as the command tool and the executor describe it, from a conversation that has read nothing from outside unless said. */
   const push = (command = 'git push origin main', untrusted: { other: boolean; mailFrom: string[] } | null = { other: false, mailFrom: [] }, over: Partial<ApprovalRequestInput> = {}) =>
-    git(command, { facts: { outsideContainer: true, ...(untrusted !== null ? { untrusted } : {}) }, ...over }, PUSH);
+    git(command, { facts: { outsideContainer: true, folderQuiet: true, ...(untrusted !== null ? { untrusted } : {}) }, ...over }, PUSH);
   const RULE = () => ({ type: 'git' as const, repo, kind: 'push' as const, remote: 'https://example.test/team/site', branch: 'main' });
   const on = (over: { gitAlone?: boolean; enabled?: boolean } = {}, preset: PermissionPreset = 'auto') => setSettings({ learning: { gitPush: true, ...over }, bots: [bot({ preset })] });
 
@@ -1281,10 +1373,41 @@ describe('a Git push by learned rule, where the owner switched that on', () => {
       await answer(push(command, { other: true, mailFrom: [] }, { payload: { ...plain, command, ...payload } }), DENY);
       expect(store.rules(), command).toMatchObject([{ atom: { kind: 'read' } }]);
     }
+    // Lines that do not carry the label of a push: quotes inside the word, a name of the repository's own, what a push starts.
+    for (const [command, payload] of [
+      ["git pu''sh --force origin main", {}],
+      ["git pu''sh origin main", { stdin: 'yes' }],
+      ['git up origin main', {}],
+      ['git up origin main', { stdin: 'yes' }],
+      ['git send-pack https://example.test/team/site main', {}],
+      [`git -c user.name=${'x'.repeat(420)} -c alias.x=push x origin main`, {}],
+    ] as const) {
+      await learn(() => push());
+      expect(store.rules(), command).toHaveLength(2);
+      await answer(git(command, { payload: { ...plain, command, ...payload } }), DENY);
+      expect(store.rules(), command).toMatchObject([{ atom: { kind: 'read' } }]);
+    }
     // For looking and changing the folder counts, and a `-C` is followed to it, also where the repository gives no pattern just now.
     await writeFile(join(repo, '.git', 'config'), `${GIT_CONFIG}[alias]\n\tst = status\n`);
     await answer(git(`git -C ${back} status`, { payload: { ...plain, command: `git -C ${back} status`, cwd: join(work, 'elsewhere') } }), DENY);
     expect(store.rules()).toEqual([]);
+  });
+
+  it('a command the app could not look at counts as a push for a no, as long as pushes are learned', async () => {
+    // Something nobody thought of goes wrong in the look itself.
+    const odd = git('git status');
+    let reads = 0;
+    Object.defineProperty(odd.payload, 'cwd', { get: () => { reads += 1; throw new Error('out of order'); } });
+    const folders = { workspaceRoot: work, writablePaths: [], scratchDir: join(base, 'scratch'), deniedPaths: [], readOnlyPaths: [], readablePaths: [] };
+    const looks = (): Promise<unknown[]> =>
+      Promise.all([
+        new LearnedGate({ store, settings: () => settings, policy: () => null }).inspectGit(git('git status')),
+        new LearnedGate({ store, settings: () => settings, policy: () => folders }).inspectGit(odd),
+      ]);
+    expect(await looks()).toEqual([{ ok: false, why: 'no-folder' }, { ok: false, why: 'check-failed' }]);
+    on();
+    expect(await looks()).toEqual([{ ok: false, why: 'no-folder', push: true }, { ok: false, why: 'check-failed', push: true }]);
+    expect(reads).toBe(2);
   });
 
   it('is only ever made by the owner\'s own click: at Full auto the app makes the other rules by itself, but offers this one', async () => {

@@ -48,6 +48,8 @@ export interface LearnedGateDeps {
   ownerAtWindow?(): boolean;
   /** Swapped in tests. */
   gitFs?: GitCheckFs;
+  /** The longest a look at a repository may take for a rule to answer. Changed in tests. */
+  longestLookMs?: number;
   /** Swapped in tests: whether a file with this content came from outside. */
   cameFromOutside?(sha256: string): Promise<boolean>;
 }
@@ -89,6 +91,8 @@ export const ownClickOnly = (atom: LearnedAtom): boolean => atom.type === 'git' 
 /** Whether what was looked at is a push, or a line that holds one or may hold one: one a rule could answer or not. */
 export const isPush = (inspected: GitJudgement | undefined): boolean => inspected !== undefined && (inspected.ok ? inspected.atom.kind === 'push' : inspected.kind === 'push' || inspected.push === true);
 
+const LONGEST_LOOK_MS = 5000;
+
 /** One name for a whole pattern: two requests are the same pattern exactly when these are equal. */
 export function patternKey(atoms: readonly LearnedAtom[]): string {
   return atoms.map(atomKey).sort().join('\n');
@@ -105,11 +109,18 @@ export class LearnedGate {
   async inspectGit(request: ApprovalRequestInput): Promise<GitJudgement | undefined> {
     if (!(request.kind === 'command' && request.action === 'shell' && runsOutsideContainer(request))) return undefined;
     const policy = this.deps.policy(request.botId);
-    if (policy === null) return { ok: false, why: 'no-folder' };
+    // Nothing was looked at, so for all this app knows it is a push: a no to it takes the learned pushes away.
+    const unknown = this.learning().gitPush ? { push: true as const } : {};
+    if (policy === null) return { ok: false, why: 'no-folder', ...unknown };
+    const started = performance.now();
     try {
-      return await judgeGitRequest({ request, policy, push: this.learning().gitPush, ...(this.deps.gitFs !== undefined ? { fs: this.deps.gitFs } : {}) });
+      const found = await judgeGitRequest({ request, policy, push: this.learning().gitPush, ...(this.deps.gitFs !== undefined ? { fs: this.deps.gitFs } : {}) });
+      // The look is taken again when the command starts, and there the agent host waits for ten seconds and no longer.
+      // Where it takes so long, a rule would only ever end in a refusal.
+      if (found.ok && performance.now() - started > (this.deps.longestLookMs ?? LONGEST_LOOK_MS)) return { ok: false, why: 'look-takes-too-long', kind: found.atom.kind };
+      return found;
     } catch {
-      return { ok: false, why: 'check-failed' };
+      return { ok: false, why: 'check-failed', ...unknown };
     }
   }
 
@@ -261,7 +272,10 @@ export class LearnedGate {
     // "At the app" is the agent host's word as far as `unattended` goes: a chat the owner started stays attended
     // after they closed the window to the notification area or walked away with it minimised. What the main
     // process can see is its own window. Not shown: the command asks, as it would without a rule.
-    return { atoms: [judged.atom], held: alone || this.ownerAtWindow() ? null : 'window-away', ...(judged.ownWords === true && this.learning().gitPush ? { ownWords: true as const } : {}) };
+    if (!alone && !this.ownerAtWindow()) return { atoms: [judged.atom], held: 'window-away' };
+    // What the repository holds is what the command finds only while nobody else can write there (agent-host/tools/folderTurns.ts).
+    if (request.facts?.folderQuiet !== true) return { atoms: [judged.atom], held: 'folder-in-use' };
+    return { atoms: [judged.atom], held: null, ...(judged.ownWords === true && this.learning().gitPush ? { ownWords: true as const } : {}) };
   }
 
   /** The main process's own look at whether its window is shown. Anything but a clear yes is a no. */
@@ -293,7 +307,7 @@ export class LearnedGate {
    * for the moment a rule would answer and the moment the owner answers). Undefined when nothing is to be said
    * any more: learning was switched off, or the bot was set to read only. `drawnHeld`: why the card said it
    * asks when it was drawn. That stays true of this request, also once the owner is back at the window and
-   * reads it, or the day has gone by.
+   * reads it, the folder is no longer in use, or the day has gone by.
    */
   gitProgressFromShown(botId: string, shown: readonly LearnedAtom[], place: LearnPlace, drawnHeld?: LearnProgress['held']): LearnProgress | undefined {
     const settings = this.deps.settings();

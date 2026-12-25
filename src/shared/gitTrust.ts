@@ -1069,7 +1069,7 @@ export function pushConfigProblem(entries: readonly GitConfigEntry[], branch: st
  * nothing but zeros, which to Git means "no commit": a push of that branch then deletes the one on the server.
  */
 export function branchFileIsCommit(text: string): boolean {
-  return /^(?:[0-9a-f]{40}|[0-9a-f]{64})(?:\r?\n)?$/.test(text) && !/^0+\s*$/.test(text);
+  return /^[0-9a-f]{40}(?:\r?\n)?$/.test(text) && !/^0+\s*$/.test(text);
 }
 
 /** Whether a `packed-refs` file lists this branch, once, with a commit. Listed twice, Git and this reader could take different lines. */

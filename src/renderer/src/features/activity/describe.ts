@@ -1,5 +1,6 @@
 import type { AuditEntry, AuditKind, AuditVerifyResult } from '../../../../shared/audit';
 import { describeFailedCall } from '../../../../shared/modelErrors';
+import { MODEL_OFFERS } from '../../../../shared/modelOffers';
 import { TOOL_WORDS, UNKNOWN_TOOL_WORDS } from '../chat/statusCopy';
 
 const KIND_LABELS: Record<AuditKind, string> = {
@@ -261,6 +262,10 @@ export function describeEntry(entry: Pick<AuditEntry, 'kind' | 'status' | 'tool'
           return `${bot} was let through to ${what} by a standing permission you gave.`;
         case 'allowed-by-learned-rule':
           return `${bot} was let through to ${what} without asking, because you chose to stop being asked for exactly that.`;
+        case 'learned-rule-lapsed':
+          return `${bot} was let through to ${what} without asking, and then had to wait its turn. By then something had changed, so it was not done. It can ask again.`;
+        case 'allowed-by-sheet-tick':
+          return `${bot} was let through to ${what} without asking, because you ticked "Bots may add rows here without asking" for that spreadsheet.`;
         case 'denied-by-user':
           return `You said no when ${bot} asked to ${what}.`;
         case 'dismissed':
@@ -275,6 +280,11 @@ export function describeEntry(entry: Pick<AuditEntry, 'kind' | 'status' | 'tool'
           return `${bot} asked to ${what}.`;
       }
     case 'grant':
+      if (entry.action === 'sheet-rows-unasked') {
+        return entry.status === 'switched-on'
+          ? 'You let bots add rows to one of your Google spreadsheets without asking.'
+          : 'Bots ask again before they add rows to one of your Google spreadsheets: you took the tick away, signed in again or out, or the spreadsheet, its connection or the right to change it is gone.';
+      }
       if (entry.status === 'allowed-always') return `You gave ${bot} a standing permission to ${what}.`;
       if (entry.status === 'allowed-next-run') return `You allowed ${bot} to ${what} the next time it runs, exactly as shown to you.`;
       if (entry.status === 'revoked') return `You took back a permission from ${bot}: to ${what}.`;
@@ -330,7 +340,7 @@ export function describeEntry(entry: Pick<AuditEntry, 'kind' | 'status' | 'tool'
       const who = tested ? 'You' : bot;
       const worked = entry.status === 'ok' || entry.status === 'ok-truncated' || /^http-2\d\d$/.test(entry.status);
       const [did, toDo] =
-        entry.action === 'db-write' || entry.action === 'test-call-write'
+        entry.action === 'db-write' || entry.action === 'test-call-write' || entry.action === 'sheets-add-rows' || entry.action === 'sheets-change-cells'
           ? ['changed something in', 'change something in']
           : entry.action === 'db-schema'
             ? ['looked at what is in', 'look at what is in']
@@ -343,7 +353,7 @@ export function describeEntry(entry: Pick<AuditEntry, 'kind' | 'status' | 'tool'
       return describeBrowserRow(entry, bot);
     case 'model':
       // What went wrong and the shape of the request, from the counts the host wrote down. Never any of its text.
-      return describeFailedCall(entry.status, entry.detail) ?? `${kindSentence(entry.kind)} This time: ${lower(statusWords(entry.status))}.`;
+      return describeModelDownload(entry) ?? describeFailedCall(entry.status, entry.detail) ?? `${kindSentence(entry.kind)} This time: ${lower(statusWords(entry.status))}.`;
     case 'fleet': {
       // A goal's lines say what happened in a sentence of their own; the rest of the team's lines are worded as before.
       const goal = describeGoalRow(entry, bot) ?? describeCarryOnRow(entry, bot);
@@ -369,6 +379,22 @@ export function describeEntry(entry: Pick<AuditEntry, 'kind' | 'status' | 'tool'
       return `${kindSentence(entry.kind)} This time: ${lower(statusWords(entry.status))}.`;
     default:
       return `${kindLabel(entry.kind)}: ${lower(statusWords(entry.status))}.`;
+  }
+}
+
+/** One line of the record about a model the owner had Ollama download, or null for a line that is not one. The name comes from the app's own list. */
+function describeModelDownload(entry: Pick<AuditEntry, 'action' | 'status' | 'resource'>): string | null {
+  if (entry.action !== 'model-download') return null;
+  const model = MODEL_OFFERS.find((row) => row.tag === entry.resource)?.label ?? 'a model';
+  switch (entry.status) {
+    case 'started':
+      return `You asked Ollama to download ${model}.`;
+    case 'done':
+      return `Ollama finished downloading ${model}.`;
+    case 'cancelled':
+      return `The download of ${model} was stopped.`;
+    default:
+      return `The download of ${model} did not finish.`;
   }
 }
 

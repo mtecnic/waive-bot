@@ -25,6 +25,9 @@ import type { LoopProfile } from '../profile';
 import { stoppedByAppClosing } from '../runs/runRegistry';
 import { takenInBy } from '../runs/turnState';
 import { coerceArgs } from './argShape';
+import { botWritableRoots } from './builtin/gitRoute';
+import { createFolderTurns } from './folderTurns';
+import type { FolderTurns, FolderUser } from './folderTurns';
 import type { ConcurrencyGate, RateLimiter } from './guardrails';
 import { configuredFor } from './offer';
 import { shouldSpill } from '../context/spillStore';
@@ -36,9 +39,13 @@ export interface ToolExecutorOptions {
   registry: ToolRegistry;
   rateLimiter: RateLimiter;
   gate: ConcurrencyGate;
+  /** Who is at work in which folders. One for the whole host: conversations and bots can share a folder. */
+  folders?: FolderTurns;
   spill: SpillStore;
   profile: LoopProfile;
   log: Log;
+  /** How long a Git command waits for the folder to itself, before the owner would be asked and once its turn has come; and how long any other call waits for such a command. Changed in tests. */
+  folderWaits?: { asking: number; starting: number; writing: number };
   /** How long a tool is given to return after it was told to stop, before the executor stops waiting for it. */
   settleGraceMs?: number;
 }
@@ -73,6 +80,7 @@ const DENIED_BECAUSE: ReadonlyMap<string, readonly [key: RefusalKey, summary: st
   ['home-secure-unattended', ['homeNeedsOwner', HOME_NEEDS_OWNER_SUMMARY]],
   ['connection-removed', ['connectionChanged', 'Not done: the connection was removed']],
   ['connection-moved', ['connectionChanged', 'Not done: the address of the connection was changed']],
+  ['connection-narrowed', ['connectionNarrowed', 'Not done: the connection no longer covers this']],
   ['calendar-removed', ['calendarRemoved', 'Not done: bots may no longer use that calendar']],
 ]);
 
@@ -82,6 +90,21 @@ const DENIED_BECAUSE: ReadonlyMap<string, readonly [key: RefusalKey, summary: st
  */
 function callLabel(call: PendingCall): { callId: string } | Record<string, never> {
   return call.id !== '' && call.id.length <= MAX_CALL_ID_CHARS ? { callId: call.id } : {};
+}
+
+// `writing` is a little more than such a command may take (RULE_GIT_TIMEOUT_MS, builtin/shell.ts), and less than an approval lasts (5 minutes).
+const FOLDER_WAITS = { asking: 3000, starting: 10_000, writing: 270_000 } as const;
+
+/** Kinds of tools that change something elsewhere than in a folder of the bot's. `fleet` starts helpers, whose own calls count. */
+const NOT_IN_FOLDERS: ReadonlySet<string> = new Set(['fleet', 'browser', 'mail', 'calendar']);
+function writesInFolders(spec: AnyToolSpec): boolean {
+  return spec.writesFiles === true || (spec.effect === 'write' && !NOT_IN_FOLDERS.has(spec.category));
+}
+
+/** The folders a call may write in, or null where the policy does not say: that counts as everywhere. */
+function foldersOf(policy: ToolRunContext['policy']): string[] | null {
+  const { workspaceRoot, writablePaths, scratchDir } = policy as Partial<ToolRunContext['policy']>;
+  return workspaceRoot === undefined || writablePaths === undefined || scratchDir === undefined ? null : botWritableRoots({ workspaceRoot, writablePaths, scratchDir });
 }
 
 const PREVIEW_CHARS = 600;
@@ -188,6 +211,7 @@ interface Outcome {
   ok: boolean;
   modelText: string;
   summary: string;
+  modelSummary?: string;
   preview?: string;
   ui?: ExecutedCall['ui'];
   images?: ExecutedCall['images'];
@@ -208,7 +232,7 @@ interface AuditFacts {
  * The one path every tool call takes, in a fixed order:
  *
  *   lookup, enabled and granted, input size, coerce, validate, outward
- *   content policy, approval, rate limit, concurrency slot, run (under the
+ *   content policy, approval, rate limit, folder turn, concurrency slot, run (under the
  *   tool's time limit and the run's stop signal), bound output, post-check,
  *   audit.
  *
@@ -219,7 +243,10 @@ interface AuditFacts {
  *
  * The rate-limit window and the concurrency slot are taken only after the
  * approval is in: a request can wait for its answer for hours, and must hold
- * neither while it does.
+ * neither while it does. One kind of tool counts for the rate limit before
+ * it: one that has to ask a service on the network in order to say what it
+ * would do (`approvalReads`). Otherwise a bot could have a service asked
+ * without end by asking for changes that are refused.
  */
 /**
  * The result limits of the profile a run works on, by the context its calls
@@ -250,6 +277,8 @@ function withoutOutside(meta: NonNullable<ToolOutput['meta']>): NonNullable<Tool
 
 export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
   const { registry, rateLimiter, gate, spill, profile, log } = options;
+  const folders = options.folders ?? createFolderTurns();
+  const folderWaits = options.folderWaits ?? FOLDER_WAITS;
   const graceMs = options.settleGraceMs ?? 2000;
   /** Secret values each run was handed, so they are replaced in everything this executor returns for that run. */
   const secretsByRun = new WeakMap<ToolRunContext, string[]>();
@@ -266,14 +295,14 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
    * writes is an input. Where there is no record, the answer is "it has": not known is never "nothing read".
    */
   const MAX_SENDERS_REMEMBERED = 200;
-  const noteTakenIn = (spec: AnyToolSpec, output: ToolOutput, ctx: ToolRunContext, ownWords = false): void => {
+  const noteTakenIn = (spec: AnyToolSpec, output: ToolOutput, ctx: ToolRunContext, how: { framedRefusal?: boolean; ownWords?: boolean } = {}): void => {
     // The main process said of this one command that what it prints is nothing anybody else wrote (ApprovalDecision).
-    if (ownWords && spec.contentKind === 'command') return;
+    if (how.ownWords === true && spec.contentKind === 'command') return;
     const what = output.meta?.outside;
     // A command that may use the network can print whatever it fetched, and so can one that ran outside the
     // container, whatever the bot's network setting says. (A policy that does not say is not "off".)
     const onlineCommand = spec.contentKind === 'command' && (ctx.policy as Partial<ToolRunContext['policy']>).network?.mode !== 'off';
-    const fromOutside = spec.contentKind === 'external' || spec.category === 'fleet' || spec.category === 'fleet-task' || onlineCommand || what === 'content';
+    const fromOutside = how.framedRefusal === true || spec.contentKind === 'external' || spec.category === 'fleet' || spec.category === 'fleet-task' || onlineCommand || what === 'content';
     if (!fromOutside || what === 'none') return;
     try {
       ctx.turnState.update((state) => {
@@ -355,13 +384,18 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
     const ok = output.ok === true;
     // Counted before anything is cut or framed: what the conversation took in is a fact about the call, not about
     // its text. A call that failed counts as well when the tool ran: the error an outside service sent back
-    // is its words, and they reach the model.
-    if (ok || ran) noteTakenIn(spec, output, ctx, ownWords);
+    // is its words, and they reach the model. A tool that refused before anybody was asked has not run, but it may
+    // have looked first (`approvalReads`) and say what it found: which tabs or columns there are, by names other
+    // people chose. It says so itself, by framing them as data; a refusal in the app's own fixed words does not count.
+    const framedRefusal = !ran && output.meta?.dataFramed === true;
+    if (ok || ran || framedRefusal) noteTakenIn(spec, output, ctx, { framedRefusal, ownWords });
     let status: ToolResultStatus = output.status ?? (ok ? 'ok' : 'error');
     // A tool cannot report success and failure at once; `ok` is what is logged, shown and counted.
     if (ok && status !== 'ok') status = 'ok';
     if (!ok && status === 'ok') status = 'error';
     const summary = oneLine(output.summary, 300) || (ok ? `${spec.name} finished` : `${spec.name} failed`);
+    // The page's line may repeat a name out of what was read. In front of the model's text it would stand outside the data frame, as if the app said it.
+    const modelSummary = output.modelSummary === undefined ? undefined : oneLine(output.modelSummary, 300) || (ok ? 'done' : 'not done');
     const limits = limitsByContext.get(ctx) ?? profile.results;
     const exempt = output.meta?.spillExempt === true;
     const durable = output.meta?.durable;
@@ -421,7 +455,7 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
     for (const note of notes) body += `\n[Note: ${note}.]`;
 
     const preview = previewOf(body);
-    const modelText = hasStatusLine(body) ? body : `${statusLine(ok, summary)}\n${body}`;
+    const modelText = hasStatusLine(body) ? body : `${statusLine(ok, modelSummary ?? summary)}\n${body}`;
 
     // The page's payload is checked like any other input and travels beside the model's text, never inside it.
     const ui = output.ui === undefined ? undefined : ToolUiPayload.safeParse(output.ui);
@@ -434,6 +468,7 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
       ok,
       modelText,
       summary,
+      ...(modelSummary !== undefined ? { modelSummary } : {}),
       ...(preview !== '' ? { preview } : {}),
       ...(ui?.success === true ? { ui: ui.data } : {}),
       ...(images !== undefined && images.length > 0 ? { images } : {}),
@@ -531,6 +566,8 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
       return refused('noPolicy', 'policy_refused', 'Not run: this run has no permission settings');
     }
 
+    const user: FolderUser = { botId: ctx.botId, folders: foldersOf(policy) };
+
     // 5. Outward content policy: only what leaves the machine is looked at.
     const outward = checkOutward(spec, args, secrets);
     if (!outward.ok) {
@@ -543,8 +580,26 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
       facts.gate = 'no-approval-rule';
       return refused('noApprovalRule', 'policy_refused', 'Not run: this tool has no approval rule');
     }
+    // Taken only when a call is about to run: one that waits for an answer has used nothing. The exception is a tool
+    // that has to look something up on the network to say what it would do: it counts before that, once for the
+    // whole call, so that asking again and again is slowed down like anything else.
+    const overLimit = (): Outcome | null => {
+      if (spec.rateLimit === undefined) return null;
+      const taken = rateLimiter.take(`${ctx.botId}\u0000${spec.name}`, spec.rateLimit);
+      if (taken.ok) return null;
+      facts.gate = 'rate-limit';
+      const seconds = Math.max(1, Math.ceil(taken.retryAfterMs / 1000));
+      facts.facts = { ...facts.facts, retryAfterS: seconds };
+      return refused('rateLimited', 'rate_limited', 'Paused: called too often', `It can be used again in about ${seconds} second${seconds === 1 ? '' : 's'}.`);
+    };
+    const countsBeforeAsking = spec.approvalReads === true && spec.approval !== undefined;
+    if (countsBeforeAsking) {
+      const paused = overLimit();
+      if (paused !== null) return paused;
+    }
     let approvedVia: string | undefined;
     let ownWords = false;
+    let allowed: ToolRunContext['allowed'];
     let redeem: { token: ApprovalToken; payload: unknown } | undefined;
     if (spec.approval !== undefined) {
       const described = await describeAction(spec, args, ctx);
@@ -556,7 +611,8 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
         if (early === null || typeof early !== 'object' || typeof early.modelText !== 'string' || typeof early.summary !== 'string') {
           return refused('internalError', 'error', `${spec.name} failed unexpectedly`);
         }
-        // The tool refused in its own fixed words before it did anything: nothing was brought in.
+        // The tool did nothing, and most refusals here are its own fixed words. One that repeats what it found
+        // while it looked is framed as data, and `shape` counts that as taken in from outside.
         return shape(spec, { ...early, ok: false }, ctx, [], false);
       }
       const descriptor = described.descriptor;
@@ -570,6 +626,20 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
         facts.action = descriptor.action;
         facts.resource = scrubSecrets(descriptor.ruleKey, secrets).slice(0, 2048);
         facts.payloadHash = askedHash;
+        // A command that would run outside the container goes by a rule only when nothing else is at work in its
+        // folders. A call that is just ending is waited for; anything longer, and the owner is asked. The tool says
+        // `false` itself where no rule could answer, and then nobody waits.
+        let folderQuiet = false;
+        if (descriptor.facts?.outsideContainer === true && descriptor.facts.folderQuiet !== false) {
+          try {
+            const free = await folders.alone(user, folderWaits.asking, ctx.signal);
+            free?.();
+            folderQuiet = free !== null;
+          } catch {
+            facts.gate = 'stopped';
+            return refused('cancelled', 'cancelled', 'Stopped');
+          }
+        }
         const summary = oneLine(descriptor.summary, 2000) || spec.name;
         const shownSummary = scrubSecrets(summary, secrets);
         const input: ApprovalRequestInput = {
@@ -589,7 +659,13 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
           alwaysAllowOffered: descriptor.alwaysAllowOffered,
           // For something that is sent, and for a command that leaves the container (a push sends too), the main
           // process is also told what this conversation has taken in from outside so far.
-          ...(descriptor.action === 'send' || descriptor.facts?.outsideContainer === true ? { facts: { ...descriptor.facts, untrusted: takenInBy(ctx) } } : descriptor.facts !== undefined ? { facts: descriptor.facts } : {}),
+          ...(descriptor.action === 'send'
+            ? { facts: { ...descriptor.facts, untrusted: takenInBy(ctx) } }
+            : descriptor.facts?.outsideContainer === true
+              ? { facts: { ...descriptor.facts, untrusted: takenInBy(ctx), folderQuiet } }
+              : descriptor.facts !== undefined
+                ? { facts: descriptor.facts }
+                : {}),
           // The loop puts the chat's own permission mode here when the user changed it for this chat.
           ...(policy.preset !== ctx.bot.preset ? { chatPreset: policy.preset } : {}),
         };
@@ -643,6 +719,7 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
             }
             approvedVia = decision.via;
             ownWords = decision.ownWords === true;
+            allowed = { via: decision.via, ...(decision.repository !== undefined ? { repository: decision.repository } : {}) };
             redeem = { token, payload: again?.payload };
             facts.facts = { ...facts.facts, via: decision.via, scope: token.scope };
             ctx.emit({ type: 'tool-run', callId: call.id, name: call.name, phase: 'running', summary: shownSummary });
@@ -657,24 +734,47 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
       }
     }
 
-    // 7. Rate limit, taken only now: a call waiting for an answer has used nothing.
-    if (spec.rateLimit !== undefined) {
-      const taken = rateLimiter.take(`${ctx.botId}\u0000${spec.name}`, spec.rateLimit);
-      if (!taken.ok) {
-        facts.gate = 'rate-limit';
-        const seconds = Math.max(1, Math.ceil(taken.retryAfterMs / 1000));
-        facts.facts = { ...facts.facts, retryAfterS: seconds };
-        return refused('rateLimited', 'rate_limited', 'Paused: called too often', `It can be used again in about ${seconds} second${seconds === 1 ? '' : 's'}.`);
-      }
+    // 7. Rate limit, taken only now: a call waiting for an answer has used nothing (but see `approvalReads`).
+    if (!countsBeforeAsking) {
+      const paused = overLimit();
+      if (paused !== null) return paused;
     }
 
-    // 8. Concurrency slot: queued, never refused. A tool that starts a helper takes none itself, because the
+    // 8. Its turn. First the folders: a call that can write in them starts only while no command has them for itself.
+    //    A Git command that a learned rule answered is the one that gets them for itself: nobody sees it, it runs
+    //    outside the container, and what the main process finds in the repository when the approval goes back to it
+    //    (step 9) has to stay as it is until the command has ended. Taken before the slot, so that a call waiting
+    //    for a folder takes no slot from bots that work elsewhere.
+    let leave: (() => void) | undefined;
+    try {
+      if (allowed?.via === 'rule' && allowed.repository !== undefined) {
+        // The repository by its name too: the main process found it by the settings as they are now, the run may have begun under others.
+        const held = await folders.alone({ ...user, folders: user.folders === null ? null : [...user.folders, allowed.repository] }, folderWaits.starting, ctx.signal);
+        if (held === null) {
+          facts.gate = 'folder-busy';
+          return refused('folderBusy', 'policy_refused', 'Not run: something else is at work in this folder');
+        }
+        leave = held;
+      } else if (writesInFolders(spec)) {
+        const at = await folders.writing(user, folderWaits.writing, ctx.signal);
+        if (at === null) {
+          facts.gate = 'folder-held';
+          return refused('folderHeld', 'policy_refused', 'Not done: a Git command has had this folder for too long');
+        }
+        leave = at;
+      }
+    } catch {
+      facts.gate = 'stopped';
+      return refused('cancelled', 'cancelled', 'Stopped');
+    }
+    //    Then the concurrency slot: queued, never refused. A tool that starts a helper takes none itself, because the
     //    helper's own calls need slots and a parent holding one while it waits for them could wedge the host.
     let release: (() => void) | undefined;
     if (spec.category !== 'fleet') {
       try {
         release = await gate.acquire(ctx.signal);
       } catch {
+        leave?.();
         facts.gate = 'stopped';
         return refused('cancelled', 'cancelled', 'Stopped');
       }
@@ -690,11 +790,13 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
         () => false,
       );
       if (!accepted) {
+        leave?.();
         release?.();
         facts.gate = 'approval-mismatch';
         return refused('approvalMismatch', 'policy_refused', 'Not done: the approval could not be used');
       }
       if (ctx.signal.aborted) {
+        leave?.();
         release?.();
         facts.gate = 'stopped';
         return refused('cancelled', 'cancelled', 'Stopped');
@@ -704,16 +806,22 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
     let bounded: Awaited<ReturnType<typeof runBounded<ToolOutput>>>;
     try {
       bounded = await runBounded<ToolOutput>(
-        (signal) =>
-          spec.run(args, {
-            ...ctx,
-            services: { ...ctx.services, approvals: approvalsDuring(call, ctx) },
-            signal,
-            noteSecret: (value: string) => {
-              if (value.length >= 4 && !secrets.includes(value)) secrets.push(value);
-              ctx.noteSecret(value);
-            },
-          }),
+        (signal) => {
+          const work = (async () =>
+            spec.run(args, {
+              ...ctx,
+              allowed,
+              services: { ...ctx.services, approvals: approvalsDuring(call, ctx) },
+              signal,
+              noteSecret: (value: string) => {
+                if (value.length >= 4 && !secrets.includes(value)) secrets.push(value);
+                ctx.noteSecret(value);
+              },
+            }))();
+          // The folders are free when the tool has really ended, also where it is no longer waited for.
+          if (leave !== undefined) void work.then(leave, leave);
+          return work;
+        },
         spec.timeoutMs,
         ctx.signal,
         graceMs,
@@ -737,7 +845,7 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
       const partial = outcome.kind === 'done' && typeof outcome.value.modelText === 'string' ? outcome.value : undefined;
       const base = refused('timeout', 'timeout', `Stopped: ${spec.name} took too long`);
       if (partial === undefined) return base;
-      const shaped = await shape(spec, { ...partial, ok: false, status: 'timeout' }, ctx, []);
+      const { modelSummary: _early, ...shaped } = await shape(spec, { ...partial, ok: false, status: 'timeout' }, ctx, []);
       return { ...shaped, status: 'timeout', ok: false, summary: base.summary, modelText: `${base.modelText}\n${shaped.modelText}` };
     }
     if (outcome.kind === 'threw') {
@@ -794,6 +902,7 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
         ok: outcome.ok,
         modelText: ownFile ? outcome.modelText : scrubSecrets(outcome.modelText, secrets),
         summary: scrubSecrets(outcome.summary, secrets),
+        ...(outcome.modelSummary !== undefined ? { modelSummary: scrubSecrets(outcome.modelSummary, secrets) } : {}),
         ...(outcome.preview !== undefined ? { preview: ownFile ? outcome.preview : scrubSecrets(outcome.preview, secrets) } : {}),
         ...(outcome.ui !== undefined ? { ui: outcome.ui } : {}),
         ...(outcome.images !== undefined ? { images: outcome.images } : {}),

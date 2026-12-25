@@ -13,7 +13,7 @@ import type { FoundShell, Probe } from './interpreters';
 import { DEFAULT_MAX_STDERR_BYTES, DEFAULT_MAX_STDOUT_BYTES, HARD_MAX_TIMEOUT_MS, spawnBounded } from './proc';
 import type { SpawnSpec } from './proc';
 import { CmdLineError } from './winCommand';
-import { CONTAINER_CHECKING, CONTAINER_NOTES, containedFailure, createWindowsContainer, HELPER_EXIT_BASE, HELPER_EXIT_LAST, windowsContainer } from './winContainer';
+import { CONTAINER_CHECKING, CONTAINER_NOTES, containedFailure, createWindowsContainer, HELPER_EXIT_BASE, HELPER_EXIT_LAST, NOT_PREPARED, windowsContainer } from './winContainer';
 import type { ContainedLaunch, GrantInput, WindowsContainer, WindowsContainerOptions } from './winContainer';
 
 export interface CommandRunnerOptions {
@@ -55,6 +55,7 @@ export const RUNNER_TEXTS = {
   tooLong: 'The command was not run: it is too long to pass together with input. Put the long part in a file and run that instead.',
   notContained: 'The command was not run: the protective container around it could not be set up, and commands are never run without it here.',
   notStarted: 'The command was not run: the app could not prepare a place to run it.',
+  rulesChanged: 'The command was not run: the folders this bot may use were changed while it was at work on this answer. Its commands run again from its next answer on.',
   badPath: 'The command was not run: one of the folders in this bot’s settings has a name the container cannot handle.',
   cwdInside: 'The command was not run: PowerShell could not start in its working folder inside the protective container, and a command is never run in another folder than the one it was meant for.',
   outsideNotAllowed: 'The command was not run: it was meant to run outside the protective container, and that is not possible on this computer at the moment.',
@@ -227,6 +228,10 @@ async function makeWindowsHome(home: string): Promise<void> {
 
 type OutputListener = (chunk: { stream: 'stdout' | 'stderr'; text: string }) => void;
 
+interface RestrictedRunner extends CommandRunner {
+  run(request: CommandRequest, policy: SandboxPolicy, signal: AbortSignal, onOutput?: OutputListener, thisEnv?: Readonly<Record<string, string>>): Promise<CommandResult>;
+}
+
 /**
  * A child process with a scrubbed environment, a timeout, output caps and a
  * working folder inside the workspace, and NO operating-system containment.
@@ -235,8 +240,9 @@ type OutputListener = (chunk: { stream: 'stdout' | 'stderr'; text: string }) => 
  *
  * `extraEnv` is set on every command after everything else (the settings
  * that switch off Git's hooks, for the one runner that exists to run Git).
+ * `run` takes another set in its place for one command.
  */
-export function restrictedProcessRunner(log: Log, platform: NodeJS.Platform = process.platform, extraEnv?: Readonly<Record<string, string>>): CommandRunner {
+export function restrictedProcessRunner(log: Log, platform: NodeJS.Platform = process.platform, extraEnv?: Readonly<Record<string, string>>): RestrictedRunner {
   const host = createHost(platform);
   let probed: Promise<RunnerCapabilities> | undefined;
 
@@ -269,11 +275,11 @@ export function restrictedProcessRunner(log: Log, platform: NodeJS.Platform = pr
 
   return {
     capabilities: () => (probed ??= probeOnce()),
-    async run(request, policy, signal, onOutput): Promise<CommandResult> {
+    async run(request, policy, signal, onOutput, thisEnv): Promise<CommandResult> {
       const capabilities = await (probed ??= probeOnce());
       if (!capabilities.available) return failure(RUNNER_TEXTS.noShell);
       try {
-        const prepared = await prepare(request, policy, host, undefined, extraEnv);
+        const prepared = await prepare(request, policy, host, undefined, thisEnv ?? extraEnv);
         if (!prepared.ok) return prepared.result;
         return await spawnBounded(prepared.spec, signal, onOutput);
       } catch (err) {
@@ -650,6 +656,15 @@ function windowsToolFiles(): Promise<string[]> {
     .catch(() => []));
 }
 
+/** The same for a bot's commands, whatever they start. Null when its folder is not there. */
+export async function commandGrants(policy: SandboxPolicy): Promise<GrantInput | null> {
+  try {
+    return await grantsFor(policy, await realpath(policy.workspaceRoot), await realpath(policy.scratchDir).catch(() => policy.scratchDir));
+  } catch {
+    return null;
+  }
+}
+
 /** What a policy lets a contained program reach, with every folder resolved and the missing ones left out. */
 async function grantsFor(policy: SandboxPolicy, workspaceRoot: string, scratchDir: string, extraReadable: readonly string[] = []): Promise<GrantInput> {
   return {
@@ -707,7 +722,7 @@ export function windowsSandboxRunner(log: Log, container: WindowsContainer | nul
           // A program started without a shell may still call the shell itself.
           const shellFile = (await host.shell())?.file;
           launch = await container.prepare(
-            { owner: policy.botId, file: spec.file, args: spec.args, cwd: spec.cwd, env: spec.env, grants: await grantsFor(policy, workspaceRoot, scratchDir), network: policy.network.mode, timeoutMs: spec.timeoutMs },
+            { owner: policy.botId, file: spec.file, args: spec.args, cwd: spec.cwd, env: spec.env, grants: await grantsFor(policy, workspaceRoot, scratchDir), network: policy.network.mode, timeoutMs: spec.timeoutMs, signal },
             [...(await windowsToolFiles()), ...(shellFile !== undefined ? [shellFile] : [])],
           );
         } catch (err) {
@@ -716,7 +731,9 @@ export function windowsSandboxRunner(log: Log, container: WindowsContainer | nul
         }
         if (!launch.ok) {
           log(`windows container: the command was not started: ${launch.reason}`);
-          return failure(launch.reason === 'The program was not found.' ? launch.reason : RUNNER_TEXTS.notContained);
+          if (launch.reason === NOT_PREPARED.stopped) return { ...failure(''), cancelled: true };
+          if (launch.reason === NOT_PREPARED.rulesChanged) return failure(RUNNER_TEXTS.rulesChanged);
+          return failure(launch.reason === NOT_PREPARED.notFound ? launch.reason : RUNNER_TEXTS.notContained);
         }
         let result: CommandResult;
         try {
@@ -777,7 +794,7 @@ export function createCommandRunner(options: CommandRunnerOptions): CommandRunne
   let plain: CommandRunner | undefined;
   const plainRunner = (): CommandRunner => (plain ??= restrictedProcessRunner(log, platform));
   /** The plain runner with Git's hooks switched off: only ever reached through `runOutside`. */
-  let outside: CommandRunner | undefined;
+  let outside: RestrictedRunner | undefined;
 
   const choose = async (measured: RunnerCapabilities | null): Promise<Picked> => {
     if (options.force === 'restricted-process') return withNote(plainRunner(), '');
@@ -821,7 +838,7 @@ export function createCommandRunner(options: CommandRunnerOptions): CommandRunne
      * gives (working folder inside the workspace, private home and temp folder, scrubbed environment, time
      * limit, output caps, the whole tree ended on Stop) and Git's hooks switched off through the environment.
      */
-    async runOutside(request, policy, signal, onOutput): Promise<CommandResult> {
+    async runOutside(request, policy, signal, onOutput, byRule): Promise<CommandResult> {
       const noHooks = options.gitNoHooksDir;
       if (noHooks === undefined || !isAbsolute(noHooks)) return failure(RUNNER_TEXTS.outsideNotAllowed);
       let now: RunnerCapabilities;
@@ -837,9 +854,9 @@ export function createCommandRunner(options: CommandRunnerOptions): CommandRunne
       } catch {
         return failure(RUNNER_TEXTS.outsideNoHooksDir);
       }
-      log('a Git command runs outside the Windows container, on the owner’s approval for that command');
+      log(`a Git command runs outside the Windows container, ${byRule === undefined ? 'on the owner’s approval for that command' : 'by a rule learned from the owner’s answers'}`);
       outside ??= restrictedProcessRunner(log, platform, gitHardeningConfigEnv(noHooks));
-      return outside.run(request, policy, signal, onOutput);
+      return outside.run(request, policy, signal, onOutput, byRule === undefined ? undefined : gitHardeningConfigEnv(noHooks, byRule));
     },
   };
 }
@@ -967,7 +984,7 @@ export async function prepareServiceLaunch(
     }
     if (!launch.ok) {
       options.log(`add-on program: it could not be prepared for the container: ${launch.reason}`);
-      return { ok: false, message: launch.reason === 'The program was not found.' ? 'The add-on program could not be started. Check that the program is installed and its name is spelled as it is on this computer.' : SERVICE_TEXTS.containerFailed };
+      return { ok: false, message: launch.reason === NOT_PREPARED.notFound ? 'The add-on program could not be started. Check that the program is installed and its name is spelled as it is on this computer.' : SERVICE_TEXTS.containerFailed };
     }
     return {
       ok: true,

@@ -95,7 +95,7 @@ export interface ParentPortLike {
 }
 
 export interface MainLinkHandlers {
-  onInit(init: { userDataDir: string; settings: Settings; testOverrides: HostTestOverrides; windowsHelperPath?: string; appVersion?: string }): void;
+  onInit(init: { userDataDir: string; settings: Settings; testOverrides: HostTestOverrides; windowsHelperPath?: string; appVersion?: string; ollamaModelsDir?: string }): void;
   onSettingsChanged(settings: Settings): void;
   onClientPort(port: ClientPort): void;
   /** Resolves with a structured-cloneable value; a rejection is reported to main as ok:false. */
@@ -310,10 +310,10 @@ export class MainLink {
   }
 
   /** The containment rules for a bot, as main resolved them. Null when the bot does not exist. */
-  async sandboxPolicy(botId: string, opts?: { worktreeId?: string }): Promise<SandboxPolicy | null> {
+  async sandboxPolicy(botId: string, opts?: { worktreeId?: string; look?: true }): Promise<SandboxPolicy | null> {
     // With a worktree id main answers with the rules moved onto that review copy, or with nothing when there is no
     // such copy under the bot's own folder. The host names an id only; it cannot name a path.
-    const response = await this.request((requestId) => ({ type: 'policy.sandbox', requestId, botId, ...(opts?.worktreeId !== undefined ? { worktreeId: opts.worktreeId } : {}) }), 'policy.sandbox');
+    const response = await this.request((requestId) => ({ type: 'policy.sandbox', requestId, botId, ...(opts?.worktreeId !== undefined ? { worktreeId: opts.worktreeId } : {}), ...(opts?.look === true ? { look: true as const } : {}) }), 'policy.sandbox');
     return response.type === 'policy.sandbox' ? response.policy : null;
   }
 
@@ -797,6 +797,7 @@ export class MainLink {
           testOverrides: overrides.success ? overrides.data : {},
           ...(typeof raw.windowsHelperPath === 'string' && raw.windowsHelperPath !== '' ? { windowsHelperPath: raw.windowsHelperPath } : {}),
           ...(typeof raw.appVersion === 'string' && raw.appVersion !== '' ? { appVersion: raw.appVersion.slice(0, 64) } : {}),
+          ...(typeof raw.ollamaModelsDir === 'string' && raw.ollamaModelsDir !== '' ? { ollamaModelsDir: raw.ollamaModelsDir } : {}),
         });
         return;
       }

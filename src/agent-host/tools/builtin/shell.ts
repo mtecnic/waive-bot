@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { classifyGitArgs } from '../../../shared/gitTrust';
 import type { CommandRequest, NetworkPolicy, RunnerCapabilities } from '../../../shared/sandbox';
 import type { ShellFinding } from '../../../shared/tools';
 import type { ApprovalDescriptor, ToolOutput, ToolRunContext, ToolSpec } from '../../contracts';
@@ -13,6 +14,8 @@ import type { CommandClassification, CommandPart } from './shellClassifier';
 
 const MAX_COMMAND_CHARS = 200_000;
 const MAX_STDIN_CHARS = 1_000_000;
+/** The longest a Git command may take that goes by a learned rule. */
+export const RULE_GIT_TIMEOUT_MS = 240_000;
 
 const Args = z.object({
   command: z
@@ -157,6 +160,12 @@ export function refusalParts(classification: CommandClassification): string | un
   return lines.join('\n');
 }
 
+/** Whether this is one Git command of a kind a rule can be learned for. The main process decides; this only saves a wait where the answer is no in any case. */
+function ruleCouldAnswer(classification: CommandClassification): boolean {
+  const [only, more] = classification.parts;
+  return only?.args !== undefined && more === undefined && classifyGitArgs(only.args).learnable;
+}
+
 function firstLine(command: string, max: number): string {
   const line = command.trim().split(/\r?\n/, 1)[0] ?? '';
   const more = command.trim().includes('\n');
@@ -292,7 +301,7 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
       // keeps a command in. A yes to anything else (an unknown program, awk, git, a command with a warning
       // sign) is bound to this exact command: one benign `awk` must never become leave to run any awk script.
       alwaysAllowOffered: !outside && capabilities.fsWriteConfined && classification.findings.length === 0 && single && (classification.parts[0] as CommandPart).grantable,
-      ...(outside ? { facts: { outsideContainer: true } } : {}),
+      ...(outside ? { facts: { outsideContainer: true, ...(ruleCouldAnswer(classification) ? {} : { folderQuiet: false }) } } : {}),
     };
     return { kind: 'ready', descriptor, payload, capabilities, timing, outside };
   };
@@ -347,7 +356,9 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
         // have switched it off in between.
         if (ctx.unattended && !gitMayRunAlone(() => ctx.services.settings())) return { ok: false, status: 'policy_refused', modelText: SHELL_REFUSALS.gitUnattended, summary: 'Not run: Git commands are not run in unattended work on this computer' };
         const now = await ctx.services.runner.capabilities().catch(() => null);
-        if (now === null || !gitNeedsOutside(now) || typeof ctx.services.runner.runOutside !== 'function') {
+        // A rule's yes names the repository it was given for, and the command is held to that one. Without the name it cannot be.
+        const unnamed = ctx.allowed?.via === 'rule' && ctx.allowed.repository === undefined;
+        if (now === null || !gitNeedsOutside(now) || typeof ctx.services.runner.runOutside !== 'function' || unnamed) {
           return { ok: false, status: 'policy_refused', modelText: SHELL_REFUSALS.outsideChanged, summary: 'Not run: commands no longer run that way on this computer' };
         }
       } else if (prepared.capabilities.fsWriteConfined) {
@@ -360,11 +371,12 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
         command: payload.command,
         cwd: payload.cwd,
         ...(payload.stdin !== null ? { stdin: payload.stdin } : {}),
-        timeoutMs: payload.timeoutMs,
+        // Everything else that writes in this folder waits for such a command, and an approval lasts five minutes.
+        timeoutMs: ctx.allowed?.repository !== undefined ? Math.min(payload.timeoutMs, RULE_GIT_TIMEOUT_MS) : payload.timeoutMs,
       };
       const result =
         prepared.outside && ctx.services.runner.runOutside !== undefined
-          ? await ctx.services.runner.runOutside(request, ctx.policy, ctx.signal)
+          ? await ctx.services.runner.runOutside(request, ctx.policy, ctx.signal, undefined, ctx.allowed?.repository !== undefined ? { repository: ctx.allowed.repository } : undefined)
           : await ctx.services.runner.run(request, ctx.policy, ctx.signal);
       // How long this kind of command took, for the next one. A stopped run is kept apart from the finished
       // ones; a cancelled one says nothing. Only the kind and the time are handed over.

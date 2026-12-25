@@ -101,6 +101,12 @@ export const ApprovalRequestInput = z.object({
        */
       outsideContainer: z.boolean().optional(),
       /**
+       * For such a command: nothing else of any bot's was at work in its folders when it asked, as the agent host's
+       * tool executor keeps count of it (tools/folderTurns.ts). Read only by learned trust, and only to make a
+       * request ask; left out, the request is treated as if something was.
+       */
+      folderQuiet: z.boolean().optional(),
+      /**
        * Set by the main process, never by the asker: the request would have run without asking at this bot's
        * level, and is put to the owner only because the rule on risky combinations holds the bot back (SEC5).
        * The card says so. Whatever the asker sent here is dropped.
@@ -171,6 +177,9 @@ export const ApprovalToken = z.object({
 export type ApprovalToken = z.infer<typeof ApprovalToken>;
 
 /**
+ * `repository`: a learned rule answered for a Git command, and this is the folder of the repository that was looked
+ * at. The command is run so that it stays with that one.
+ *
  * `queued` is what an unattended run gets immediately: the request waits in
  * the inbox and the action does not run. `expired` and `cancelled` are "not
  * executed, no answer", which is not a denial and not a failure.
@@ -182,7 +191,7 @@ export const ApprovalDecision = z.discriminatedUnion('outcome', [
    * own words. The agent host then does not count its output as something other people wrote, which it does for
    * every other command that ran out there (tools/executor.ts).
    */
-  z.object({ outcome: z.literal('approved'), token: ApprovalToken, via: z.enum(['user', 'grant', 'rule']), ownWords: z.literal(true).optional() }),
+  z.object({ outcome: z.literal('approved'), token: ApprovalToken, via: z.enum(['user', 'grant', 'rule']), repository: z.string().min(1).max(4096).optional(), ownWords: z.literal(true).optional() }),
   z.object({ outcome: z.literal('denied'), by: z.enum(['user', 'policy']), reasonCode: z.string() }),
   z.object({ outcome: z.literal('expired') }),
   z.object({ outcome: z.literal('cancelled') }),

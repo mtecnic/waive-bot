@@ -1,4 +1,4 @@
-import type { ConnectorConfig, DatabaseConnector, FilesConnector, HttpApiConnector, HttpOperation } from './connectors';
+import type { ConnectorConfig, DatabaseConnector, FilesConnector, GoogleSheetsConnector, HttpApiConnector, HttpOperation } from './connectors';
 import { CONNECTOR_TOOL_SEPARATOR } from './tools';
 
 /**
@@ -29,6 +29,20 @@ export function filesAllowAppend(connector: Pick<FilesConnector, 'folders'>): bo
   return connector.folders.some((folder) => folder.append);
 }
 
+/** The fixed tools of a Google Sheets connection. The two that change something exist only where the owner allowed changes. */
+export const SHEETS_TOOL_LIST = 'list';
+export const SHEETS_TOOL_READ = 'read';
+export const SHEETS_TOOL_FIND = 'find';
+export const SHEETS_TOOL_ADD_ROWS = 'add_rows';
+export const SHEETS_TOOL_CHANGE_CELLS = 'change_cells';
+export const SHEETS_READ_TOOLS = [SHEETS_TOOL_LIST, SHEETS_TOOL_READ, SHEETS_TOOL_FIND] as const;
+export const SHEETS_CHANGE_TOOLS = [SHEETS_TOOL_ADD_ROWS, SHEETS_TOOL_CHANGE_CELLS] as const;
+
+/** The operations of a Google Sheets connection as it is set up now. */
+export function sheetsOperations(connector: Pick<GoogleSheetsConnector, 'allowChanges'>): string[] {
+  return [...SHEETS_READ_TOOLS, ...(connector.allowChanges ? SHEETS_CHANGE_TOOLS : [])];
+}
+
 /** Every tool name a connector provides, whether or not it is enabled. */
 export function connectorToolNames(connector: ConnectorConfig): string[] {
   if (connector.kind === 'files') {
@@ -41,6 +55,7 @@ export function connectorToolNames(connector: ConnectorConfig): string[] {
     if (connector.allowWrites) names.push(connectorToolName(connector.id, DB_TOOL_EXECUTE));
     return names;
   }
+  if (connector.kind === 'google-sheets') return sheetsOperations(connector).map((tool) => connectorToolName(connector.id, tool));
   return connector.operations.map((operation) => connectorToolName(connector.id, operation.name));
 }
 

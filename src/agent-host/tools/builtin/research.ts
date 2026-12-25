@@ -356,6 +356,7 @@ function createResearchTool(deps: ResearchDeps): ToolSpec<ResearchArgs> {
     shortDescription: 'Research a topic across several web sources; keeps a research folder with notes and sources.',
     category: 'research',
     effect: 'read',
+    writesFiles: true,
     schema: ResearchArgs,
     // Up to four searches and six pages, each with its own time limit, and a person may be asked about a page.
     timeoutMs: 10 * 60_000,

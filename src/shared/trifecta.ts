@@ -1,8 +1,9 @@
 import type { BotDefinition } from './bots';
 import { DEFAULT_BOT_ID } from './bots';
-import { connectorsForBot, connectorToolName, DB_TOOL_EXECUTE, FILES_TOOL_APPEND, filesAllowAppend, operationAccess } from './connectorTools';
+import { connectorsForBot, connectorToolName, DB_TOOL_EXECUTE, FILES_TOOL_APPEND, filesAllowAppend, operationAccess, SHEETS_CHANGE_TOOLS, SHEETS_TOOL_ADD_ROWS } from './connectorTools';
 import type { ConnectorConfig } from './connectors';
 import { davCalendars } from './dav';
+import { nameInQuotes } from './googleSheets';
 import { homeActionClass, homeStaysInside } from './homeAssistant';
 import { mailAccessFor, mailboxesFor } from './mailAccess';
 import { mcpOfTool, mcpToolName } from './mcp';
@@ -34,6 +35,11 @@ import type { Settings } from './settings';
  * auto" counts changes through a connection
  * or a database, coding programs, steps in other apps and invitations as
  * well. The rule is then what holds those back (main/approvals/inbox.ts).
+ *
+ * A spreadsheet the owner ticked for "Bots may add rows here without asking"
+ * is such a way out at every level that lets a bot change anything. It counts
+ * for all the rest of what the rule holds; the ticked rows themselves are not
+ * asked about again, because the owner said yes to just that.
  */
 export type TrifectaLeg = 'untrusted-content' | 'private-data' | 'outbound';
 
@@ -150,6 +156,7 @@ function serverIsNetworked(server: McpServerConfig, facts: TrifectaFacts): { net
  */
 function connectorWriteTools(connector: ConnectorConfig, tools: ReadonlySet<string>): string[] {
   if (connector.kind === 'database') return connector.allowWrites && tools.has(connectorToolName(connector.id, DB_TOOL_EXECUTE)) ? [DB_TOOL_EXECUTE] : [];
+  if (connector.kind === 'google-sheets') return connector.allowChanges ? SHEETS_CHANGE_TOOLS.filter((tool) => tools.has(connectorToolName(connector.id, tool))) : [];
   if (connector.kind === 'files') return filesAllowAppend(connector) && tools.has(connectorToolName(connector.id, FILES_TOOL_APPEND)) ? [FILES_TOOL_APPEND] : [];
   // A smart home in the owner's own network sends nothing to anybody, and what could do harm there asks at every
   // level (./homeAssistant). The mark alone does not say where the home is: at an address on the internet, the name
@@ -217,6 +224,11 @@ function ownSources(settings: Settings, bot: BotDefinition, facts: TrifectaFacts
   const addOnServers = [...new Map(addOnTools.map(({ server }) => [server.id, server])).values()];
   for (const server of addOnServers) add('untrusted-content', `reads what the add-on "${server.label}" returns`);
 
+  // A form writes what anyone typed into it straight into a sheet, and a shared one is written by several people.
+  for (const connector of connectorsForBot(settings.connectors, bot.tools)) {
+    if (connector.kind === 'google-sheets') add('untrusted-content', `reads what others can write in "${connector.name}"`);
+  }
+
   const platforms = platformsWithTools(settings, bot.id);
   for (const platform of platforms) add('untrusted-content', `reads messages from people on ${platform}`);
 
@@ -266,6 +278,15 @@ function ownSources(settings: Settings, bot: BotDefinition, facts: TrifectaFacts
     else if (unasked) add('outbound', `calls the add-on program "${server.label}" without asking, and nothing on this computer keeps that program off the internet`);
   }
   for (const platform of platforms) add('outbound', `answers people on ${platform} with tools`);
+  if (levelAtLeast(bot.preset, 'ask')) {
+    // Rows go where everybody the spreadsheet is shared with can read them. The owner ticked this one by one.
+    for (const connector of connectorsForBot(settings.connectors, bot.tools)) {
+      if (connector.kind !== 'google-sheets' || !connectorWriteTools(connector, tools).includes(SHEETS_TOOL_ADD_ROWS)) continue;
+      for (const sheet of connector.spreadsheets) {
+        if (sheet.addRowsUnasked === true) add('outbound', `adds rows to the spreadsheet ${nameInQuotes(sheet.name)} without asking, because you ticked that for this spreadsheet`);
+      }
+    }
+  }
   if (trusted) {
     for (const connector of connectorsForBot(settings.connectors, bot.tools)) {
       if (worksHomeOutside(connector, tools)) add('outbound', `changes things through your connection "${connector.name}" without asking`);

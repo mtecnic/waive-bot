@@ -75,6 +75,8 @@ describe('research (P-370): what kind of tool it is', () => {
       ['research_checkpoint', 'research', 'write', 'none'],
     ]);
     expect(researchTools[0]?.contentKind).toBe('external');
+    // It makes a folder of notes in the workspace, so it waits its turn like a tool that writes.
+    expect(researchTools[0]?.writesFiles).toBe(true);
   });
 
   it('is offered only when a search service is set up, the bot may use the network, and the turn may use tools', () => {

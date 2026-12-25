@@ -7,6 +7,8 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { commandGrants } from '../../src/agent-host/sandbox/runner';
+import { reviewCopyGrants } from '../../src/agent-host/sandbox/winContainer';
 import { createWorkspaceAccess } from '../../src/agent-host/workspace/paths';
 import type { PolicyEnv } from '../../src/main/policy/protectedPaths';
 import { forWorktree, resolveSandboxPolicy } from '../../src/main/policy/sandboxPolicy';
@@ -56,6 +58,17 @@ describe('forWorktree', () => {
     const moved = forWorktree(policy, 'review-1', env);
     expect(moved?.writablePaths).toEqual([]);
     expect(moved?.readablePaths).toEqual(expect.arrayContaining([root, extra]));
+  });
+
+  // The Windows container's clean-up knows a review copy's container by these folders (`surplusContainers`).
+  it('gives a command in the copy the folders that the clean-up of access rights expects', async () => {
+    const moved = forWorktree(policy, 'review-1', env);
+    const [own, copy] = [await commandGrants(policy), moved === null ? null : await commandGrants(moved)];
+    if (own === null || copy === null) throw new Error('no folders');
+    const expected = reviewCopyGrants(own, worktree('review-1'));
+    expect(copy.workspaceRoot).toBe(expected.workspaceRoot);
+    expect(copy.writablePaths).toEqual(expected.writablePaths);
+    expect(new Set(copy.readablePaths)).toEqual(new Set(expected.readablePaths));
   });
 
   it('as the file tools see it: writes land in the copy, and the real folder can be read but not changed', async () => {

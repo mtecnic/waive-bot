@@ -245,6 +245,9 @@ test('every new channel refuses a malformed payload', async () => {
       'app.botFolder': () => w.app.botFolder({ botId: 'Bad Bot' }),
       'providers.contextFixOffer': () => w.providers.contextFixOffer('no-slash'),
       'providers.applyContextFix': () => w.providers.applyContextFix(7),
+      // Only a row of the app's own list can be asked for: no model by its name, and nothing beside the row.
+      'providers.startModelDownload': () => w.providers.startModelDownload({ offerId: 'qwen3.5:9b' }),
+      'providers.startModelDownload (address)': () => w.providers.startModelDownload({ offerId: 'qwen3.5-9b', rootUrl: 'http://127.0.0.1:1' }),
       'mail.connectOAuth': () => w.mail.connectOAuth({ provider: 'yahoo', features: { organise: false, send: false, calendar: false } }),
       'mail.setOAuthClient': () => w.mail.setOAuthClient('gmail', 42),
       'mail.hasOAuthClientSecret': () => w.mail.hasOAuthClientSecret('yahoo'),
@@ -319,7 +322,7 @@ test('every new channel refuses a malformed payload', async () => {
     return out;
   })()`)) as Record<string, string>;
   expect(Object.values(outcomes).filter((v) => v !== 'refused')).toEqual([]);
-  expect(Object.keys(outcomes)).toHaveLength(102);
+  expect(Object.keys(outcomes)).toHaveLength(104);
 
   // Connecting a mailbox with bad details is answered, not thrown: the form shows the sentence.
   const imap = (await page.evaluate(`window.waivebot.mail.connectImap({ label: '', address: 'nobody', imap: {}, password: '', features: {} })`)) as { ok: boolean; code?: string };
@@ -476,6 +479,8 @@ test('the mail, attachment and connector calls answer through the bridge, refuse
     out.signIn = await w.connectors.connectOAuth('crm', 'assistant');
     out.fixOffer = await w.providers.contextFixOffer('mock/mock-model');
     out.fix = await w.providers.applyContextFix('mock/mock-model');
+    out.download = await w.providers.modelDownload();
+    out.downloadCancel = await w.providers.cancelModelDownload();
     out.settings = await w.settings.get();
     await w.connectors.removeSecret('books', 'assistant');
     out.hasBooksAfter = await w.connectors.hasSecret('books', 'assistant');
@@ -508,6 +513,9 @@ test('the mail, attachment and connector calls answer through the bridge, refuse
   expect(answers.signIn).toMatchObject({ ok: false });
   expect(answers.fixOffer).toBeNull();
   expect(answers.fix).toMatchObject({ ok: false });
+  // Nothing is downloaded that was not asked for, and stopping nothing is no fault.
+  expect(answers.download).toEqual({ state: 'none' });
+  expect(answers.downloadCancel ?? null).toBeNull();
 
   // What is real already: secrets go in per connector and per bot, and only "is one saved" comes back.
   expect(answers.hasBooks).toBe(true);
@@ -711,6 +719,11 @@ test('phase 3: reviews, coding programs, workflows, the desktop, voice, the rela
       'mcp.authStatus': () => w.mcp.authStatus(7),
       'connectors.setOAuthClientSecret': () => w.connectors.setOAuthClientSecret('Bad Id', 'long-enough-secret'),
       'connectors.hasOAuthClientSecret': () => w.connectors.hasOAuthClientSecret(''),
+      'connectors.sheetsSignIn': () => w.connectors.sheetsSignIn('Bad Id'),
+      'connectors.sheetsSignOut': () => w.connectors.sheetsSignOut(''),
+      'connectors.sheetsLookUp': () => w.connectors.sheetsLookUp('sheets', { link: 'x' }),
+      'connectors.sheetsLetAddRows (a word for yes)': () => w.connectors.sheetsLetAddRows('sheets', 'made-up-orders-sheet', 'yes'),
+      'connectors.sheetsLetAddRows (not an id)': () => w.connectors.sheetsLetAddRows('sheets', '../other', true),
       'mail.listFolders': () => w.mail.listFolders('Bad Id'),
       'files.readText': () => w.files.readText('Bad Bot', 'a.md'),
       'files.revisions': () => w.files.revisions('assistant', ''),
@@ -764,6 +777,7 @@ test('phase 3: reviews, coding programs, workflows, the desktop, voice, the rela
       voiceKeyBad: await refused(() => w.serviceSecrets.set('voice', 'microphone', 'x')),
       oauthSecretForNothing: await refused(() => w.connectors.setOAuthClientSecret('no-such', 'long-enough-secret')),
       hasOAuthSecret: await w.connectors.hasOAuthClientSecret('no-such'),
+      sheets: [await w.connectors.sheetsSignIn('no-such'), await w.connectors.sheetsLookUp('no-such', 'https://docs.google.com/spreadsheets/d/made-up-orders-sheet/edit'), await w.connectors.sheetsLetAddRows('no-such', 'made-up-orders-sheet', true)].map((answer) => [answer.ok, Object.keys(answer).sort().join()]),
     };
     out.settings = await w.settings.get();
     return out;
@@ -818,6 +832,8 @@ test('phase 3: reviews, coding programs, workflows, the desktop, voice, the rela
   expect(answers.voiceKeyOther).toBe(false);
   expect([answers.voiceKeyNowhere, answers.voiceKeyBad, answers.oauthSecretForNothing]).toEqual(['refused', 'refused', 'refused']);
   expect(answers.hasOAuthSecret).toBe(false);
+  // Google Sheets: without such a connection no browser opens and nothing is looked up; the answer is a no and a sentence.
+  expect(answers.sheets).toEqual([[false, 'message,ok'], [false, 'message,ok'], [false, 'message,ok']]);
   const everything = JSON.stringify(answers);
   expect(everything).not.toContain(CANARY_VOICE);
   expect(everything).not.toContain('smuggled');

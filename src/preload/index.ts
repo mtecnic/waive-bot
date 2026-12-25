@@ -35,6 +35,10 @@ const IPC: typeof SharedIpc = {
   backgroundStatus: 'background:status',
   backgroundPendingPage: 'background:pendingPage',
   backgroundNavigate: 'background:navigate',
+  updatesStatus: 'updates:status',
+  updatesLook: 'updates:look',
+  updatesOpen: 'updates:open',
+  updatesChanged: 'updates:changed',
   appHostReady: 'app:hostReady',
   sessionsList: 'sessions:list',
   sessionsRead: 'sessions:read',
@@ -104,6 +108,10 @@ const IPC: typeof SharedIpc = {
   chatHostDown: 'chat:hostDown',
   providersContextFixOffer: 'providers:contextFixOffer',
   providersApplyContextFix: 'providers:applyContextFix',
+  providersModelDownload: 'providers:modelDownload',
+  providersStartModelDownload: 'providers:startModelDownload',
+  providersCancelModelDownload: 'providers:cancelModelDownload',
+  providersModelDownloadChanged: 'providers:modelDownloadChanged',
   mailStatus: 'mail:status',
   mailStatusChanged: 'mail:statusChanged',
   mailChanged: 'mail:changed',
@@ -261,6 +269,10 @@ const IPC: typeof SharedIpc = {
   mcpAuthStatus: 'mcp:authStatus',
   connectorsSetOAuthClientSecret: 'connectors:setOAuthClientSecret',
   connectorsHasOAuthClientSecret: 'connectors:hasOAuthClientSecret',
+  connectorsSheetsSignIn: 'connectors:sheetsSignIn',
+  connectorsSheetsSignOut: 'connectors:sheetsSignOut',
+  connectorsSheetsLookUp: 'connectors:sheetsLookUp',
+  connectorsSheetsLetAddRows: 'connectors:sheetsLetAddRows',
   mailListFolders: 'mail:listFolders',
   mailCheckDav: 'mail:checkDav',
   mailSaveDav: 'mail:saveDav',
@@ -341,6 +353,12 @@ const api: WaivebotApi = {
     identify: (input) => ipcRenderer.invoke(IPC.providersIdentify, { input }),
     contextFixOffer: (model) => ipcRenderer.invoke(IPC.providersContextFixOffer, { model }),
     applyContextFix: (model) => ipcRenderer.invoke(IPC.providersApplyContextFix, { model }),
+    modelDownload: () => ipcRenderer.invoke(IPC.providersModelDownload),
+    startModelDownload: (req) => ipcRenderer.invoke(IPC.providersStartModelDownload, req),
+    cancelModelDownload: async () => {
+      await ipcRenderer.invoke(IPC.providersCancelModelDownload);
+    },
+    onModelDownload: (cb) => subscribe(IPC.providersModelDownloadChanged, cb),
   },
   app: {
     openExternal: (url) => ipcRenderer.invoke(IPC.appOpenExternal, { url }),
@@ -354,6 +372,12 @@ const api: WaivebotApi = {
     status: () => ipcRenderer.invoke(IPC.backgroundStatus),
     pendingPage: () => ipcRenderer.invoke(IPC.backgroundPendingPage),
     onNavigate: (cb) => subscribe(IPC.backgroundNavigate, cb),
+  },
+  updates: {
+    status: () => ipcRenderer.invoke(IPC.updatesStatus),
+    look: () => ipcRenderer.invoke(IPC.updatesLook),
+    open: () => ipcRenderer.invoke(IPC.updatesOpen),
+    onChanged: (cb) => subscribe(IPC.updatesChanged, cb),
   },
   sessions: {
     list: () => ipcRenderer.invoke(IPC.sessionsList),
@@ -576,6 +600,12 @@ const api: WaivebotApi = {
       await ipcRenderer.invoke(IPC.connectorsSetOAuthClientSecret, { connectorId, value });
     },
     hasOAuthClientSecret: (connectorId) => ipcRenderer.invoke(IPC.connectorsHasOAuthClientSecret, { connectorId }),
+    sheetsSignIn: (connectorId) => ipcRenderer.invoke(IPC.connectorsSheetsSignIn, { connectorId }),
+    sheetsSignOut: async (connectorId) => {
+      await ipcRenderer.invoke(IPC.connectorsSheetsSignOut, { connectorId });
+    },
+    sheetsLookUp: (connectorId, link) => ipcRenderer.invoke(IPC.connectorsSheetsLookUp, { connectorId, link }),
+    sheetsLetAddRows: (connectorId, spreadsheetId, on) => ipcRenderer.invoke(IPC.connectorsSheetsLetAddRows, { connectorId, spreadsheetId, on }),
   },
   runtime: {
     status: () => ipcRenderer.invoke(IPC.runtimeStatus),

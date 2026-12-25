@@ -42,7 +42,7 @@ describe('what an approval card says about learned trust', () => {
   });
 
   it('a covered request that still asks says why, as a reason and not as a warning about the action', () => {
-    for (const held of ['untrusted-content', 'daily-cap', 'counts-unreadable', 'risky-combination', 'window-away'] as const) {
+    for (const held of ['untrusted-content', 'daily-cap', 'counts-unreadable', 'risky-combination', 'window-away', 'folder-in-use'] as const) {
       expect(warningLabels({ learn: { atoms: [ATOM], pattern: [ATOM], count: 0, needed: 3, offered: false, held } })).toEqual([LEARN_HELD_WORDS[held]]);
     }
     expect(warningLabels({})).toEqual([]);
@@ -60,7 +60,7 @@ describe('what an approval card says about learned trust', () => {
     // Every other thing the check can find has words of its own, and none of them is the fallback.
     const fallback = repositoryConcernLabel('something-new');
     expect(fallback).toBe('Look before you allow this: the app could not read this repository’s settings, so it cannot say what Git would do in it');
-    for (const code of ['link-in-working-folder', 'link-in-git-folder', 'push-name-not-one-branch', 'state-rebase-merge', 'state-rebase-apply', 'state-sequencer', 'state-merge-head', 'state-cherry-pick-head', 'state-revert-head', 'state-bisect-log', 'state-commondir', 'state-objects-info-alternates', 'state-info-grafts', 'state-modules', 'state-worktrees', 'state-config-worktree', 'state-remotes', 'state-branches', 'submodules', 'repository-inside', 'hooks-present', 'lfs-settings', 'attributes-filter', 'attributes-diff', 'folder-laid-out-as-a-repository', 'git-folder-is-not-a-folder', 'home-ssh-settings', 'home-attributes', 'working-folder-too-large']) {
+    for (const code of ['link-in-working-folder', 'link-in-git-folder', 'push-name-not-one-branch', 'state-rebase-merge', 'state-rebase-apply', 'state-sequencer', 'state-merge-head', 'state-cherry-pick-head', 'state-revert-head', 'state-bisect-log', 'state-commondir', 'state-objects-info-alternates', 'state-info-grafts', 'state-modules', 'state-worktrees', 'state-config-worktree', 'state-remotes', 'state-branches', 'submodules', 'repository-inside', 'hooks-present', 'lfs-settings', 'attributes-filter', 'attributes-diff', 'folder-laid-out-as-a-repository', 'git-folder-is-not-a-folder', 'home-ssh-settings', 'home-gnupg-settings', 'home-sign-in', 'home-attributes', 'head-not-as-git-writes-it', 'working-folder-too-large']) {
       const words = repositoryConcernLabel(code);
       expect(words, code).toMatch(/^Look before you allow this: /);
       expect(words, code).not.toBe(fallback);

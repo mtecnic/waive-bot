@@ -5,6 +5,7 @@ import type { BrokerFetchInit, MainLink } from '../../../src/agent-host/mainLink
 import type { BrokerSink, CredentialBroker, CredentialBrokerDeps } from '../../../src/main/broker/credentialBroker';
 import { createCredentialBroker } from '../../../src/main/broker/credentialBroker';
 import type { BrokerFetchRequest, BrokerHead } from '../../../src/shared/ipc';
+import { Settings } from '../../../src/shared/settings';
 
 export interface Seen {
   method: string;
@@ -71,6 +72,8 @@ export function makeBroker(over: Partial<CredentialBrokerDeps> = {}): World {
   const broker = createCredentialBroker({
     fetch: () => Promise.reject(new Error('the built-in fetch must not be used')),
     hostOverrides: {},
+    settings: () => Settings.parse({}),
+    sheetsTokenStands: () => true,
     audit: {
       append: (entry) => {
         audit.push(entry);

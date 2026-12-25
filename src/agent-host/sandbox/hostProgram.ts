@@ -1,5 +1,5 @@
 import { mkdir, readdir } from 'node:fs/promises';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, join, sep } from 'node:path';
 import type { CommandResult } from '../../shared/sandbox';
 import { isSecretName } from './env';
 import { createProbe } from './interpreters';
@@ -280,10 +280,24 @@ export function gitHardeningArgs(emptyDir: string): string[] {
  * `diff.external` (tried: with an empty value Git tries to start a program with an empty name, and every
  * `git diff` fails). For those, learned trust reads the repository's settings itself and asks (gitCheck.ts),
  * and the card of an ordinary request says what was found.
+ *
+ * `byRule` is for a command that a learned rule answered, so nobody saw it. Then more holds, whatever is written
+ * between the check and the start:
+ * - GIT_DIR and GIT_WORK_TREE name the repository that was looked at, so Git looks for none itself. Should it no
+ *   longer take that one for a repository, it stops, where otherwise it would use the next one above, under that
+ *   one's settings. (A limit on how far up it looks is not enough: a second repository can lie below the limit.)
+ * - `gc.auto=0` and `maintenance.auto=false`: tidying up at the end of a commit or a fetch is a second Git, which
+ *   reads the repository's settings anew, long after they were looked at.
+ * - `core.sshCommand=ssh -F none`: ssh reads no settings file. One in the private home folder can name a program.
+ * - The three programs for signatures are named as a file that is never there. A signed tag that is merged, or a
+ *   log that is asked for signatures, starts none of them, and so none of what their settings in the private home
+ *   folder (`.gnupg/gpg.conf`) could start. Git then says of a signature that it could not be checked.
+ *
  * No numbered value here is empty: Git ends when a numbered value is missing, and Windows may drop a variable
  * with an empty value.
  */
-export function gitHardeningConfigEnv(emptyDir: string): Record<string, string> {
+export function gitHardeningConfigEnv(emptyDir: string, byRule?: { repository: string }): Record<string, string> {
+  const signatures = (program: string): string => (byRule === undefined ? program : `${emptyDir}/none`);
   const settings: [string, string][] = [
     ['core.hooksPath', emptyDir],
     ['core.fsmonitor', 'false'],
@@ -291,10 +305,11 @@ export function gitHardeningConfigEnv(emptyDir: string): Record<string, string> 
     ['safe.bareRepository', 'explicit'],
     ['diff.ignoreSubmodules', 'all'],
     ['submodule.recurse', 'false'],
-    ['core.sshCommand', 'ssh'],
-    ['gpg.program', 'gpg'],
-    ['gpg.ssh.program', 'ssh-keygen'],
-    ['gpg.x509.program', 'gpgsm'],
+    // For a rule without any settings file: the private home folder has one a bot can write.
+    ['core.sshCommand', byRule === undefined ? 'ssh' : 'ssh -F none'],
+    ['gpg.program', signatures('gpg')],
+    ['gpg.ssh.program', signatures('ssh-keygen')],
+    ['gpg.x509.program', signatures('gpgsm')],
     ['commit.gpgSign', 'false'],
     ['tag.gpgSign', 'false'],
     ['push.gpgSign', 'false'],
@@ -305,14 +320,19 @@ export function gitHardeningConfigEnv(emptyDir: string): Record<string, string> 
     // A forward slash on every system: Git takes it on Windows too, and the value is the same wherever this runs.
     ['core.attributesFile', `${emptyDir}/attributes`],
     ['core.commitGraph', 'false'],
+    // Tidying up after a commit or a fetch is a second Git, which would read the repository's settings anew.
+    ...(byRule === undefined ? [] : ([['gc.auto', '0'], ['maintenance.auto', 'false']] as [string, string][])),
   ];
   const env: Record<string, string> = { GIT_CONFIG_COUNT: String(settings.length) };
   settings.forEach(([key, value], index) => {
     env[`GIT_CONFIG_KEY_${index}`] = key;
     env[`GIT_CONFIG_VALUE_${index}`] = value;
   });
-  return { ...env, GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', PAGER: 'cat', GIT_EDITOR: ':', GIT_SEQUENCE_EDITOR: ':', GIT_ASKPASS: 'echo', GIT_LFS_SKIP_SMUDGE: '1', GIT_NO_REPLACE_OBJECTS: '1', GIT_PROXY_COMMAND: '' };
+  return { ...env, GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', PAGER: 'cat', GIT_EDITOR: ':', GIT_SEQUENCE_EDITOR: ':', GIT_ASKPASS: 'echo', GIT_LFS_SKIP_SMUDGE: '1', GIT_NO_REPLACE_OBJECTS: '1', GIT_PROXY_COMMAND: '', ...(byRule !== undefined ? { GIT_DIR: slashes(join(byRule.repository, '.git')), GIT_WORK_TREE: slashes(byRule.repository) } : {}) };
 }
+
+/** A path the way Git takes it on every system. */
+const slashes = (path: string): string => (sep === '\\' ? path.replaceAll('\\', '/') : path);
 
 export interface GitRunnerOptions {
   /** Absolute path of git, from `findProgram('git')` or a test's stand-in. */

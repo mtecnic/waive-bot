@@ -37,6 +37,7 @@
  * | mail/outbox.sqlite                           | host       | Drafts and what happened to them                              |
  * | watch/watch.json                             | host       | Pages being watched: address, last content hash, last look    |
  * | approvals/send-counts.json                   | main       | Messages sent per rule and per mailbox today (send caps)      |
+ * | approvals/sheet-row-counts.json              | main       | Rows added today per spreadsheet by the owner's tick          |
  * | runtime/{bin,models,logs}/                   | host       | The managed model runner, the models fetched for it and its   |
  * |                                              |            | own output. Deleted by "remove"                               |
  * | runtime/runtime.json                         | host       | What is installed for the runner (versions, file hashes)      |
@@ -350,6 +351,11 @@ export interface ToolOutput {
   modelText: string;
   /** One plain line for the page. */
   summary: string;
+  /**
+   * What a model reads in place of `summary`, where that line repeats a name somebody else may have chosen. The
+   * line stands in front of the result, outside its data frame, and in the app's own reports of a run.
+   */
+  modelSummary?: string;
   ui?: ToolUiPayload;
   /** Images to attach to the next request: files inside the workspace or scratch by path, quarantined pictures by hash. */
   images?: ToolImageRef[];
@@ -367,6 +373,8 @@ export interface ToolOutput {
     /**
      * The tool already put everything in `modelText` that came from outside inside a data frame (`dataNote`),
      * so the executor does not add a second one. A flag, because the content itself must never be able to say so.
+     * In a refusal before asking (`RefusedBeforeAsking`) it also says that the refusal repeats something from
+     * outside, so the conversation counts as having read it (learned trust).
      */
     dataFramed?: boolean;
     /**
@@ -426,6 +434,11 @@ export interface ToolSpec<A = unknown> {
   category: ToolCategory;
   /** 'write' tools change something; they run one at a time and are never run from a cut-off call. */
   effect: 'read' | 'write';
+  /**
+   * A tool that saves files in a folder of the bot's although its `effect` is 'read', or its category is one that works
+   * elsewhere (mail): it waits its turn like any other that writes there (folderTurns.ts).
+   */
+  writesFiles?: true;
   /** The tool only keeps the model's own notes (todo list, notes): it is not progress and is not counted as work. */
   bookkeeping?: boolean;
   schema: z.ZodType<A>;
@@ -434,6 +447,8 @@ export interface ToolSpec<A = unknown> {
   maxOutputBytes: number;
   network: 'none' | 'egress';
   rateLimit?: { max: number; perMs: number };
+  /** Working out what to ask the owner already reaches the network: the call counts for the rate limit before that, and not again after a yes. */
+  approvalReads?: boolean;
   /** Where the result's content comes from; decides how it is framed and whether it may be shown verbatim. */
   contentKind?: 'own-file' | 'external' | 'command' | 'other';
   /** Calls sharing a key (a resolved path) keep their issue order even when otherwise parallel. */
@@ -474,6 +489,11 @@ export interface ToolRunContext {
    * the executor like content a tool brought in (learned trust, `facts.untrusted`).
    */
   outsideInput?: boolean;
+  /**
+   * While a tool runs: how the main process allowed this call. `repository` comes with a learned rule for a Git
+   * command (`ApprovalDecision`). Set by the executor and never by a caller; absent for a call nobody was asked about.
+   */
+  allowed?: { via: 'user' | 'grant' | 'rule'; repository?: string } | undefined;
   signal: AbortSignal;
   policy: SandboxPolicy;
   workspace: WorkspaceAccess;
@@ -522,6 +542,8 @@ export interface ExecutedCall {
   ok: boolean;
   modelText: string;
   summary: string;
+  /** See `ToolOutput.modelSummary`. */
+  modelSummary?: string;
   preview?: string;
   ui?: ToolUiPayload;
   images?: ToolOutput['images'];
@@ -591,13 +613,16 @@ export interface CommandRunner {
    * that command (tools/builtin/gitRoute.ts). The runner checks the case itself and refuses anything else; it
    * keeps what does not need the container (the bot's folder as working folder, the time limit, the output
    * caps, the scrubbed environment, ending everything the command started) and switches off Git's hooks.
-   * Left out by a runner that has no such route. Never called without the owner's yes for that command.
+   * Left out by a runner that has no such route. Never called without the owner's yes for that command, or a rule
+   * learned from the owner's answers. `byRule` is given in the second case, with the repository the main process
+   * looked at: Git then stays with that one and starts no program for signatures.
    */
   runOutside?(
     request: CommandRequest,
     policy: SandboxPolicy,
     signal: AbortSignal,
     onOutput?: (chunk: { stream: 'stdout' | 'stderr'; text: string }) => void,
+    byRule?: { repository: string },
   ): Promise<CommandResult>;
 }
 

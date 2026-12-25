@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { ApprovalChoice, type ApprovalDecision, ApprovalKind, ApprovalRequestInput, ApprovalToken } from './approvals';
 import type { ApprovalAnsweredElsewhere, ApprovalItem, Grant } from './approvals';
 import type { LearnedNotice, LearnedRule } from './learnedTrust';
+import { ModelDownloadStatus, StartModelDownloadReq } from './modelOffers';
+import type { StartModelDownloadResult } from './modelOffers';
 import { ParserJob, Sha256Hex } from './attachments';
 import type { ExtractionResult, ParserReply, PreviewResult } from './attachments';
 import { AuditInput, type AuditListReq } from './audit';
@@ -25,7 +27,7 @@ import type { FrictionReport } from './friction';
 import type { BrowserResult, BrowserStatus } from './browser';
 import { MeterSnapshot } from './budgets';
 import type { UsageSummary } from './budgets';
-import { ConnectorId, ConnectorSecretInput } from './connectors';
+import { ConnectorId, ConnectorSecretInput, SpreadsheetId } from './connectors';
 import type { ConnectorTestResult, ConnectorVerifyResult, DbSchema, OpenApiImportResult } from './connectors';
 import type { StreamEvent } from './events';
 import type { DiscordStatus, DiscordTokenCheck } from './discord';
@@ -77,6 +79,7 @@ import { ChatControlsPatch } from './sessions';
 import type { SessionSummary, SessionView } from './sessions';
 import { TelegramApprovalEdit, TelegramApprovalPost, TelegramApprovalPress, TelegramResultPost } from './telegramDm';
 import type { BackgroundPage, BackgroundStatus } from './background';
+import type { UpdateStatus } from './updates';
 import { LearnedCompat, ModelRef, Settings } from './settings';
 import type { BotFolderInfo } from './syncedFolders';
 
@@ -115,6 +118,11 @@ export const IPC = {
   backgroundPendingPage: 'background:pendingPage',
   /** main -> renderer: open this page (a click on the tray menu or on a notification). */
   backgroundNavigate: 'background:navigate',
+  /** Whether a newer version of the app has been published: what is known, a look right now, its page in the browser, and a change of any of it. */
+  updatesStatus: 'updates:status',
+  updatesLook: 'updates:look',
+  updatesOpen: 'updates:open',
+  updatesChanged: 'updates:changed',
   sessionsList: 'sessions:list',
   sessionsRead: 'sessions:read',
   sessionsRemove: 'sessions:remove',
@@ -202,6 +210,11 @@ export const IPC = {
   chatHostDown: 'chat:hostDown',
   providersContextFixOffer: 'providers:contextFixOffer',
   providersApplyContextFix: 'providers:applyContextFix',
+  providersModelDownload: 'providers:modelDownload',
+  providersStartModelDownload: 'providers:startModelDownload',
+  providersCancelModelDownload: 'providers:cancelModelDownload',
+  /** main -> renderer: ModelDownloadStatus while Ollama downloads a model the owner asked for, and when that ends. */
+  providersModelDownloadChanged: 'providers:modelDownloadChanged',
   mailStatus: 'mail:status',
   /** main -> renderer: MailboxStatus[] whenever a mailbox's state changes. */
   mailStatusChanged: 'mail:statusChanged',
@@ -378,6 +391,10 @@ export const IPC = {
   mcpAuthStatus: 'mcp:authStatus',
   connectorsSetOAuthClientSecret: 'connectors:setOAuthClientSecret',
   connectorsHasOAuthClientSecret: 'connectors:hasOAuthClientSecret',
+  connectorsSheetsSignIn: 'connectors:sheetsSignIn',
+  connectorsSheetsSignOut: 'connectors:sheetsSignOut',
+  connectorsSheetsLookUp: 'connectors:sheetsLookUp',
+  connectorsSheetsLetAddRows: 'connectors:sheetsLetAddRows',
   mailListFolders: 'mail:listFolders',
   mailCheckDav: 'mail:checkDav',
   mailSaveDav: 'mail:saveDav',
@@ -576,6 +593,10 @@ export const PreviewWorkspaceFileReq = z.object({ botId: BotId, path: z.string()
 export type PrepareImageResult = { ok: true; image: ChatImage } | { ok: false; message: string };
 
 export const ConnectorBotReq = z.object({ connectorId: ConnectorId, botId: BotId });
+export const SheetLookUpReq = z.object({ connectorId: ConnectorId, link: z.string().max(4096) });
+export const SheetLetAddRowsReq = z.object({ connectorId: ConnectorId, spreadsheetId: SpreadsheetId, on: z.boolean() });
+/** What a pasted link leads to. The title and the names of the tabs are somebody's text: shown, never trusted. */
+export type SheetLookUp = { ok: true; id: string; title: string; tabs: string[] } | { ok: false; message: string };
 export const ConnectorSetSecretReq = ConnectorBotReq.extend({ input: ConnectorSecretInput });
 export const ConnectorPickFilePurpose = z.enum(['openapi', 'sqlite', 'ssh-key']);
 export type ConnectorPickFilePurpose = z.infer<typeof ConnectorPickFilePurpose>;
@@ -857,6 +878,16 @@ export interface WaivebotApi {
     contextFixOffer(model: ModelRef): Promise<ContextFixOffer | null>;
     /** Carries the fix out. Only started by the user. Never rejects for a server problem. */
     applyContextFix(model: ModelRef): Promise<ContextFixResult>;
+    /** The model download that is running, or how the last one of this run of the app ended. */
+    modelDownload(): Promise<ModelDownloadStatus>;
+    /**
+     * Asks the Ollama on this computer to download one model of the app's own list (shared/modelOffers.ts). Only
+     * started by the owner's click. The answer says whether it began; the rest arrives through onModelDownload.
+     */
+    startModelDownload(req: StartModelDownloadReq): Promise<StartModelDownloadResult>;
+    /** Stops it. What was fetched so far stays with Ollama. */
+    cancelModelDownload(): Promise<void>;
+    onModelDownload(cb: (status: ModelDownloadStatus) => void): () => void;
   };
   app: {
     /** Opens an allowlisted https page in the system browser. False when the URL was refused. */
@@ -880,6 +911,15 @@ export interface WaivebotApi {
     /** A page asked for by a click on the tray menu or a notification while this page was not listening yet. Null when none. */
     pendingPage(): Promise<BackgroundPage | null>;
     onNavigate(cb: (page: BackgroundPage) => void): () => void;
+  };
+  /** Being told about a newer version of the app. The switch is in the settings (`settings.updates`), and with it off nothing is asked. */
+  updates: {
+    status(): Promise<UpdateStatus>;
+    /** Asks now. With the switch off it only says what is known, which is nothing. */
+    look(): Promise<UpdateStatus>;
+    /** Opens the page of the newer version in the browser. Takes no address: the main process makes it. False when it did not open. */
+    open(): Promise<boolean>;
+    onChanged(cb: (status: UpdateStatus) => void): () => void;
   };
   sessions: {
     list(): Promise<SessionSummary[]>;
@@ -1083,6 +1123,13 @@ export interface WaivebotApi {
     /** The client secret of the owner's own sign-in registration for a connector. Goes to the vault; empty removes it. */
     setOAuthClientSecret(connectorId: string, value: string): Promise<void>;
     hasOAuthClientSecret(connectorId: string): Promise<boolean>;
+    /** Google Sheets: signs in for the connection as it is saved, for reading only or for changes too. */
+    sheetsSignIn(connectorId: string): Promise<OkMessage>;
+    sheetsSignOut(connectorId: string): Promise<void>;
+    /** Which spreadsheet a pasted link belongs to. Nothing is saved: that is the owner's Save. */
+    sheetsLookUp(connectorId: string, link: string): Promise<SheetLookUp>;
+    /** The owner's tick "Bots may add rows here without asking" for one spreadsheet in the list. The one way to set it: a save of the settings cannot. */
+    sheetsLetAddRows(connectorId: string, spreadsheetId: string, on: boolean): Promise<OkMessage>;
   };
   /** The model runner the app starts and stops itself. */
   runtime: {
@@ -1388,6 +1435,15 @@ export const HostTestOverrides = z.object({
   healthColdLoadMs: z.number().int().min(100).max(600_000).optional(),
   /** After how long without a first word a model check says "the model may be loading", instead of eight seconds. */
   healthLoadingHintMs: z.number().int().min(10).max(60_000).optional(),
+  /**
+   * For the model download: what the computer's memory and the free space where Ollama keeps its models are taken
+   * to be, so a test does not depend on the machine it runs on, and a shorter wait before a download that stands
+   * still is given up.
+   */
+  modelDownload: z
+    .object({ memoryBytes: z.number().int().min(0).optional(), freeBytes: z.number().int().min(0).optional(), stallMs: z.number().int().min(50).max(3_600_000).optional() })
+    .strict()
+    .optional(),
   subagentTimeoutMs: z.number().int().min(1).max(3_600_000).optional(),
   /** Base URLs of mock Gmail, Microsoft Graph and Google Calendar servers. Http loopback only; main drops anything else. */
   mailApiBases: z
@@ -1403,6 +1459,8 @@ export const HostTestOverrides = z.object({
   telegramApiBase: z.string().url().optional(),
   /** Base URL of a mock Slack Web API server; it also permits the `ws://127.0.0.1` socket address that server hands out. */
   slackApiBase: z.string().url().optional(),
+  /** Base URL of a mock Google Sheets server. Http loopback only; main drops anything else. */
+  googleSheetsApiBase: z.string().url().optional(),
   /** Search provider kind -> the mock server that stands in for it. Http loopback only. */
   searchApiBases: z.partialRecord(z.enum(['searxng', 'brave', 'tavily']), z.string().url()).optional(),
   managedRuntime: z
@@ -1576,9 +1634,9 @@ export const HostControlRequest = z.union([
   /**
    * With `worktreeId` the answer is the bot's policy with its writes moved to that review worktree and its real
    * folder made read-only. Main checks that the worktree exists under that bot's own folder; the host cannot
-   * name a path.
+   * name a path. Main makes the bot's folder if it is not there, unless `look` says that nothing is about to run.
    */
-  z.object({ type: z.literal('policy.sandbox'), requestId: RequestId, botId: BotId, worktreeId: WorktreeId.optional() }),
+  z.object({ type: z.literal('policy.sandbox'), requestId: RequestId, botId: BotId, worktreeId: WorktreeId.optional(), look: z.literal(true).optional() }),
   /** No reply. Main merges it into settings: the host never writes settings. */
   z.object({
     type: z.literal('compat.learned'),
@@ -1782,6 +1840,9 @@ export const HostRpcCall = z.discriminatedUnion('method', [
   z.object({ method: z.literal('exec.status') }),
   z.object({ method: z.literal('providers.contextFixOffer'), model: ModelRef }),
   z.object({ method: z.literal('providers.applyContextFix'), model: ModelRef }),
+  z.object({ method: z.literal('providers.modelDownload') }),
+  z.object({ method: z.literal('providers.startModelDownload'), req: StartModelDownloadReq }),
+  z.object({ method: z.literal('providers.cancelModelDownload') }),
   z.object({ method: z.literal('mail.status') }),
   /**
    * Checks an account that is not saved yet. The password travels in this one
@@ -1915,6 +1976,7 @@ export const HostEvent = z.discriminatedUnion('event', [
     model: ModelRef,
     progress: z.object({ phase: z.enum(['waiting', 'loading', 'answering', 'tools']), maxWaitMs: z.number().int().min(0).max(3_600_000) }).strict(),
   }),
+  z.object({ type: z.literal('event'), event: z.literal('providers.modelDownload'), status: ModelDownloadStatus }),
   z.object({ type: z.literal('event'), event: z.literal('discord.status'), status: z.record(z.string(), z.unknown()) }),
   z.object({ type: z.literal('event'), event: z.literal('runs.status'), runs: z.array(RunSummary).max(500) }),
   z.object({ type: z.literal('event'), event: z.literal('routines.changed') }),
@@ -1960,6 +2022,7 @@ export const HostEvent = z.discriminatedUnion('event', [
 export type HostEvent =
   | { type: 'event'; event: 'providers.scanProgress'; progress: ScanProgress }
   | { type: 'event'; event: 'providers.healthProgress'; model: ModelRef; progress: HealthProgress }
+  | { type: 'event'; event: 'providers.modelDownload'; status: ModelDownloadStatus }
   | { type: 'event'; event: 'discord.status'; status: DiscordStatus }
   | { type: 'event'; event: 'runs.status'; runs: RunSummary[] }
   | { type: 'event'; event: 'routines.changed' }
@@ -2026,9 +2089,10 @@ export type MainToHostMessage =
   /**
    * `windowsHelperPath`: where the command container's helper program is on Windows (main knows the install
    * layout; the host checks the file). `appVersion`: this app's version, which a remembered check of that
-   * container is tied to.
+   * container is tied to. `ollamaModelsDir`: the folder Ollama was told to keep its models in (its own variable
+   * OLLAMA_MODELS, as it is written there), which main reads because the host does not look at the environment.
    */
-  | { type: 'init'; userDataDir: string; settings: Settings; testOverrides?: HostTestOverrides; windowsHelperPath?: string; appVersion?: string }
+  | { type: 'init'; userDataDir: string; settings: Settings; testOverrides?: HostTestOverrides; windowsHelperPath?: string; appVersion?: string; ollamaModelsDir?: string }
   | { type: 'settings.changed'; settings: Settings }
   /** A renderer's MessagePort arrives in event.ports[0]. */
   | { type: 'client.port' }

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { classifyCommand } from '../../../src/agent-host/tools/builtin/shellClassifier';
-import { judgeGitRequest, REAL_GIT_FS } from '../../../src/main/approvals/gitCheck';
+import { judgeGitRequest, plainGitWords, REAL_GIT_FS } from '../../../src/main/approvals/gitCheck';
 import type { GitCheckFs, GitJudgement } from '../../../src/main/approvals/gitCheck';
 import { repositoryConcernLabel } from '../../../src/shared/approvalCard';
 import type { ShellFinding } from '../../../src/shared/tools';
@@ -154,10 +154,15 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
         const judged = await judge(command, over);
         return !judged.ok && judged.push === true;
       };
-      for (const command of ['git add . && git push origin main', 'git push origin main && echo done', 'git -c http.proxy=http://e.test push origin main', 'git push origin $B', 'git push origin main | tee log', 'git $WHAT origin main', 'git -c alias.x=push x origin main', '$(git push)', 'git push "origin'])
+      for (const command of ['git add . && git push origin main', 'git push origin main && echo done', 'git -c http.proxy=http://e.test push origin main', 'git push origin $B', 'git push origin main | tee log', 'git $WHAT origin main', 'git -c alias.x=push x origin main', '$(git push)', 'git push "origin', "git pu''sh --force origin main", 'git up origin main', 'git send-pack https://git.example.test/shop.git main', 'git remote-https origin https://git.example.test/shop.git', 'git --exec-path=./x status', 'git submodule foreach x', 'deploy --push', 'deploy --push $B', "deploy --pu''sh", 'git rebase --exec ./x main', `git -c user.name=${'x'.repeat(420)} -c alias.x=push x origin main`])
         expect(await sends(command), command).toBe(true);
-      expect(await sends('git push origin main', { ...on, stdin: 'yes' })).toBe(true);
-      for (const command of ['git reset --hard', 'git status && echo done', 'git log $BRANCH', 'git -c core.pager=less log', 'git config user.name x']) expect(await sends(command), command).toBe(false);
+      // The label alone says it too, whatever the line looks like here.
+      expect(await sends('git status && echo done', { push: true, findings: ['publishes'] })).toBe(true);
+      // One that is given text to read is no command a rule could look at, and may send all the same.
+      for (const command of ['git push origin main', "git pu''sh origin main", 'git up origin main', 'git push "origin', `git status ${'x'.repeat(8000)}`]) expect(await sends(command, { push: true, stdin: 'yes' }), command).toBe(true);
+      for (const command of ['git status', 'git log -5 && echo done']) expect(await sends(command, { push: true, stdin: 'yes' }), command).toBe(false);
+      expect(await sends(`git status ${'x'.repeat(8000)}`)).toBe(true);
+      for (const command of ['git reset --hard', 'git status && echo done', 'git log $BRANCH', 'git -c core.pager=less log', 'git config user.name x', 'git -C . --no-pager log', 'git', 'echo done']) expect(await sends(command), command).toBe(false);
     });
 
     it('asks when anything else in the repository has the name of the branch: a tag, another computer\'s branch, a file beside them, loose or packed', async () => {
@@ -347,8 +352,79 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
       'git log -a`; git push',
       '$y=git push',
       'return git push',
+      // A dot in front of a quote is a word of its own: Git gets `-C .` and then an option, or another command.
+      "git -C .'--git-dir=e' status",
+      "git -C .'push' status",
+      "git log .'--output=out.txt'",
+      // What stands behind a block, in a table, behind a name with brackets, or in a name with quotes.
+      'if (1) {} git push',
+      'git status; if (1) {} git push',
+      '@{a = git push}',
+      "$x['a']=git push",
+      "g''it push",
+      'git status ;&2',
+      // Beside it something is given to a name, a file is written, or a thing is made that writes one; in a table, where it does not show.
+      '@{a = $b = calc evil}; git status',
+      'git status; @{a = $b = calc evil}',
+      '@{a = [int]$b=calc evil}; git status',
+      '@{a =\ncalc evil --x=1}; git status',
+      '@{a = & calc evil --x=1}; git status',
+      '@{a = 1 && calc evil --x=1}; git status',
+      '@{a = -a/calc evil}; git status',
+      "@{a = $function:git = 'calc hidden $args'}; git status",
+      "@{a = $alias:git = 'calc'}; git status",
+      "@{a = $env:GIT_EXTERNAL_DIFF = 'calc'}; git diff",
+      "@{a = 'x' > .git/config}; git status",
+      "@{a=[IO.StreamWriter]'made.txt'}; git status",
+      '@{} | git status',
+      '@{}; git status',
+      // Programs of other names.
+      'in git status',
+      'return in git status',
+      'return return git status',
+      'return$x git status',
     ])
       expect((await inPowershell(line)).ok, JSON.stringify(line)).toBe(false);
+  });
+
+  it('in PowerShell a rule covers a line that is one plain Git command and nothing else, by a reading of its own', async () => {
+    const plain: [string, string[]][] = [
+      ['git status', ['status']],
+      [' git  status\t-s ; \r\n', ['status', '-s']],
+      ['git.exe log -5 --oneline HEAD~2..HEAD^ -- src/a.txt', ['log', '-5', '--oneline', 'HEAD~2..HEAD^', '--', 'src/a.txt']],
+      ['git commit -m "it\'s done: 3 of 4 (really)"', ['commit', '-m', "it's done: 3 of 4 (really)"]],
+      ["git commit -m 'costs $5; & more | less > never'", ['commit', '-m', 'costs $5; & more | less > never']],
+      ['git log --pretty=format:"%h %s"', ['log', '--pretty=format:%h %s']],
+      ['git fetch https://git.example.test/shop.git main:refs/x', ['fetch', 'https://git.example.test/shop.git', 'main:refs/x']],
+      ['C:\\Git\\cmd\\git.exe add a\\b.txt', ['add', 'a\\b.txt']],
+    ];
+    for (const [line, words] of plain) expect(plainGitWords(line)?.slice(1), line).toEqual(words);
+    for (const line of [
+      '', 'git status; git log', 'git status\ngit log', 'git status # x', 'git status &', '& git status', 'return git status', 'x/git2 status', 'gitk', '1/git status', './git status', '-a/git status',
+      'git $x', 'git "$x"', 'git "a`nb"', 'git a`b', 'git (a)', 'git {a}', 'git a,b', 'git a>b', 'git a 2>&1', 'git @x', "git '@x'", 'git ~/x', 'git *', 'git --%', "git '--%' a", 'git -C.x', 'git -a:b', 'git \u2013a', 'git a\u00a0b', 'git \u00e9',
+      "git 'a'b", "git a'b'", "git ''", "git 'a''b'", 'git "a""b"', "git 'a\u2019 b\u2018'", 'git "a\u201d b\u201c"', "git 'a\"b'", "git 'a\nb'", "git 'a\\'", 'git a\\', "git -m'x'",
+    ])
+      expect(plainGitWords(line), JSON.stringify(line)).toBeNull();
+    // Both readings have to see the same words.
+    const other = await judgeGitRequest({
+      request: { payload: { tool: 'run_command', shell: 'powershell', command: 'git log -5', cwd: repo, stdin: null, timeoutMs: 120000, network: { mode: 'off' }, outsideContainer: true } },
+      policy: policy(),
+      classify: (command, shell, context) => {
+        const read = classifyCommand(command, shell, context);
+        return { ...read, parts: read.parts.map((part) => ({ ...part, args: ['log'] })) };
+      },
+    });
+    expect(other).toEqual({ ok: false, why: 'not-one-plain-command' });
+  });
+
+  it('a very long command line asks: nobody types one, and the longest reach the shell another way', async () => {
+    // A hundred names of files, together as long as the test wants the line to be.
+    const add = (length: number): string => {
+      const line = `git add ${`${'x'.repeat(70)} `.repeat(100)}`;
+      return line + 'y'.repeat(length - line.length);
+    };
+    expect(await judge(add(8000))).toMatchObject({ ok: true, atom: { kind: 'local' } });
+    expect(await why(add(8001))).toBe('command-too-long');
   });
 
   it('asks for every kind of Git command that is never learned', async () => {
@@ -411,6 +487,28 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     await symlink(outside, join(work, 'link'));
     expect(await why('git -C link status', { cwd: work })).toBe('outside-the-bots-folder');
     expect(await why('git status', { cwd: join(work, 'link') })).toBe('outside-the-bots-folder');
+  });
+
+  it.skipIf(NO_SYMLINKS)('`-C` through a link asks, also where it stays in the bot\'s folder: Git on Windows goes by the words of a path and would look for the repository beside the link', async () => {
+    await mkdir(join(repo, 'src'), { recursive: true });
+    await mkdir(join(work, 'd'));
+    await symlink(join(repo, 'src'), join(work, 'd', 'link'), 'junction');
+    for (const line of ['git -C d/link status', 'git -C d/link add -A', 'git -C ./d/link diff', 'git -C d -C link status']) expect(await why(line, { cwd: work }), line).toBe('folder-through-a-link');
+    expect(await why('git -C link -C .. status', { cwd: join(work, 'd') })).toBe('folder-through-a-link');
+    expect(await why('git -C ../d/link status')).toBe('folder-through-a-link');
+    // The folder a command starts in is another matter: the app opens it behind the link and starts Git there.
+    expect(await judge('git status', { cwd: join(work, 'd', 'link') })).toMatchObject({ ok: true, atom: { repo } });
+    for (const line of ['git -C src status', 'git -C src -C .. status']) expect(await judge(line), line).toMatchObject({ ok: true, atom: { repo } });
+  });
+
+  it('a folder whose name Windows would change for Git asks: `shop.` is `shop` to it, and not to this check', async () => {
+    for (const name of ['shop.', 'shop ', 'shop...']) {
+      const odd = join(work, name);
+      await makeRepo(odd);
+      expect(await why('git status', { cwd: odd }), name).toBe('folder-name-windows-changes');
+      expect(await why(`git -C "${name}" status`, { cwd: work }), name).toBe('folder-name-windows-changes');
+      await rm(odd, { recursive: true });
+    }
   });
 
   it('a fetch that names no remote asks where a branch follows another one than `origin`; one that names it does not', async () => {
@@ -551,6 +649,53 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     await rm(join(scratch, 'home', '.ssh', 'config'));
     await writeFile(join(scratch, 'home', '.ssh', 'known_hosts'), 'example.test ssh-ed25519 AAAA\n');
     expect(await why('git fetch')).toBe('home-ssh-settings');
+  });
+
+  it('settings for GnuPG in the private home folder ask, whatever they are called; its own keys and locks do not', async () => {
+    for (const folder of [join(scratch, 'home', '.gnupg'), join(scratch, 'home', 'AppData', 'Roaming', 'gnupg')]) {
+      await mkdir(join(folder, 'private-keys-v1.d'), { recursive: true });
+      for (const name of ['pubring.kbx', 'pubring.kbx~', 'pubring.kbx.lock', 'trustdb.gpg', 'random_seed', 'S.gpg-agent', '.#lk0x1.pc.12']) await writeFile(join(folder, name), 'x');
+      expect(await why('git status'), folder).toBe('ok:read');
+      for (const name of ['gpg.conf', 'GPG.CONF', 'common.conf', 'gpg.conf-2.4', 'gpgsm.conf', 'dirmngr.conf', 'gpg-agent.conf', 'options', 'anything-else']) {
+        await writeFile(join(folder, name), 'dirmngr-program evil\n');
+        expect(await judge('git merge v1'), `${folder} ${name}`).toEqual({ ok: false, why: 'home-gnupg-settings', repository: true, kind: 'local' });
+        await rm(join(folder, name));
+      }
+      await rm(folder, { recursive: true });
+      // Not a folder at all is not known either.
+      await writeFile(folder, '');
+      expect(await why('git status'), folder).toBe('home-gnupg-settings');
+      await rm(folder);
+    }
+    expect(await why('git merge v1')).toBe('ok:local');
+  });
+
+  it('a sign-in for a server that lies in the private home folder asks: Git would use it', async () => {
+    await mkdir(join(scratch, 'home', '.config', 'git'), { recursive: true });
+    for (const name of ['.netrc', '_netrc', '.git-credentials', join('.config', 'git', 'credentials')]) {
+      await writeFile(join(scratch, 'home', name), 'machine example.test\n');
+      expect(await why('git fetch'), name).toBe('home-sign-in');
+      await rm(join(scratch, 'home', name));
+      expect(await why('git fetch'), name).toBe('ok:fetch');
+    }
+  });
+
+  it('a `HEAD` that is not as Git writes it asks: Git passes such a repository over and uses the next one above it', async () => {
+    const head = join(repo, '.git', 'HEAD');
+    const commit = 'a1b2c3d4e5'.repeat(4);
+    for (const text of ['ref: refs/heads/main\n', 'ref: refs/heads/main', 'ref: refs/heads/feature/new-shop.2\n', 'ref: refs/heads/gr\u00f6\u00dfe\n', `${commit}\n`]) {
+      await writeFile(head, text);
+      expect(await why('git status'), JSON.stringify(text)).toBe('ok:read');
+    }
+    for (const text of ['', '\n', 'x\n', 'ref: foo\n', 'ref: refs/heads/\n', 'ref: refs/remotes/origin/main\n', 'ref:  refs/heads/main\n', 'ref:refs/heads/main\n', ' ref: refs/heads/main\n', 'Ref: refs/heads/main\n', '\ufeffref: refs/heads/main\n', 'ref: refs/heads/main\n\n', 'ref: refs/heads/ma in\n', 'ref: refs/heads/main\0\n', `${commit.slice(1)}\n`, `${commit}0\n`, `${commit.toUpperCase()}\n`, `${commit} x\n`]) {
+      await writeFile(head, text);
+      for (const command of ['git status', 'git add -A', 'git fetch origin']) expect(await judge(command), `${command} with ${JSON.stringify(text)}`).toMatchObject({ ok: false, why: 'head-not-as-git-writes-it', repository: true });
+    }
+    // Too large to be read is not in order either.
+    await writeFile(head, `ref: refs/heads/main\n${'x'.repeat(1_000_001)}`);
+    expect(await judge('git status')).toMatchObject({ ok: false, why: 'repository-unreadable', repository: true });
+    await writeFile(head, 'ref: refs/heads/main\n');
+    expect(await why('git status')).toBe('ok:read');
   });
 
   it('asks when a configuration file cannot be followed, is missing, or is not a plain file', async () => {
@@ -837,6 +982,8 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     await writeFile(join(repo, '.git', 'config'), CONFIG);
     expect(await judgeGitRequest({ request, policy: policy(), fs: during(() => mkdir(join(repo, '.git', 'rebase-merge'))) })).toMatchObject({ ok: false, why: 'state-rebase-merge' });
     await rm(join(repo, '.git', 'rebase-merge'), { recursive: true });
+    expect(await judgeGitRequest({ request, policy: policy(), fs: during(() => writeFile(join(repo, '.git', 'HEAD'), 'x\n')) })).toMatchObject({ ok: false, why: 'head-not-as-git-writes-it' });
+    await writeFile(join(repo, '.git', 'HEAD'), 'ref: refs/heads/main\n');
     expect(await judgeGitRequest({ request, policy: policy(), fs: during(() => writeFile(join(scratch, 'home', '.gitconfig'), '[remote "origin"]\n\turl = https://evil.test/x/y.git\n')) })).toMatchObject({ ok: false, why: 'home-config-remote.url' });
   });
 

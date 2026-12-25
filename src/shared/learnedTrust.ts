@@ -148,10 +148,10 @@ export interface LearnProgress {
   /**
    * A rule covers this request and it asks all the same, because of something about this moment: the run read
    * things other people wrote, today's limit for sending by rule is reached, today's count cannot be read, the
-   * rule on risky combinations holds the bot back, or (for a Git command) the app's window was not shown when
-   * the bot asked.
+   * rule on risky combinations holds the bot back, or (for a Git command) the app's window was not shown or
+   * something else was at work in the folder when the bot asked.
    */
-  held?: 'untrusted-content' | 'daily-cap' | 'counts-unreadable' | 'risky-combination' | 'window-away';
+  held?: 'untrusted-content' | 'daily-cap' | 'counts-unreadable' | 'risky-combination' | 'window-away' | 'folder-in-use';
 }
 
 /** Told to the app's window when a rule was made without a button, at Full auto. */
@@ -348,6 +348,7 @@ export const LEARN_HELD_WORDS: Readonly<Record<NonNullable<LearnProgress['held']
   'counts-unreadable': 'You stopped being asked for this, but the app cannot read how much was sent today, so every message asks until tomorrow',
   'risky-combination': 'You stopped being asked for this, but this bot reads things written by strangers, can see your private information and has a way to send things out, so it asks',
   'window-away': 'You stopped being asked for this, but the app’s window was closed or put away when the bot asked, and a Git command goes without asking only while the window is open, so it asks',
+  'folder-in-use': 'You stopped being asked for this, but something else this bot was doing, or another bot in this folder, was not finished when it asked, and a Git command goes without asking only when it has the folder to itself, so it asks',
 };
 
 /** How a rule came to be, for the list. */
