@@ -9,10 +9,10 @@ import { sheetTicks, withoutSheetTicks } from '../sheetTicks';
  * a backup is made, so that it is not in the file, and once more when one is
  * restored, because a file may have been made by something else.
  *
- * What would start or connect by itself is switched off when a backup is
- * opened, and only then (switches.ts). A bot's level stays: it is a setting,
- * it is shown by name before the owner confirms, and all bots are paused
- * after a restore.
+ * The rest is done when a backup is opened, and only then, so that the owner
+ * can be told by name what there was: what would start or connect by itself,
+ * and what a bot may do by its level (switches.ts), and the marks of a yes
+ * in other files (`SETTLED` below).
  */
 
 export interface CleanSettings {
@@ -68,8 +68,9 @@ const EDITS: readonly { file: RegExp; edit: (value: Record<string, unknown>) => 
   {
     file: /^sessions\/[^/]+\.state\.json$/,
     edit: (state) => {
-      // The stored system prompt names folders of the other PC and is made anew.
-      const { frozenPrompt: _prompt, controls, ...rest } = state;
+      // The stored system prompt names folders of the other PC and is made anew. What the conversation has read of
+      // other people's words is not believed either: without a note of it, the app takes it that it has.
+      const { frozenPrompt: _prompt, takenIn: _takenIn, controls, ...rest } = state;
       if (!isRecord(controls)) return rest;
       // A level chosen for one conversation was a permission given at that moment, so one that lets anything through
       // becomes "ask". It is not simply dropped: the conversation would then follow its bot, which may do more.
@@ -99,14 +100,61 @@ export function isEdited(path: string): boolean {
   return EDITS.some((entry) => entry.file.test(path));
 }
 
-/** The file as it goes into a backup, or comes out of one. Null for one that cannot be read, which is left out rather than passed on unread. */
-export function cleanFile(path: string, text: string): string | null {
-  const rule = EDITS.find((entry) => entry.file.test(path));
-  if (rule === undefined) return text;
+/** What a file of the backup says it holds, or null for one that is not what it should be. */
+function edited(text: string, edit: (value: Record<string, unknown>) => Record<string, unknown>): string | null {
   try {
     const parsed: unknown = JSON.parse(text);
-    return isRecord(parsed) ? `${JSON.stringify(rule.edit(parsed))}\n` : null;
+    return isRecord(parsed) ? `${JSON.stringify(edit(parsed))}\n` : null;
   } catch {
     return null;
   }
+}
+
+/** The file as it goes into a backup, or comes out of one. Null for one that cannot be read, which is left out rather than passed on unread. */
+export function cleanFile(path: string, text: string): string | null {
+  const rule = EDITS.find((entry) => entry.file.test(path));
+  return rule === undefined ? text : edited(text, rule.edit);
+}
+
+/** What is taken out only when a backup is opened: `lost` gets the names of what there was. `taskName`: what a scheduled task is called. */
+const SETTLED: readonly { file: RegExp; what: DoAgain['what']; edit: (value: Record<string, unknown>, lost: string[], taskName: (id: string) => string) => Record<string, unknown> }[] = [
+  {
+    file: /^skills\/manifest\.json$/,
+    what: 'skills',
+    // "Reviewed" is the owner's word about exactly these files, so a skill waits to be read here again. Its mark and
+    // what was found in it are worked out anew on this PC, because the review shows them.
+    edit: (file, lost) => ({
+      ...file,
+      skills: Object.fromEntries(
+        Object.entries(isRecord(file.skills) ? file.skills : {}).flatMap(([name, entry]) => {
+          if (!isRecord(entry)) return [];
+          const { pinnedHash: _pinned, reviewedAt: _at, ...rest } = entry;
+          if (entry.state === 'reviewed') lost.push(name);
+          return [[name, { ...rest, hash: '0'.repeat(64), state: entry.state === 'blocked' || entry.state === 'revoked' ? entry.state : 'quarantined' }]];
+        }),
+      ),
+    }),
+  },
+  {
+    file: /^results\/(?:state|telegram)\.json$/,
+    what: 'results-chosen',
+    // Sends what a task found out of the PC, to the account that was the owner's there.
+    edit: (file, lost, taskName) => {
+      for (const choice of Array.isArray(file.choices) ? (file.choices as unknown[]) : []) if (isRecord(choice) && typeof choice.routineId === 'string') lost.push(taskName(choice.routineId));
+      if (isRecord(file.reminders)) lost.push('Your reminders');
+      return { ...file, choices: [], reminders: null };
+    },
+  },
+];
+
+export function isSettled(path: string): boolean {
+  return SETTLED.some((entry) => entry.file.test(path));
+}
+
+/** A file of an opened backup without the yes that is noted in it, and what that was. Null for one that cannot be read. */
+export function settleFile(path: string, text: string, taskName: (id: string) => string): { text: string | null; again: DoAgain[] } {
+  const rule = SETTLED.find((entry) => entry.file.test(path));
+  if (rule === undefined) return { text, again: [] };
+  const lost: string[] = [];
+  return { text: edited(text, (value) => rule.edit(value, lost, taskName)), again: lost.length > 0 ? [{ what: rule.what, names: lost, count: lost.length }] : [] };
 }

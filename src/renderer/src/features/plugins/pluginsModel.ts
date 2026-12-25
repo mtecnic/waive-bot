@@ -46,7 +46,7 @@ export function stateText(state: InstalledPlugin['state']): string {
 }
 
 /** How the package would run, in the owner's words. */
-export function serverText(manifest: PluginManifest): string {
+export function serverText(manifest: Pick<PluginManifest, 'server'>): string {
   if (manifest.server.kind === 'http') return `It does not run on this computer. Its tools are at the address ${manifest.server.url}, and the app will talk only to that address.`;
   return `It runs a program on this computer: ${[manifest.server.command, ...manifest.server.args].join(' ')}`;
 }
@@ -71,11 +71,9 @@ export function needsNetworkConsent(manifest: PluginManifest): boolean {
   return manifest.server.kind === 'stdio' && manifest.permissions.network.length > 0;
 }
 
-/** For an installed package, where only the list of sites is known: the same question unless it is known to be an address, not a program. */
-export function installedNeedsNetworkConsent(plugin: Pick<InstalledPlugin, 'name' | 'network'>, settings: Settings): boolean {
-  if (plugin.network.length === 0) return false;
-  const entry = settings.mcp.servers.find((server) => server.pluginName === plugin.name);
-  return entry?.transport.kind !== 'http';
+/** For an installed package: the same question, asked from what its files say and never from what the settings hold about it. */
+export function installedNeedsNetworkConsent(plugin: Pick<InstalledPlugin, 'network' | 'server'>): boolean {
+  return plugin.network.length > 0 && plugin.server?.kind !== 'http';
 }
 
 export function canConfirm(preview: PluginInstallPreview, networkAccepted: boolean): boolean {

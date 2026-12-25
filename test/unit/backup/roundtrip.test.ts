@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -39,7 +39,7 @@ afterEach(() => {
 
 const make = (botFiles = false) => makeBackup(makeDeps(old, NOW), { target, password: PASSWORD, botFiles, ...quiet });
 const openIt = (pc = fresh, password = PASSWORD, released: string[] = []): Promise<OpenedBackup> => openBackup(openDeps(pc, NOW, released), { source: target, password, ...quiet });
-const prepare = (opened: OpenedBackup, accept: string[], pc = fresh) => prepareRestore({ dir: pc.dir, cipher: pc.cipher, now: () => NOW, botFolder: (settings, id) => botFolder(pc, settings, id), log }, opened, accept);
+const prepare = (opened: OpenedBackup, accept: string[], pc = fresh) => prepareRestore({ dir: pc.dir, cipher: pc.cipher, now: () => NOW, log }, opened, accept);
 const swap = (pc = fresh) => finishRestore({ dir: pc.dir, cipher: pc.cipher, now: () => NOW, ask: () => Promise.reject(new Error('not asked')), log });
 const botOf = (settings: Settings, id: string) => settings.bots.find((bot) => bot.id === id);
 const settingsOf = (pc: Pc): Settings => Settings.parse(JSON.parse(readFileSync(join(pc.dir, 'settings.json'), 'utf8')));
@@ -100,6 +100,8 @@ describe('what a backup holds', () => {
         'data/memory/books/MEMORY.md',
         'data/memory/shared/daily/2026-12-24.md',
         'data/plugins/installed.json',
+        'data/plugins/stopped/plugin.json',
+        'data/plugins/weather/plugin.json',
         'data/reminders/due.json',
         'data/results/state.json',
         'data/scheduler/scheduler.sqlite',
@@ -197,17 +199,32 @@ describe('restoring on another PC', () => {
     put(fresh.dir, 'approvals/grants.json', '{"mine":true}');
     put(fresh.dir, 'runtime/models/mine.gguf', 'mine');
     put(fresh.dir, 'audit/audit.jsonl', 'mine\n');
+    // Two of the places are on this PC too, one of them with something in it.
+    put(fresh.documents, 'Accounts/mine.txt', 'mine');
+    mkdirSync(join(fresh.home, 'Scans'));
     const before = treeOf(fresh.dir);
 
     const released: string[] = [];
     const opened = await openIt(fresh, PASSWORD, released);
     const { contents } = opened;
-    expect(contents).toMatchObject({ madeAt: NOW.toISOString(), appVersion: '1.2.3', conversations: 2, mailboxes: 1, secrets: 2, secretsKept: true, botFiles: { files: 3 } });
+    expect(contents).toMatchObject({ madeAt: NOW.toISOString(), appVersion: '1.2.3', conversations: 2, mailboxes: 1, secrets: 2, secretsKept: true });
     expect(contents.bots).toEqual([
       { name: 'Assistant', level: 'ask', acts: false },
-      { name: 'Books', level: 'full', acts: true },
+      { name: 'Books', level: 'auto', acts: true, was: 'full' },
       { name: 'Helper', level: 'ask', acts: false },
     ]);
+    // The files go into new folders below the one bots have by default, wherever the bot worked before.
+    const books = join(fresh.documents, 'waivebot', 'books');
+    const helper = join(fresh.documents, 'waivebot', 'helper');
+    expect(contents.botFiles).toMatchObject({
+      files: 3,
+      folders: [
+        { bots: ['Books'], was: join(old.documents, 'Accounts'), files: 2, into: books },
+        { bots: ['Helper'], was: join(old.documents, 'waivebot', 'helper'), files: 1, into: helper },
+      ],
+    });
+    expect(contents.tasks).toEqual({ total: 3, reminders: 1, on: [{ name: 'Daily report', starts: 'time' }, { name: 'Weekly sum', starts: 'time' }] });
+    expect(contents.addresses).toEqual([{ what: 'connection', name: 'Sheets', address: 'https://sheets.googleapis.com', known: true }]);
     expect(released).toEqual(expect.arrayContaining([PLANTED, 'mail-password-of-the-office']));
     expect(contents.places.more).toBe(0);
     expect(contents.places.rows.map(({ what, was, here }) => ({ what, was, here }))).toEqual([
@@ -218,7 +235,9 @@ describe('restoring on another PC', () => {
       { what: 'database', was: '/srv/stock.sqlite', here: undefined },
       { what: 'program', was: '/opt/tools/run', here: undefined },
     ]);
-    expect(contents.again.map((item) => item.what).sort()).toEqual(['browser', 'chat', 'devices', 'drafts', 'mail-rules', 'missed', 'permissions', 'risk', 'servers', 'sheet-ticks', 'sites', 'trusted-folders', 'uncontained']);
+    expect(contents.again.map((item) => item.what).sort()).toEqual(['browser', 'chat', 'devices', 'drafts', 'levels', 'mail-rules', 'missed', 'permissions', 'risk', 'servers', 'sheet-ticks', 'sites', 'skills', 'trusted-folders', 'uncontained']);
+    expect(contents.again.find((item) => item.what === 'levels')?.names).toEqual(['Books: Full auto']);
+    expect(contents.again.find((item) => item.what === 'skills')?.names).toEqual(['summarise']);
     expect(contents.again.find((item) => item.what === 'servers')?.names).toEqual(['Tools', 'Bare', 'Web']);
     // What could start or connect is shown with what it starts, and who could write to a bot with who that is.
     expect(contents.starts).toEqual({
@@ -247,8 +266,8 @@ describe('restoring on another PC', () => {
     expect(settings.bots.map((bot) => [bot.id, bot.preset, bot.workspaceRoot, bot.extraFolders.map((folder) => folder.path)])).toEqual([
       // Nothing in its folder there, so there is nothing to put anywhere: its own default folder, as before.
       ['assistant', 'ask', undefined, []],
-      ['books', 'full', join(fresh.documents, 'Accounts'), [join(fresh.home, 'Scans')]],
-      ['helper', 'ask', join(fresh.documents, 'waivebot', 'helper'), []],
+      ['books', 'auto', join(fresh.documents, 'Accounts'), [join(fresh.home, 'Scans')]],
+      ['helper', 'ask', helper, []],
     ]);
     expect(settings.mail.sendRules.map((rule) => rule.enabled)).toEqual([false]);
     expect(settings.connectors.map((entry) => [entry.id, entry.enabled])).toEqual([['sheets', true], ['shared', false], ['stock', false]]);
@@ -261,14 +280,21 @@ describe('restoring on another PC', () => {
     const packages = JSON.parse(readFileSync(join(fresh.dir, 'plugins/installed.json'), 'utf8')) as { plugins: { name: string; state: string }[] };
     expect(packages.plugins.map((entry) => [entry.name, entry.state])).toEqual([['weather', 'installed'], ['stopped', 'revoked']]);
     expect(settings.integrations.telegram).toMatchObject({ enabled: false, approvalsInDm: false, ownerUserId: '7' });
-    expect(readFileSync(join(fresh.documents, 'Accounts', '2026', 'january.csv'), 'utf8')).toBe('date;amount\n');
-    expect(readFileSync(join(fresh.documents, 'waivebot', 'helper', 'notes.txt'), 'utf8')).toBe('Notes of the helper');
+    // Ticked or not, nothing was put into a folder that was there.
+    expect(readdirSync(join(fresh.documents, 'Accounts'))).toEqual(['mine.txt']);
+    expect(readdirSync(join(fresh.home, 'Scans'))).toEqual([]);
+    expect(readFileSync(join(books, '2026', 'january.csv'), 'utf8')).toBe('date;amount\n');
+    expect(readFileSync(join(helper, 'notes.txt'), 'utf8')).toBe('Notes of the helper');
+    const skills = JSON.parse(readFileSync(join(fresh.dir, 'skills/manifest.json'), 'utf8')) as { skills: Record<string, Record<string, unknown>> };
+    expect(skills.skills['summarise']).toMatchObject({ state: 'quarantined' });
+    expect(skills.skills['summarise']).not.toHaveProperty('pinnedHash');
 
     // The secrets open with this PC's own secure storage, for the destination they were bound to.
     const vault = new Vault(fresh.dir, fresh.cipher);
     expect(await vault.getSecret('openai', 'https://api.openai.com')).toBe(PLANTED);
     expect(await vault.getSecret('openai', 'https://elsewhere.example')).toBeNull();
     expect(await vault.scopedSecretKeys('relay')).toEqual([]);
+    expect(await vault.scopedSecretKeys('webhook')).toEqual([]);
 
     expect(existsSync(join(fresh.dir, 'approvals'))).toBe(false);
     expect(existsSync(join(fresh.dir, 'restore'))).toBe(false);
@@ -309,32 +335,57 @@ describe('restoring on another PC', () => {
     expect(JSON.parse(readFileSync(join(at, 'sessions/s1.state.json'), 'utf8'))).toEqual({ controls: { permissionMode: 'ask', thinking: 'high' }, controlsOwn: true });
   });
 
-  it('gives a bot no folder when the owner did not agree to one', async () => {
+  it('gives a bot a new folder of its own when the owner ticked none, and never the one the backup names', async () => {
     await make();
+    put(fresh.documents, 'Accounts/mine.txt', 'mine');
+    // Something of this PC is where the bot would work by default.
+    put(fresh.documents, 'waivebot/books/mine.txt', 'mine');
     const opened = await openIt();
+    expect(opened.contents.places.rows[0]).toMatchObject({ what: 'bot-folder', here: join(fresh.documents, 'Accounts') });
     const { again } = await prepare(opened, []);
-    expect(again.find((item) => item.what === 'bot-folder')?.names).toEqual([`Books: ${join(old.documents, 'Accounts')}`]);
+    const own = join(fresh.documents, 'waivebot', 'books (from the backup of 2026-12-25)');
+    expect(again.find((item) => item.what === 'own-folder')?.names).toEqual([`Books: ${own} (was ${join(old.documents, 'Accounts')})`]);
     expect(await swap()).toBe('done');
     const settings = settingsOf(fresh);
-    expect(botOf(settings, 'books')).toMatchObject({ folderToChoose: join(old.documents, 'Accounts'), extraFolders: [] });
-    expect(botOf(settings, 'books')?.workspaceRoot).toBeUndefined();
-    expect(botFolder(fresh, settings, 'books')).toBeNull();
-    // Choosing one is all it takes.
-    expect(botFolder(fresh, { ...settings, bots: settings.bots.map((bot) => ({ ...bot, workspaceRoot: join(fresh.documents, 'Chosen') })) }, 'books')).toBe(join(fresh.documents, 'Chosen'));
+    expect(botOf(settings, 'books')).toMatchObject({ workspaceRoot: own, extraFolders: [] });
+    expect(readdirSync(own)).toEqual([]);
+    expect(botFolder(fresh, settings, 'books')).toBe(own);
+    // One with nothing of its own on this PC simply has the folder every bot has.
+    expect(botOf(settings, 'helper')?.workspaceRoot).toBeUndefined();
   });
 
-  it('never writes into a folder that is in use', async () => {
+  it('puts files only into new folders, whatever place the backup names and whatever was ticked', async () => {
     await make(true);
     put(fresh.documents, 'Accounts/mine.txt', 'mine');
+    put(fresh.documents, 'waivebot/books/mine.txt', 'mine');
+    const before = treeOf(fresh.home);
     const opened = await openIt();
-    expect(opened.contents.places.rows[0]).toMatchObject({ exists: true });
-    const { again } = await prepare(opened, ['p0']);
-    const beside = join(fresh.documents, 'Accounts (from the backup of 2026-12-25)');
-    expect(readdirSync(join(fresh.documents, 'Accounts'))).toEqual(['mine.txt']);
-    expect(readFileSync(join(beside, 'readme.txt'), 'utf8')).toBe('The accounts');
-    expect(again.find((item) => item.what === 'bot-files')?.names).toContain(`Books: ${beside}`);
+    const all = opened.contents.places.rows.map((place) => place.id);
+    const { again } = await prepare(opened, all);
+    const own = join(fresh.documents, 'waivebot', 'books (from the backup of 2026-12-25)');
+    expect(opened.contents.botFiles?.folders.map((line) => line.into)).toEqual([own, join(fresh.documents, 'waivebot', 'helper')]);
+    expect(again.find((item) => item.what === 'bot-files')?.names).toContain(`Books: ${own} (was ${join(old.documents, 'Accounts')})`);
+    const after = treeOf(fresh.home);
+    for (const [path, digest] of Object.entries(before)) expect(after[path]).toBe(digest);
+    expect(Object.keys(after).filter((path) => !(path in before)).sort()).toEqual(
+      ['Documents/waivebot/books (from the backup of 2026-12-25)/2026/january.csv', 'Documents/waivebot/books (from the backup of 2026-12-25)/readme.txt', 'Documents/waivebot/helper/notes.txt'].sort(),
+    );
     await swap();
-    expect(botOf(settingsOf(fresh), 'books')?.workspaceRoot).toBe(beside);
+    // Ticked: it works in the folder of this PC, and its files are beside.
+    expect(botOf(settingsOf(fresh), 'books')?.workspaceRoot).toBe(join(fresh.documents, 'Accounts'));
+  });
+
+  it('takes back what it made when the restore cannot be prepared', async () => {
+    await make(true);
+    const opened = await openIt();
+    put(fresh.documents, 'waivebot/books/mine.txt', 'made meanwhile');
+    const before = treeOf(fresh.home);
+    // The last thing that is written fails.
+    mkdirSync(join(fresh.dir, 'restore.json', 'x'), { recursive: true });
+    await expect(prepare(opened, [])).rejects.toThrow();
+    expect(treeOf(fresh.home)).toEqual(before);
+    expect(readdirSync(join(fresh.documents, 'waivebot'))).toEqual(['books']);
+    expect(readFileSync(join(opened.folder, 'bots', '1', 'readme.txt'), 'utf8')).toBe('The accounts');
   });
 
   it('works without secure storage, without the secrets', async () => {

@@ -43,7 +43,7 @@ const NOT: readonly TablePart[] = [];
 
 export const DATA_TABLE: readonly TableRow[] = [
   // ----- In the backup -----
-  { name: 'settings.json', parts: inside({ file: /^$/, how: 'copy' }), restore: 'replace', why: 'What the owner set up. Left out of it: every tick that lets something run without asking.' },
+  { name: 'settings.json', parts: inside({ file: /^$/, how: 'copy' }), restore: 'replace', why: 'What the owner set up. Left out of it: every tick that lets something run without asking. What a restore switches off or takes back is in switches.ts.' },
   { name: 'vault.json', parts: NOT, restore: 'replace', why: 'Tied to the PC it was written on. The keys and passwords in it travel one by one, inside the locked file only, and are locked again by the PC they come to.' },
   {
     name: 'sessions',
@@ -61,17 +61,17 @@ export const DATA_TABLE: readonly TableRow[] = [
     restore: 'replace',
     why: 'What the bots remember. The search index is made again from it.',
   },
-  { name: 'scheduler', parts: inside({ file: /^scheduler\.sqlite$/, how: 'sqlite' }), restore: 'replace', why: 'Scheduled tasks, reminders and their history.' },
+  { name: 'scheduler', parts: inside({ file: /^scheduler\.sqlite$/, how: 'sqlite' }), restore: 'replace', why: 'Scheduled tasks, reminders and their history. The people whose mail could do more in a task are named again after a restore.' },
   { name: 'mail', parts: inside({ file: /^outbox\.sqlite$/, how: 'sqlite' }), restore: 'replace', why: 'Drafts and what was sent. The copy of the mailboxes is fetched again from the mail service.' },
   { name: 'usage', parts: inside({ file: /^usage-\d{4}-\d{2}\.jsonl$/, how: 'lines' }), restore: 'replace', why: 'What the models used, which the spending limits count from.' },
   { name: 'goals', parts: inside({ file: /^goals\.json$/, how: 'copy' }), restore: 'replace', why: 'Goals and how far they got. One that was running is shown as interrupted.' },
   { name: 'flows', parts: inside({ file: /^runs\/[a-z0-9]{8,32}\.json$/, how: 'copy' }), restore: 'replace', why: 'Workflow runs and how far they got.' },
   { name: 'fleet', parts: inside({ file: /^(?:tasks\.json|reports\/[a-zA-Z0-9_-]{1,96}\.md)$/, how: 'copy' }), restore: 'replace', why: 'Background tasks and their reports.' },
   { name: 'reminders', parts: inside({ file: /^due\.json$/, how: 'copy' }), restore: 'replace', why: 'Reminders that came due and were not dealt with.' },
-  { name: 'results', parts: inside({ file: /^(?:state|telegram)\.json$/, how: 'copy' }), restore: 'replace', why: 'Which results the owner is sent. What was waiting to be sent is left out: the other PC sends it.' },
+  { name: 'results', parts: inside({ file: /^(?:state|telegram)\.json$/, how: 'copy' }), restore: 'replace', why: 'Which results the owner is sent. What was waiting to be sent is left out: the other PC sends it. Where they are sent is chosen again after a restore.' },
   { name: 'watch', parts: inside({ file: /^watch\.json$/, how: 'copy' }), restore: 'replace', why: 'What watched web pages looked like, so that a change is still a change.' },
-  { name: 'skills', parts: WHOLE, restore: 'replace', why: 'Skills, reviewed or waiting for review. Each file is compared with its mark whenever it is read.' },
-  { name: 'plugins', parts: WHOLE, restore: 'replace', why: 'Add-on packages. Signature and content are checked again at the first start.' },
+  { name: 'skills', parts: WHOLE, restore: 'replace', why: 'Skills. After a restore each waits to be read and approved again.' },
+  { name: 'plugins', parts: WHOLE, restore: 'replace', why: 'Add-on packages. Signature and content are checked again at the first start, and what they run is read from the checked files.' },
   { name: 'importer', parts: WHOLE, restore: 'replace', why: 'What was taken over from another app, by name.' },
   { name: 'gateway', parts: inside({ file: /^(?:discord|telegram|slack)\/conversations\.json$/, how: 'copy' }), restore: 'replace', why: 'What was said on messaging services, where the owner has it remembered. Who was waiting to be let in, and how far a service was read, stay behind.' },
   { name: 'attachments', parts: inside({ file: /^owners\.json$/, how: 'copy' }, { file: /^quarantine\/[0-9a-f]{64}$/, how: 'copy' }), restore: 'replace', why: 'Files from outside, only those a conversation or a draft refers to. Text and pictures made from them are made again.' },

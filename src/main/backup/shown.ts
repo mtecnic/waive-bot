@@ -1,13 +1,11 @@
-import { z } from 'zod';
-import type { AddressLine, ChatLine, DoAgain, PlaceOffer, Shown, StartLine } from '../../shared/backup';
+import type { ChatLine, DoAgain, PlaceOffer, Shown, StartLine } from '../../shared/backup';
 import { DoAgain as DoAgainSchema, SHOWN_LINE, SHOWN_NAME, SHOWN_NAMES } from '../../shared/backup';
 import { ENGINE_LABELS, EngineId } from '../../shared/engines';
-import { MAIL_PRESETS } from '../../shared/mailPresets';
 import { clip, withoutHidden } from '../../shared/plainText';
-import { PluginManifest } from '../../shared/plugins';
-import { PRESETS } from '../../shared/presets';
+import type { PluginManifest } from '../../shared/plugins';
 import type { Settings } from '../../shared/settings';
 import type { Manifest } from './content';
+import { isOfPackage } from './switches';
 
 /**
  * What the owner is shown of a backup before anything changes. Whoever knows
@@ -15,7 +13,9 @@ import type { Manifest } from './content';
  * else's: the page says its own sentences, and what comes from the file is a
  * name, a path, an address or a command line in them, cut to a length, on
  * one line, without characters that do not show or turn the reading
- * direction round, and limited in number.
+ * direction round, and limited in number. A list that is cut here holds
+ * only what a restore leaves off, or what has to be ticked to be used at
+ * all. What stays on is never cut from a list (reach.ts).
  */
 
 /** How many rows of one list are shown. */
@@ -37,8 +37,8 @@ export const shownLine = (text: string): string => shownName(text, SHOWN_LINE);
 
 const firstOf = <T>(rows: T[], max: number): Shown<T> => ({ rows: rows.slice(0, max), more: Math.max(0, rows.length - max) });
 
-/** Lines whose names have a place on the PC in them. */
-const WITH_A_PLACE: ReadonlySet<DoAgain['what']> = new Set(['bot-folder', 'extra-folder', 'watched-folder', 'database', 'program', 'bot-files', 'files-left-out']);
+/** Lines whose names have a place on the PC in them, or websites. */
+const WITH_A_PLACE: ReadonlySet<DoAgain['what']> = new Set(['network', 'variables', 'own-folder', 'bot-folder', 'extra-folder', 'watched-folder', 'database', 'program', 'bot-files', 'files-left-out']);
 
 /** The list of what is to be done again, as it is shown and kept. */
 export function shownAgain(items: readonly DoAgain[]): DoAgain[] {
@@ -90,67 +90,38 @@ function commandLine(command: string, args: readonly string[]): string {
 }
 
 /** Where an address really leads: without a name and password in front of the host, which could be made to look like one. */
-function plainAddress(address: string): string {
+export function plainAddress(address: string): string {
   try {
     const url = new URL(address);
-    return `${url.origin}${url.pathname === '/' ? '' : url.pathname}`;
+    return `${url.protocol}//${url.host}${url.pathname === '/' ? '' : url.pathname}`;
   } catch {
     return address;
   }
 }
 
-const PackageRecord = z.object({ name: z.string(), manifest: PluginManifest });
-
-/** Every add-on server, package and coding program the backup knows, on or off. `installed`: the list of packages from the backup, if there is one. */
-export function startsIn(settings: Settings, installed: unknown): Shown<StartLine> {
-  const list = typeof installed === 'object' && installed !== null && 'plugins' in installed && Array.isArray(installed.plugins) ? (installed.plugins as unknown[]) : [];
-  const packages = list.flatMap((entry) => {
-    const parsed = PackageRecord.safeParse(entry);
-    return parsed.success ? [parsed.data] : [];
-  });
+/**
+ * Every add-on server, package and coding program the backup knows, on or off. All of them are off afterwards; the
+ * Docker image is what stays in use, so it is first. `packages`: what each package says in its own files, or null
+ * for one that cannot be read, which the app blocks.
+ */
+export function startsIn(settings: Settings, packages: ReadonlyMap<string, PluginManifest | null>): Shown<StartLine> {
+  const readable = new Set([...packages].flatMap(([name, manifest]) => (manifest === null ? [] : [name])));
   const lineOf = (server: { command: string; args: readonly string[] } | { url: string }): string => ('url' in server ? plainAddress(server.url) : commandLine(server.command, server.args));
   const rows: StartLine[] = [
+    ...(settings.agent.executionBackend === 'docker' && settings.agent.dockerImage !== undefined ? [{ what: 'docker', name: settings.agent.dockerImage } as const] : []),
     ...settings.mcp.servers
       // The entry of a package is written anew from the package, so it is the package that says what is started.
-      .filter((server) => server.pluginName === undefined || !packages.some((entry) => entry.name === server.pluginName))
+      .filter((server) => !isOfPackage(server, readable))
       .map((server): StartLine => ({ what: 'server', name: server.label, line: lineOf(server.transport) })),
-    ...packages.map((entry): StartLine => ({ what: 'package', name: entry.name, line: lineOf(entry.manifest.server) })),
+    ...[...packages].map(([name, manifest]): StartLine => ({ what: 'package', name, ...(manifest !== null ? { line: lineOf(manifest.server) } : {}) })),
     ...EngineId.options.flatMap((id): StartLine[] => {
       const entry = settings.engines.entries[id];
       if (entry === undefined || (!entry.enabled && entry.command === undefined && entry.extraArgs.length === 0)) return [];
       return [{ what: 'engine', name: ENGINE_LABELS[id], ...(entry.command !== undefined || entry.extraArgs.length > 0 ? { line: commandLine(entry.command ?? id, entry.extraArgs) } : {}) }];
     }),
-    ...(settings.agent.executionBackend === 'docker' && settings.agent.dockerImage !== undefined ? [{ what: 'docker', name: settings.agent.dockerImage } as const] : []),
   ];
   return firstOf(
     rows.map((row) => ({ ...row, name: shownName(row.name), ...(row.line !== undefined ? { line: shownLine(row.line) } : {}) })),
-    ROWS,
-  );
-}
-
-const originOf = (address: string): string | null => {
-  try {
-    return new URL(address).origin.toLowerCase();
-  } catch {
-    return null;
-  }
-};
-const KNOWN_SERVICES: ReadonlySet<string | null> = new Set(PRESETS.filter((preset) => preset.baseUrl !== '').map((preset) => originOf(preset.baseUrl)));
-const KNOWN_MAIL: ReadonlySet<string> = new Set(MAIL_PRESETS.flatMap((preset) => [preset.imap.host, preset.smtp.host]));
-
-/** The addresses the app connects to by itself as soon as it starts, without those of the services it knows. */
-export function addressesIn(settings: Settings): Shown<AddressLine> {
-  const rows: AddressLine[] = [
-    ...settings.providers
-      .filter((provider) => provider.managed !== true && !KNOWN_SERVICES.has(originOf(provider.baseUrl)))
-      .map((provider): AddressLine => ({ what: 'model', name: provider.label, address: plainAddress(provider.baseUrl) })),
-    ...settings.mail.mailboxes.flatMap((mailbox) => {
-      const hosts = mailbox.imap === undefined ? [] : [...new Set([mailbox.imap.host, mailbox.imap.smtpHost])].filter((host) => !KNOWN_MAIL.has(host.toLowerCase()));
-      return hosts.map((host): AddressLine => ({ what: 'mail', name: mailbox.address, address: host }));
-    }),
-  ];
-  return firstOf(
-    rows.map((row) => ({ ...row, name: shownName(row.name), address: shownLine(row.address) })),
     ROWS,
   );
 }

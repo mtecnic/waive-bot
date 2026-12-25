@@ -1,10 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import type { FileHandle } from 'node:fs/promises';
-import { mkdir, open, readdir, readFile, rm, statfs, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rm, statfs, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { OUTBOX_SCHEMA_VERSION } from '../../agent-host/mail/outbox';
 import { SCHEDULER_SCHEMA_VERSION } from '../../agent-host/scheduler/store';
+import { LEVELS_TAKEN_BACK } from '../../shared/backup';
 import type { BackupContents, DoAgain, PlaceOffer } from '../../shared/backup';
 import { levelAtLeast } from '../../shared/sandbox';
 import { Settings, SETTINGS_VERSION } from '../../shared/settings';
@@ -12,7 +13,7 @@ import { isNewerVersion } from '../../shared/updates';
 import { removeWithRetry } from '../fsRetry';
 import { Vault } from '../vault';
 import type { Cipher, PortableSecret } from '../vault';
-import { cleanFile, cleanSettings, isEdited } from './clean';
+import { cleanFile, cleanSettings, isEdited, isSettled, settleFile } from './clean';
 import { MAX_BOT_FILE_BYTES, MAX_DATA_FILE_BYTES, readContent } from './content';
 import type { EntryTarget, Manifest } from './content';
 import { settleOutbox, settleScheduler } from './databases';
@@ -20,10 +21,12 @@ import { walk } from './files';
 import { BackupError, deriveKey, openChunks, readHeader } from './format';
 import { RESTORE_DIR } from './marker';
 import { isPlainName, NameBook } from './names';
-import { offerPlaces } from './places';
+import { packagesIn } from './packages';
+import { NewFolders, offerPlaces } from './places';
 import type { PlaceWorld } from './places';
+import { fitAddresses } from './reach';
 import { secretParts, travels } from './secrets';
-import { addressesIn, chatsIn, shownAgain, shownName, shownPlaces, startsIn, toldAgain } from './shown';
+import { chatsIn, shownAgain, shownLine, shownName, shownPlaces, startsIn, toldAgain } from './shown';
 import { switchOff } from './switches';
 import { partOf } from './table';
 
@@ -40,7 +43,7 @@ export interface OpenDeps {
   appVersion: string;
   /** This PC, for the places the settings name. The other PC is in the backup. */
   world(there: PlaceWorld['there']): PlaceWorld;
-  /** Every value that passes is made known to the activity log, which takes it out wherever it turns up. */
+  /** Every secret that passes. The activity log takes it out wherever it turns up, for as long as the backup is open. */
   noteReleased(value: string): void;
   now(): Date;
   log(message: string, err?: unknown): void;
@@ -220,12 +223,17 @@ async function unpack(deps: OpenDeps, req: OpenRequest, id: string, folder: stri
   const read: Manifest = manifest;
 
   const was = await settingsIn(fresh);
+  const packages = await packagesIn(fresh);
   const clean = cleanSettings(was);
-  const off = switchOff(clean.settings);
-  await cleanFiles(fresh);
+  const off = switchOff(clean.settings, new Set([...packages].flatMap(([name, says]) => (says === null ? [] : [name]))));
+  // Last, so that nothing that is off already takes the room of something that is on.
+  const { settings, addresses, again: noRoom } = fitAddresses(off.settings);
   const settled: DoAgain[] = [];
-  const present = new Set((await walk(fresh, { max: Number.MAX_SAFE_INTEGER })).files.map((file) => file.path));
-  if (present.has('scheduler/scheduler.sqlite')) settled.push(...settleScheduler(join(fresh, 'scheduler', 'scheduler.sqlite'), deps.now()));
+  const inside = (await walk(fresh, { max: Number.MAX_SAFE_INTEGER })).files.map((file) => file.path);
+  const present = new Set(inside);
+  const scheduler = present.has('scheduler/scheduler.sqlite') ? settleScheduler(join(fresh, 'scheduler', 'scheduler.sqlite'), deps.now()) : null;
+  if (scheduler !== null) settled.push(...scheduler.again);
+  settled.push(...(await cleanFiles(fresh, inside, (id) => scheduler?.names.get(id) ?? id)));
   if (present.has('mail/outbox.sqlite')) settled.push(...settleOutbox(join(fresh, 'mail', 'outbox.sqlite'), deps.now(), DRAFT_NOTE));
 
   // Locked again with this PC's own secure storage, before anything is said to be ready.
@@ -236,26 +244,45 @@ async function unpack(deps: OpenDeps, req: OpenRequest, id: string, folder: stri
   req.signal.throwIfAborted();
 
   const world = deps.world({ platform: read.system, home: read.home, documents: read.documents });
-  const { settings } = off;
   const offers = offerPlaces(settings, world);
+  const free = new NewFolders(world, read.madeAt);
   const local = settings.providers.filter((provider) => provider.enabled && provider.local && provider.managed !== true).map((provider) => provider.label);
   const contents: BackupContents = {
     id,
     madeAt: read.madeAt,
     system: read.system === 'win32' ? 'windows' : read.system === 'darwin' ? 'mac' : 'linux',
     appVersion: read.app,
-    bots: settings.bots.map((bot) => ({ name: shownName(bot.name), level: bot.preset, acts: levelAtLeast(bot.preset, 'auto') })),
+    bots: settings.bots.map((bot, index) => {
+      const had = was.bots[index]?.preset;
+      return { name: shownName(bot.name), level: bot.preset, acts: levelAtLeast(bot.preset, 'auto'), ...(had !== undefined && had !== bot.preset && Object.hasOwn(LEVELS_TAKEN_BACK, had) ? { was: had as keyof typeof LEVELS_TAKEN_BACK } : {}) };
+    }),
     conversations: [...present].filter((path) => /^sessions\/[^/]+\.jsonl$/.test(path)).length,
     mailboxes: settings.mail.mailboxes.length,
     secrets: stored,
     secretsKept,
-    ...(read.folders !== undefined ? { botFiles: { files: folders.reduce((sum, entry) => sum + entry.files, 0), bytes: folders.reduce((sum, entry) => sum + entry.bytes, 0) } } : {}),
-    starts: startsIn(was, await packagesIn(fresh)),
+    ...(read.folders !== undefined
+      ? {
+          botFiles: {
+            files: folders.reduce((sum, entry) => sum + entry.files, 0),
+            bytes: folders.reduce((sum, entry) => sum + entry.bytes, 0),
+            folders: folders.flatMap((entry) => {
+              const bots = settings.bots.filter((bot) => entry.bots.includes(bot.id));
+              const [first] = bots;
+              if (first === undefined || entry.files === 0) return [];
+              const into = free.next(first.id);
+              return [{ bots: bots.map((bot) => shownName(bot.name)), was: shownLine(entry.was), files: entry.files, bytes: entry.bytes, ...(into !== null ? { into: shownLine(into) } : {}) }];
+            }),
+          },
+        }
+      : {}),
+    tasks: scheduler?.tasks ?? { total: 0, reminders: 0, on: [] },
+    starts: startsIn(was, packages),
     chats: chatsIn(was),
-    addresses: addressesIn(was),
+    addresses,
     places: shownPlaces(offers),
     again: shownAgain(
       mergeAgain(
+        noRoom,
         off.again,
         toldAgain(read.again),
         clean.again,
@@ -279,25 +306,20 @@ async function settingsIn(fresh: string): Promise<Settings> {
   }
 }
 
-/** The list of installed add-on packages, or null when there is none that can be read. */
-async function packagesIn(fresh: string): Promise<unknown> {
-  try {
-    return JSON.parse(await readFile(join(fresh, 'plugins', 'installed.json'), 'utf8')) as unknown;
-  } catch {
-    return null;
-  }
-}
-
-/** Applies to the unpacked files what was applied when the backup was made: a file made by something else is no way around it. */
-async function cleanFiles(fresh: string): Promise<void> {
-  for (const top of await readdir(fresh)) {
-    const { files } = await walk(join(fresh, top), { max: Number.MAX_SAFE_INTEGER }).catch(() => ({ files: [] }));
-    for (const { path } of files) {
-      if (!isEdited(`${top}/${path}`)) continue;
-      const file = join(fresh, top, ...path.split('/'));
-      const text = cleanFile(`${top}/${path}`, await readFile(file, 'utf8'));
-      if (text === null) await rm(file);
-      else await writeFile(file, text, { mode: 0o600, flush: true });
+/** Applies to the unpacked files what was applied when the backup was made, because a file made by something else is no way around it, and takes out the marks of a yes that are only named here. */
+async function cleanFiles(fresh: string, files: readonly string[], taskName: (id: string) => string): Promise<DoAgain[]> {
+  const again: DoAgain[] = [];
+  for (const path of files) {
+    if (!isEdited(path) && !isSettled(path)) continue;
+    const file = join(fresh, ...path.split('/'));
+    const clean = cleanFile(path, await readFile(file, 'utf8'));
+    const settled = clean === null ? null : settleFile(path, clean, taskName);
+    if (settled === null || settled.text === null) {
+      await rm(file);
+      continue;
     }
+    again.push(...settled.again);
+    await writeFile(file, settled.text, { mode: 0o600, flush: true });
   }
+  return again;
 }

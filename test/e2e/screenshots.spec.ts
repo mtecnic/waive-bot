@@ -5,7 +5,7 @@ import { appendFileSync, cpSync, mkdirSync, readFileSync, writeFileSync } from '
 import { join } from 'node:path';
 import { makeRepo } from '../fixtures/gitRepos';
 import { DEFAULT_BOT_TOOLS } from '../../src/shared/bots';
-import { MOCK_DISCORD_TOKEN, startMockDiscord } from '../fixtures/mockDiscord';
+import { MOCK_DISCORD_APPLICATION_ID, MOCK_DISCORD_TOKEN, startMockDiscord } from '../fixtures/mockDiscord';
 import { startMockSearch } from '../fixtures/mockSearch';
 import { MOCK_TRANSCRIPT, startMockVoice } from '../fixtures/mockVoice';
 import { MOCK_TELEGRAM_TOKEN, startMockTelegram } from '../fixtures/mockTelegram';
@@ -826,7 +826,7 @@ test('messaging: the switch that sends approval requests to the owner\'s own dir
   onClose(() => mock.stop());
   const { page } = await launchRoomy({
     args: ARGS,
-    settings: { roles: { main: 'mock/qwen3:14b' }, integrations: { discord: { allowedUserIds: [OWNER.id], allowedUserNames: { [OWNER.id]: 'Sam' } } } },
+    settings: { roles: { main: 'mock/qwen3:14b' }, integrations: { discord: { applicationId: MOCK_DISCORD_APPLICATION_ID, allowedUserIds: [OWNER.id], allowedUserNames: { [OWNER.id]: 'Sam' } } } },
     bot: { name: 'Office helper' },
     env: { WAIVEBOT_TEST_DISCORD_API: mock.apiBase },
     server: { models: MODELS },

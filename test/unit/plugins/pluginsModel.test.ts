@@ -62,10 +62,12 @@ describe('what the packages page says', () => {
     expect(canConfirm(preview({ signature: 'unknown-publisher' }), true)).toBe(false);
     expect(canConfirm({ previewId: 'p', signature: 'valid', findings: [] }, true)).toBe(false);
 
-    expect(installedNeedsNetworkConsent({ name: 'hello', network: [] }, base)).toBe(false);
-    expect(installedNeedsNetworkConsent({ name: 'hello', network: ['api.example.com'] }, base)).toBe(true);
-    const asAddress = Settings.parse({ mcp: { servers: [{ id: 'plugin-hello', label: 'hello', pluginName: 'hello', transport: { kind: 'http', url: 'https://mcp.example.com/mcp' } }] } });
-    expect(installedNeedsNetworkConsent({ name: 'hello', network: ['mcp.example.com'] }, asAddress)).toBe(false);
+    // From what the files of the package say. What the settings hold about it can come from a backup made by hand.
+    const program = manifest().server;
+    expect(installedNeedsNetworkConsent({ network: [], server: program })).toBe(false);
+    expect(installedNeedsNetworkConsent({ network: ['api.example.com'], server: program })).toBe(true);
+    expect(installedNeedsNetworkConsent({ network: ['api.example.com'], server: null })).toBe(true);
+    expect(installedNeedsNetworkConsent({ network: ['mcp.example.com'], server: { kind: 'http', url: 'https://mcp.example.com/mcp' } })).toBe(false);
   });
 });
 
@@ -91,7 +93,7 @@ describe('the list of publishers the owner trusts', () => {
     const twice = revoke(once.settings, digest);
     expect(twice.ok && twice.settings.plugins.revoked).toEqual([digest]);
     expect(unrevoke(once.settings, digest).plugins.revoked).toEqual([]);
-    const installed = [{ name: 'hello', version: '1.0.0', publisher: { name: 'Example Tools Ltd', keyId: 'acme-2026' }, digest, state: 'revoked' as const, network: [], installedAt: '' }];
+    const installed = [{ name: 'hello', version: '1.0.0', publisher: { name: 'Example Tools Ltd', keyId: 'acme-2026' }, digest, state: 'revoked' as const, network: [], server: null, installedAt: '' }];
     expect(revokedText(digest, base, installed)).toBe('The package "hello" version 1.0.0');
     expect(revokedText('e'.repeat(64), base, installed)).toMatch(/^A package \(eeeeeeeeeeee/);
     expect(revokedText('acme-2026', base, installed)).toBe('Everything signed with the key acme-2026');

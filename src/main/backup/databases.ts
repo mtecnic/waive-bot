@@ -4,8 +4,12 @@ import { openSchedulerStore } from '../../agent-host/scheduler/store';
 import { openOutboxStore } from '../../agent-host/mail/outbox';
 import { openSqlite } from '../../agent-host/storage/sqlite';
 import type { SqliteDb } from '../../agent-host/storage/sqlite';
-import type { DoAgain } from '../../shared/backup';
+import type { BackupContents, DoAgain, TaskLine } from '../../shared/backup';
+import { isEventTrigger, MAX_REMINDER_CHARS } from '../../shared/routines';
+import type { Routine, RoutineTrigger } from '../../shared/routines';
 import { BackupError } from './format';
+import { withRoom } from './reach';
+import { shownName } from './shown';
 
 /**
  * The app's two databases that are worth keeping: scheduled tasks and drafts.
@@ -83,6 +87,11 @@ function withRestored<T>(file: string, work: (db: SqliteDb) => T): T {
   return done;
 }
 
+const STARTS: Readonly<Record<RoutineTrigger['kind'], TaskLine['starts']>> = { cron: 'time', once: 'time', mail: 'mail', folder: 'file', webhook: 'web' };
+
+/** Only shows the owner a few words at a time of the clock, and no bot is asked. Anything else that calls itself a reminder is a task. */
+const isReminder = (routine: Routine): boolean => routine.remind !== undefined && !isEventTrigger(routine.trigger) && routine.prompt.length <= MAX_REMINDER_CHARS;
+
 const MISSED = 'This time came between the backup and the restore. It was not made up, because the other PC may have done it.';
 
 /**
@@ -92,15 +101,34 @@ const MISSED = 'This time came between the backup and the restore. It was not ma
  * is switched off and listed. Reminders are left alone: told twice is better
  * than not at all. Mail and calls that waited for a free place are dropped,
  * because the other PC has them too.
+ *
+ * A task goes on by itself after Resume, so the owner is shown each one that
+ * is on, and what starts it. One that has no room there is switched off. The
+ * senders whose mail may start a task with more tools than usual are taken
+ * out of every task: that is a yes, and it is given again. Such a task is
+ * switched off too, because without them any mail would start it. Rows this app
+ * cannot read are taken out, so that none of them turns into a task later
+ * that nobody was shown.
  */
-export function settleScheduler(file: string, now: Date): DoAgain[] {
+export function settleScheduler(file: string, now: Date): { again: DoAgain[]; tasks: BackupContents['tasks']; names: ReadonlyMap<string, string> } {
   return withRestored(file, (db) => {
     const store = openSchedulerStore(db);
+    const found = store.list();
+    const readable = new Set(found.map(({ routine }) => routine.id));
+    for (const row of db.prepare('SELECT id FROM routines').all()) if (!readable.has(String(row['id']))) store.remove(String(row['id']));
+    const trusting: string[] = [];
+    for (const { routine, nextRunAt } of found) {
+      const { trigger } = routine;
+      const { trusted, ...plain } = trigger.kind === 'mail' ? trigger : { ...trigger, trusted: undefined };
+      if (trusted !== undefined) trusting.push(routine.name);
+      // Written again in any case: what the scheduler goes by stands beside the task a second time, and must say the same.
+      store.upsert({ ...routine, trigger: plain, ...(trusted !== undefined ? { enabled: false } : {}) }, trusted !== undefined ? null : nextRunAt);
+    }
     store.markStaleOnStart(now.toISOString());
     const missed: string[] = [];
     const waiting = Number(db.prepare('DELETE FROM event_queue').run().changes);
     for (const { routine, nextRunAt } of store.list()) {
-      if (!routine.enabled || routine.remind !== undefined) continue;
+      if (!routine.enabled || isReminder(routine)) continue;
       const due = nextRunAt === null ? Number.NaN : Date.parse(nextRunAt);
       if (routine.trigger.kind === 'once') {
         if (nextRunAt !== null && due > now.getTime()) continue;
@@ -120,9 +148,25 @@ export function settleScheduler(file: string, now: Date): DoAgain[] {
       store.recordMissed(routine.id, new Date(due).toISOString(), now.getTime() - due, MISSED);
       missed.push(routine.name);
     }
-    return [...(missed.length > 0 ? [{ what: 'missed' as const, names: missed.slice(0, 200), count: missed.length }] : []), ...(waiting > 0 ? [{ what: 'events' as const, count: waiting }] : [])];
+    const all = store.list();
+    const reminders = all.filter(({ routine }) => isReminder(routine));
+    // What somebody else can start comes first.
+    const on = all.filter(({ routine }) => routine.enabled && !isReminder(routine)).sort((a, b) => Number(isEventTrigger(b.routine.trigger)) - Number(isEventTrigger(a.routine.trigger)));
+    const { rows, cut } = withRoom(on, ({ routine }): TaskLine[] => [{ name: shownName(routine.name), starts: STARTS[routine.trigger.kind] }]);
+    for (const { routine } of cut) store.upsert({ ...routine, enabled: false }, null);
+    return {
+      again: [
+        ...(trusting.length > 0 ? [{ what: 'task-senders' as const, names: trusting, count: trusting.length }] : []),
+        ...(cut.size > 0 ? [{ what: 'tasks-off' as const, count: cut.size }] : []),
+        ...(missed.length > 0 ? [{ what: 'missed' as const, names: missed.slice(0, 200), count: missed.length }] : []),
+        ...(waiting > 0 ? [{ what: 'events' as const, count: waiting }] : []),
+      ],
+      tasks: { total: all.length - reminders.length, reminders: reminders.filter(({ routine }) => routine.enabled).length, on: rows },
+      names: new Map(all.map(({ routine }) => [routine.id, routine.name])),
+    };
   });
 }
+
 
 /** Mail that waited for a yes on the other PC is a plain draft here: the yes may have been given there since. */
 export function settleOutbox(file: string, now: Date, note: string): DoAgain[] {

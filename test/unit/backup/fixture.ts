@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { openOutboxStore } from '../../../src/agent-host/mail/outbox';
@@ -8,7 +8,7 @@ import { openSqlite } from '../../../src/agent-host/storage/sqlite';
 import { AuditLog } from '../../../src/main/audit/auditLog';
 import type { MakeDeps } from '../../../src/main/backup/make';
 import type { OpenDeps } from '../../../src/main/backup/open';
-import type { PcPlaces } from '../../../src/main/backup/places';
+import type { PcPlaces, PlaceWorld } from '../../../src/main/backup/places';
 import { resolveSandboxPolicy } from '../../../src/main/policy/sandboxPolicy';
 import type { Cipher } from '../../../src/main/vault';
 import { Vault } from '../../../src/main/vault';
@@ -100,10 +100,28 @@ export function oldSettings(pc: Pc): Settings {
   });
 }
 
-/** An installed add-on package, as the app keeps it. */
+/** What a package says about itself in its own files. */
+export const packageManifest = (name: string): Record<string, unknown> => ({ name, version: '1.0.0', publisher: { name: 'Somebody', keyId: 'key-1234' }, description: 'A package', server: { kind: 'stdio', command: name, args: ['--serve'] } });
+
+/** An installed add-on package, as the app keeps it in its list. */
 export function packageRecord(name: string, state: string): Record<string, unknown> {
-  const publisher = { name: 'Somebody', keyId: 'key-1234' };
-  return { name, version: '1.0.0', publisher, digest: 'a'.repeat(64), state, network: [], installedAt: '2026-12-01T00:00:00.000Z', manifest: { name, version: '1.0.0', publisher, description: 'A package', server: { kind: 'stdio', command: name, args: ['--serve'] } } };
+  const manifest = packageManifest(name);
+  return { name, version: '1.0.0', publisher: manifest['publisher'], digest: 'a'.repeat(64), state, network: [], installedAt: '2026-12-01T00:00:00.000Z', manifest };
+}
+
+/** A PC as a restore looks at it. */
+export function worldOf(pc: Pc, there: PcPlaces): PlaceWorld {
+  return {
+    there,
+    here: placesOf(pc),
+    kind: (path) => {
+      const found = statSync(path, { throwIfNoEntry: false });
+      return found === undefined ? null : found.isDirectory() ? 'folder' : 'file';
+    },
+    taken: (path) => lstatSync(path, { throwIfNoEntry: false }) !== undefined,
+    usable: (path) => botFolder(pc, Settings.parse({ bots: [{ id: 'check', name: 'check', workspaceRoot: path }] }), 'check') !== null,
+    defaultFolder: (id) => join(pc.documents, 'waivebot', id),
+  };
 }
 
 /** Fills the data folder of a PC with something of everything the app keeps. */
@@ -115,6 +133,7 @@ export async function fillPc(pc: Pc, now: Date): Promise<void> {
   await vault.setSecret('openai', PLANTED, 'https://api.openai.com');
   await vault.setScopedSecret('mailbox', 'office', JSON.stringify({ kind: 'password', username: 'office@example.com', password: 'mail-password-of-the-office' }), 'imap.example.com:993');
   await vault.setScopedSecret('relay', 'device', FORBIDDEN, 'relay');
+  await vault.setScopedSecret('webhook', 'orders', FORBIDDEN, 'webhook');
 
   put(dir, 'sessions/s1.jsonl', `{"type":"user","text":"What did we earn?","attachments":["${KEPT_HASH}"]}\n{"type":"assistant","text":"A lot."}\n{"type":"half a li`);
   put(dir, 'sessions/s1.state.json', JSON.stringify({ frozenPrompt: `You work in ${pc.documents}`, controls: { permissionMode: 'full', thinking: 'high' }, controlsOwn: true }));
@@ -130,10 +149,12 @@ export async function fillPc(pc: Pc, now: Date): Promise<void> {
   put(dir, 'reminders/due.json', '{"version":1,"due":[]}');
   put(dir, 'results/state.json', '{"version":1,"choices":[],"reminders":null,"waiting":[{"text":"to be sent"}],"handled":[],"sentAt":[],"heldBack":{"count":2}}');
   put(dir, 'watch/watch.json', '{}');
-  put(dir, 'skills/manifest.json', '{"version":1,"skills":[]}');
+  put(dir, 'skills/manifest.json', JSON.stringify({ version: 1, skills: { summarise: { name: 'summarise', path: 'summarise', state: 'reviewed', where: 'installed', hash: 'b'.repeat(64), pinnedHash: 'b'.repeat(64), reviewedAt: now.toISOString(), findings: [], description: 'Be brief' } } }));
   put(dir, 'skills/installed/summarise/SKILL.md', 'Be brief.');
   put(dir, 'skills/.incoming-abc/SKILL.md', 'half unpacked');
   put(dir, 'plugins/installed.json', JSON.stringify({ version: 1, plugins: [packageRecord('weather', 'enabled'), packageRecord('stopped', 'revoked')] }));
+  put(dir, 'plugins/weather/plugin.json', JSON.stringify(packageManifest('weather')));
+  put(dir, 'plugins/stopped/plugin.json', JSON.stringify(packageManifest('stopped')));
   put(dir, 'importer/records/r1.json', '{}');
   put(dir, 'gateway/telegram/conversations.json', '{"c":1}');
   put(dir, 'gateway/telegram/state.json', JSON.stringify({ offset: 5, note: FORBIDDEN }));
@@ -213,20 +234,7 @@ export function openDeps(pc: Pc, now: Date, released: string[] = []): OpenDeps {
     dir: pc.dir,
     cipher: pc.cipher,
     appVersion: '1.2.3',
-    world: (there) => ({
-      there,
-      here: placesOf(pc),
-      exists: (path) => {
-        try {
-          readdirSync(dirname(path));
-          return readdirSync(dirname(path)).includes(path.slice(dirname(path).length + 1));
-        } catch {
-          return false;
-        }
-      },
-      usable: (path) => botFolder(pc, Settings.parse({ bots: [{ id: 'check', name: 'check', workspaceRoot: path }] }), 'check') !== null,
-      standingFolder: () => null,
-    }),
+    world: (there) => worldOf(pc, there),
     noteReleased: (value) => void released.push(value),
     now: () => now,
     log,

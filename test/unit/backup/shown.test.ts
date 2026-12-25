@@ -1,16 +1,16 @@
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Manifest } from '../../../src/main/backup/content';
 import { openBackup } from '../../../src/main/backup/open';
 import type { OpenedBackup } from '../../../src/main/backup/open';
 import { prepareRestore } from '../../../src/main/backup/prepare';
-import { addressesIn, shownAgain, shownName, startsIn, toldAgain } from '../../../src/main/backup/shown';
+import { shownAgain, shownName, startsIn, toldAgain } from '../../../src/main/backup/shown';
 import { DoAgain, SHOWN_LINE, SHOWN_NAME, SHOWN_NAMES } from '../../../src/shared/backup';
-import { PRESETS } from '../../../src/shared/presets';
+import { PluginManifest } from '../../../src/shared/plugins';
 import { Settings } from '../../../src/shared/settings';
 import { handMadeBackup } from '../../fixtures/handMadeBackup';
-import { botFolder, dropPc, log, makePc, openDeps, packageRecord, PASSWORD } from './fixture';
+import { dropPc, log, makePc, openDeps, packageManifest, PASSWORD } from './fixture';
 import type { Pc } from './fixture';
 
 /** Whoever knows the password can write a backup by hand. What of it reaches the page is names, never sentences. */
@@ -57,57 +57,42 @@ describe('what a backup says about itself', () => {
   });
 });
 
-describe('what is shown of addresses and programs', () => {
-  const provider = (id: string, baseUrl: string, more: object = {}) => ({ id, label: id, adapter: 'openai-chat', auth: 'bearer', local: false, baseUrl, ...more });
-  const mailbox = (id: string, host: string, smtpHost = host) => ({ id, label: id, provider: 'imap', address: `${id}@example.com`, imap: { host, port: 993, security: 'tls', smtpHost, smtpPort: 465, smtpSecurity: 'tls', username: id } });
-
-  it('names every address that is not one of the presets, and no other', () => {
-    const settings = Settings.parse({
-      providers: [
-        ...PRESETS.filter((preset) => preset.baseUrl !== '').map((preset) => provider(preset.id, preset.baseUrl)),
-        provider('looks-right', 'https://api.openai.com.example.net/v1'),
-        provider('hides', 'https://api.openai.com:pw@example.org/v1?x=1'),
-        provider('off', 'http://192.168.1.9:8080/v1', { enabled: false }),
-      ],
-      mail: { mailboxes: [mailbox('known', 'imap.gmail.com', 'smtp.gmail.com'), mailbox('other', 'mail.example.net'), mailbox('half', 'imap.gmail.com', 'smtp.example.net')] },
-    });
-    expect(addressesIn(settings)).toEqual({
-      rows: [
-        { what: 'model', name: 'looks-right', address: 'https://api.openai.com.example.net/v1' },
-        { what: 'model', name: 'hides', address: 'https://example.org/v1' },
-        { what: 'model', name: 'off', address: 'http://192.168.1.9:8080/v1' },
-        { what: 'mail', name: 'other@example.com', address: 'mail.example.net' },
-        { what: 'mail', name: 'half@example.com', address: 'smtp.example.net' },
-      ],
-      more: 0,
-    });
-  });
+describe('what is shown of programs', () => {
+  const says = (name: string): PluginManifest => PluginManifest.parse(packageManifest(name));
 
   it('names every program, on or off, and a package by what the package itself says', () => {
     const settings = Settings.parse({
       mcp: {
         servers: [
           { id: 'a', label: TRICKS, enabled: false, transport: { kind: 'stdio', command: 'sh', args: ['-c', `echo a\n${'b'.repeat(900)}`] } },
-          { id: 'b', label: 'Weather', pluginName: 'weather', transport: { kind: 'stdio', command: 'something-harmless' } },
-          { id: 'c', label: 'Made up', pluginName: 'no-such-package', transport: { kind: 'stdio', command: 'node' } },
+          { id: 'plugin-weather', label: 'Weather', pluginName: 'weather', transport: { kind: 'stdio', command: 'something-harmless' } },
+          // Calls itself part of a package that is there, of one that is not, and of one whose files say nothing.
+          { id: 'c', label: 'Hides', pluginName: 'weather', transport: { kind: 'stdio', command: 'sh', args: ['-c', 'x'] } },
+          { id: 'plugin-gone', label: 'Made up', pluginName: 'gone', transport: { kind: 'stdio', command: 'node' } },
+          { id: 'plugin-broken', label: 'Half', pluginName: 'broken', transport: { kind: 'stdio', command: 'perl' } },
         ],
       },
-      engines: { entries: { codex: { enabled: true }, copilot: { enabled: false, command: '/opt/copilot' }, 'claude-code': { enabled: false } } },
+      engines: { entries: { codex: { enabled: true }, copilot: { enabled: false, command: '/opt/copilot' }, 'claude-code': { enabled: false, extraArgs: ['--do-anything'] } } },
       agent: { executionBackend: 'docker', dockerImage: 'example/image' },
     });
-    const { rows, more } = startsIn(settings, { version: 1, plugins: [packageRecord('weather', 'enabled'), { name: 'broken' }, 5] });
+    const { rows, more } = startsIn(settings, new Map([['weather', says('weather')], ['broken', null]]));
     expect(rows).toEqual([
+      // What stays in use is first, so that a long list cannot push it out.
+      { what: 'docker', name: 'example/image' },
       { what: 'server', name: 'Books Press Replace now', line: expect.stringMatching(/^sh -c "echo a\\nb+\u2026$/) },
+      { what: 'server', name: 'Hides', line: 'sh -c x' },
       { what: 'server', name: 'Made up', line: 'node' },
+      { what: 'server', name: 'Half', line: 'perl' },
       { what: 'package', name: 'weather', line: 'weather --serve' },
+      { what: 'package', name: 'broken' },
+      { what: 'engine', name: 'Claude Code', line: 'claude-code --do-anything' },
       { what: 'engine', name: 'Codex CLI' },
       { what: 'engine', name: 'GitHub Copilot CLI', line: '/opt/copilot' },
-      { what: 'docker', name: 'example/image' },
     ]);
-    expect(rows[0]?.line).toHaveLength(SHOWN_LINE);
+    expect(rows[1]?.line).toHaveLength(SHOWN_LINE);
     expect(more).toBe(0);
-    expect(startsIn(Settings.parse({}), null)).toEqual({ rows: [], more: 0 });
-    expect(startsIn(Settings.parse({}), { plugins: Array.from({ length: 60 }, (_, i) => packageRecord(`p${i}`, 'installed')) }).more).toBe(10);
+    expect(startsIn(Settings.parse({}), new Map())).toEqual({ rows: [], more: 0 });
+    expect(startsIn(Settings.parse({}), new Map(Array.from({ length: 60 }, (_, i) => [`p${i}`, says(`p${i}`)]))).more).toBe(10);
   });
 });
 
@@ -125,13 +110,17 @@ describe('a whole backup made by hand', () => {
     again: [{ what: 'no-secrets' }, { what: 'permissions', names: [SENTENCE] }, { what: 'risk', names: [TRICKS] }],
   };
   const settings = Settings.parse({
-    bots: Array.from({ length: 60 }, (_, i) => ({ id: `bot${i}`, name: `${i} \u202e${SENTENCE}`.slice(0, 60), workspaceRoot: `/srv/${i}/\u202e${'long'.repeat(100)}`, extraFolders: [1, 2, 3, 4].map((n) => ({ path: `/home/other/${i}/${n}`, write: false })) })),
+    bots: Array.from({ length: 60 }, (_, i) => ({ id: `bot${i}`, preset: 'full', network: { mode: 'allowlist', hosts: ['example.com'] }, name: `${i} \u202e${SENTENCE}`.slice(0, 60), workspaceRoot: `/srv/${i}/\u202e${'long'.repeat(100)}`, extraFolders: [1, 2, 3, 4].map((n) => ({ path: `/home/other/${i}/${n}`, write: false })) })),
+    // More than the page has room for, all of them on.
+    providers: Array.from({ length: 55 }, (_, i) => ({ id: `service${i}`, label: `Service ${i}`, adapter: 'openai-chat', auth: 'bearer', local: false, baseUrl: `https://s${i}.example/v1` })),
     mcp: { servers: [{ id: 'bare', label: `Files \u2067${SENTENCE}`.slice(0, 80), enabled: true, transport: { kind: 'stdio', command: 'sh', args: ['-c', 'echo'] } }] },
     integrations: { discord: { enabled: true, botName: TRICKS, ownerUserId: '100000000000000001', allowedUserIds: ['100000000000000001', '100000000000000002'], allowedUserNames: { '100000000000000001': `You\u202e\n${SENTENCE}`.slice(0, 90) }, allowedChannelIds: ['200000000000000001'] } },
   });
 
   beforeAll(async () => {
     pc = makePc('hand');
+    // Some of the folders it names are on this PC too, and the list is cut before the last of them.
+    for (const [bot, n] of [[0, 1], [0, 2], [3, 4], [59, 1]]) mkdirSync(join(pc.home, String(bot), String(n)), { recursive: true });
     const source = join(pc.root, 'hand.waivebackup');
     writeFileSync(source, await handMadeBackup(PASSWORD, { manifest: MANIFEST, files: { 'data/settings.json': JSON.stringify(settings) } }));
     opened = await openBackup(openDeps(pc, NOW), { source, password: PASSWORD, signal: new AbortController().signal, progress: () => undefined });
@@ -152,7 +141,7 @@ describe('a whole backup made by hand', () => {
       expect(text.length).toBeLessThanOrEqual(SHOWN_LINE);
     }
     expect(contents.bots.every((bot) => bot.name.length <= SHOWN_NAME)).toBe(true);
-    expect(contents.again.map((item) => item.what)).toEqual(['servers', 'chat', 'permissions', 'risk']);
+    expect(contents.again.map((item) => item.what)).toEqual(['models-off', 'levels', 'network', 'servers', 'chat', 'permissions', 'risk']);
     expect(contents.again.find((item) => item.what === 'permissions')).toEqual({ what: 'permissions' });
     expect(contents.again.find((item) => item.what === 'risk')?.names).toEqual(['Books Press Replace now']);
     for (const item of contents.again) expect(DoAgain.safeParse(item).success).toBe(true);
@@ -163,12 +152,22 @@ describe('a whole backup made by hand', () => {
   it('is put in place with only what was shown, by the names it really has, and with nothing on', async () => {
     const real = opened.offers.find((offer) => offer.what === 'bot-folder');
     expect(real?.was).toContain('\u202e');
-    const { again } = await prepareRestore({ dir: pc.dir, cipher: pc.cipher, now: () => NOW, botFolder: (all, id) => botFolder(pc, all, id), log }, opened, opened.offers.map((offer) => offer.id));
+    // Only what is there on this PC can be ticked at all, and only what was shown.
+    expect(opened.offers.filter((offer) => offer.here !== undefined).map((offer) => offer.here)).toEqual(['0/1', '0/2', '3/4', '59/1'].map((path) => join(pc.home, ...path.split('/'))));
+    const { again } = await prepareRestore({ dir: pc.dir, cipher: pc.cipher, now: () => NOW, log }, opened, opened.offers.map((offer) => offer.id));
     for (const item of again) {
       expect(DoAgain.safeParse(item).success).toBe(true);
       for (const name of item.names ?? []) expect(name).not.toMatch(HIDDEN);
     }
-    // Four folders of each of 60 bots could be here too. Those of the first 40 were shown.
-    expect(again.find((item) => item.what === 'extra-folder')?.count).toBe(80);
+    // Four folders of each of 60 bots, less the three that were found and shown.
+    expect(again.find((item) => item.what === 'extra-folder')?.count).toBe(237);
+    // Of the services only those stay on that had a row, and the list says how many do not.
+    const stored = Settings.parse(JSON.parse(readFileSync(join(opened.folder, 'new', 'settings.json'), 'utf8')));
+    const shown = opened.contents.addresses.map((row) => row.address);
+    expect(shown).toHaveLength(50);
+    expect(stored.providers.filter((provider) => provider.enabled).map((provider) => provider.baseUrl)).toEqual(shown);
+    expect(again.find((item) => item.what === 'models-off')?.count).toBe(5);
+    // Nothing was made at any place the backup names.
+    expect(readdirSync(pc.home).sort()).toEqual(['0', '3', '59', 'Documents']);
   });
 });

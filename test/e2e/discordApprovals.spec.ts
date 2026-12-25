@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { parseDiscordApprovalCustomId } from '../../src/shared/discordApprovals';
-import { MOCK_DISCORD_TOKEN, startMockDiscord } from '../fixtures/mockDiscord';
+import { MOCK_DISCORD_APPLICATION_ID, MOCK_DISCORD_TOKEN, startMockDiscord } from '../fixtures/mockDiscord';
 import type { BotMessage, MockDiscord, MockUser } from '../fixtures/mockDiscord';
 import { closeCurrent, launch, onClose } from './harness';
 import { answerApprovalInline, auditLines, auditOnce, HOST_TAP_ENV, openPlace, profileText, readSettings, readWorkspaceFile, send, sentToHost, settingsReachedHost, toolCard, turnOver, waitForPicker } from './helpers';
@@ -41,7 +41,7 @@ test('a bot asks, the owner switches approvals on for their own direct messages,
   const mock = await startMockDiscord();
   onClose(() => mock.stop());
   const { app, page, server, dir, workspaceDir } = await launch({
-    settings: { integrations: { discord: { allowedUserIds: [OWNER.id], allowedUserNames: { [OWNER.id]: 'Sam' } } } },
+    settings: { integrations: { discord: { applicationId: MOCK_DISCORD_APPLICATION_ID, allowedUserIds: [OWNER.id], allowedUserNames: { [OWNER.id]: 'Sam' } } } },
     env: { ...HOST_TAP_ENV, WAIVEBOT_TEST_DISCORD_API: mock.apiBase },
     // Only the first answer is scripted; every later one is the stand-in model's plain "You said: …".
     server: { script: [{ toolCalls: [write('note.txt', FILE_BODY)] }] },
@@ -124,7 +124,7 @@ test('the app answers first: the Discord message says so and its buttons answer 
   const mock = await startMockDiscord();
   onClose(() => mock.stop());
   const { page, dir, workspaceDir } = await launch({
-    settings: { integrations: { discord: { allowedUserIds: [OWNER.id], allowedUserNames: { [OWNER.id]: 'Sam' }, ownerUserId: OWNER.id, approvalsInDm: true } } },
+    settings: { integrations: { discord: { applicationId: MOCK_DISCORD_APPLICATION_ID, allowedUserIds: [OWNER.id], allowedUserNames: { [OWNER.id]: 'Sam' }, ownerUserId: OWNER.id, approvalsInDm: true } } },
     env: { WAIVEBOT_TEST_DISCORD_API: mock.apiBase },
     server: { script: [{ toolCalls: [write('a.txt', 'A')] }, { text: 'First task done.' }, { toolCalls: [write('b.txt', 'B')] }, { text: 'Second task done.' }] },
   });
@@ -175,7 +175,7 @@ test('the owner asks in their own direct messages: the bot needs a yes, sends th
     bot: { allowRiskyCombination: true },
     settings: {
       integrations: {
-        discord: { allowedUserIds: [OWNER.id], allowedUserNames: { [OWNER.id]: 'Sam' }, ownerUserId: OWNER.id, approvalsInDm: true, allowTools: true, userPolicies: { [OWNER.id]: { tier: 'act', tools: ['read_file', 'write_file'] } } },
+        discord: { applicationId: MOCK_DISCORD_APPLICATION_ID, allowedUserIds: [OWNER.id], allowedUserNames: { [OWNER.id]: 'Sam' }, ownerUserId: OWNER.id, approvalsInDm: true, allowTools: true, userPolicies: { [OWNER.id]: { tier: 'act', tools: ['read_file', 'write_file'] } } },
       },
     },
     env: { WAIVEBOT_TEST_DISCORD_API: mock.apiBase },

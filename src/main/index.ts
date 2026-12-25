@@ -170,7 +170,8 @@ async function main(): Promise<void> {
   // Every value the vault has handed out this run is replaced, by exact match, before an audit line is written.
   const audit = new AuditLog(join(dir, 'audit'), {
     now: () => new Date(),
-    secrets: () => vault.releasedValues(),
+    // Those of a backup that is open come on top, and go with it. They are never put in the vault's own list.
+    secrets: () => [...vault.releasedValues(), ...(backups?.openedSecrets() ?? [])],
     // A notification may follow from an entry's kind and status (a bot stopped by a limit, a background task that ended).
     onAppended: (entry) => background?.onAudit(entry),
   });

@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
-import { cp, mkdir, readdir, rmdir } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { cp, mkdir, rmdir } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import type { DoAgain } from '../../shared/backup';
 import { Settings } from '../../shared/settings';
 import { removeWithRetry, renameWithRetry } from '../fsRetry';
@@ -13,53 +13,33 @@ import type { RestorePlan } from './marker';
 import { writeNote } from './notes';
 import { mergeAgain } from './open';
 import type { OpenedBackup } from './open';
-import { applyPlaces } from './places';
+import { applyPlaces, NewFolders } from './places';
 import { shownAgain } from './shown';
 import { restoredEntries } from './table';
 
 /**
  * The last step in the running app, after the owner's "Replace what is on
- * this PC": the places they agreed to are put into the prepared settings, the
- * files of the bots' folders go where they belong, and the note for the next
- * start is written. What the app uses is still untouched when this is done.
+ * this PC": the places they ticked are put into the prepared settings, the
+ * files of the bots' folders go into new folders made for them (places.ts,
+ * `NewFolders`), and the note for the next start is written. What the app
+ * uses is still untouched when this is done.
  */
 
 export interface PrepareDeps {
   dir: string;
   cipher: Cipher;
   now(): Date;
-  /** The folder a bot would work in with these settings, or null when it would have none. */
-  botFolder(settings: Settings, botId: string): string | null;
   log(message: string, err?: unknown): void;
 }
 
 const onAnotherDisk = (err: unknown): boolean => (err as NodeJS.ErrnoException).code === 'EXDEV';
 
-async function isFree(folder: string): Promise<boolean> {
-  try {
-    return (await readdir(folder)).length === 0;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return !existsSync(folder);
-    return false;
-  }
-}
-
-/** A name of its own beside `folder`, which is in use. */
-function beside(folder: string, madeAt: string): string {
-  const name = `${basename(folder)} (from the backup of ${madeAt.slice(0, 10)})`;
-  for (let n = 1; ; n += 1) {
-    const path = join(dirname(folder), n === 1 ? name : `${name} ${n}`);
-    if (!existsSync(path)) return path;
-  }
-}
-
-/** Puts a prepared folder to `to`, which is not there or empty. */
+/** Puts a prepared folder to `to`, a name nothing has yet (`NewFolders`). Never into a folder that is there, whatever happened since. */
 async function place(from: string, to: string): Promise<void> {
+  // Made here first: that fails when there is something by that name after all.
   await mkdir(dirname(to), { recursive: true });
-  // An empty folder makes room. One that is not empty cannot be removed this way, whatever happened since it was looked at.
-  await rmdir(to).catch((err: unknown) => {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-  });
+  await mkdir(to);
+  await rmdir(to);
   try {
     await renameWithRetry(from, to);
   } catch (err) {
@@ -86,40 +66,53 @@ export async function prepareRestore(deps: PrepareDeps, opened: OpenedBackup, ac
   let { settings } = placed;
   let { again } = placed;
   const moved: { from: string; to: string }[] = [];
+  const made: string[] = [];
   try {
-    const went: string[] = [];
-    const stayed: string[] = [];
+    const { world } = opened;
+    const free = new NewFolders(world, opened.manifest.madeAt);
+    const had = new Map(opened.settings.bots.map((bot) => [bot.id, bot.workspaceRoot ?? bot.folderToChoose]));
+    const give = (botId: string, folder: { workspaceRoot: string } | { folderToChoose: string }): void => {
+      settings = { ...settings, bots: settings.bots.map((bot) => (bot.id === botId ? { ...bot, ...folder } : bot)) };
+    };
+    const without = (botId: string): boolean => settings.bots.some((bot) => bot.id === botId && bot.workspaceRoot === undefined && bot.folderToChoose === undefined);
+    const lists: Record<'bot-files' | 'files-left-out' | 'own-folder' | 'bot-folder', string[]> = { 'bot-files': [], 'files-left-out': [], 'own-folder': [], 'bot-folder': [] };
+    // The files first, whatever was ticked: a bot that was given no folder on this PC works where its files are.
     for (const [index, inside] of opened.folders.entries()) {
-      const from = join(opened.folder, 'bots', String(index));
       const bots = settings.bots.filter((bot) => inside.bots.includes(bot.id));
-      const first = bots[0];
+      const [first] = bots;
       if (inside.files === 0 || first === undefined) continue;
-      // The files need a place. Where the owner agreed to none, that is the folder every bot has by default.
-      const without = (bot: Settings['bots'][number], folder: { workspaceRoot?: string }): Settings['bots'][number] => {
-        const { folderToChoose: _open, workspaceRoot: _was, ...rest } = bot;
-        return { ...rest, ...folder };
-      };
-      const all = settings;
-      const change = (folder: { workspaceRoot?: string }): Settings => ({ ...all, bots: all.bots.map((bot) => (inside.bots.includes(bot.id) ? without(bot, folder) : bot)) });
-      let to = deps.botFolder(settings, first.id);
-      if (to === null) to = deps.botFolder(change({}), first.id);
-      // Not even that one can be used on this PC: the files stay in the backup, and the list says the folder is to be chosen.
+      const names = bots.map((bot) => bot.name).join(', ');
+      const to = free.next(first.id);
       if (to === null) {
-        stayed.push(first.name);
+        lists['files-left-out'].push(names);
         continue;
       }
-      const target = (await isFree(to)) ? to : beside(to, opened.manifest.madeAt);
-      settings = change({ workspaceRoot: target });
-      if (deps.botFolder(settings, first.id) === null) throw new Error('a folder beside the bot\'s own cannot be used');
-      await place(from, target);
-      moved.push({ from, to: target });
-      went.push(`${bots.map((bot) => bot.name).join(', ')}: ${target}`);
+      const from = join(opened.folder, 'bots', String(index));
+      await place(from, to);
+      moved.push({ from, to });
+      for (const bot of bots) if (without(bot.id)) give(bot.id, { workspaceRoot: to });
+      lists['bot-files'].push(`${names}: ${to} (was ${inside.was})`);
     }
-    if (went.length > 0) again = mergeAgain(again, [{ what: 'bot-files', names: went, count: went.length }]);
-    if (stayed.length > 0) again = mergeAgain(again, [{ what: 'files-left-out', names: stayed, count: stayed.length }]);
-    // A bot whose files were put in a folder has one, whatever was agreed to about the old one.
-    const open = settings.bots.filter((bot) => bot.folderToChoose !== undefined);
-    again = again.flatMap((item) => (item.what !== 'bot-folder' ? [item] : open.length === 0 ? [] : [{ what: item.what, names: open.map((bot) => `${bot.name}: ${bot.folderToChoose ?? ''}`), count: open.length }]));
+    for (const { id, name } of settings.bots) {
+      if (!without(id)) continue;
+      const was = had.get(id);
+      const to = free.next(id);
+      if (to === null) {
+        if (was === undefined) continue;
+        give(id, { folderToChoose: was });
+        lists['bot-folder'].push(`${name}: ${was}`);
+        continue;
+      }
+      // The folder every bot has by default, and it is not there yet: the app makes it when the bot needs it.
+      if (to !== world.defaultFolder(id)) {
+        await mkdir(dirname(to), { recursive: true });
+        await mkdir(to);
+        made.push(to);
+        give(id, { workspaceRoot: to });
+      } else if (was === undefined) continue;
+      lists['own-folder'].push(`${name}: ${to}${was !== undefined ? ` (was ${was})` : ''}`);
+    }
+    for (const what of ['bot-files', 'files-left-out', 'own-folder', 'bot-folder'] as const) if (lists[what].length > 0) again = mergeAgain(again, [{ what, names: lists[what], count: lists[what].length }]);
 
     const all = shownAgain(mergeAgain(opened.contents.again, again));
     const before = freeName(deps.dir, now);
@@ -134,6 +127,7 @@ export async function prepareRestore(deps: PrepareDeps, opened: OpenedBackup, ac
     await removeWithRetry(join(deps.dir, MARKER_FILE)).catch(() => undefined);
     // Only what was just put there goes back: nothing else was written.
     for (const { from, to } of moved.reverse()) await renameWithRetry(to, from).catch((failed: unknown) => deps.log('restore: a folder that was put in place could not be taken back', failed));
+    for (const folder of made) await rmdir(folder).catch((failed: unknown) => deps.log('restore: a folder that was made could not be removed', failed));
     throw err;
   }
 }

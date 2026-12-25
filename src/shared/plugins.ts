@@ -55,8 +55,10 @@ export interface InstalledPlugin {
   /** SHA-256 over the package's files, hex. */
   digest: string;
   state: 'installed' | 'enabled' | 'blocked' | 'revoked';
-  /** Hosts the package said it needs. */
+  /** Hosts the package says it needs, read from its checked files. */
   network: string[];
+  /** The program or the address of its server, read from its checked files. Null while they are not the ones that were installed. */
+  server: PluginManifest['server'] | null;
   /** ISO 8601. */
   installedAt: string;
 }

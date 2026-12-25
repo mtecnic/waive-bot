@@ -159,7 +159,7 @@ function InstalledRow({ plugin, settings, save, refresh }: { plugin: InstalledPl
   const toggle = (): void => {
     if (on) return void setEnabled(false);
     // The owner is told, before it is switched on, what "sites it needs" really means for a program on this computer.
-    if (installedNeedsNetworkConsent(plugin, settings) && !accepted) return setAsking(true);
+    if (installedNeedsNetworkConsent(plugin) && !accepted) return setAsking(true);
     void setEnabled(true);
   };
 
@@ -204,6 +204,11 @@ function InstalledRow({ plugin, settings, save, refresh }: { plugin: InstalledPl
       <p className={on ? 'key-saved' : 'muted'} data-testid={`plugin-state-${plugin.name}`}>
         {stateText(plugin.state)}
       </p>
+      {plugin.server !== null && (
+        <p className="muted" data-testid={`plugin-server-${plugin.name}`}>
+          {serverText({ server: plugin.server })}
+        </p>
+      )}
       {plugin.network.length > 0 && <p className="muted">Sites it asked for: {plugin.network.join(', ')}</p>}
       {on && <p className="muted">Its tools are listed under “Tool servers” above, where you choose which bots get them.</p>}
       {asking && (

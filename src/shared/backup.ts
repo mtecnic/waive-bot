@@ -50,11 +50,23 @@ export const SHOWN_LINE = 300;
 /** How many names one line of the list says. The rest are counted. */
 export const SHOWN_NAMES = 50;
 
+/** The levels a restore takes back to 'auto', and what they are called: which one a bot had is said in the list. */
+export const LEVELS_TAKEN_BACK = { trusted: 'Trusted', full: 'Full auto' } as const satisfies Partial<Record<PermissionPreset, string>>;
+
 /** Something the owner has to do again after moving. The page has the words; `names` are what the owner called things, or a path. */
 export const DoAgain = z.object({
   what: z.enum([
-    // Said again on purpose: nothing that lets something run without asking travels.
+    // Said again on purpose: nothing that lets something run without asking travels, or counts because a file says so.
     'permissions',
+    'levels',
+    'network',
+    'task-senders',
+    'skills',
+    'publishers',
+    'contacts',
+    'results-chosen',
+    'chat-people',
+    'variables',
     'mail-rules',
     'sheet-ticks',
     'risk',
@@ -70,6 +82,13 @@ export const DoAgain = z.object({
     'sign-in',
     'traces',
     'desktop',
+    // An add-on that says it belongs to a package it is not from: taken out.
+    'false-packages',
+    // Off because there was no room to show them before the owner confirmed (src/main/backup/reach.ts). Only counted.
+    'mail-off',
+    'models-off',
+    'connections-off',
+    'tasks-off',
     // Cannot travel.
     'browser',
     'devices',
@@ -78,6 +97,7 @@ export const DoAgain = z.object({
     'runner',
     'local-models',
     // Places on the other computer.
+    'own-folder',
     'bot-folder',
     'extra-folder',
     'watched-folder',
@@ -97,7 +117,7 @@ export const DoAgain = z.object({
 });
 export type DoAgain = z.infer<typeof DoAgain>;
 
-/** One place named by a path on the PC the backup was made on. */
+/** One place named by a path on the PC the backup was made on. Nothing from the backup is ever put into one. */
 export interface PlaceOffer {
   id: string;
   what: 'bot-folder' | 'extra-folder' | 'watched-folder' | 'database' | 'program';
@@ -105,10 +125,20 @@ export interface PlaceOffer {
   owner: string;
   /** As it was there. */
   was: string;
-  /** What would take its place here, when that can be worked out. Without it, it is chosen again. */
+  /** What is there in its place on this PC. Without it, there is nothing, and it is chosen again. */
   here?: string;
-  /** Something is there already on this PC. */
-  exists?: boolean;
+  /** Files in this folder may be changed or made. A bot's own folder always allows that. */
+  changes?: boolean;
+}
+
+/** The files of one bot's folder (or of the bots that shared it), and the new folder made for them. */
+export interface FilesLine {
+  bots: string[];
+  was: string;
+  files: number;
+  bytes: number;
+  /** The new folder. Missing when none can be made on this PC: the files stay in the backup. */
+  into?: string;
 }
 
 /** A program the backup knows, or an add-on server on the internet. All of them are off after a restore. */
@@ -119,11 +149,19 @@ export interface StartLine {
   line?: string;
 }
 
-/** An address the app would connect to by itself, and which is not one every PC has in its lists. */
+/** An address the app connects to with what is in the backup, at the start or when a bot uses it. Whatever is on has all of its addresses here. */
 export interface AddressLine {
-  what: 'model' | 'mail';
+  what: 'mail' | 'model' | 'connection' | 'search';
   name: string;
   address: string;
+  /** One of the services the app itself has in its lists. */
+  known?: true;
+}
+
+/** A scheduled task that is on, and what starts it. */
+export interface TaskLine {
+  name: string;
+  starts: 'time' | 'mail' | 'file' | 'web';
 }
 
 /** A messaging bot in the backup, and who could write to it. It is off after a restore. */
@@ -153,17 +191,19 @@ export interface BackupContents {
   system: 'windows' | 'mac' | 'linux';
   /** The version of the app that made it. */
   appVersion: string;
-  bots: { name: string; level: PermissionPreset; /** The level lets it do some things without asking. */ acts: boolean }[];
+  bots: { name: string; /** The level it has after the restore. */ level: PermissionPreset; /** The level lets it do some things without asking. */ acts: boolean; /** The level it had, where that is taken back. */ was?: keyof typeof LEVELS_TAKEN_BACK }[];
   conversations: number;
   mailboxes: number;
   secrets: number;
   /** False when this PC has no secure storage: the restore works, without saved keys and passwords. */
   secretsKept: boolean;
-  /** The files of the bots' own folders, when they are in the backup. */
-  botFiles?: { files: number; bytes: number };
+  /** The files of the bots' own folders, when they are in the backup, and where they go. */
+  botFiles?: { files: number; bytes: number; folders: FilesLine[] };
+  /** Scheduled tasks, on or off, and those of them that go on after Resume. Reminders only show the owner a few words, so those that are on are counted. */
+  tasks: { total: number; reminders: number; on: TaskLine[] };
   starts: Shown<StartLine>;
   chats: ChatLine[];
-  addresses: Shown<AddressLine>;
+  addresses: AddressLine[];
   /** Those that are not shown are not taken over: they are chosen again. */
   places: Shown<PlaceOffer>;
   again: DoAgain[];

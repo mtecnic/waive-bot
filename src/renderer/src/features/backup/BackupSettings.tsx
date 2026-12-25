@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { BACKUP_MIN_PASSWORD, backupPasswordLength } from '../../../../shared/backup';
-import type { BackupContents, BackupMade, BackupSizes, BackupStatus, RestoredNote } from '../../../../shared/backup';
+import type { AddressLine, BackupContents, BackupMade, BackupSizes, BackupStatus, RestoredNote } from '../../../../shared/backup';
 import { PRESET_COPY } from '../bots/botCopy';
 import { AgainList } from './AgainList';
-import { addressText, backupCopy, botFilesText, chatText, insideText, leftOutText, madeText, morePlacesText, moreText, passwordProblem, placeHere, placeText, startText } from './copy';
+import { addressText, backupCopy, botFilesText, chatText, filesText, insideText, leftOutText, levelWas, madeText, morePlacesText, moreText, passwordProblem, placeHere, placeText, startText, tasksText, taskText } from './copy';
 import { useBackupStatus } from './useBackupStatus';
 import './backup.css';
 
@@ -209,7 +209,12 @@ function RestoreBackup({ status }: { status: BackupStatus | null }) {
 }
 
 function Contents({ contents, status, idle, apply }: { contents: BackupContents; status: BackupStatus | null; idle: boolean; apply(accept: string[]): void }) {
-  const [accepted, setAccepted] = useState<ReadonlySet<string>>(() => new Set(contents.places.rows.filter((place) => place.here !== undefined).map((place) => place.id)));
+  // Nothing is ticked beforehand: a place on this PC is used because the owner says so, not because the file does.
+  const [accepted, setAccepted] = useState<ReadonlySet<string>>(new Set());
+  const found = contents.places.rows.filter((place) => place.here !== undefined);
+  const gone = contents.places.rows.filter((place) => place.here === undefined);
+  const unknown = contents.addresses.filter((row) => row.known !== true);
+  const known = contents.addresses.filter((row) => row.known === true);
   const toggle = (id: string, on: boolean): void => {
     const next = new Set(accepted);
     if (on) next.add(id);
@@ -220,17 +225,34 @@ function Contents({ contents, status, idle, apply }: { contents: BackupContents;
     <div data-testid="restore-contents">
       <h4>{backupCopy.insideTitle}</h4>
       <p data-testid="restore-inside">{insideText(contents, whenText(contents.madeAt))}</p>
-      {contents.bots.length > 0 && <p>{backupCopy.botsTitle}</p>}
+      {contents.bots.length > 0 && <h5>{backupCopy.botsTitle}</h5>}
       <ul data-testid="restore-bots">
         {contents.bots.map((bot, index) => (
           <li key={index}>
             <bdi>{bot.name}</bdi>: {bot.acts ? <strong>{PRESET_COPY[bot.level].label}</strong> : PRESET_COPY[bot.level].label}
+            {bot.was !== undefined && <span className="muted"> ({levelWas(PRESET_COPY[bot.was].label)})</span>}
           </li>
         ))}
       </ul>
+      <div data-testid="restore-tasks">
+        <h5>{backupCopy.tasksTitle}</h5>
+        <p>{tasksText(contents.tasks)}</p>
+        {contents.tasks.on.length > 0 && (
+          <>
+            <p className="muted">{backupCopy.tasksHint}</p>
+            <ul>
+              {contents.tasks.on.map((task, index) => (
+                <li key={index}>
+                  <bdi>{task.name}</bdi>, {taskText(task)}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </div>
       {contents.starts.rows.length > 0 && (
         <div data-testid="restore-starts">
-          <p>{backupCopy.startsTitle}</p>
+          <h5>{backupCopy.startsTitle}</h5>
           <p className="muted">{backupCopy.startsHint}</p>
           <ul>
             {contents.starts.rows.map((start, index) => (
@@ -249,7 +271,7 @@ function Contents({ contents, status, idle, apply }: { contents: BackupContents;
       )}
       {contents.chats.length > 0 && (
         <div data-testid="restore-chats">
-          <p>{backupCopy.chatsTitle}</p>
+          <h5>{backupCopy.chatsTitle}</h5>
           <p className="muted">{backupCopy.chatsHint}</p>
           <ul>
             {contents.chats.map((chat) => {
@@ -280,39 +302,70 @@ function Contents({ contents, status, idle, apply }: { contents: BackupContents;
           </ul>
         </div>
       )}
-      {contents.addresses.rows.length > 0 && (
+      {unknown.length > 0 && (
         <div data-testid="restore-addresses">
-          <p>{backupCopy.addressesTitle}</p>
+          <h5>{backupCopy.addressesTitle}</h5>
           <p className="muted">{backupCopy.addressesHint}</p>
-          <ul>
-            {contents.addresses.rows.map((row, index) => (
-              <li key={index}>
-                {addressText(row)} <bdi>{row.name}</bdi>: <bdi className="mono">{row.address}</bdi>
-              </li>
-            ))}
-            <More of={contents.addresses} />
-          </ul>
+          <Addresses rows={unknown} />
+        </div>
+      )}
+      {known.length > 0 && (
+        <div data-testid="restore-known">
+          <h5>{backupCopy.knownTitle}</h5>
+          <Addresses rows={known} />
         </div>
       )}
       {!contents.secretsKept && <p data-testid="restore-no-secrets">{backupCopy.noSecrets}</p>}
-      {contents.places.rows.length > 0 && (
+      {contents.botFiles !== undefined && contents.botFiles.folders.length > 0 && (
+        <div data-testid="restore-files">
+          <h5>{backupCopy.filesTitle}</h5>
+          <p className="muted">{backupCopy.filesHint}</p>
+          <ul>
+            {contents.botFiles.folders.map((line, index) => (
+              <li key={index}>
+                <bdi>{line.bots.join(', ')}</bdi>: {filesText(line)}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {found.length > 0 && (
         <fieldset data-testid="restore-places">
           <legend>{backupCopy.placesTitle}</legend>
           <p className="muted">{backupCopy.placesHint}</p>
-          {contents.places.rows.map((place) => (
+          {found.map((place) => (
             <label key={place.id} className="row">
-              <input type="checkbox" data-testid={`restore-place-${place.id}`} checked={accepted.has(place.id)} disabled={!idle || place.here === undefined} onChange={(e) => toggle(place.id, e.target.checked)} />
+              <input type="checkbox" data-testid={`restore-place-${place.id}`} checked={accepted.has(place.id)} disabled={!idle} onChange={(e) => toggle(place.id, e.target.checked)} />
               <span>
                 <strong>{placeText(place)}</strong>: <span className="muted">{placeHere(place)}</span>
               </span>
             </label>
           ))}
-          {contents.places.more > 0 && <p>{morePlacesText(contents.places.more)}</p>}
+          {found.length > 1 && (
+            <div className="row">
+              <button type="button" data-testid="restore-tick-all" disabled={!idle || accepted.size === found.length} onClick={() => setAccepted(new Set(found.map((place) => place.id)))}>
+                {backupCopy.tickAll}
+              </button>
+            </div>
+          )}
         </fieldset>
+      )}
+      {(gone.length > 0 || contents.places.more > 0) && (
+        <div data-testid="restore-gone">
+          <h5>{backupCopy.gonePlacesTitle}</h5>
+          <ul>
+            {gone.map((place) => (
+              <li key={place.id} data-testid={`restore-place-${place.id}`}>
+                {placeText(place)}: <bdi className="mono">{placeHere(place)}</bdi>
+              </li>
+            ))}
+          </ul>
+          {contents.places.more > 0 && <p>{morePlacesText(contents.places.more)}</p>}
+        </div>
       )}
       {contents.again.length > 0 && (
         <>
-          <p>{backupCopy.againTitle}</p>
+          <h5>{backupCopy.againTitle}</h5>
           <AgainList items={contents.again} testId="restore-again" />
         </>
       )}
@@ -329,6 +382,18 @@ function Contents({ contents, status, idle, apply }: { contents: BackupContents;
         )}
       </div>
     </div>
+  );
+}
+
+function Addresses({ rows }: { rows: readonly AddressLine[] }) {
+  return (
+    <ul>
+      {rows.map((row, index) => (
+        <li key={index}>
+          {addressText(row)} <bdi>{row.name}</bdi>: <bdi className="mono">{row.address}</bdi>
+        </li>
+      ))}
+    </ul>
   );
 }
 

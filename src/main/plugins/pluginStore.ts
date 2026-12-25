@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import type { OkMessage } from '../../shared/ipc';
 import { McpServerConfig } from '../../shared/mcp';
@@ -138,6 +139,20 @@ function refusalFor(signature: SignatureStatus, manifest: PluginManifest, digest
   return null;
 }
 
+/**
+ * Whether the record says about a package what its own files say. The files are signed, the record is not: in a
+ * backup made by hand it can name another program under a good signature.
+ */
+function sameAsFiles(record: StoredPlugin, manifest: PluginManifest): boolean {
+  return (
+    isDeepStrictEqual(record.manifest, manifest) &&
+    record.name === manifest.name &&
+    record.version === manifest.version &&
+    isDeepStrictEqual(record.publisher, manifest.publisher) &&
+    isDeepStrictEqual(record.network, manifest.permissions.network)
+  );
+}
+
 /** What is wrong with how a manifest describes its server, or null. Checked before anything is installed. */
 function serverProblem(manifest: PluginManifest): string | null {
   const { server } = manifest;
@@ -224,6 +239,9 @@ async function look(folder: string, settings: Settings): Promise<{ ok: true; loo
  * - Before a package's server may start (when it is switched on, when the
  *   app starts, and through `verifyServer`), its files are digested again.
  *   One changed byte switches it off until it is installed again.
+ * - What runs, what the page shows and what the owner is asked about are read
+ *   from those checked files each time. The record only says what was
+ *   installed; one that says something else than the files blocks the package.
  * - Every path made from a package's name is confined to its parent
  *   folder (X-39).
  */
@@ -233,6 +251,8 @@ export function createPluginStore(deps: PluginStoreDeps): PluginStore {
   const scan = deps.scan ?? scanSkillFolder;
   const workDir = deps.workDir ?? ((serverId: string): string => join(dirname(resolve(deps.dir)), 'mcp-work', serverId));
   let records: StoredPlugin[] | null = null;
+  /** What the files of a package said when they were last checked and found to be the ones that were installed. */
+  const fromFiles = new WeakMap<StoredPlugin, PluginManifest>();
   /** Removed packages whose files could not be deleted yet. Not on the list, not startable; deleted at the next start. */
   let pendingRemoval: string[] = [];
   let notices: string[] = [];
@@ -299,15 +319,19 @@ export function createPluginStore(deps: PluginStoreDeps): PluginStore {
     await renameWithRetry(temp, target);
   };
 
-  const view = (record: StoredPlugin): InstalledPlugin => ({
-    name: record.name,
-    version: record.version,
-    publisher: { ...record.publisher },
-    digest: record.digest,
-    state: record.state,
-    network: [...record.network],
-    installedAt: record.installedAt,
-  });
+  const view = (record: StoredPlugin): InstalledPlugin => {
+    const manifest = fromFiles.get(record);
+    return {
+      name: record.name,
+      version: record.version,
+      publisher: { ...record.publisher },
+      digest: record.digest,
+      state: record.state,
+      network: [...(manifest?.permissions.network ?? [])],
+      server: manifest === undefined ? null : structuredClone(manifest.server),
+      installedAt: record.installedAt,
+    };
+  };
 
   const folderOf = (name: string): string | null => confineChild(deps.dir, name);
 
@@ -385,8 +409,9 @@ export function createPluginStore(deps: PluginStoreDeps): PluginStore {
    * switched off. Blocked stays blocked: files that changed once are not
    * believed again because they changed back.
    */
-  const check = async (record: StoredPlugin): Promise<{ ok: boolean; message?: string }> => {
+  const check = async (record: StoredPlugin): Promise<{ ok: true; manifest: PluginManifest } | { ok: false; message: string }> => {
     const settings = deps.settings();
+    fromFiles.delete(record);
     const before = record.state;
     const fail = async (state: 'blocked' | 'revoked', message: string): Promise<{ ok: false; message: string }> => {
       record.state = state;
@@ -399,8 +424,11 @@ export function createPluginStore(deps: PluginStoreDeps): PluginStore {
     const folder = folderOf(record.name);
     if (folder === null) return fail('blocked', PLUGIN_TEXTS.changed);
     const looked = await look(folder, settings);
-    if (!looked.ok || looked.looked.digest !== record.digest || looked.looked.manifest.name !== record.name) return fail('blocked', PLUGIN_TEXTS.changed);
-    const refusal = refusalFor(looked.looked.signature, looked.looked.manifest, record.digest, settings);
+    if (!looked.ok || looked.looked.digest !== record.digest) return fail('blocked', PLUGIN_TEXTS.changed);
+    const { manifest, signature } = looked.looked;
+    if (!sameAsFiles(record, manifest) || serverProblem(manifest) !== null) return fail('blocked', PLUGIN_TEXTS.changed);
+    fromFiles.set(record, manifest);
+    const refusal = refusalFor(signature, manifest, record.digest, settings);
     if (refusal !== null) {
       // The publisher was taken off the list: the package is whole, but nobody the owner trusts vouches for it
       // any more. It is switched off, not blocked: putting the publisher back is enough to use it again.
@@ -410,7 +438,7 @@ export function createPluginStore(deps: PluginStoreDeps): PluginStore {
       return { ok: false, message: refusal };
     }
     if (record.state === 'revoked') record.state = 'installed';
-    return { ok: true };
+    return { ok: true, manifest };
   };
 
   /** Whether the owner switched "Run without the container" on for this package's server. */
@@ -419,9 +447,8 @@ export function createPluginStore(deps: PluginStoreDeps): PluginStore {
     return existing !== undefined && existing.pluginName === record.name && existing.transport.kind === 'stdio' && existing.transport.runUncontained;
   };
 
-  /** Puts a fresh copy of the package where its program runs, and returns the server entry for it. */
-  const serverEntry = async (record: StoredPlugin): Promise<{ ok: true; transport: McpServerConfig['transport'] } | { ok: false; message: string }> => {
-    const { manifest } = record;
+  /** Puts a fresh copy of the package where its program runs, and returns the server entry for it. `manifest` is what `check` just read. */
+  const serverEntry = async (record: StoredPlugin, manifest: PluginManifest): Promise<{ ok: true; transport: McpServerConfig['transport'] } | { ok: false; message: string }> => {
     if (manifest.server.kind === 'http') return { ok: true, transport: { kind: 'http', url: manifest.server.url, auth: 'none' } };
     const installed = folderOf(record.name);
     const work = workDir(pluginServerId(record.name));
@@ -469,13 +496,14 @@ export function createPluginStore(deps: PluginStoreDeps): PluginStore {
 
   const enable = async (record: StoredPlugin): Promise<OkMessage> => {
     const verdict = await check(record);
-    if (!verdict.ok) return { ok: false, message: verdict.message ?? PLUGIN_TEXTS.changed };
-    const built = await serverEntry(record);
+    if (!verdict.ok) return { ok: false, message: verdict.message };
+    const { manifest } = verdict;
+    const built = await serverEntry(record, manifest);
     if (!built.ok) return { ok: false, message: built.message };
     const id = pluginServerId(record.name);
     const existing = deps.settings().mcp.servers.find((server) => server.id === id);
     if (existing === undefined && deps.settings().mcp.servers.length >= 32) return { ok: false, message: PLUGIN_TEXTS.full };
-    const declared = record.manifest.tools.map((tool) => tool.name);
+    const declared = manifest.tools.map((tool) => tool.name);
     const entry: McpServerConfig = {
       id,
       label: record.name,
@@ -537,13 +565,13 @@ export function createPluginStore(deps: PluginStoreDeps): PluginStore {
         const settings = deps.settings();
         let touched = false;
         for (const record of all) {
-          if ((record.state === 'revoked') !== isRevoked(settings, record.digest, record.publisher.keyId)) {
-            await check(record);
-            touched = true;
-          } else if (record.state === 'enabled' && !settings.plugins.trustedPublishers.some((publisher) => publisher.keyId === record.publisher.keyId)) {
-            await check(record);
-            touched = true;
-          }
+          const was = record.state;
+          const trustMoved = (was === 'revoked') !== isRevoked(settings, record.digest, record.publisher.keyId) || (was === 'enabled' && !settings.plugins.trustedPublishers.some((publisher) => publisher.keyId === record.publisher.keyId));
+          // Nothing about a package is shown, or asked, before its files were read in this run of the app.
+          const unread = was !== 'blocked' && was !== 'revoked' && !fromFiles.has(record);
+          if (!trustMoved && !unread) continue;
+          await check(record);
+          touched ||= trustMoved || record.state !== was;
         }
         if (touched) await save();
         return all.map(view);

@@ -153,6 +153,7 @@ import type { AuditLog } from './audit/auditLog';
 import type { BotSecrets } from './botSecrets';
 import type { BrowserService } from './browser/browserService';
 import type { ConnectorSecrets } from './connectorSecrets';
+import { connectedDiscord, connectedSlack, connectedTelegram } from './gatewayBot';
 import type { GoogleSheetsService } from './googleSheetsService';
 import type { Importer } from './importer/importer';
 import type { ImageService } from './images/imageService';
@@ -392,21 +393,7 @@ export function registerIpc(deps: IpcDeps): () => void {
     if (previous !== null && previous !== token) await supervisor.rpc({ method: 'discord.stop' }).catch(() => undefined);
     await vault.setIntegrationSecret('discord', token);
     // Settings first: the host reads them when it starts the bot.
-    await updateDiscord((d) => {
-      // A different bot starts with nobody approved and nowhere to answer:
-      // what the owner allowed was allowed for the bot they had then.
-      const otherBot =
-        d.applicationId !== undefined && check.applicationId !== undefined && d.applicationId !== check.applicationId;
-      return {
-        ...d,
-        // Approvals in the owner's direct messages were switched on for the bot they had then, and for nobody yet on this one.
-        ...(otherBot ? { allowedUserIds: [], allowedUserNames: {}, allowedChannelIds: [], userPolicies: {}, channelPolicies: {}, ownerUserId: undefined, approvalsInDm: false } : {}),
-        enabled: true,
-        applicationId: check.applicationId ?? d.applicationId,
-        botUserId: check.botUserId ?? d.botUserId,
-        botName: check.botName ?? d.botName,
-      };
-    });
+    await updateDiscord((d) => connectedDiscord(d, { saved: previous, now: token }, check));
     // When a bot is already running this reconnects it, because the saved token is no longer the one it uses.
     await supervisor.rpc({ method: 'discord.start' });
     return discordStatus();
@@ -535,17 +522,10 @@ export function registerIpc(deps: IpcDeps): () => void {
       if (tokens.app !== undefined) await vault.setIntegrationSecret('slack-app', tokens.app);
     }
     // Settings first: the host reads them when it starts the bot.
-    await updateMessaging(platform, (m) => {
-      // A different bot starts with nobody approved and nowhere to answer: what the owner allowed was allowed for the bot they had then.
-      const otherBot = m.botUserId !== undefined && check.botUserId !== undefined && m.botUserId !== check.botUserId;
-      return {
-        ...(otherBot ? { senders: [], allowTools: false, ownerUserId: undefined, ...(platform === 'telegram' ? { chats: [], approvalsInDm: false } : { channels: [] }) } : {}),
-        enabled: true,
-        botUserId: check.botUserId ?? m.botUserId,
-        botName: check.botName?.slice(0, 100) ?? m.botName,
-        // Slack says which workspace the tokens belong to; it is shown to the owner and decides nothing.
-        ...(platform === 'slack' && check.teamId !== undefined ? { teamId: check.teamId.slice(0, 64), teamName: check.teamName?.slice(0, 100) } : {}),
-      };
+    const token = { saved: saved[0] ?? null, now: tokens.bot };
+    await store.update((current) => {
+      const { integrations } = current;
+      return { ...current, integrations: platform === 'telegram' ? { ...integrations, telegram: connectedTelegram(integrations.telegram, token, check) } : { ...integrations, slack: connectedSlack(integrations.slack, token, check) } };
     });
     await supervisor.rpc({ method: 'gateway.start', platform });
     return gatewayStatusOf(platform);

@@ -9,7 +9,7 @@ import { deriveKey, newHeader, SealingWriter } from '../../src/main/backup/forma
 export interface HandMade {
   manifest: Manifest;
   /** Name in the file (`data/settings.json`) and what is in it. */
-  files: Readonly<Record<string, string>>;
+  files: Readonly<Record<string, string | Buffer>>;
   secrets?: readonly { key: string; value: string; boundTo?: string }[];
 }
 
@@ -19,7 +19,7 @@ export async function handMadeBackup(password: string, made: HandMade): Promise<
   const sealed = new SealingWriter(await deriveKey(password, header), header, bytes, (part) => Promise.resolve(void out.push(part)));
   const content = new ContentWriter(sealed);
   await content.manifest(made.manifest);
-  for (const [name, text] of Object.entries(made.files)) await content.file(name, Buffer.from(text, 'utf8'));
+  for (const [name, text] of Object.entries(made.files)) await content.file(name, typeof text === 'string' ? Buffer.from(text, 'utf8') : text);
   for (const secret of made.secrets ?? []) await content.secret(Buffer.from(JSON.stringify(secret), 'utf8'));
   await content.end([]);
   await sealed.end();

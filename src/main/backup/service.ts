@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
 import { readdir, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import type { AuditInput } from '../../shared/audit';
@@ -17,6 +17,7 @@ import { openBackup } from './open';
 import type { OpenedBackup } from './open';
 import type { PcPlaces, PlaceWorld } from './places';
 import { prepareRestore } from './prepare';
+import { OpenedSecrets } from './secrets';
 import { shownName } from './shown';
 
 /**
@@ -64,6 +65,8 @@ export interface BackupService {
   discard(): Promise<void>;
   restored(): Promise<RestoredNote | null>;
   restoredSeen(): Promise<RestoredNote | null>;
+  /** The secrets in the backup that is open. For the activity log alone, and gone as soon as it is put away. */
+  openedSecrets(): readonly string[];
   /** Once per start: writes how the last restore went into the activity log and removes working files left behind. */
   started(): Promise<void>;
   /** The app is quitting: ends what is going on and waits until its files are gone. */
@@ -106,6 +109,7 @@ export function createBackupService(deps: BackupServiceDeps): BackupService {
   let totalBytes = 0;
   let source: { path: string; name: string; bytes: number } | null = null;
   let opened: OpenedBackup | null = null;
+  const inFile = new OpenedSecrets();
   let lastTold = 0;
 
   const status = (): BackupStatus => ({
@@ -166,17 +170,28 @@ export function createBackupService(deps: BackupServiceDeps): BackupService {
   const world = (there: PcPlaces): PlaceWorld => ({
     there,
     here: deps.here,
-    exists: (path) => existsSync(path),
-    usable: (path) => deps.usableFolder(path),
-    standingFolder: (botId) => {
-      const folder = deps.defaultFolder(botId);
-      return folder !== null && existsSync(folder) ? folder : null;
+    kind: (path) => {
+      try {
+        return statSync(path).isDirectory() ? 'folder' : 'file';
+      } catch {
+        return null;
+      }
     },
+    taken: (path) => {
+      try {
+        return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+      } catch {
+        return true;
+      }
+    },
+    usable: (path) => deps.usableFolder(path),
+    defaultFolder: (botId) => deps.defaultFolder(botId),
   });
 
   const putAway = async (): Promise<void> => {
     const old = opened;
     opened = null;
+    inFile.forget();
     if (old !== null) await removeWithRetry(old.folder).catch((err: unknown) => deps.log('restore: a prepared folder could not be removed', err));
   };
 
@@ -251,11 +266,12 @@ export function createBackupService(deps: BackupServiceDeps): BackupService {
         await putAway();
         try {
           opened = await openBackup(
-            { dir: deps.dir, cipher: deps.cipher, appVersion: deps.appVersion, world, noteReleased: (value) => deps.vault.noteReleased(value), now: deps.now, log: deps.log },
+            { dir: deps.dir, cipher: deps.cipher, appVersion: deps.appVersion, world, noteReleased: (value) => inFile.add(value), now: deps.now, log: deps.log },
             { source: from.path, password, signal, progress },
           );
           return { ok: true };
         } catch (err) {
+          inFile.forget();
           if (signal.aborted) return cancelled;
           deps.log('restore: the backup could not be opened', kindOf(err));
           return { ok: false, message: err instanceof BackupError ? OPEN_WORDS[err.code] : codeOf(err) === 'ENOSPC' ? BACKUP_TEXTS.noSpace : BACKUP_TEXTS.readFailed };
@@ -269,7 +285,7 @@ export function createBackupService(deps: BackupServiceDeps): BackupService {
       if (ready === null || ready.id !== id) return { ok: false, message: BACKUP_TEXTS.gone };
       return alone('restoring', async (): Promise<BackupStepResult> => {
         try {
-          const { entries } = await prepareRestore({ dir: deps.dir, cipher: deps.cipher, now: deps.now, botFolder: deps.botFolder, log: deps.log }, ready, accept);
+          const { entries } = await prepareRestore({ dir: deps.dir, cipher: deps.cipher, now: deps.now, log: deps.log }, ready, accept);
           await record({ action: 'restore', status: 'prepared', detail: `A backup made ${ready.manifest.madeAt} by version ${ready.manifest.app}, ${entries} parts. It is put in place at the next start.` });
         } catch (err) {
           deps.log('restore: could not be prepared', err);
@@ -293,6 +309,8 @@ export function createBackupService(deps: BackupServiceDeps): BackupService {
       await putAway();
       tell();
     },
+
+    openedSecrets: () => inFile.values(),
 
     async restored() {
       const note = await readNote(deps.dir);

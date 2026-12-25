@@ -4,9 +4,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AuditInput } from '../../../src/shared/audit';
 import { BACKUP_TEXTS, BackupMakeReq, RestoreApplyReq } from '../../../src/shared/backup';
 import type { BackupStatus } from '../../../src/shared/backup';
+import { AuditLog } from '../../../src/main/audit/auditLog';
 import { createBackupService } from '../../../src/main/backup/service';
 import type { BackupService } from '../../../src/main/backup/service';
 import { finishRestore } from '../../../src/main/backup/swap';
+import { Vault } from '../../../src/main/vault';
+import { Settings } from '../../../src/shared/settings';
+import { handMadeBackup } from '../../fixtures/handMadeBackup';
 import { botFolder, dropPc, fillPc, makeDeps, makePc, PASSWORD, placesOf, PLANTED, put } from './fixture';
 import type { Pc } from './fixture';
 
@@ -30,12 +34,12 @@ beforeEach(async () => {
 });
 afterEach(() => dropPc(pc));
 
-function service(): BackupService {
+function service(vault = new Vault(pc.dir, pc.cipher)): BackupService {
   const base = makeDeps(pc, NOW);
   return createBackupService({
     dir: pc.dir,
     settings: base.settings,
-    vault: base.vault,
+    vault,
     cipher: pc.cipher,
     audit: { append: (entry) => Promise.resolve(void audit.push(entry)) },
     appVersion: '1.2.3',
@@ -70,7 +74,10 @@ describe('backups as the page sees them', () => {
     expect(await backups.open({ password: PASSWORD })).toEqual({ ok: true });
     const contents = backups.status().contents;
     // Bots that work in the folder every bot has are told that it is in use here already.
-    expect(contents?.places.rows.filter((place) => place.what === 'bot-folder').map((place) => [place.owner, place.exists ?? false])).toEqual([['Books', true], ['Helper', true]]);
+    expect(contents?.places.rows.filter((place) => place.what === 'bot-folder').map((place) => [place.owner, place.here])).toEqual([
+      ['Books', join(pc.documents, 'Accounts')],
+      ['Helper', join(pc.documents, 'waivebot', 'helper')],
+    ]);
 
     expect(await backups.apply({ id: 'f'.repeat(16), accept: [] })).toEqual({ ok: false, message: BACKUP_TEXTS.gone });
     expect(await backups.apply({ id: contents?.id ?? '', accept: ['p0'] })).toEqual({ ok: true });
@@ -97,6 +104,44 @@ describe('backups as the page sees them', () => {
     // Neither the log of what was done nor the program's own log holds a password, a secret or the name of one.
     const written = JSON.stringify(audit) + logged.join('\n');
     for (const word of [PASSWORD, PLANTED, 'openai', 'mail-password', 'not that one']) expect(written).not.toContain(word);
+  });
+
+  it('keeps the secrets of an opened file apart from those of this PC, and for no longer than it is open', async () => {
+    // More made-up ones than the list of what to hide has room for, and words that are in every line of the log.
+    const words = ['send_mail', 'allowed'];
+    const madeUp = [...words, ...Array.from({ length: 700 }, (_, n) => `sk-made-up-${n}`)];
+    picked = join(pc.root, 'made.waivebackup');
+    writeFileSync(
+      picked,
+      await handMadeBackup(PASSWORD, {
+        manifest: { v: 1, madeAt: NOW.toISOString(), app: '1.0.0', system: 'linux', home: '/home/other', documents: '/home/other/Documents', layouts: { settings: 1, scheduler: 1, outbox: 1 }, again: [] },
+        files: { 'data/settings.json': JSON.stringify(Settings.parse({})) },
+        secrets: madeUp.map((value, n) => ({ key: `filler${n}`, value, boundTo: 'https://example.net' })),
+      }),
+    );
+    // As the main process puts it together for the activity log (index.ts).
+    const vault = new Vault(pc.dir, pc.cipher);
+    expect(await vault.getSecret('openai', 'https://api.openai.com')).toBe(PLANTED);
+    const backups = service(vault);
+    const log = new AuditLog(join(pc.root, 'log'), { now: () => NOW, secrets: () => [...vault.releasedValues(), ...backups.openedSecrets()] });
+    const line = async (detail: string): Promise<string> => {
+      await log.append({ kind: 'tool', status: 'allowed', tool: 'send_mail', detail });
+      return readFileSync(join(pc.root, 'log', 'audit.jsonl'), 'utf8').trim().split('\n').at(-1) ?? '';
+    };
+    await backups.choose();
+    expect(await backups.open({ password: PASSWORD })).toEqual({ ok: true });
+    expect(vault.releasedValues()).toContain(PLANTED);
+    expect(backups.openedSecrets()).toHaveLength(500);
+    const open = await line(`${PLANTED} sk-made-up-3`);
+    expect(open).not.toContain(PLANTED);
+    expect(open).not.toContain('sk-made-up-3');
+    expect(open).toContain('"status":"allowed"');
+    expect(open).toContain('"tool":"send_mail"');
+    await backups.discard();
+    expect(backups.openedSecrets()).toEqual([]);
+    const after = await line(`${PLANTED} sk-made-up-3`);
+    expect(after).not.toContain(PLANTED);
+    expect(after).toContain('sk-made-up-3');
   });
 
   it('is told nothing by the page but a password, a tick and an id', () => {

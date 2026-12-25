@@ -26,6 +26,8 @@ import { WAIT_MS } from './waits';
  * service.
  */
 
+/** Which bot the stand-in says it is. Settings that have people in them before the bot connects need it: without it, they belong to nobody's bot. */
+export const MOCK_TELEGRAM_BOT_ID = 987654321;
 export const MOCK_TELEGRAM_TOKEN = '123456:AAmockTelegramTokenForTests_0123456789';
 
 export interface RecordedTelegramRequest {
@@ -127,7 +129,7 @@ function whatIsWrong(body: Record<string, unknown>): string | null {
 
 export class MockTelegram {
   token = MOCK_TELEGRAM_TOKEN;
-  bot = { id: 987654321, is_bot: true, first_name: 'Shop Helper', username: 'shop_helper_bot' };
+  bot = { id: MOCK_TELEGRAM_BOT_ID, is_bot: true, first_name: 'Shop Helper', username: 'shop_helper_bot' };
   readonly requests: RecordedTelegramRequest[] = [];
   readonly messages: TelegramBotMessage[] = [];
   /** Chats a "typing" action was sent to, in order. */
