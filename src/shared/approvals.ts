@@ -185,7 +185,13 @@ export type ApprovalToken = z.infer<typeof ApprovalToken>;
  * executed, no answer", which is not a denial and not a failure.
  */
 export const ApprovalDecision = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('approved'), token: ApprovalToken, via: z.enum(['user', 'grant', 'rule']), repository: z.string().min(1).max(4096).optional() }),
+  /**
+   * `ownWords`: the main process let a Git command outside the container through by a learned rule, right after
+   * it had found that nothing in the repository can start another program, and what this command prints is Git's
+   * own words. The agent host then does not count its output as something other people wrote, which it does for
+   * every other command that ran out there (tools/executor.ts).
+   */
+  z.object({ outcome: z.literal('approved'), token: ApprovalToken, via: z.enum(['user', 'grant', 'rule']), repository: z.string().min(1).max(4096).optional(), ownWords: z.literal(true).optional() }),
   z.object({ outcome: z.literal('denied'), by: z.enum(['user', 'policy']), reasonCode: z.string() }),
   z.object({ outcome: z.literal('expired') }),
   z.object({ outcome: z.literal('cancelled') }),

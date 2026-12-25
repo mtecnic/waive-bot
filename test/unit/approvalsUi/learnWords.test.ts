@@ -7,7 +7,7 @@ import { outcomeWords } from '../../../src/renderer/src/features/approvals/outco
 import { learningCountChoices, settingsCopy } from '../../../src/renderer/src/features/settings/settingsUi';
 import { ApprovalChoice } from '../../../src/shared/approvals';
 import type { ApprovalItem } from '../../../src/shared/approvals';
-import { LEARN_HELD_WORDS } from '../../../src/shared/learnedTrust';
+import { LEARN_HELD_WORDS, learnWarning } from '../../../src/shared/learnedTrust';
 import type { LearnProgress } from '../../../src/shared/learnedTrust';
 
 const ATOM = { type: 'mail' as const, mailboxId: 'shop', to: 'dana@supplier.test', reply: true, attachments: false };
@@ -33,6 +33,10 @@ describe('what an approval card says about learned trust', () => {
     expect(learnWords(item({ atoms: [ATOM], pattern: [ATOM], count: 3, needed: 3, offered: true, domains: ['supplier.test'] }), context)?.domains).toBe('supplier.test');
     // A request a scheduled run left waiting offers it the same way.
     expect(learnWords(item({ atoms: [ATOM], pattern: [ATOM], count: 3, needed: 3, offered: true }, 'queued'))?.offer).toContain('dana@supplier.test');
+    // Sending with Git comes with the one thing its parts do not say, and only where it is offered.
+    const push = { type: 'git' as const, repo: '/w/site', kind: 'push' as const, remote: 'https://example.test/team/site', branch: 'main' };
+    expect(learnWords(item({ atoms: [push], pattern: [push], count: 3, needed: 3, offered: true }))?.warning).toBe(learnWarning([push]));
+    expect(learnWords(item({ atoms: [push], pattern: [push], count: 2, needed: 3, offered: false }))).not.toHaveProperty('warning');
     // One that is no longer waiting offers nothing.
     expect(learnWords(item({ atoms: [ATOM], pattern: [ATOM], count: 3, needed: 3, offered: true }, 'approved'))).toBeNull();
   });
@@ -56,7 +60,7 @@ describe('what an approval card says about learned trust', () => {
     // Every other thing the check can find has words of its own, and none of them is the fallback.
     const fallback = repositoryConcernLabel('something-new');
     expect(fallback).toBe('Look before you allow this: the app could not read this repository’s settings, so it cannot say what Git would do in it');
-    for (const code of ['link-in-working-folder', 'link-in-git-folder', 'state-rebase-merge', 'state-rebase-apply', 'state-sequencer', 'state-merge-head', 'state-cherry-pick-head', 'state-revert-head', 'state-bisect-log', 'state-commondir', 'state-objects-info-alternates', 'state-info-grafts', 'state-modules', 'state-worktrees', 'state-config-worktree', 'state-remotes', 'state-branches', 'submodules', 'repository-inside', 'hooks-present', 'lfs-settings', 'attributes-filter', 'attributes-diff', 'folder-laid-out-as-a-repository', 'git-folder-is-not-a-folder', 'home-ssh-settings', 'home-gnupg-settings', 'home-sign-in', 'home-attributes', 'head-not-as-git-writes-it', 'working-folder-too-large']) {
+    for (const code of ['link-in-working-folder', 'link-in-git-folder', 'push-name-not-one-branch', 'state-rebase-merge', 'state-rebase-apply', 'state-sequencer', 'state-merge-head', 'state-cherry-pick-head', 'state-revert-head', 'state-bisect-log', 'state-commondir', 'state-objects-info-alternates', 'state-info-grafts', 'state-modules', 'state-worktrees', 'state-config-worktree', 'state-remotes', 'state-branches', 'submodules', 'repository-inside', 'hooks-present', 'lfs-settings', 'attributes-filter', 'attributes-diff', 'folder-laid-out-as-a-repository', 'git-folder-is-not-a-folder', 'home-ssh-settings', 'home-gnupg-settings', 'home-sign-in', 'home-attributes', 'head-not-as-git-writes-it', 'working-folder-too-large']) {
       const words = repositoryConcernLabel(code);
       expect(words, code).toMatch(/^Look before you allow this: /);
       expect(words, code).not.toBe(fallback);

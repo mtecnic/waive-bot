@@ -144,6 +144,12 @@ export const REFUSALS = {
     alternative: 'Continue with what the settings do allow instead.',
     policy: 'list',
   },
+  gitNeedsRule: {
+    text: 'This Git command was not run: nobody is here to allow it, and it is not one the user has stopped being asked about in this folder, or something about the folder or this conversation makes it ask this time.',
+    permanent: true,
+    alternative: 'Go on without Git instead, and say in your reply which Git command the user would need to allow in a chat.',
+    policy: 'list',
+  },
   homeNeedsOwner: {
     text: 'Locks, doors, blinds, alarms and scripts of the home are only worked from an ordinary chat in the app or from the user\'s own direct messages, where they say yes at that moment. This conversation is neither, or nobody is there.',
     permanent: true,

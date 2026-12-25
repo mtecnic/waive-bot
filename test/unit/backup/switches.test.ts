@@ -116,6 +116,7 @@ const EVERYTHING = Settings.parse({
       { id: 'was-off', label: 'Was off', enabled: false, transport: { kind: 'stdio', command: 'node' } },
     ],
   },
+  approvals: { learning: { gitPush: true, gitAlone: true } },
   plugins: { trustedPublishers: [{ keyId: 'key-1234', name: 'Somebody', publicKey: 'A'.repeat(60) }], revoked: ['key-9999'] },
   engines: { requireReview: false, entries: { codex: { enabled: true, command: '/opt/mine/codex', extraArgs: ['--do-anything'], runUncontained: true } } },
   integrations: {
@@ -213,6 +214,8 @@ const MUST_BE: [string, unknown][] = [
   ['traces.exportEnabled', false],
   ['desktop.enabled', false],
   ['desktop.apps', []],
+  ['approvals.learning.gitPush', false],
+  ['approvals.learning.gitAlone', false],
   ['plugins.trustedPublishers', []],
   ['relay.enabled', false],
   ['browser.allowedHosts', []],
@@ -244,6 +247,7 @@ describe('switching off what a backup had on', () => {
     expect(after.again).toEqual([
       named('levels', 'Books: Full auto', 'Shop: Trusted'),
       named('network', 'Books: any site', 'Shop: shop.example.com, www.example.com'),
+      { what: 'git-switches' },
       named('servers', 'Bare', 'Web'),
       named('publishers', 'Somebody'),
       named('engines', 'Codex CLI'),
@@ -256,6 +260,7 @@ describe('switching off what a backup had on', () => {
       { what: 'contacts', count: 1 },
     ]);
     expect(switchOff(Settings.parse({}), NO_PACKAGES).again).toEqual([]);
+    for (const one of ['gitPush', 'gitAlone']) expect(switchOff(Settings.parse({ approvals: { learning: { [one]: true } } }), NO_PACKAGES).again, one).toEqual([{ what: 'git-switches' }]);
     // Its file has to be picked again, also when the program was off.
     expect(switchOff(Settings.parse({ engines: { entries: { copilot: { enabled: false, command: '/opt/copilot' } } } }), NO_PACKAGES).again).toEqual([named('engines', 'GitHub Copilot CLI')]);
   });

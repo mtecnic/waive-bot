@@ -511,7 +511,7 @@ export function RoutinesView() {
               </p>
               {routines.find((routine) => routine.id === draft.id)?.othersWords === true && (
                 <p className="muted" data-testid="routine-others-words">
-                  A bot set this task up after reading things other people wrote. So what you stopped being asked about after allowing it several times is asked again in this task, unless the bot is at Full auto. If you do not want that, make a new task yourself.
+                  A bot set this task up after reading things other people wrote. So a message you stopped being asked about is asked about again in this task, unless the bot is at Full auto, and sending with Git never goes from here by itself. If you do not want that, make a new task yourself.
                 </p>
               )}
             </>

@@ -13,6 +13,7 @@ import {
   LEARN_MIN_COUNT,
   LearnedAtom,
   LearningSettings,
+  learnWarning,
   mailAtoms,
   mailDomainOf,
   messageAtom,
@@ -116,14 +117,23 @@ describe('learned trust: messages and Git patterns', () => {
     expect(atomCovers(read, mail('a@x.test'))).toBe(false);
   });
 
-  it('there are three Git kinds; sending is none of them, and no kind covers another', () => {
+  it('no Git kind covers another; sending is a pattern of one address and one branch', () => {
     const read: LearnedAtom = { type: 'git', repo: '/work/site', kind: 'read' };
     const local: LearnedAtom = { type: 'git', repo: '/work/site', kind: 'local' };
     const fetch: LearnedAtom = { type: 'git', repo: '/work/site', kind: 'fetch', remote: 'https://example.test/team/site' };
-    for (const one of [read, local, fetch]) for (const other of [read, local, fetch]) expect(atomCovers(one, other), `${atomKey(one)} / ${atomKey(other)}`).toBe(one === other);
-    expect(new Set([read, local, fetch].map(atomKey)).size).toBe(3);
-    // A push is not a pattern, and neither is the kind "network" an earlier build had.
-    expect(LearnedAtom.safeParse({ type: 'git', repo: '/w', kind: 'push', remote: 'https://h/p' }).success).toBe(false);
+    const push: LearnedAtom = { ...fetch, kind: 'push', branch: 'main' };
+    const elsewhere: LearnedAtom = { ...push, branch: 'release' };
+    const away: LearnedAtom = { ...push, remote: 'https://example.test/other/site' };
+    const there: LearnedAtom = { ...push, repo: '/work/other' };
+    const all = [read, local, fetch, push, elsewhere, away, there];
+    for (const one of all) for (const other of all) expect(atomCovers(one, other), `${atomKey(one)} / ${atomKey(other)}`).toBe(one === other);
+    expect(new Set(all.map(atomKey)).size).toBe(all.length);
+    // What the owner reads before they choose it names every part of it.
+    expect(describeAtoms([push], { botName: 'Ada' })).toBe('sending with Git (push), by Ada, of the branch “main” in the folder “site”, to https://example.test/team/site only');
+    // And beside it, what the list of parts cannot say. Only a push has such a thing.
+    expect(learnWarning([push])).toMatch(/a bot that was tricked could overwrite or delete that branch there, not only add to it, unless the server protects the branch/);
+    expect(learnWarning([read, local, fetch])).toBeNull();
+    // The kind "network" an earlier build had is not a pattern.
     expect(LearnedAtom.safeParse({ type: 'git', repo: '/w', kind: 'network', remote: 'https://h/p' }).success).toBe(false);
     for (const kind of ['read', 'local', 'fetch']) expect(LearnedAtom.safeParse({ type: 'git', repo: '/w', kind }).success, kind).toBe(true);
   });
@@ -189,16 +199,16 @@ describe('learned trust: the settings', () => {
   it('is on by default, takes three answers, and never fewer than two', () => {
     expect(LEARN_DEFAULT_COUNT).toBe(3);
     expect(LEARN_MIN_COUNT).toBe(2);
-    expect(Settings.parse({}).approvals.learning).toEqual({ enabled: true, count: 3 });
+    expect(Settings.parse({}).approvals.learning).toEqual({ enabled: true, count: 3, gitPush: false, gitAlone: false });
     expect(LearningSettings.safeParse({ count: 1 }).success).toBe(false);
     expect(LearningSettings.safeParse({ count: 2 }).success).toBe(true);
     expect(LearningSettings.safeParse({ count: 21 }).success).toBe(false);
-    expect(LearningSettings.parse({ enabled: false })).toEqual({ enabled: false, count: 3 });
+    expect(LearningSettings.parse({ enabled: false })).toEqual({ enabled: false, count: 3, gitPush: false, gitAlone: false });
   });
 
   it('a settings file from before learned trust reads unchanged, and a bot learns unless it was switched off for it', () => {
     const old = Settings.parse({ approvals: { expiryMinutes: 60 } });
-    expect(old.approvals).toEqual({ expiryMinutes: 60, learning: { enabled: true, count: 3 } });
+    expect(old.approvals).toEqual({ expiryMinutes: 60, learning: { enabled: true, count: 3, gitPush: false, gitAlone: false } });
     expect(old.bots[0]?.learnsTrust).toBeUndefined();
     const off = Settings.parse({ bots: [{ ...old.bots[0], learnsTrust: false }] });
     expect(off.bots[0]?.learnsTrust).toBe(false);

@@ -62,6 +62,7 @@ export const DoAgain = z.object({
     'network',
     'task-senders',
     'skills',
+    'git-switches',
     'publishers',
     'contacts',
     'results-chosen',

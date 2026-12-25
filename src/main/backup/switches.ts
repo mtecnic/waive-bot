@@ -48,6 +48,10 @@ export const OFF: readonly OffRow[] = [
   },
   { set: { 'bots.*.preset': (was) => (takenBack(was) ? 'auto' : was) }, why: 'A level above "Auto inside its folder" is a yes to things that otherwise ask. It is given again on the page of the bot.' },
   { set: { 'bots.*.network': { mode: 'off' } }, why: 'A command that runs without asking could reach the internet.' },
+  {
+    set: { 'approvals.learning.gitPush': false, 'approvals.learning.gitAlone': false },
+    why: 'With one, sending with Git can stop asking; with the other, a learned rule answers with nobody there. Both stand beside a warning in the settings, and the yes to that is given on this PC.',
+  },
   { set: { 'plugins.trustedPublishers': [] }, why: 'Whose packages may run is the word of the owner of this PC. A withdrawn package or key stays withdrawn.' },
   {
     set: { 'integrations.discord.enabled': false, 'integrations.telegram.enabled': false, 'integrations.slack.enabled': false },
@@ -246,6 +250,7 @@ export function switchOff(before: Settings, packages: ReadonlySet<string>): { se
   const again: DoAgain[] = [
     ...named('levels', settings.bots.flatMap(({ name, preset }) => (takenBack(preset) ? [`${name}: ${LEVELS_TAKEN_BACK[preset]}`] : []))),
     ...named('network', settings.bots.flatMap(({ name, network }) => (network.mode === 'off' ? [] : [`${name}: ${network.mode === 'allowlist' ? network.hosts.join(', ') : 'any site'}`]))),
+    ...were('git-switches', settings.approvals.learning.gitPush || settings.approvals.learning.gitAlone),
     ...named('servers', settings.mcp.servers.filter((server) => server.enabled).map((server) => server.label)),
     ...named('false-packages', pretenders.map((server) => server.label)),
     ...named('publishers', settings.plugins.trustedPublishers.map((publisher) => publisher.name)),

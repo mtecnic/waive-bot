@@ -369,6 +369,28 @@ export function SafetySettings({ settings, focus }: { settings: Settings; focus:
       <p className="muted" data-testid="learning-hint">
         {settingsCopy.learningHint}
       </p>
+      <p className="muted">{settingsCopy.gitLearningIntro}</p>
+      {(
+        [
+          ['gitPush', 'learning-git-push', settingsCopy.gitPushLabel, settingsCopy.gitPushHint, settingsCopy.gitPushWarning],
+          ['gitAlone', 'learning-git-alone', settingsCopy.gitAloneLabel, settingsCopy.gitAloneHint, null],
+        ] as const
+      ).map(([key, testId, label, hint, warning]) => (
+        <div key={key}>
+          <label className="settings-check">
+            <input
+              type="checkbox"
+              data-testid={testId}
+              checked={settings.approvals.learning[key]}
+              disabled={!settings.approvals.learning.enabled}
+              onChange={(e) => void saveSettings({ ...settings, approvals: { ...settings.approvals, learning: { ...settings.approvals.learning, [key]: e.target.checked } } })}
+            />
+            <span>{label}</span>
+          </label>
+          <p className="muted">{hint}</p>
+          {warning !== null && <p data-testid={`${testId}-warning`}>{warning}</p>}
+        </div>
+      ))}
       <h4>{settingsCopy.commandsTitle}</h4>
       {/* Said in the app's own fixed words, and never better than what this PC can really do. */}
       <p data-testid="exec-status" data-runner={capabilities?.kind} data-verified={capabilities?.verifiedHere} data-checking={capabilities?.checking === true ? 'yes' : undefined}>

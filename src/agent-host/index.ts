@@ -1607,6 +1607,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
           return counter;
         },
         async promptExtras({ bot, sessionId, runKind, depth, policy, plan, windowTokens, goalTools, level }) {
+          const { learning } = getSettings().approvals;
           toolsFound ??= detectTools(createHostProbe(process.platform)).then(
             (found) => Object.keys(found).sort(),
             () => [],
@@ -1628,6 +1629,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
             // The name the owner gave the provider and the model's own id; never an address.
             ...(first !== undefined ? { model: { name: `${first.provider.label} / ${first.modelId}` } } : {}),
             ...(policy !== null ? { network: policy.network } : {}),
+            ...(learning.enabled && bot.learnsTrust !== false ? { gitByRule: { push: learning.gitPush, alone: learning.gitAlone } } : {}),
             shell: process.platform === 'win32' ? 'powershell' : 'sh',
             toolsFound: await toolsFound,
             ...(await skillPromptParts(bot, policy, windowTokens, resultsReach({ runKind, sessionId }, fleet))),
