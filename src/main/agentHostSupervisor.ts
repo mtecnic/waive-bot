@@ -728,7 +728,7 @@ export class AgentHostSupervisor {
       case 'approval.redeem': {
         let ok = false;
         try {
-          ok = this.options.approvals.verify(message.token, message.payload);
+          ok = await this.options.approvals.redeem(message.token, message.payload);
         } catch (err) {
           // A fault while checking is a refusal, never a yes.
           console.error('[approvals] redeem failed', err instanceof Error ? err.name : typeof err);

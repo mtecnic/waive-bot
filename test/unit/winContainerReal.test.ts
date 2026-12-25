@@ -10,7 +10,7 @@ import { runHostProgram } from '../../src/agent-host/sandbox/hostProgram';
 import { containedDiagnosticLines, containedPowershellDiagnostics } from '../../src/agent-host/sandbox/interpreters';
 import { spawnBounded } from '../../src/agent-host/sandbox/proc';
 import { commandGrants, createCommandRunner, createHostProbe, createHostWindowsContainer, restrictedProcessRunner, windowsSandboxRunner } from '../../src/agent-host/sandbox/runner';
-import type { WindowsContainer } from '../../src/agent-host/sandbox/winContainer';
+import type { CurrentRules, GrantInput, WindowsContainer } from '../../src/agent-host/sandbox/winContainer';
 import { REAL_WIN_TREE_OPS } from '../../src/agent-host/sandbox/winTree';
 import { botWritableRoots, commandUsesGit } from '../../src/agent-host/tools/builtin/gitRoute';
 import { classifyCommand } from '../../src/agent-host/tools/builtin/shellClassifier';
@@ -52,6 +52,10 @@ const log = (message: string, err?: unknown): void => {
   logged.push(err === undefined ? message : `${message}: ${err instanceof Error ? err.message : String(err)}`);
 };
 const never = (): AbortSignal => new AbortController().signal;
+/** What holds, for the clean-up of access rights: these rules for these bots, and everybody else (the other tests) is left alone. */
+const holding = (...bots: [string, GrantInput][]) => (): Promise<CurrentRules> => Promise.resolve({ owners: { has: () => true } as unknown as ReadonlySet<string>, bots: new Map(bots) });
+/** At the end: nobody is there any more. */
+const nobody = (): Promise<CurrentRules> => Promise.resolve({ owners: new Set<string>(), bots: new Map() });
 /** Everything a failure needs to be understood from the CI log alone. */
 const told = (result?: CommandResult): string =>
   `\n--- result ---\n${result === undefined ? '(none)' : JSON.stringify({ exitCode: result.exitCode, timedOut: result.timedOut, cancelled: result.cancelled, stdout: result.stdout.slice(-20_000), stderr: result.stderr.slice(-20_000) }, null, 1)}\n--- app log ---\n${logged.slice(-60).join('\n')}`;
@@ -166,7 +170,7 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     await new Promise<void>((done) => listener.close(() => done()));
     rmSync(canaryInProfile, { force: true });
     // Everything the tests were granted is taken off the disk again: no bot of theirs is "still in the app".
-    await container.reconcile(new Set(), new Map());
+    await container.reconcile(nobody);
     removeTempDir(base);
   }, 300_000);
 
@@ -271,7 +275,7 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
       console.log(`[winContainerReal.test] Windows PowerShell looking for a command in a module it was not handed (${String(looked.durationMs)} ms, exit ${String(looked.exitCode)}):\n${containedDiagnosticLines(looked.stdout).join('\n')}\nerror output: ${looked.stderr.trim() || '(none)'}`);
       expect(looked.stdout, told(looked)).toMatch(/policy=\w+/);
     } finally {
-      await only51.reconcile(new Set(), new Map());
+      await only51.reconcile(nobody);
     }
   });
 
@@ -707,6 +711,13 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     const hooksPath = await outside('git config core.hooksPath; exit $LASTEXITCODE');
     expect(hooksPath.stdout.trim().replace(/\//g, '\\').toLowerCase(), told(hooksPath)).toBe(noHooks.toLowerCase());
 
+    // For a command that a learned rule answered, the same way out holds Git to the repository that was looked at.
+    const byRule = (command: string): Promise<CommandResult> => app.runOutside?.({ shell: 'powershell', command, timeoutMs: 120_000 }, policy, never(), undefined, { repository: ws }) as Promise<CommandResult>;
+    const held = await byRule('git status --short; git config gpg.program; Write-Output $env:GIT_DIR; exit $LASTEXITCODE');
+    expect(held.exitCode, told(held)).toBe(0);
+    expect(held.stdout.replace(/\//g, '\\').toLowerCase(), told(held)).toContain(`${noHooks}\\none`.toLowerCase());
+    expect(held.stdout, told(held)).toContain(`${ws.replace(/\\/g, '/')}/.git`);
+
     // The same commit without those settings DOES run the hooks: otherwise the lines above would prove nothing.
     // The plain runner is what `runOutside` uses, here without the settings.
     writeFileSync(join(ws, 'file.txt'), 'changed\n');
@@ -845,7 +856,7 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     const policy = policyIn('took-away');
     const rules = await commandGrants(policy);
     if (rules === null) throw new Error('the bot’s folder is not there');
-    const [, beside] = await Promise.all([container.reconcile(new Set([policy.botId]), new Map([[policy.botId, rules]])), ps("Set-Content -Path 'beside.txt' -Value 'ok' -ErrorAction Stop; Write-Output 'done'", policy)]);
+    const [, beside] = await Promise.all([container.reconcile(holding([policy.botId, rules])), ps("Set-Content -Path 'beside.txt' -Value 'ok' -ErrorAction Stop; Write-Output 'done'", policy)]);
     expect(beside.stdout, told(beside)).toContain('done');
     const after = await icacls(shop);
     expect(after, `icacls of the folder that was taken away:\n${after}${told()}`).not.toMatch(CONTAINER_MARK);
@@ -866,7 +877,7 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     expect(after.stdout, told(after)).toContain('WRITE-REFUSED');
     const rules = await commandGrants(now);
     if (rules === null) throw new Error('the bot’s folder is not there');
-    await container.reconcile(new Set([now.botId]), new Map([[now.botId, rules]]));
+    await container.reconcile(holding([now.botId, rules]));
     const list = await icacls(theirs);
     expect(list, `icacls of the other bot’s folder:\n${list}${told()}`).not.toMatch(CONTAINER_MARK);
     await container.revokeOwner(now.botId);

@@ -296,6 +296,8 @@ export function mailAttachmentTool(deps: { mail: MailReadApi; outbox: MailOutbox
     category: 'mail',
     // Reading is the common case; saving goes through an approval of its own (see `approval`).
     effect: 'read',
+    // It can save the file into the bot's folder.
+    writesFiles: true,
     schema: AttachmentArgs,
     ...TOOL_LIMITS,
     timeoutMs: 180_000,

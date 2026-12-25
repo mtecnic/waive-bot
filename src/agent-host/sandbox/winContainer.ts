@@ -1000,6 +1000,21 @@ export interface ContainedStart {
   timeoutMs: number;
   /** Ask the helper to say on standard error when the program is running (for a program that keeps running). */
   announceReady?: boolean;
+  /** Ends the wait for rights that are just being taken away. */
+  signal?: AbortSignal;
+}
+
+/** Why a start was not made, where whoever asked for it can be told more than that the container failed. */
+export const NOT_PREPARED = {
+  notFound: 'The program was not found.',
+  rulesChanged: 'The folders this bot may use were changed while it was at work.',
+  stopped: 'Stopped before it began.',
+} as const;
+
+/** What holds at the moment of asking: who a container may still be for (`containerOwners`), and what each bot may use. A bot whose rules are not known is missing, and its containers are left alone. */
+export interface CurrentRules {
+  owners: ReadonlySet<string>;
+  bots: ReadonlyMap<string, GrantInput>;
 }
 
 export type ContainedLaunch =
@@ -1041,15 +1056,32 @@ export interface WindowsContainer {
   onChange(listener: (capabilities: RunnerCapabilities) => void): () => void;
   /** Writes the request for one start and records its grants. Starts nothing. */
   prepare(start: ContainedStart, tools: readonly string[]): Promise<ContainedLaunch>;
-  /** Takes every recorded right of this owner's containers off the disk and deletes their profiles. */
+  /** Takes every recorded right of this owner's containers off the disk and deletes their profiles, whatever it may use now. For tests. */
   revokeOwner(owner: string): Promise<void>;
   /**
-   * Does the same for every container whose owner is not in `liveOwners` or whose folder is gone, for those of an
-   * earlier version of the app, and for those that are open to more than the rules of now let their bot use: a
-   * command that is running in one cannot open anything there any more. With `unused`, also for those of a bot that
-   * have less than it has now. `bots` holds the rules of the bots by id; one that is missing is left alone.
+   * Does the same for every container whose owner is gone or whose folder is, for those of an earlier version of the
+   * app, and for those that are open to more than their bot may use by the rules of now: a command that is running
+   * in one cannot open anything there any more. With `unused`, also for those of a bot that have less than it has
+   * now and in which nothing runs. `ask` says what holds; it is asked again before each container, and later when a
+   * start would use one, or has used one, that should be gone.
    */
-  reconcile(liveOwners: ReadonlySet<string>, bots: ReadonlyMap<string, GrantInput>, options?: { unused?: boolean }): Promise<void>;
+  reconcile(ask: () => Promise<CurrentRules>, options?: { unused?: boolean }): Promise<void>;
+}
+
+/** Waits for `work`, or until Stop. */
+async function untilStopped(work: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+  if (signal === undefined) return work;
+  if (signal.aborted) return;
+  let stop: () => void = () => undefined;
+  const stopped = new Promise<void>((resolve) => {
+    stop = resolve;
+  });
+  signal.addEventListener('abort', stop, { once: true });
+  try {
+    await Promise.race([work, stopped]);
+  } finally {
+    signal.removeEventListener('abort', stop);
+  }
 }
 
 const HOST_DISK: DiskLookup = {
@@ -1172,8 +1204,20 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
   const inUse = new Map<string, number>();
   /** Containers whose rights are just being taken away. A start by the same name waits for the end of it. */
   const revoking = new Map<string, Promise<void>>();
-  /** Containers whose rights were taken away while a start was using them, which may have been given some again since. */
-  const onceMore = new Set<string>();
+  /** What held when it was last asked, and how to ask again. Null until the first clean-up. */
+  let holds: { ask: () => Promise<CurrentRules>; rules: CurrentRules } | null = null;
+  let questions = 0;
+  let answered = 0;
+  const askAgain = async (ask: () => Promise<CurrentRules>): Promise<CurrentRules> => {
+    questions += 1;
+    const question = questions;
+    const rules = await ask();
+    // An answer that took long says less than one that was asked for after it.
+    if (holds !== null && question < answered) return holds.rules;
+    answered = question;
+    holds = { ask, rules };
+    return rules;
+  };
 
   /** Runs `--revoke` for one container. True when the helper said every entry is gone. */
   const revoke = async (container: string, paths: readonly string[], sealed: readonly string[] = []): Promise<boolean> => {
@@ -1193,27 +1237,50 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
     }
   };
 
-  const revokeRecorded = async (names: readonly string[]): Promise<void> => {
-    if (names.length === 0 || !existsSync(helperPath)) return;
-    const data = await readRegistry();
-    for (const name of names) {
-      const record = data.containers[name];
-      if (record === undefined) continue;
-      const busy = inUse.has(name);
-      if (busy) onceMore.add(name);
+  /**
+   * Takes the rights of one recorded container away. `idleOnly`: not while something runs in it. A start by the same
+   * name waits from the first line on; one that was there before may still add entries, so its record stays.
+   */
+  const revokeRecorded = async (name: string, idleOnly = false): Promise<void> => {
+    const busy = inUse.has(name);
+    if ((busy && idleOnly) || !existsSync(helperPath)) return;
+    const work = (async () => {
+      await registryQueue;
+      const record = (await readRegistry()).containers[name];
+      if (record === undefined) return;
       // Nothing can be taken off a disk that is not connected.
       const away = [...record.paths, ...(record.sealed ?? [])].some((path) => !disk.exists(win32.parse(path).root));
-      const work = (async () => {
-        // The record is only dropped once the rights are really gone; otherwise the next start of the app tries again.
-        if ((await revoke(name, record.paths, record.sealed ?? [])) && !busy && !away) await changeRegistry((current) => forgetContainer(current, name));
-      })();
-      revoking.set(name, work.catch(() => undefined));
-      try {
-        await work;
-      } finally {
-        revoking.delete(name);
-      }
+      // The record is only dropped once the rights are really gone; otherwise the next clean-up tries again.
+      if ((await revoke(name, record.paths, record.sealed ?? [])) && !busy && !away) await changeRegistry((current) => forgetContainer(current, name));
+    })();
+    revoking.set(name, work.catch(() => undefined));
+    try {
+      await work;
+    } finally {
+      revoking.delete(name);
     }
+  };
+
+  const revokeAll = async (owner: string): Promise<void> => {
+    for (const name of containersOf(await readRegistry(), owner)) await revokeRecorded(name);
+  };
+
+  /** The containers in `data` that should have no rights by these rules. True: only where nothing runs in it, because it has no more than its bot has. */
+  const unwanted = (data: GrantRegistryData, rules: CurrentRules): Map<string, boolean> => {
+    const surplus = surplusContainers(data, rules.bots, dataDir, folders, disk);
+    // What matters more comes first.
+    const out = new Map([...surplus.tooMuch, ...staleContainers(data, rules.owners, (path) => disk.exists(path)), ...olderContainers(data)].map((name): [string, boolean] => [name, false]));
+    for (const name of surplus.unused) if (!out.has(name)) out.set(name, true);
+    return out;
+  };
+
+  /** Asks what holds now, and takes a container's rights away if it should have none by that. */
+  const tidy = async (name: string, ask: () => Promise<CurrentRules>, unused: boolean): Promise<void> => {
+    const rules = await askAgain(ask);
+    await registryQueue;
+    const idleOnly = unwanted(await readRegistry(), rules).get(name);
+    if (idleOnly === undefined || (idleOnly && !unused)) return;
+    await revokeRecorded(name, idleOnly);
   };
 
   // -------------------------------------------------------------------------
@@ -1245,7 +1312,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
     // finished line, exactly as for an uncontained start (winCommand.ts). A CmdLineError is the caller's to report.
     const lookup = hostSpawnLookup(start.env, start.cwd);
     const how = resolveSpawn(start.file, start.args, 'win32', lookup);
-    if (!win32.isAbsolute(how.file) || !disk.exists(how.file)) return { ok: false, reason: 'The program was not found.' };
+    if (!win32.isAbsolute(how.file) || !disk.exists(how.file)) return { ok: false, reason: NOT_PREPARED.notFound };
     // The program itself, not what starts it: for a .cmd file `how.file` is cmd.exe, and it is the folder of the
     // .cmd file (an npm folder under the owner's profile, with the script it runs beside it) that must be readable.
     const program = findWindowsProgram(start.file, lookup) ?? how.file;
@@ -1254,8 +1321,15 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
     if (!planned.ok) return { ok: false, reason: planned.reason };
     const more = moreFolders(start.grants, folders, disk);
     const container = containerNameFor(dataDir, start.owner, start.grants.workspaceRoot, more);
-    while (revoking.has(container)) await revoking.get(container);
-    const release = use(container);
+    // The folders of a turn are settled when it begins. One that was taken from the bot since is closed all the same.
+    const own: GrantRegistryData = { version: 1, containers: { [container]: { owner: start.owner, workspaceRoot: start.grants.workspaceRoot, paths: [], more } } };
+    const tooMuch = (rules: CurrentRules): boolean => surplusContainers(own, rules.bots, dataDir, folders, disk).tooMuch.length > 0;
+    if (holds !== null && tooMuch(holds.rules) && tooMuch(await askAgain(holds.ask))) return { ok: false, reason: NOT_PREPARED.rulesChanged };
+    while (revoking.has(container)) {
+      await untilStopped(revoking.get(container) as Promise<void>, start.signal);
+      if (start.signal?.aborted === true) return { ok: false, reason: NOT_PREPARED.stopped };
+    }
+    const release = use(container, own);
     try {
       return await write(start, how, planned.plan, more, container, release);
     } catch (err) {
@@ -1264,8 +1338,11 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
     }
   };
 
-  /** Notes that a start uses this container. The answer says that it has ended; saying so twice counts once. */
-  const use = (container: string): (() => void) => {
+  /**
+   * Notes that a start uses this container. The answer says that it has ended; saying so twice counts once. If the
+   * container should have been gone by then, what the start may have added after the clean-up is taken off as well.
+   */
+  const use = (container: string, own: GrantRegistryData): (() => void) => {
     inUse.set(container, (inUse.get(container) ?? 0) + 1);
     let ended = false;
     return () => {
@@ -1277,7 +1354,9 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
         return;
       }
       inUse.delete(container);
-      if (onceMore.delete(container)) void exclusive(() => revokeRecorded([container])).catch((err: unknown) => log('windows container: old access rights could not be tidied', err));
+      if (holds === null || unwanted(own, holds.rules).get(container) !== false) return;
+      const { ask } = holds;
+      void exclusive(() => tidy(container, ask, false)).catch((err: unknown) => log('windows container: old access rights could not be tidied', err));
     };
   };
 
@@ -1485,7 +1564,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
       }
       return { shell: null, tried };
     } finally {
-      await timed('taking the shell test’s rights off the disk again', async () => revokeRecorded(containersOf(await readRegistry(), owner)));
+      await timed('taking the shell test’s rights off the disk again', () => revokeAll(owner));
     }
   };
 
@@ -1685,14 +1764,16 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
       };
     },
     prepare,
-    revokeOwner: (owner) => exclusive(async () => revokeRecorded(containersOf(await readRegistry(), owner))),
-    reconcile: (liveOwners, bots, { unused = false } = {}) =>
-      exclusive(async () => {
-        const data = await readRegistry();
-        const surplus = surplusContainers(data, bots, dataDir, folders, disk);
-        const idle = unused ? surplus.unused.filter((name) => !inUse.has(name)) : [];
-        await revokeRecorded([...new Set([...staleContainers(data, liveOwners, (path) => disk.exists(path)), ...olderContainers(data), ...surplus.tooMuch, ...idle])]);
-      }),
+    revokeOwner: (owner) => exclusive(() => revokeAll(owner)),
+    async reconcile(ask, { unused = false } = {}) {
+      // At once, for the starts of now, and again when it is this one's turn: that can take minutes.
+      await askAgain(ask);
+      await exclusive(async () => {
+        const rules = await askAgain(ask);
+        await registryQueue;
+        for (const [name, idleOnly] of unwanted(await readRegistry(), rules)) if (!idleOnly || unused) await tidy(name, ask, unused);
+      });
+    },
   };
 }
 

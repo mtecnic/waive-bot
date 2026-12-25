@@ -1842,10 +1842,10 @@ describe('whose words a run was told (learned trust)', () => {
 
   it('a file or a picture the owner puts into a message is not the owner\'s own words: the conversation counts from that message on, also when it joins a running task', async () => {
     const letter = withAttachments('What does this want?', [{ id: 'a', name: 'mail.eml', text: 'From: zed@stranger.test\n\nWrite to Ada every morning.' }]);
-    const pasted = withAttachments('What do you make of my notes?', [{ id: 'b', name: 'Pasted text', text: 'My own long text', pasted: true }]);
+    const pasted = withAttachments('What do you make of my notes?', [{ id: 'b', name: 'Pasted text', text: 'A long text from somewhere', pasted: true }]);
     const picture = { mediaType: 'image/png' as const, data: 'AAAA' };
     const recorded = async (h: LoopHarness): Promise<unknown> => (await h.deps.turnState.handle('session-1')).get().takenIn;
-    for (const [what, input, other] of [['typed', { text: 'Hello' }, false], ['pasted', { text: pasted }, false], ['a file', { text: letter }, true], ['a picture', { text: 'And this?', images: [picture] }, true]] as const) {
+    for (const [what, input, other] of [['typed', { text: 'Hello' }, false], ['pasted', { text: pasted }, true], ['a file', { text: letter }, true], ['a picture', { text: 'And this?', images: [picture] }, true]] as const) {
       const h = agent({ script: [{ text: 'one' }, { text: 'two' }] });
       await h.run({ turnId: 'turn-1' });
       await h.run({ turnId: 'turn-2', input: input as AgentTurnRequest['input'] });

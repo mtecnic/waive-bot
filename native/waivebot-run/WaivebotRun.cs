@@ -1160,11 +1160,17 @@ namespace Waivebot
         {
             string file = FileFor(sealDir, path);
             if (!File.Exists(file)) return null;
-            string[] lines = File.ReadAllLines(file, Encoding.UTF8);
-            if (lines.Length == 0 || lines[0] != "waivebot-seal 1") throw new InvalidOperationException("the record of this place is not one this program wrote");
+            // Read so that another helper can write or remove the record meanwhile: a look before a start has no turn (Grants.Missing).
+            List<string> lines = new List<string>();
+            using (FileStream stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (StreamReader reader = new StreamReader(stream, Encoding.UTF8))
+            {
+                for (string read = reader.ReadLine(); read != null; read = reader.ReadLine()) lines.Add(read);
+            }
+            if (lines.Count == 0 || lines[0] != "waivebot-seal 1") throw new InvalidOperationException("the record of this place is not one this program wrote");
             SealState state = new SealState();
             state.file = file;
-            for (int i = 1; i < lines.Length; i++)
+            for (int i = 1; i < lines.Count; i++)
             {
                 string line = lines[i];
                 int eq = line.IndexOf('=');

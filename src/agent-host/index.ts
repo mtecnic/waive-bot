@@ -146,10 +146,10 @@ import { createTraceRecorder } from './traces/recorder';
 import { createSearchService } from './web/search/index';
 import { createTurnStateStore } from './runs/turnState';
 import { detectTools } from './sandbox/interpreters';
-import { commandLineUsesGit, GIT_CHECK_REFUSED, gitNeedsOutside } from './tools/builtin/gitRoute';
+import { botWritableRoots, commandLineUsesGit, GIT_CHECK_REFUSED, gitNeedsOutside } from './tools/builtin/gitRoute';
 import { commandGrants, containProgram, createCommandRunner, createHostProbe, createHostWindowsContainer, RUNNER_TEXTS } from './sandbox/runner';
 import { containerOwners, setWindowsContainer, windowsContainer } from './sandbox/winContainer';
-import type { GrantInput, WindowsContainer } from './sandbox/winContainer';
+import type { CurrentRules, GrantInput } from './sandbox/winContainer';
 import { createScheduler } from './scheduler/engine';
 import { routineOutcome } from './scheduler/outcome';
 import { openSchedulerStore } from './scheduler/store';
@@ -172,6 +172,7 @@ import { createTrash } from './tools/builtin/trash';
 import { setWatchDir, watchPageTool } from './tools/builtin/watchPage';
 import { setWebArchiveDir, webFetchTool } from './tools/builtin/webFetch';
 import { createToolExecutor } from './tools/executor';
+import { createFolderTurns } from './tools/folderTurns';
 import { createConcurrencyGate, createRateLimiter } from './tools/guardrails';
 import { createToolRegistry } from './tools/registry';
 import { SESSION_PREFIX, sessionKindOf, TranscriptStore } from './transcriptStore';
@@ -208,6 +209,8 @@ const HEALTH_CONTEXT_LOOKUP_TIMEOUT_MS = 5_000;
 /** Below main's own limit for the call. */
 const SELF_CHECK_TIMEOUT_MS = 110_000;
 const SCHEDULER_TICK_MS = 30_000;
+/** How long a workflow's check command waits for a Git command that has its folder to itself. */
+const CHECK_WAIT_MS = 270_000;
 /** How long "ready" and "stopped" wait for the model runner's provider entry to follow in the settings before they are said anyway. */
 const RUNNER_ENTRY_WAIT_MS = 5_000;
 /** Below main's own limits for these calls. */
@@ -602,7 +605,9 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
           // answer, and the seconds it takes are better spent while the window is still opening. (A test that
           // forces another runner never asks for it, and does not pay for it.)
           if (testOverrides.forceRunner === undefined) void container.probe().catch(() => undefined);
-          void tidyRights(container, settings, { unused: true }).catch((err: unknown) => log('windows container: old access rights could not be tidied', err));
+          // Behind the check of the container, which commands are waiting for.
+          const checked = testOverrides.forceRunner === undefined ? container.checked().catch(() => undefined) : Promise.resolve();
+          void checked.then(() => container.reconcile(currentRules, { unused: true })).catch((err: unknown) => log('windows container: old access rights could not be tidied', err));
         }
         store = new TranscriptStore(init.userDataDir);
         parts = buildParts(init.userDataDir);
@@ -634,12 +639,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         settings = withTestEndpoints(next);
         const container = windowsContainer();
         if (container !== null) {
-          // A bot that was deleted, or given another folder, keeps no rights in the old one.
-          const moved = before === null ? [] : before.bots.filter((bot) => next.bots.some((now) => now.id === bot.id && now.workspaceRoot !== bot.workspaceRoot)).map((bot) => bot.id);
-          void (async () => {
-            for (const owner of moved) await container.revokeOwner(owner);
-            await tidyRights(container, next);
-          })().catch((err: unknown) => log('windows container: old access rights could not be tidied', err));
+          // A bot that was deleted, given another folder or lost one keeps no rights in the old one.
+          void container.reconcile(currentRules).catch((err: unknown) => log('windows container: old access rights could not be tidied', err));
         }
         discord?.onSettingsChanged(settings);
         if (parts !== null && next.background.paused && before?.background.paused !== true) {
@@ -806,10 +807,10 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       },
       run: async (request, policy, signal, onOutput) => (await activeRunner()).run(request, policy, signal, onOutput),
       // Only the runner in force can say whether the route exists; one without it (Docker) refuses here.
-      async runOutside(request, policy, signal, onOutput) {
+      async runOutside(...args) {
         const active = await activeRunner();
         if (active.runOutside === undefined) return { exitCode: null, stdout: '', stderr: RUNNER_TEXTS.outsideNotAllowed, truncated: false, timedOut: false, cancelled: false, durationMs: 0 };
-        return active.runOutside(request, policy, signal, onOutput);
+        return active.runOutside(...args);
       },
     };
     // Main keeps its own copy of what the runner can do and decides by it whether a command must ask. It is told
@@ -1014,6 +1015,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       now,
       log,
     });
+    // Who is at work in which folders, for the tools of every bot and for the checks of workflows alike.
+    const folderTurns = createFolderTurns();
     const skills = createSkillService({
       list: (botId) => link.skillsList(botId),
       read: (botId, name, file) => link.skillsRead(botId, name, file),
@@ -1315,7 +1318,14 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         if (decision.outcome === 'queued') return { ok: false, waiting: true, message: 'The check command is waiting for your OK in Approvals.' };
         if (decision.outcome !== 'approved') return { ok: false, message: 'The check command was not allowed.' };
         if (!(await services.approvals.redeem(decision.token, payload).catch(() => false))) return { ok: false, message: 'The approval for the check command could not be used.' };
-        return { ok: true, result: await runner.run(request, policy, signal) };
+        // Stopped while it waited: the command is then not started either, and says so itself.
+        const leave = await folderTurns.writing({ botId, folders: botWritableRoots(policy) }, CHECK_WAIT_MS, signal).catch(() => undefined);
+        if (leave === null) return { ok: false, message: 'The check command was not run: a Git command has had this folder for too long.' };
+        try {
+          return { ok: true, result: await runner.run(request, policy, signal) };
+        } finally {
+          leave?.();
+        }
       },
       audit: (entry) => note('flow', entry),
       onChanged: () => {
@@ -1406,6 +1416,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       registry,
       rateLimiter: createRateLimiter(() => Date.now()),
       gate: createConcurrencyGate(STANDARD_PROFILE.toolSlots),
+      folders: folderTurns,
       spill,
       profile: STANDARD_PROFILE,
       log,
@@ -1796,20 +1807,23 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
   }
 
   /**
-   * Access rights a container was given stay on the disk. Those of a bot or add-on that is no longer in the app, of
-   * a folder that is gone, and of a folder a bot may not use any more or may only read now, are taken off again: at
-   * each start, because the settings may have changed while the app was closed or a folder could not be reached the
-   * last time, and whenever the settings change. What a bot may use is what main says now, as for its commands.
+   * Who a container may be for and what each bot may use, as it holds now (Windows only). With this the container
+   * takes off what an earlier command was given and the bot may not use any more: at each start, because the
+   * settings may have changed while the app was closed or a folder could not be reached the last time, and whenever
+   * the settings change. What a bot may use is what main says, as for its commands.
    */
-  async function tidyRights(container: WindowsContainer, now: Settings, options?: { unused?: boolean }): Promise<void> {
-    const rules = new Map<string, GrantInput>();
-    for (const bot of now.bots) {
+  async function currentRules(): Promise<CurrentRules> {
+    const bots = new Map<string, GrantInput>();
+    for (const bot of settings?.bots ?? []) {
       // Only a look: a bot that has not run yet, or whose folder is gone, gets none made for this.
       const policy = await link.sandboxPolicy(bot.id, { look: true }).catch(() => null);
       const grants = policy === null ? null : await commandGrants(policy);
-      if (grants !== null) rules.set(bot.id, grants);
+      if (grants !== null) bots.set(bot.id, grants);
     }
-    await container.reconcile(containerOwners(now), rules, options);
+    // Last, so that a bot that was made in the meantime is among them.
+    const now = settings as Settings | null;
+    if (now === null) throw new Error('the settings are not there yet');
+    return { owners: containerOwners(now), bots };
   }
 
   /** The bot's containment rules as main resolved them, or null when the bot is unknown. */
