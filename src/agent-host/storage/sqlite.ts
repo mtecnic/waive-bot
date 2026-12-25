@@ -20,9 +20,32 @@ export interface SqliteDb {
 
 /** node:sqlite is missing or the database could not be opened. Callers fall back or report themselves unavailable. */
 export class SqliteUnavailableError extends Error {
-  constructor(reason: string) {
-    super(reason);
+  constructor(reason: string, options?: ErrorOptions) {
+    super(reason, options);
     this.name = 'SqliteUnavailableError';
+  }
+}
+
+/** What an error of a database says about its file: there is no SQLite, the file cannot be used for the moment (another program holds it, the disk is full), it is damaged, or something else (no right, no such place). */
+export type SqliteTrouble = 'missing' | 'held' | 'damaged' | 'other';
+
+/** By SQLite's own number for the error (sqlite.org/rescode.html), never by its words. */
+export function sqliteTrouble(err: unknown): SqliteTrouble {
+  const from = err instanceof SqliteUnavailableError ? err.cause : err;
+  if (from === undefined) return 'missing';
+  const code = typeof from === 'object' && from !== null ? (from as { errcode?: unknown }).errcode : undefined;
+  switch (typeof code === 'number' ? code & 0xff : undefined) {
+    case 5: // SQLITE_BUSY
+    case 6: // SQLITE_LOCKED
+    case 10: // SQLITE_IOERR: with a full disk, what opening a file that is there ends in
+    case 13: // SQLITE_FULL
+      return 'held';
+    case 1: // SQLITE_ERROR: the tables are not those the version of the layout promises
+    case 11: // SQLITE_CORRUPT
+    case 26: // SQLITE_NOTADB
+      return 'damaged';
+    default:
+      return 'other';
   }
 }
 
@@ -81,7 +104,7 @@ export function openSqlite(file: string): SqliteDb {
     } catch {
       // Nothing was open.
     }
-    throw new SqliteUnavailableError(err instanceof Error ? err.message : 'The database could not be opened.');
+    throw new SqliteUnavailableError(err instanceof Error ? err.message : 'The database could not be opened.', { cause: err });
   }
   const opened = db;
 
@@ -100,7 +123,11 @@ export function openSqlite(file: string): SqliteDb {
         opened.exec('COMMIT');
         return result;
       } catch (err) {
-        opened.exec('ROLLBACK');
+        try {
+          opened.exec('ROLLBACK');
+        } catch {
+          // SQLite has rolled back by itself, as it does when the disk is full. What counts is why.
+        }
         throw err;
       } finally {
         depth -= 1;
@@ -131,6 +158,19 @@ export function closeIfRefused<T>(db: SqliteDb, prepare: () => T): T {
       // Already closed.
     }
     throw err;
+  }
+}
+
+/**
+ * Empties the write-ahead file, which holds copies of pages as they were. Together with `secure_delete` this is
+ * what takes a deleted line out of the files and not only out of the index. Another reader can keep it from
+ * happening; the next time makes up for it.
+ */
+export function emptyWal(db: SqliteDb): void {
+  try {
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  } catch {
+    // The rows are gone from the index all the same.
   }
 }
 

@@ -3,6 +3,7 @@ import {
   findOffer,
   fitsMemory,
   leastMemory,
+  MEANING_OFFER,
   MODEL_OFFERS,
   MODEL_OFFERS_DATE,
   ModelDownloadStatus,
@@ -13,6 +14,7 @@ import {
   WINDOW_ROOM_BYTES,
 } from '../../src/shared/modelOffers';
 import { modelCatalogue, runtimeBuilds } from '../../src/providers/local/managed/catalogue';
+import { isEmbeddingModelId } from '../../src/shared/presets';
 import { MIN_AGENT_CONTEXT } from '../../src/shared/settings';
 
 const GIB = 1024 ** 3;
@@ -62,6 +64,18 @@ describe('the models the app can have Ollama download', () => {
   it('knows its rows by id only', () => {
     expect(findOffer('gemma4-12b')?.tag).toBe('gemma4:12b');
     for (const other of ['gemma4:12b', 'llama3', '', '__proto__']) expect(findOffer(other)).toBeUndefined();
+  });
+
+  it('knows the one model for finding memory by meaning, and never offers it as one to talk to', () => {
+    expect(findOffer('embeddinggemma-2-270m')).toBe(MEANING_OFFER);
+    expect(MEANING_OFFER.tag).toBe('embeddinggemma-2:270m');
+    expect(MODEL_OFFERS.some((row) => row.tag === MEANING_OFFER.tag)).toBe(false);
+    expect(offersFor(1024 * GIB).some((row) => row.tag === MEANING_OFFER.tag)).toBe(false);
+    expect(isEmbeddingModelId(MEANING_OFFER.tag)).toBe(true);
+    expect(StartModelDownloadReq.safeParse({ offerId: MEANING_OFFER.id }).success).toBe(true);
+    // A small computer has room for it.
+    expect(fitsMemory(MEANING_OFFER, 8 * GIB)).toBe(true);
+    expect(fitsMemory(MEANING_OFFER, 0)).toBe(false);
   });
 
   it('leaves the catalogue of the built-in runner empty', () => {

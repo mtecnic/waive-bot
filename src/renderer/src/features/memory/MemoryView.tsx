@@ -4,6 +4,7 @@ import { CURATED_FILES, MEMORY_LIMITS } from '../../../../shared/memory';
 import type { MemoryEntry, MemoryProposal, MemorySearchHit } from '../../../../shared/memory';
 import { useAppStore } from '../../state/appStore';
 import { changeLines } from './describe';
+import { MeaningSection } from './MeaningSection';
 import './memory.css';
 
 /** What each file is for, in the owner's words. */
@@ -389,6 +390,8 @@ export function MemoryView() {
           ))}
         </ul>
       )}
+
+      <MeaningSection />
 
       <div className="memory-columns">
         <ul className="memory-files" aria-label="Files in this memory">

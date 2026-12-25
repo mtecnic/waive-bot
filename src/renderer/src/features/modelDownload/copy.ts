@@ -1,5 +1,5 @@
 import { MODEL_OFFERS_DATE, findOffer } from '../../../../shared/modelOffers';
-import type { ModelDownloadFailure, ModelDownloadStatus, ModelOffer, ModelOfferId } from '../../../../shared/modelOffers';
+import type { DownloadId, ModelDownloadFailure, ModelDownloadStatus, ModelOffer } from '../../../../shared/modelOffers';
 
 /**
  * Words of the model download, for the guide, Settings and the line below every page. Held to the same plain
@@ -21,13 +21,13 @@ export function memoryWords(bytes: number, round: 'nearest' | 'up' = 'nearest'):
 }
 
 /** "2026-12-24" as "24 December 2026". */
-function dayWords(day: string): string {
+export function dayWords(day: string): string {
   const [year, month, date] = day.split('-').map(Number);
   const names = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   return `${String(date)} ${names[(month ?? 1) - 1] ?? ''} ${String(year)}`;
 }
 
-export function labelOf(id: ModelOfferId): string {
+export function labelOf(id: DownloadId): string {
   return findOffer(id)?.label ?? id;
 }
 

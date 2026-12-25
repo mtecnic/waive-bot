@@ -1,6 +1,7 @@
 import { constants } from 'node:fs';
 import { access, mkdir, open, readFile, unlink } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import { keepMeaningWhereChosen } from '../shared/meaning';
 import { keepApprovalsInDm, Settings } from '../shared/settings';
 import { renameWithRetry } from './fsRetry';
 import { keepSheetTicks, withSheetTick } from './sheetTicks';
@@ -216,7 +217,9 @@ export class SettingsStore {
     if (!wanted.success) return Promise.reject(wanted.error);
     const from = Settings.safeParse(base);
     if (!from.success) return Promise.reject(from.error);
-    return this.update((current) => mergeChangedParts(current, wanted.data, from.data));
+    // A model for finding by meaning is chosen for the service as the page showed it. If that service has moved
+    // since the page's copy was made, nobody said yes to where the memory would go now.
+    return this.update((current) => keepMeaningWhereChosen(wanted.data, mergeChangedParts(current, wanted.data, from.data)));
   }
 
   /**
@@ -235,7 +238,7 @@ export class SettingsStore {
 
   private async store(wanted: Settings, ticked?: SheetTick): Promise<Settings> {
     // Rules about what a save may leave behind are applied here, where every save passes, whoever asked for it.
-    const value = keepSheetTicks(this.current, keepApprovalsInDm(this.current, wanted), ticked);
+    const value = keepSheetTicks(this.current, keepMeaningWhereChosen(this.current, keepApprovalsInDm(this.current, wanted)), ticked);
     await writeFileAtomic(this.file, `${JSON.stringify(value, null, 2)}\n`);
     this.current = value;
     for (const listener of [...this.listeners]) {

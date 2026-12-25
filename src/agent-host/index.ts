@@ -75,7 +75,7 @@ import { renderRequest } from './context/requestRenderer';
 import { createRetention } from './context/retention';
 import { createSpillStore } from './context/spillStore';
 import { buildSystemPrompt } from './context/systemPrompt';
-import type { AgentLoopDeps, AnyToolSpec, CommandRunner, HostServices, RunRegistry, SchedulerApi, StatusRecord, TaskInboxDelivery, ToolRegistry, TranscriptSink, TurnStateStore } from './contracts';
+import type { AgentLoopDeps, AnyToolSpec, CommandRunner, HostServices, MemoryStore, RunRegistry, SchedulerApi, StatusRecord, TaskInboxDelivery, ToolRegistry, TranscriptSink, TurnStateStore } from './contracts';
 import { createCarryOn, noteOwnerWrote } from './fleet/carryOn';
 import type { CarryOn } from './fleet/carryOn';
 import { createGroupChatRunner } from './fleet/group';
@@ -120,6 +120,9 @@ import { createMcpService } from './mcp/service';
 import { MainLink } from './mainLink';
 import type { ClientPort, ParentPortLike } from './mainLink';
 import { createFactOffer } from './memory/offerFacts';
+import { createMeaningSearch, MEANING_USER } from './memory/meaning';
+import type { MeaningSearch } from './memory/meaning';
+import { listMeaningModels } from './memory/meaningModels';
 import { createMemoryStore } from './memory/store';
 import { createOneShot } from './oneShot';
 import { profileFor, STANDARD_PROFILE } from './profile';
@@ -310,6 +313,8 @@ interface HostParts {
   group: GroupChatRunner;
   /** Starts a turn by itself when a background job comes back to a conversation nobody is writing in. */
   carryOn: CarryOn;
+  /** Finds memory by meaning as well as by words, when the owner picked a model for it. */
+  meaning: MeaningSearch;
   runtime: ManagedRuntime;
   /** The one model Ollama may be downloading for the owner. */
   modelDownloads: ModelDownloads;
@@ -633,6 +638,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         parts.desktop.refresh();
         // Jobs that came back just before the app was closed: a bot carries on with them now, once.
         parts.carryOn.appStarted();
+        parts.meaning.start();
       },
       onSettingsChanged(next) {
         const before = settings;
@@ -655,7 +661,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         }
         if (parts !== null) {
           const { mail, calendar, connectors } = parts.services;
-          const { gateway, mcp, folders, readiness, runtime, carryOn } = parts;
+          const { gateway, mcp, folders, readiness, runtime, carryOn, meaning } = parts;
           const current = settings;
           // Each is told separately and a fault in one does not keep the news from the others.
           for (const tell of [
@@ -670,6 +676,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
             () => parts?.desktop.refresh(),
             // "Resume all bots" was chosen, or the switch itself was changed: what came back meanwhile is looked at.
             () => carryOn.settingsChanged(),
+            () => meaning.settingsChanged(),
           ]) {
             try {
               tell();
@@ -748,14 +755,42 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       store: createUsageStore(join(dir, 'usage')),
       now,
       paused: () => getSettings().background.paused,
-      onUpdate: (scope) => link.notify({ type: 'event', event: 'meter.update', snapshot: meter.snapshot(scope) }),
+      onUpdate: (scope) => {
+        // The line under a chat is about the bot the owner is talking to; what the app does for the memory is not.
+        if (scope.botId !== MEANING_USER) link.notify({ type: 'event', event: 'meter.update', snapshot: meter.snapshot(scope) });
+      },
       onLoadError: (err) => log('earlier usage could not be read: today\'s totals start from zero, so the day limits count only what is used from now on', err),
     });
-    const memory = createMemoryStore(join(dir, 'memory'), {
+    const words = createMemoryStore(join(dir, 'memory'), {
       openDb: openSqlite,
       now,
-      onChange: () => link.notify({ type: 'event', event: 'memory.changed' }),
+      onChange: (cleared) => {
+        link.notify({ type: 'event', event: 'memory.changed' });
+        meaning.memoryChanged(cleared);
+      },
     });
+    const meaningWaits = testOverrides.memoryMeaning;
+    const meaning = createMeaningSearch({
+      dir: join(dir, 'memory'),
+      words,
+      openDb: openSqlite,
+      settings: getSettings,
+      access: (provider) => providerAccess(provider),
+      meter,
+      yieldToChat: (signal) => runs.yieldToChat(signal),
+      working: () => runs.activeWorkers() > 0,
+      onStatus: (status) => link.notify({ type: 'event', event: 'memory.meaning', status }),
+      switchOff: (model) => link.meaningPassedOn(model),
+      now,
+      log,
+      waits: {
+        ...(meaningWaits?.startMs !== undefined ? { startMs: meaningWaits.startMs } : {}),
+        ...(meaningWaits?.changeMs !== undefined ? { changeMs: meaningWaits.changeMs } : {}),
+        ...(meaningWaits?.retryMs !== undefined ? { retryMs: [meaningWaits.retryMs] } : {}),
+      },
+    });
+    /** The memory as everybody else sees it: the files and their word search, with the search by meaning in front. */
+    const memory: MemoryStore = { ...words, search: meaning.search };
     const localRunner = createCommandRunner({
       platform: process.platform,
       ...(testOverrides.forceRunner !== undefined ? { force: testOverrides.forceRunner } : {}),
@@ -1727,9 +1762,10 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
     // An open database keeps its file (and its -wal and -shm files) from being moved or deleted on Windows.
     const closeFiles = (): void => {
       schedulerStore?.close();
-      memory.close();
+      meaning.close();
+      words.close();
     };
-    return { services, registry, turnStates, loop, runs, scheduler, outbox, attachments, connectorDeps, gateway, telegram, gatewayGoals, knowledge, group, runtime, modelDownloads, folders, repairs, readiness, mcp, worktrees, flows, voice, canvas, presummary, desktop, carryOn, closeFiles };
+    return { services, registry, turnStates, loop, runs, scheduler, outbox, attachments, connectorDeps, gateway, telegram, gatewayGoals, knowledge, group, runtime, modelDownloads, folders, repairs, readiness, mcp, worktrees, flows, voice, canvas, presummary, desktop, carryOn, meaning, closeFiles };
   }
 
   /**
@@ -2433,6 +2469,13 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       case 'memory.rejectProposal':
         await requireParts().services.memory.reject(request.id);
         return null;
+      case 'memory.meaning':
+        return requireParts().meaning.look();
+      case 'memory.meaningModels': {
+        const list = await listMeaningModels({ settings: getSettings(), access: (provider) => providerAccess(provider) });
+        requireParts().meaning.listed(list.models);
+        return list;
+      }
 
       case 'routines.list':
         return requireParts().services.scheduler.list();
@@ -2773,6 +2816,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         built.carryOn.stop();
         // Closes the connection to Ollama, which is what makes it stop. First: nothing else depends on it.
         await built.modelDownloads.shutdown().catch((err: unknown) => log('the model download did not stop cleanly', err));
+        await built.meaning.stop().catch((err: unknown) => log('finding memory by meaning did not stop cleanly', err));
         await built.scheduler.stop().catch((err: unknown) => log('scheduler did not stop cleanly', err));
         await built.services.mail.stop().catch((err: unknown) => log('mail did not stop cleanly', err));
         // A draft still being copied to its mailbox gets a moment; then the drafts file is closed so nothing is left half-written.

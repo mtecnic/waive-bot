@@ -174,4 +174,38 @@ describe('the FTS index has a schema version and a tested migration (X-17)', () 
     index.sync([file('books', 'MEMORY.md', '- The accountant is Dana.')]);
     expect(index.search('books', 'accountant', 5)).toHaveLength(1);
   });
+
+  it('replaces only the lines of a file that are not as they were, and ends up like an index made anew', () => {
+    const db = openSqlite(':memory:');
+    const index = createFtsIndex(db);
+    const ids = (): Map<string, unknown> => new Map(db.prepare('SELECT rowid AS id, line, body FROM memory_lines').all().map((row) => [`${row['line']} ${row['body']}`, row['id']]));
+    index.sync([file('books', 'a.md', '- one\n- two\n- three\n'), file('mail', 'a.md', '- one\n')]);
+    const before = ids();
+    index.sync([file('books', 'a.md', '- one\n- zwei\n- three\n- four\n'), file('mail', 'a.md', '- one\n')]);
+    const after = ids();
+    expect([...after.keys()].sort()).toEqual(['1 - one', '1 - one', '2 - zwei', '3 - three', '4 - four'].filter((key, at, all) => all.indexOf(key) === at));
+    expect(after.get('3 - three')).toBe(before.get('3 - three'));
+    expect(index.search('books', 'two', 5)).toEqual([]);
+
+    // Lines put in, taken out, changed, doubled and swapped.
+    let seed = 7;
+    const below = (n: number): number => (seed = (seed * 48271) % 2147483647) % n;
+    let lines = Array.from({ length: 12 }, (_, i) => `- word${i}`);
+    const everything = (from: SqliteDb): unknown[] => from.prepare('SELECT scope, path, line, body FROM memory_lines ORDER BY scope, path, line').all();
+    for (let round = 0; round < 60; round += 1) {
+      const at = below(lines.length + 1);
+      const next = [...lines];
+      next.splice(at, below(3), ...Array.from({ length: below(3) }, () => ['', `- word${below(20)}`][Math.min(1, below(5))] as string));
+      lines = next;
+      const files = [file('books', 'a.md', lines.join('\n')), file('mail', 'a.md', `- one\n${round % 2 === 0 ? '- more' : ''}`)];
+      index.sync(files);
+      const anew = openSqlite(':memory:');
+      const other = createFtsIndex(anew);
+      other.sync(files);
+      expect(everything(db)).toEqual(everything(anew));
+      const found = (one: MemoryIndex): unknown[] => one.search('books', 'word1 word7 more', 20).map(({ path, line, snippet }) => `${path} ${line} ${snippet}`).sort();
+      expect(found(index)).toEqual(found(other));
+      anew.close();
+    }
+  });
 });

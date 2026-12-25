@@ -1478,3 +1478,71 @@ The owner asked for true automation with Git and approved both as settings that 
 **Existing tests changed, because behaviour changed on purpose.** `patterns.test.ts` and `settings.test.ts`: the default settings have two more fields, both false. `patterns.test.ts`: a push is a pattern now, with its branch. `gitKind.test.ts`: a push has a table of options and two labels; that it is "never" without the setting is tested as before. `gitCheck.test.ts` and `gitReal.test.ts`: the judgement of four commands carries one more field. `gitReal.test.ts` and `gitRoute.test.ts`: nineteen settings travel along and one more variable. `gitRoute.test.ts`: one sentence of the container's description and two on the approval card name the settings, and a bot whose answers are counted is told to send Git commands one by one instead of together. `flows/templates.test.ts`: the workflow "Check my code changes" says that on Windows it can do its job only with the second setting, where it said never.
 
 **Tests.** See ARCHITECTURE.md, 25.2. **Never tried on a Windows desktop, with a real model or against a real Git server.**
+
+## Finding memory by meaning (2026-12-25)
+
+A bot that was asked "What did the customer in Bern complain about?" did not find the note "Mrs. Keller was unhappy with the late delivery" when the two share no word. Now the owner can pick a model for it on the Memory page, and a search finds such lines as well. It adds to M10. Tested against a stand-in with fixed vectors only: **no real embedding model has been tried, so how well it finds things is not known.**
+
+**What it does.**
+
+- *Off until a model is picked.* The Memory page has a section "Find by meaning" with the fitting models of the connected services and "Off". The choice is `roles.memory`. Without it a search is what it was, nothing is asked of any service and no file is made.
+- *On this computer or elsewhere.* Ollama's own interface and the OpenAI-compatible one. A service with neither is not in the list. Before a model that runs elsewhere is used, the page says that every line of memory and every search goes there, names the service and its address, and waits for a yes. If there is no such model and Ollama is on this computer, one press downloads a small one (`embeddinggemma-2:270m`: the smallest for many languages in Ollama's library that day).
+- *A new address needs a new yes.* When the chosen service gets another address, is no longer on this PC, becomes another kind or is removed, the main process switches finding by meaning off as part of that save, and nothing is sent to the new address. The page shows "Off" and says why until the app is closed. A new key, name or time limit leaves it on.
+- *Words stay.* Both searches run and their lists are merged by rank, each line once. If the model's service is off, slower than three seconds, refuses or answers nonsense, the answer is what the words found. The bot hears nothing of it. The page says in one sentence what is wrong.
+- *The index* is a file of its own (`memory/vectors.sqlite`) with numbers and fingerprints and no text. A line is sent once and again only when it changed. Another model starts afresh. At most 20,000 lines; beyond that the oldest daily logs are found by words only, and the page says so.
+- *In the background,* in small batches behind every chat turn, with longer and longer waits after errors, not while all bots are paused, and ended when the app closes.
+- *It counts* in the meters and against the limits: for the bot that searched, or for the app. With a limit used up, only words are searched.
+- *Bots stay apart.* The numbers of another bot's memory are not read, let alone compared.
+
+**After a review.** Somebody who had not built it tried it against hostile and awkward stand-ins and found twelve points. All are changed:
+
+1. A line that was deleted while it waited behind a working bot was still sent. Now the files are read right before every request.
+2. One line the service could not handle stopped everything, and each search sent a paid batch again. Now the lines go one by one, that line is left out and tried once more an hour later, and a search sends nothing but its question.
+3. An answer of 32 MB held up all bots for seconds. Now it is read up to what vectors for the question can take, and the next searches do not ask at once again.
+4. A question could go to a service that had just been switched off, and the memory was sent twice. Now a search ends with the choice it began under.
+5. The memory of deleted bots was sent. Now only the shared one and those of the bots there are.
+6. The service's count of tokens was believed. Now it counts only if it is sensible, and never more than the bytes that were sent.
+7. Lines with the very words asked for were pushed out. Now they always stay, and lines found by meaning come on top, four at most, or fill up what is free.
+8. Deleted lines stayed in the files. Now they are overwritten, in the word index as well.
+9. The whole memory was sent again after a short disturbance. Now a folder or an index that is in use or away for a moment is waited for. If the index cannot be saved at all, the page says so, and a service elsewhere gets the memory once a day at most. The same limit holds for a service whose answers change their length, however often the app starts.
+10. Lines could be missing while the page said "ready", when a model had been replaced. Now the look at the files begins anew.
+11. An answer that broke off was not counted, "Pause all bots" did not stop a question under way, and "come back in an hour" did not hold for searches. All three do now.
+12. Ollama's answers about models could be without end, and a missing address was guessed. Now they have a limit, and no name is made up.
+
+The same reviewer looked at the result, found all twelve gone, and named five smaller ones, which are changed as well: with a full disk a hosted service got the whole memory at every start; the clean-up of an older word index was not done again when it had failed once; a memory deleted in the first seconds after a start stayed in the index of vectors until the next one; a change in a very long file held up the bots for half a second (now 18 ms); and a question about where the memory would go stayed open while the list of models was read again.
+
+The Windows job then found a fault that was older than this change: when several searches came first at the same moment, the word index was opened once for each, and all but one of the files stayed open. It is opened once now, and not at all after the store was closed. Two tests about waiting run on a clock of their own instead of real milliseconds; what they expect is the same.
+
+And one thing the review had left open: a model that ran on this computer when it was picked, and that Ollama passes on to the internet later. Ollama is asked at every start and once an hour before anything is sent; if so, finding by meaning is switched off as after a new address, and the page says why.
+
+**Decided while building, for the owner to look at.**
+
+- A line that fails by itself is tried a second time at once before it is left out. Otherwise a service that fails now and then would have sound lines left out for an hour.
+- Files that are missing keep their numbers for ten minutes, unless the app deleted them.
+- Where the index cannot be saved and it was already filled that day, only words are searched until midnight, also when part of it was still missing.
+- The limit of 20,000 lines, and which lines come first (lasting notes of all bots, then the newest days).
+- A line with a similarity under 0.2 does not count. This is an assumption.
+- No fixed instruction is put in front of the texts, although some models are said to work better with one: the pages read do not give the wording.
+- A question that comes too late is not broken off but may finish within a minute, so that an Ollama that is loading the model gets done.
+- The tokens of a model on this computer count towards the token limits, as in chat. A first indexing of a very large memory can reach the limit of a day.
+- When only one bot's or one task's limit is used up, the page does not call that a fault.
+- Embedding models are no longer listed in the model picker above the chat and in the guide, because they cannot answer.
+- Not offered: services one signs in to with an account, and the built-in runner.
+
+**What it costs.** No new dependency. One more file in the profile. The word index is made anew once, from the memory files. New connections only to the service the owner picked, listed in Settings under where the app connects. 20,000 lines of 768 numbers are about 60 MB on the disk.
+
+**Left out.** Searching conversations or mail by meaning, models that sort results again, further interfaces.
+
+**Left open, and risks that remain.** No real model, Ollama or hosted service was tried. The first question after a break can take a real Ollama longer than three seconds; it is then answered by words, and the page says so until the next try works. A change of the service written into `settings.json` by hand while the app is closed is not noticed, and no question is asked then. Hosted embedding models with unusual names are missing from the list. The numbers in the index can give away roughly what a line was about; the file is not encrypted, like the memory beside it. A line that is deleted in the few milliseconds between the last look at the files and the request is still sent. That a model is passed on is known from what Ollama says, and up to an hour late. When a bot asks for eight lines it can get twelve; the description of the tool says "about how many".
+
+**Requirement whose status changed:** none.
+
+**Existing tests changed.** The pinned list of what the page can reach (`BRIDGE_MEMBERS` in `test/e2e/helpers.ts`) gained `memory.meaning`, `memory.meaningModels` and `memory.onMeaning`, and the count of refused payloads in `contract.spec.ts` went from 104 to 106. Other existing test files only gained tests. None was skipped or removed. With the changes after the review, on purpose:
+
+- `memoryMeaning/search.test.ts`: the status while it is off has two more fields (`saved`, `passedOnBy`), as in `contract.spec.ts`, `contracts.test.ts` and `onboardingCopy.test.ts`. After an answer that is no JSON or has the wrong shape, the next search no longer asks at once; the test now expects no request, and success once the wait is over.
+- `memoryMeaning/models.test.ts`: a `remote_host` that is no address gives no name, where the test had expected `ollama.com`.
+- The rig of these tests now has two bots in its settings, reads the usage again after a restart, and has the settings follow a switch-off. The stand-in says in `/api/show` when a model is passed on, as Ollama does.
+
+**Tests.** Unit: `test/unit/memoryMeaning/` (eleven files, one of them with 20,000 lines; `sent`, `tries` and `kept` came with the review) and additions to `contracts`, `testOverrides`, `egress`, `presets`, `modelOffers`, `guideMachine`, `onboardingCopy`, `memoryTools`, `settingsStore` and `hostSupervisor`. End to end: `memoryMeaning.spec.ts`, six tests (a bot finds a line without a common word, then the service goes away and comes back; a hosted model asks first; a service that moves gets nothing before a new yes; nor does a model that is passed on by now, also when the page's list is out of date; the download). For 76 single changes that take one promise out of the code, a test was seen to fail (70 in unit tests, 6 in the built app); for the changes after the review 68 more (66 and 2).
+
+**Runs on 2026-12-25**, on the build machine (a Linux container, as root), without the database test servers: both type checks and `npx eslint src test` clean; `npm run build` clean; the unit suite once in full, 422 files, 10,447 tests passed, 86 skipped, 2 marked to do, and 1 failed: `agentHost.test.ts` found that the app announced "off" at every start to a page that had not asked. That was corrected, and the four files that start the agent host (with all of `memoryMeaning/`) were run again and passed; the full suite was not run a second time. End to end the specs `memoryMeaning`, `memory`, `modelDownload`, `contract`, `onboarding`, `firstWeek` and `localProfile`, 52 passed. The rest of the end-to-end suite and `npm run evals` were not run, and the picture of the Memory page in the README was not taken again. After the switch-off at a new address was added, both type checks, `npx eslint src test`, the build, the unit files it touches and the specs `memoryMeaning`, `memory` and `contract` were run again and passed. None of it ran on Windows. After the changes that followed the review: both type checks, `npx eslint src test` and the build clean; the unit suite once in full, 425 files, 10,564 tests passed, 86 skipped, 2 marked to do, none failed; the specs `memoryMeaning`, `memory`, `contract` and `modelDownload`, 32 passed. The reviewer's own probes were run again on the changed code. Again without a real model, Ollama or hosted service, and not on Windows.

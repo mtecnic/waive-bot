@@ -20,6 +20,7 @@ Every line below is built. What kind of test stands behind it, and on which mach
 - A bot can read web pages and search the web once you give it internet access and add a search service.
 - Each bot has a hidden browser window of its own that you can show and watch.
 - Memory is plain Markdown files: a bot suggests what to remember, and you accept, reword or decline.
+- With a model you pick on the Memory page, a search in memory also finds lines that mean the same in other words. It is off until you pick one, and the page asks before memory is sent to a service elsewhere.
 - A Team page shows who is working, waiting or resting, with a side chat for each task.
 - A bot can hand a task to another bot, and two to six bots can share one group chat.
 - When such a task comes back while you are elsewhere, the bot carries on with what you asked for, at most five times until you write again and only on the model you were using; one switch in Settings turns this off.

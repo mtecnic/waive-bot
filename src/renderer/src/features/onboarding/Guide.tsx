@@ -23,7 +23,7 @@ import { CUSTOM_SERVER_COPY, customServerDraft, customServerProblem, EMPTY_CUSTO
 import type { CustomServerInput } from './customServer';
 import { HealthPanel } from './HealthPanel';
 import { ModelDownload } from '../modelDownload/ModelDownload';
-import { findOffer } from '../../../../shared/modelOffers';
+import { findOffer, MEANING_OFFER } from '../../../../shared/modelOffers';
 
 export interface GuideProps {
   settings: Settings;
@@ -1253,7 +1253,8 @@ export function Guide({ settings, onStarter, children }: GuideProps) {
   const downloadSeen = useAppStore((s) => s.modelDownloadSeen);
   useEffect(() => {
     if (state.step !== 'nothing-found' && state.step !== 'scan-none') return;
-    if (download.state !== 'done' || download.run === downloadSeen) return;
+    // The model for the memory is none to talk to; the line below the page leads to where it is set up.
+    if (download.state !== 'done' || download.run === downloadSeen || download.offerId === MEANING_OFFER.id) return;
     const tag = findOffer(download.offerId)?.tag;
     useAppStore.getState().dismissModelDownload();
     if (tag !== undefined) dispatch({ type: 'model-downloaded', tag });

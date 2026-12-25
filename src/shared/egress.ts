@@ -5,6 +5,7 @@ import { GOOGLE_SHEETS_ORIGIN } from './googleSheets';
 import { OAUTH_ENDPOINTS } from './oauth';
 import { RUNTIME_DOWNLOAD_HOSTS } from './runtime';
 import { searchOrigin } from './search';
+import { splitModelRef } from './settings';
 import type { Settings } from './settings';
 import { RELEASES_ORIGIN } from './updates';
 import { isLoopbackHost, isLoopbackUrl } from './url';
@@ -64,6 +65,7 @@ export function egressDestinations(settings: Settings): EgressDestination[] {
   for (const provider of settings.providers) {
     if (!provider.enabled) continue;
     addUrl(provider.baseUrl, provider.managed === true ? 'The built-in model runner on this computer' : `Model provider "${provider.label}"`);
+    if (settings.roles.memory !== undefined && splitModelRef(settings.roles.memory).providerId === provider.id) addUrl(provider.baseUrl, 'Finding memory by meaning: the lines of memory and what is searched for');
   }
 
   for (const mailbox of settings.mail.mailboxes) {

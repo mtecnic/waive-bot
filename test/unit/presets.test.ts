@@ -4,6 +4,7 @@ import { EXTERNAL_ORIGIN_ALLOWLIST, isAllowedExternalUrl } from '../../src/share
 import type { DetectedRuntime } from '../../src/shared/models';
 import {
   isChatModelId,
+  isEmbeddingModelId,
   isLoopbackUrl,
   normalizeBaseUrl,
   rankModelIds,
@@ -84,6 +85,12 @@ describe('shared presets', () => {
     for (const id of ['nomic-embed-text', 'gpt-image-1', 'gpt-4o-transcribe', 'gpt-realtime', 'meta/llama-guard-3-8b', 'bge-reranker-v2', 'imagen-4', 'sora-2', 'gemini-2.5-flash-image', 'tts-1-hd']) {
       expect(isChatModelId(id), id).toBe(false);
     }
+    // ...and so are the ones that only turn text into numbers, which find by meaning needs (all of them names from listings).
+    for (const id of ['all-minilm', 'snowflake-arctic-embed2', 'embeddinggemma-2:270m', 'bge-m3', 'qwen3-embedding:0.6b', 'intfloat/multilingual-e5-large', 'mxbai-embed-large:latest', 'text-embedding-nomic-embed-text-v1.5']) {
+      expect(isEmbeddingModelId(id), id).toBe(true);
+      expect(isChatModelId(id), id).toBe(false);
+    }
+    for (const id of ['bge-reranker-v2', 'whisper-1', 'gpt-5-mini', 'gemma4:12b', 'embedded-systems-coder', 'phi-e5x']) expect(isEmbeddingModelId(id), id).toBe(false);
     // ...and a chat model that only contains one of them inside a longer word is not skipped (X-22).
     for (const id of ['vanguard-7b-chat', 'imageworks-chat', 'safeguarded-llm', 'audiophile-7b', 'davincix-chat', 'embedded-systems-coder', 'speechless-llama']) {
       expect(isChatModelId(id), id).toBe(true);

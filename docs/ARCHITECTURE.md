@@ -178,7 +178,8 @@ src/agent-host/   index.ts (utilityProcess entry and composition root), contract
   workspace/      paths.ts, revisions.ts, writeLock.ts, textForm.ts
   runs/           runRegistry.ts, turnState.ts, ledger.ts
   budgets/        meter.ts, cost.ts, usageStore.ts
-  memory/         store.ts, sections.ts, facts.ts, offerFacts.ts, ftsIndex.ts, invertedIndex.ts
+  memory/         store.ts, sections.ts, facts.ts, offerFacts.ts, ftsIndex.ts, invertedIndex.ts;
+                  by meaning (section 28): meaning.ts, meaningLines.ts, meaningModels.ts, vectorIndex.ts, mergeByRank.ts
   roster/         roster.ts, subagent.ts
   scheduler/      cron.ts, store.ts, engine.ts, catchUp.ts (stage 4: what to do about times that passed)
   storage/        sqlite.ts (loads node:sqlite, or reports that it is absent)
@@ -351,7 +352,7 @@ Renderer to main, from `src/shared/ipc.ts`. `WaivebotApi` is the page's whole re
 | `approvals` | `list`, `decide`, `grants`, `revokeGrant` | `onChanged` |
 | `audit` | `list`, `verify` | |
 | `botSecrets` | `set`, `has`, `remove` | |
-| `memory` | `list`, `read`, `write`, `reset`, `exportTo`, `search`, `proposals`, `applyProposal`, `rejectProposal` | `onChanged` |
+| `memory` | `list`, `read`, `write`, `reset`, `exportTo`, `search`, `proposals`, `applyProposal`, `rejectProposal`, `meaning`, `meaningModels` (section 28) | `onChanged`, `onMeaning` |
 | `routines` | `list`, `save`, `remove`, `history`, `runNow`, `status` | `onChanged`, `onRunFinished` |
 | `usage` | `summary` | `onMeter` |
 | `runs` | `list`, `stop` | `onStatus` |
@@ -502,6 +503,7 @@ Two channels join the processes. The **chat port** is a `MessagePort` per page, 
 | host to main | `audit.append` | One activity line. |
 | host to main | `policy.sandbox` | The sandbox policy for a bot, or null. |
 | host to main | `compat.learned` | What a refusal taught about a model's server, for main to store. |
+| host to main | `meaning.passedOn` | The model chosen for finding memory by meaning is passed on to the internet by now (section 28.7). Main takes that choice out of the settings if it is still the same one, and can do nothing else with it. No reply. |
 | host to main | `event` | Notifications for the page: scan progress, Discord status, running tasks, routines, memory, meters, sessions, files, mailbox status and "this mailbox changed". |
 
 Added for phase 2. All of it is validated at both ends like the rest, and each handler in main is backed by the real service.
@@ -549,7 +551,8 @@ Everything is under the profile folder and written owner-only where the platform
 | `audit/audit.jsonl`, `audit/audit.head.json` | main | Hash-chained activity log and its newest hash |
 | `usage/usage-YYYY-MM.jsonl` | host | One line per model call: counts and names only |
 | `memory/<scope>/{MEMORY,USER,SOUL}.md`, `memory/<scope>/daily/` | host | Memory files and daily logs |
-| `memory/proposals.json`, `memory/index.sqlite` | host | Changes waiting for review; a search index that can be deleted and is rebuilt |
+| `memory/proposals.json`, `memory/index.sqlite` | host | Changes waiting for review; a search index that can be deleted and is rebuilt. It holds the lines as text; a deleted line is overwritten in it (section 28.3) |
+| `memory/vectors.sqlite` | host | Only with a model chosen for finding by meaning (section 28): one vector per line of memory and no text. Can be deleted and is made again, which sends the lines to the model once more |
 | `scheduler/scheduler.sqlite` | host | Routines, their run history and rate windows |
 | `scratch/<botId>/<sessionId>/`, `scratch/<botId>/{home,tmp}/` | host | Per bot: long tool output kept whole, helper reports, and a private home and temp folder for its commands. A bot's file tools and its command container are given its own folder only |
 | `workspaces/<id>/{trash,revisions}/` | host | Undo data for one workspace |
@@ -844,6 +847,8 @@ The compatibility profile as built is `CompatFlags` in `src/shared/settings.ts`:
 All four roles are used: main for a turn, planner for plan-first, fast for summaries and for offering facts to memory, vision for a turn that carries a picture. Each falls back to main when unset; `buildCompletionPlan` in `src/providers/router.ts` resolves the role and the fallback list into the ordered candidates one call may go to. Settings has a picker and a readiness line per role. Since phase 2 the line is filled without anyone pressing a button: `localProfile/readinessWatch.ts` asks each role's server at start, when a provider or a role changes, and once a minute while something is down (not while everything is up).
 
 There are four roles in the settings schema: **main**, **planner**, **fast** (auxiliary) and **vision**. Each can hold a `providerId/modelId` reference. A bot can name its own model, which then stands in for main in that bot's turns.
+
+A fifth one, **memory**, names a model that does not answer but turns text into numbers, for finding memory by meaning (section 28). It is picked on the Memory page. It never falls back to main, and unset means off.
 
 ### 2.7 Local runtime detection
 
@@ -3007,3 +3012,109 @@ Unit: `modelOffers.test.ts` (the list, the arithmetic, the schemas), `ollamaPull
 A stand-in for the site (`WAIVEBOT_TEST_RELEASES`, http on this computer only) is ignored in the installed app, as every test switch is.
 
 **Limits.** The app relies on the form of GitHub's answer. Should that change, or should the project move, Settings says that no usable answer came, and no bar appears. The app cannot tell that a version was withdrawn once it has seen it, until the next look.
+
+## 28. Finding memory by meaning (as built, 2026-12-25)
+
+`memory_search` finds lines that share a word with the question. With a model the owner picks on the Memory page it also finds lines that mean the same in other words: "What did the customer in Bern complain about?" finds "Mrs. Keller was unhappy with the late delivery". It is off until a model is picked, and nothing changes for anybody who picks none. **Tried against a stand-in with fixed vectors only. No real embedding model, no real Ollama and no real hosted service has been tried, so how well it finds things is not known.**
+
+### 28.1 Parts
+
+| Part | File | What it does |
+|---|---|---|
+| Types and limits | `shared/meaning.ts` | The status the page is told, the eleven reasons why it can fail, the maximum of 20,000 lines. |
+| The choice | `roles.memory` in `shared/settings.ts` | Optional `providerId/modelId`. Unlike the other roles it falls back to nothing. |
+| When the choice ends | `keepMeaningWhereChosen` in `shared/meaning.ts`, applied in `main/settingsStore.ts` | A changed service switches it off (28.7). |
+| The request | `providers/embeddings.ts` | The two wire formats, and the check of what comes back. |
+| Which models there are | `agent-host/memory/meaningModels.ts` | The embedding models of the connected services, and where each one runs. |
+| The lines | `agent-host/memory/meaningLines.ts` | What of a file is embedded, its fingerprint, and which lines come first. |
+| The index | `agent-host/memory/vectorIndex.ts` | `memory/vectors.sqlite`, or the same in memory. Compares. |
+| Merging | `agent-host/memory/mergeByRank.ts` | Reciprocal rank fusion that drops no line the words found. |
+| Trying again | `agent-host/memory/textTries.ts` | Which lines go next, and how often a line may be sent in vain. |
+| The work | `agent-host/memory/meaning.ts` | Indexing in the background, searching, falling back, usage, what the page is told. |
+| The page | `renderer/src/features/memory/MeaningSection.tsx`, `meaningWords.ts` | The section "Find by meaning". |
+
+### 28.2 The two formats
+
+| | Request | Read from the answer |
+|---|---|---|
+| Ollama | `POST /api/embed` with `model`, `input` (a list), `truncate: true`, `keep_alive` | `embeddings`, `prompt_eval_count` |
+| OpenAI-compatible | `POST .../embeddings` with `model`, `input` (a list), `encoding_format: "float"` | `data[].index`, `data[].embedding`, `usage` |
+
+Both were read in the vendors' documentation on 2026-12-25 (docs.ollama.com, developers.openai.com). Providers that use the OpenAI Chat Completions or Responses adapter use the second one, Ollama always the first. A service with another format, one that is signed in to with an account, and the built-in runner are not offered.
+
+The request goes the way chat goes: the same base address with the same checks, the same key or stand-in for a key, the broker's `fetch`. It follows no redirect. An answer may have 64 KB and 256 KB more for each text that was sent; what is longer is not read. It counts only if there is one vector for each text, all of one length (8,192 numbers at most), all numbers finite and none of them all zero. Everything else in it is dropped, so a service can bring in no text. The vectors are normalised here, also when the service says that it did.
+
+The service's count of tokens is not simply believed. Nought, a negative number, a fraction, a text or a number beyond 2^53 counts as no figure, and the estimate is used. A figure above the number of bytes that were sent is cut to that number.
+
+**Which models are listed.** Ollama is asked for its list, and for a model whose name does not tell, what it can do (`/api/show`, `capabilities`). From a hosted service's list the names that `presets.ts` knows as embedding models are taken (`isEmbeddingModelId`, the same words that keep them out of the list of chat models). A hosted model with an unusual name is therefore missing. A model that Ollama only passes on to the internet (`remote_host`) is shown as one on the internet, with the host if `remote_host` is a full web address, and otherwise as "a service on the internet" without a name. Of an answer about one model 1 MB is read at most, of a list 4 MB.
+
+**The one that is offered.** Without any such model and with an Ollama on this computer, the page offers the one-click download of section 24 for `embeddinggemma-2:270m`. Why that one: on 2026-12-25 it was the smallest in Ollama's library made for many languages (more than 100 by its page; 304 to 378 MB). `embeddinggemma` and `qwen3-embedding:0.6b` are about twice that size, `bge-m3` three times, and `nomic-embed-text` is mostly for English. It is not in the list of models to talk to, and embedding models do not appear in the picker above the chat or in the guide.
+
+### 28.3 The index
+
+One row per line: `scope`, `path`, `line`, `hash`, `model`, `dim`, `vector` (normalised Float32). `model` holds the reference and a fingerprint of the address, so the same name at another address counts as another model. The file holds no text and nothing that cannot be made again. It is deleted when the owner picks "Off" or another model, and it can be deleted by hand at any time.
+
+- **What is embedded:** the shared memory and that of the bots in the settings; the folder a deleted bot left behind is not, and its rows go. Of those files the lines the word index holds (section 1.7), so no proposals, no conversations and no mail. The heading a line stands under goes in front ("Customers: Mrs. Keller was unhappy ..."), the bullet is left out, and a line has at most 2,000 characters. A heading is embedded as a line of its own, too. Lines without a letter or digit are not sent.
+- **Once.** The fingerprint is the SHA-256 of what is sent. A line that moves, or appears again elsewhere, takes the vector that is there. After a change only the changed line is sent. A line whose heading changed counts as changed.
+- **At most 20,000 lines.** The lasting notes of all memories come first, then the daily logs, newest first. The page says how many are left out; those are found by words.
+- **Deleted means gone from the file.** `secure_delete` overwrites a deleted row, and after every change that deleted something the write-ahead file is emptied (`wal_checkpoint(TRUNCATE)`). The same holds for the word index `index.sqlite`, which keeps the lines as text; there FTS5's own `secure-delete` option is needed as well, and a file of the earlier layout is made anew once (it counts as done only when that worked; if there was no room, the next start does it). Overwriting takes time, so of a file that changed only the lines that are not as they were are replaced. When the app itself deletes a whole memory, both indexes follow at once, also in the seconds after a start; for a single line the index of vectors follows with the next pass.
+- **What is gone for a moment is waited for.** A folder or file that is there and cannot be read says nothing about its lines. One that is missing keeps its rows for ten minutes, unless it was the app that deleted it or the bot is gone.
+- **When the index itself fails,** SQLite's number for the error decides. *Held by another program, or the disk is full:* what is there stays, vectors that were already paid for wait in memory, nothing more is sent, and it is tried again after the usual waits. *Damaged:* thrown away and filled again, once; the second time the vectors are held in memory. *It cannot be opened three times in a row for another reason, such as a missing right, or there is no SQLite:* held in memory, too. The page says in one sentence that it prepares the memory again at every start, and a service that is not on this computer gets the whole memory once a day at most (known from that day's usage). Until then only words are searched.
+- **Vectors of another length** mean that the model behind the name was replaced: all rows go and are made again, three times at most in one run of the app. For a service that is not on this computer it is once a day at most, however often the app starts: the day is kept in the index. After that the page says that its answers cannot be used, and words are searched.
+
+### 28.4 Indexing
+
+A pass starts 15 seconds after the app, and 2 seconds after memory or the settings changed. It compares the files with the index, then sends what is missing: 16 lines at a time to a model on this computer, 32 to others, one request after the other. Before each it lets every chat turn go first (`yieldToChat`), and waits up to ten minutes behind other work of the bots. **After that wait and right before the request the files are looked at again,** and the batch is made from what they say then, so a line that was deleted meanwhile, in the app or outside it, is not sent. Files whose size and time are the same are not read again: with 20,000 lines a look takes 2 to 3 ms in 20 to 50 files, and about 20 ms in 400. After an error it waits 30 seconds, then 1, 2, 5, 15 and 30 minutes, or longer if the service says so (a day at most). While all bots are paused nothing is sent, and a request under way is ended. Quitting ends it too, and waits for that two seconds at most.
+
+A text that changes while it is being sent gets no vector of what it said before: the answer is filed under the fingerprint of what was sent, and a search compares that with the file as it is at that moment.
+
+**Trying again, and what it may cost.** After any failure the first thing sent is one word of the app's own, and lines only follow when that worked. If a batch comes back as refused (400, 413, 422), failed (500) or unusable, the word goes at once: when it works, one of the lines may be the reason, and they go one by one. A line that fails by itself is tried a second time at once. If it fails again and the word works, it is set aside: the page counts it, the words still find it. It gets one more chance after an hour, when everything else is through, and then none until its text changes or the app starts again. Whatever the reason, a line is sent in vain seven times at most. A search asks for itself only: one that works does not make the lines go sooner, and one that fails makes no wait longer. The test for this lets a day pass with 100 lines, one of which always fails, a service that fails every second time and 200 searches: about 330 lines sent and one word for each search that failed.
+
+### 28.5 A search
+
+1. The words are looked up as before.
+2. The question is sent to the model. It belongs to the choice of the moment the search began: if the service is switched off, another model or "Off" is chosen, all bots are paused or the app closes, it is not sent, or cut off, and no index is opened or made for it. After three seconds the search goes on without it. The request itself may take up to a minute, because an Ollama that is still loading the model would otherwise start again each time.
+3. The vectors of the bot's own memory and of the shared one are read and compared (`WHERE scope = ?`). Those of other bots are not read. Between every 256 rows other work gets a turn.
+4. A line with a similarity under 0.2 does not count. **That number is an assumption;** models differ in what they give to unrelated texts.
+5. The first 20 of both lists are merged: each list gives a line `1 / (60 + place)`, and the sum decides the order. A line that both found appears once. **No line the word search would have returned is dropped.** Lines found by meaning are added: they fill up what is free under the limit, and up to four come on top of it.
+
+The snippet is read from the Markdown file, as in the word search. `memory_search` frames the result for the model exactly as before. Because four lines may come on top, the tool now says "about how many matches".
+
+**When something is wrong** the search returns what the words found. The bot is told nothing. The page says one sentence with the reason: service switched off or removed, key, model gone, no answer, too slow, refused, unusable answer, limit used up, index not to be saved right now, the whole memory already sent today, bots paused. It goes away by itself when the service works again. After an answer that is too long or of no use, no search asks for another one before the usual wait is over, and when a service asks to be left alone for a time, that holds for searches too. Opening the page sends the one word, and nothing else, before that.
+
+**Measured** on the build machine (4 cores, busy with other work), 20,000 lines of 768 numbers: comparing all of them took 0.1 to 0.5 seconds from SQLite and 0.1 seconds or less in memory, and the process stood still for 40 ms at most. Filling the index with a stand-in that answers at once took 13 to 16 seconds (1,250 requests, each with a look at the files before it), with 36 ms as the longest standstill.
+
+### 28.6 What it costs, and limits
+
+Every request is a line in the usage files with the role `memory`. A search counts for the bot that asked, in its task. Indexing and the owner's own search on the page count for the app (`app:memory`), with one "task" a day, so that the limit for a task holds for one day's indexing. If a service does not say how many tokens it used, or the request or its answer was broken off, an estimate is counted. A model on this computer costs no money, but its tokens count towards the token limits, as in chat. With a limit used up, indexing stops and searches use words. When only the limit of one bot or task is used up, the page says nothing. The app's own requests do not move the bar above the chat.
+
+### 28.7 What crosses, and what does not
+
+- **Page to main to host:** `memory.meaning` and `memory.meaningModels`, both without arguments. The choice itself is an ordinary change of the settings.
+- **Host to main to page:** the event `memory.meaning` with the status: figures, the chosen model and a reason from a fixed list. Not crossing: any vector, any key, and any word of the service, except names of models and the service's host name.
+- **To the service:** the lines and the questions. Settings lists its address under the places the app connects to (`shared/egress.ts`).
+- **Tests only:** `memoryMeaning` in `WAIVEBOT_TEST_HOST` shortens the waits.
+
+**A new address needs a new yes.** `SettingsStore` compares the settings before and after every save, whoever asked for it. If the chosen provider's address, wire format or place (this PC, own network, internet) is another one, or the provider is gone or new under that id, `roles.memory` is left out of what is saved. The agent host gets one `settings.changed`, with the new address and without the choice, so nothing can be sent in between. Key, label, timeouts and the on/off switch do not count, nor does an address that only gained or lost its `/v1`. A model chosen in the same save stands, unless the page chose it for a service that has moved since the page's copy was made. The page drops an open question and its list when a service changes.
+
+**The same address, and yet elsewhere.** An Ollama can begin to pass a model on to a service on the internet, under the same name and at the same address. So Ollama is asked where the model runs (`/api/show`) at every start, and again before anything is sent when the last time was an hour ago. If the answer is another host than the one the owner said yes to, the host stops, deletes the index, tells main (`meaning.passedOn`), and main takes the choice out of the settings. What the owner said yes to is what the last list given to the page said about the model when it was picked; it is kept in the index file. If Ollama gives no answer, nothing is sent.
+
+The Memory page then shows "Off" and one sentence why. For a change of the service it works that out itself from the settings before and after; that a model is passed on it hears from the host. Nothing is stored for either, so the sentence is gone after the app was closed.
+
+### 28.8 Tests
+
+Unit: `test/unit/memoryMeaning/` (the request and the check of the answer, the index, merging, the lines, the list of models, the work with every way it can fail, what is sent and when (`sent`), what trying again costs (`tries`), what the files keep and what makes them anew (`kept`), its place in the agent host, 20,000 lines, the words of the page), and additions to `contracts`, `testOverrides`, `egress`, `presets`, `modelOffers`, `guideMachine`, `onboardingCopy`, `memoryTools`, `settingsStore` and `hostSupervisor`. End to end: `test/e2e/memoryMeaning.spec.ts`, six tests. The stand-in is `test/fixtures/mockEmbeddings.ts`: words of one topic point the same way.
+
+### 28.9 Limits and unverified points
+
+- **No real model.** Not known: how well any model finds things, whether 0.2 fits, how long a real Ollama needs for the first question after a break (over three seconds means words only for that question, with a sentence on the page until the next try works).
+- Some models, the offered one among them, are said to work better with a fixed instruction in front of each text. Its page does not give the wording, so none is sent.
+- That Ollama says `embedding` among a model's `capabilities` is known from its source code, not from its documentation. The oldest version of Ollama that can run the offered model is not stated on its page.
+- A change of the service written into `settings.json` by hand while the app is closed is not noticed: there is no save to compare. The index is then made anew at the new address.
+- A line longer than 2,000 characters is known by its beginning only.
+- Deleting a very large memory takes a moment, because every line is overwritten in the word index: 24,000 lines took about four seconds, during which the bots wait.
+- Conversations and mail are not searched by meaning.
+- Between the last look at the files and the request a few milliseconds pass. A line that is deleted in them is still sent.
+- An Ollama that passes a model on without saying so in `/api/show` is not noticed, nor is one that begins to within the hour.
+- A service that fails every second time can, by bad luck, have a few sound lines set aside; they get their second chance after the hour like the others.
+- Overwritten means overwritten in the file. What a disk, a backup or a synchronised folder keeps of an earlier state is not in the app's hands.

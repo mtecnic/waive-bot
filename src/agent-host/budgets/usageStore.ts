@@ -35,7 +35,8 @@ const StoredEvent = z.object({
   taskId: z.string().min(1).max(200),
   botId: z.string().min(1).max(200),
   sessionId: z.string().max(200),
-  role: z.enum(['main', 'planner', 'fast', 'vision']),
+  // 'memory' came with finding memory by meaning. A build from before that skips such a line, as it does any it cannot read.
+  role: z.enum(['main', 'planner', 'fast', 'vision', 'memory']),
   provider: z.string().max(200),
   model: z.string().max(400),
   input: count,

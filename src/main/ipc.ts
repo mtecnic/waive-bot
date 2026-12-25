@@ -689,6 +689,8 @@ export function registerIpc(deps: IpcDeps): () => void {
   });
   handle(IPC.memorySearch, (payload) => supervisor.rpc({ method: 'memory.search', ...MemorySearchReq.parse(payload) }));
   handle(IPC.memoryProposals, () => supervisor.rpc({ method: 'memory.proposals' }));
+  handle(IPC.memoryMeaning, () => supervisor.rpc({ method: 'memory.meaning' }));
+  handle(IPC.memoryMeaningModels, () => supervisor.rpc({ method: 'memory.meaningModels' }));
   handle(IPC.memoryApplyProposal, (payload) => {
     const { id, facts } = MemoryApplyReq.parse(payload);
     return supervisor.rpc({ method: 'memory.applyProposal', id, facts });
