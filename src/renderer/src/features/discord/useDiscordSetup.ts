@@ -57,6 +57,23 @@ export function useDiscordSetup(onDone?: () => void): DiscordSetupDriver {
           },
         );
         return;
+      case 'reconnect':
+        // The answer in this screen's own form is asked for once the bot is started; a refusal has its reason with it.
+        api.gateway
+          .reconnect('discord')
+          .then(async (next) => {
+            const now = await api.discord.status();
+            return next.error !== undefined ? { ...now, error: next.error } : now;
+          })
+          .then(
+            (result) => {
+              send({ type: 'connect-result', requestId: effect.requestId, status: result });
+            },
+            () => {
+              send({ type: 'connect-failed', requestId: effect.requestId });
+            },
+          );
+        return;
       case 'clear-token':
         if (tokenInput.current !== null) tokenInput.current.value = '';
         return;

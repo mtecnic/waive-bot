@@ -125,6 +125,8 @@ export interface TestOverrides {
   parser?: TestParserOverrides;
   /** WAIVEBOT_TEST_PICK_FILE: what the connector file picker "returns". Also answers the runner and model pickers. */
   pickFile?: string;
+  /** WAIVEBOT_TEST_PICK_BACKUP: what the windows "Save the backup" and "Choose a backup" "return". */
+  pickBackup?: string;
   /** WAIVEBOT_TEST_BROWSER: the browser tool may open pages on this computer. */
   browser?: TestBrowserOverrides;
   /** WAIVEBOT_TEST_IMPORT_HOMES: where the importer looks for another app's setup. */
@@ -312,6 +314,9 @@ export function readTestOverrides(env: NodeJS.ProcessEnv, isPackaged: boolean): 
 
   const pickFile = env.WAIVEBOT_TEST_PICK_FILE;
   if (pickFile !== undefined && pickFile !== '') out.pickFile = pickFile;
+
+  const pickBackup = env.WAIVEBOT_TEST_PICK_BACKUP;
+  if (pickBackup !== undefined && pickBackup !== '') out.pickBackup = pickBackup;
 
   const expiryRaw = env.WAIVEBOT_TEST_APPROVAL_EXPIRY_MS;
   if (expiryRaw !== undefined && expiryRaw !== '') {

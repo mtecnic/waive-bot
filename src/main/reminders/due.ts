@@ -14,6 +14,9 @@ import { quarantineFile, readFileIfExists, writeFileAtomic } from '../settingsSt
  * the computer is still there the next morning, also when the app was closed in between.
  *
  * Nothing is decided here: a reminder is a text that is shown. It starts no bot, and no answer to it reaches one.
+ *
+ * After a restore the file has those of the other PC under `held` (backup/clean.ts). They are words out of a file,
+ * so they are shown nowhere until the owner has pressed Resume, like everything else that waits for it.
  */
 export interface DueRemindersDeps {
   /** <userData>/reminders/due.json */
@@ -21,16 +24,21 @@ export interface DueRemindersDeps {
   /** Hands a scheduled task to the scheduler. Used for "remind me again later". */
   saveRoutine(routine: Routine): Promise<unknown>;
   onChanged(list: DueReminder[]): void;
+  /** Whether all bots are paused. Those that are held stay where they are until that ends. */
+  paused(): boolean;
   now?(): number;
 }
 
 /** More than this at once is not read by anybody. The oldest leave the bar, those a bot wrote first; the page still has each one's history. */
 const MAX_SHOWN = 50;
+/** How many of those out of a backup are looked at. The file may have been made by hand. */
+const MAX_HELD = 1000;
 
-const File = z.object({ version: z.literal(1), due: z.array(z.unknown()) });
+const File = z.object({ version: z.literal(1), due: z.array(z.unknown()), held: z.array(z.unknown()).default([]) });
 
 export class DueReminders {
   private due: DueReminder[] = [];
+  private held: DueReminder[] = [];
   private work: Promise<unknown> = Promise.resolve();
   /** What the file holds is not known (another program has it open, say). Until it is, nothing is written over it. */
   private unread = false;
@@ -40,6 +48,35 @@ export class DueReminders {
   async load(): Promise<void> {
     await this.sweep();
     await this.read();
+    // Resumed, and closed before they could be put in the bar.
+    await this.release();
+  }
+
+  /** The bots may have been resumed. */
+  onSettingsChanged(): void {
+    if (this.canRelease()) void this.inOrder(() => this.release()).catch(logFault);
+  }
+
+  private canRelease(): boolean {
+    return this.held.length > 0 && !this.deps.paused();
+  }
+
+  private async release(): Promise<void> {
+    if (!this.canRelease()) return;
+    const { held } = this;
+    this.held = [];
+    // One that came due again since is there with its newest time.
+    await this.keep(this.fit([...held.filter((entry) => !this.due.some((newer) => newer.routineId === entry.routineId)), ...this.due]));
+  }
+
+  private fit(list: readonly DueReminder[]): DueReminder[] {
+    const due = [...list];
+    while (due.length > MAX_SHOWN) {
+      // The owner's own words are the last to go: a bot that sets many must not push them out.
+      const bots = due.findIndex((other) => other.by === 'bot');
+      due.splice(Math.max(0, bots), 1);
+    }
+    return due;
   }
 
   /** What a crash in the middle of a write left beside the file: it can hold words that are long gone from the file itself. */
@@ -62,10 +99,14 @@ export class DueReminders {
     if (text === null) return;
     try {
       // One that cannot be read does not take the others with it.
-      const kept = File.parse(JSON.parse(text)).due.flatMap((entry) => {
-        const read = DueReminder.safeParse(entry);
-        return read.success ? [read.data] : [];
-      });
+      const file = File.parse(JSON.parse(text));
+      const readable = (list: unknown[]): DueReminder[] =>
+        list.flatMap((entry) => {
+          const read = DueReminder.safeParse(entry);
+          return read.success ? [read.data] : [];
+        });
+      const kept = readable(file.due);
+      this.held = this.fit(readable(file.held.slice(-MAX_HELD)));
       this.due = [...kept.filter((entry) => !this.due.some((newer) => newer.routineId === entry.routineId)), ...this.due];
     } catch {
       await this.putAside(text);
@@ -95,13 +136,7 @@ export class DueReminders {
     void this.inOrder(async () => {
       if (this.due.some((other) => other.id === entry.id)) return;
       // One that repeats and was not dealt with is there once, with its newest time.
-      const due = [...this.due.filter((other) => other.routineId !== entry.routineId), entry];
-      while (due.length > MAX_SHOWN) {
-        // The owner's own words are the last to go: a bot that sets many must not push them out.
-        const bots = due.findIndex((other) => other.by === 'bot');
-        due.splice(Math.max(0, bots), 1);
-      }
-      await this.keep(due);
+      await this.keep(this.fit([...this.due.filter((other) => other.routineId !== entry.routineId), entry]));
     }).catch(logFault);
   }
 
@@ -126,12 +161,15 @@ export class DueReminders {
     this.due = due;
     this.deps.onChanged(this.list());
     if (this.unread) return;
-    await writeFileAtomic(this.deps.file, `${JSON.stringify({ version: 1, due })}\n`).catch(logFault);
+    await writeFileAtomic(this.deps.file, `${JSON.stringify({ version: 1, due, ...(this.held.length > 0 ? { held: this.held } : {}) })}\n`).catch(logFault);
   }
 
   private inOrder<T>(task: () => Promise<T>): Promise<T> {
     const next = async (): Promise<T> => {
-      if (this.unread) await this.read();
+      if (this.unread) {
+        await this.read();
+        await this.release();
+      }
       return task();
     };
     const run = this.work.then(next, next);

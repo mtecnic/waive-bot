@@ -81,6 +81,7 @@ import { ChatControlsPatch } from './sessions';
 import type { SessionSummary, SessionView } from './sessions';
 import { TelegramApprovalEdit, TelegramApprovalPost, TelegramApprovalPress, TelegramResultPost } from './telegramDm';
 import type { BackgroundPage, BackgroundStatus } from './background';
+import type { BackupMakeReq, BackupMakeResult, BackupSizes, BackupStatus, BackupStepResult, RestoreApplyReq, RestoredNote, RestoreOpenReq } from './backup';
 import type { UpdateStatus } from './updates';
 import { LearnedCompat, ModelRef, Settings } from './settings';
 import type { BotFolderInfo } from './syncedFolders';
@@ -125,6 +126,20 @@ export const IPC = {
   updatesLook: 'updates:look',
   updatesOpen: 'updates:open',
   updatesChanged: 'updates:changed',
+  /** Making a backup and restoring one. The files are chosen in the system's own windows; the page never names one. */
+  backupStatus: 'backup:status',
+  backupSizes: 'backup:sizes',
+  backupMake: 'backup:make',
+  backupCancel: 'backup:cancel',
+  backupChoose: 'backup:choose',
+  backupOpen: 'backup:open',
+  backupDiscard: 'backup:discard',
+  backupApply: 'backup:apply',
+  /** How the last restore went, and that the owner has read it. */
+  backupRestored: 'backup:restored',
+  backupRestoredSeen: 'backup:restoredSeen',
+  /** main -> renderer: BackupStatus, whenever it changes. */
+  backupChanged: 'backup:changed',
   sessionsList: 'sessions:list',
   sessionsRead: 'sessions:read',
   sessionsRemove: 'sessions:remove',
@@ -289,6 +304,8 @@ export const IPC = {
   gatewayStatusChanged: 'gateway:statusChanged',
   gatewayCheckToken: 'gateway:checkToken',
   gatewayConnect: 'gateway:connect',
+  /** Connects again with the token that is saved. */
+  gatewayReconnect: 'gateway:reconnect',
   gatewayDisconnect: 'gateway:disconnect',
   gatewayHasToken: 'gateway:hasToken',
   gatewayApprovePairing: 'gateway:approvePairing',
@@ -927,6 +944,26 @@ export interface WaivebotApi {
     open(): Promise<boolean>;
     onChanged(cb: (status: UpdateStatus) => void): () => void;
   };
+  /** A backup in one file locked with a password, and restoring one. Only the owner's click in this window starts either. */
+  backup: {
+    status(): Promise<BackupStatus>;
+    /** About how large a backup would be, with and without the files in the bots' folders. */
+    sizes(): Promise<BackupSizes>;
+    /** Opens the system's "save" window, then makes the backup. Resolves when it is done. */
+    make(req: BackupMakeReq): Promise<BackupMakeResult>;
+    cancel(): Promise<void>;
+    /** Opens the system's "open" window. The chosen file is in the status then, by its name. */
+    choose(): Promise<BackupStepResult>;
+    /** Opens the chosen file and checks all of it. What is inside is in the status then; nothing on this PC has changed. */
+    open(req: RestoreOpenReq): Promise<BackupStepResult>;
+    discard(): Promise<void>;
+    /** Replaces what is on this PC: prepares it, then restarts the app. */
+    apply(req: RestoreApplyReq): Promise<BackupStepResult>;
+    /** How the last restore went. Null when there was none. */
+    restored(): Promise<RestoredNote | null>;
+    restoredSeen(): Promise<RestoredNote | null>;
+    onChanged(cb: (status: BackupStatus) => void): () => void;
+  };
   sessions: {
     list(): Promise<SessionSummary[]>;
     /** Null when there is no such conversation. */
@@ -1189,6 +1226,8 @@ export interface WaivebotApi {
     checkToken(platform: GatewayPlatform, tokens: GatewayTokens): Promise<GatewayTokenCheck>;
     /** Checks the tokens, saves them in the vault and starts the bot. */
     connect(platform: GatewayPlatform, tokens: GatewayTokens): Promise<GatewayStatus>;
+    /** The same with the token that is saved already, after the bot was switched off. The page never sees it. */
+    reconnect(platform: GatewayPlatform): Promise<GatewayStatus>;
     disconnect(platform: GatewayPlatform, forget: boolean): Promise<GatewayStatus>;
     hasToken(platform: GatewayPlatform): Promise<boolean>;
     /** `tier` is what the person may make the bot do; absent means chat only. */
@@ -1701,6 +1740,8 @@ export const HostControlRequest = z.union([
   }),
   /** The containment rules for a service the host runs (an add-on server). Answered by `policy.service`. */
   z.object({ type: z.literal('policy.service'), requestId: RequestId, kind: z.literal('mcp'), id: McpServerId }),
+  /** The places on this computer nothing is ever opened in for a bot, whatever a setting says. Answered by `policy.protected`. */
+  z.object({ type: z.literal('policy.protected'), requestId: RequestId }),
   /** What this computer has, for choosing a runner and a model size. Answered by `system.hardware`. */
   z.object({ type: z.literal('system.hardware'), requestId: RequestId }),
   /**
@@ -1764,6 +1805,8 @@ export type HostControlResponse =
   | { type: 'skills.proposed'; requestId: string; result: SkillInstallResult }
   | { type: 'trust.checked'; requestId: string; answer: TrustAnswer }
   | { type: 'policy.service'; requestId: string; policy: SandboxPolicy | null }
+  /** Null when they could not be worked out: then nothing that depends on them is opened. */
+  | { type: 'policy.protected'; requestId: string; paths: string[] | null }
   | { type: 'system.hardware'; requestId: string; hardware: HardwareInfo | null }
   /** Certificates as base64 of their DER form. Empty when the store could not be read or this is not Windows. */
   | { type: 'system.trustRoots'; requestId: string; roots: string[] }

@@ -51,6 +51,8 @@ export type DbErrorKind =
   | 'auth'
   | 'tls'
   | 'missing-file'
+  /** The file lies in a place nothing is opened in: the app's own data, keys, a browser's profile. */
+  | 'protected'
   | 'unavailable'
   | 'config'
   | 'protocol'
@@ -60,7 +62,7 @@ export type DbErrorKind =
   | 'read-only'
   | 'statement';
 
-const OUTAGE_KINDS: ReadonlySet<DbErrorKind> = new Set(['unreachable', 'timeout', 'auth', 'tls', 'missing-file', 'unavailable', 'config', 'protocol', 'cancelled']);
+const OUTAGE_KINDS: ReadonlySet<DbErrorKind> = new Set(['unreachable', 'timeout', 'auth', 'tls', 'missing-file', 'protected', 'unavailable', 'config', 'protocol', 'cancelled']);
 
 export class DbError extends Error {
   readonly kind: DbErrorKind;

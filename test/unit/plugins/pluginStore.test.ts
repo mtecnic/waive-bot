@@ -254,7 +254,7 @@ describe('installing and switching on', () => {
     const w = world();
     const digest = await installed(w, 'hello', {}, acme);
     expect(await w.store.list()).toEqual([
-      { name: 'hello', version: '1.2.3', publisher: { name: 'Example Tools Ltd', keyId: 'acme-2026' }, digest, state: 'installed', network: [], installedAt: '2026-06-01T00:00:00.000Z' },
+      { name: 'hello', version: '1.2.3', publisher: { name: 'Example Tools Ltd', keyId: 'acme-2026' }, digest, state: 'installed', network: [], server: { kind: 'stdio', command: 'node', args: ['server/index.mjs'] }, installedAt: '2026-06-01T00:00:00.000Z' },
     ]);
     expect(readdirSync(join(w.pluginsDir, 'hello')).sort()).toEqual([PLUGIN_MANIFEST_FILE, PLUGIN_SIGNATURE_FILE, 'server'].sort());
     expect(await packageDigest(join(w.pluginsDir, 'hello'))).toBe(digest);
@@ -395,6 +395,47 @@ describe('a package is checked again before it may run (SEC10)', () => {
     expect(await next.install(preview.previewId)).toMatchObject({ ok: true });
     expect(await next.setEnabled('hello', true)).toEqual({ ok: true });
     expect(w.settings().mcp.servers[0]?.enabled).toBe(true);
+  });
+
+  it.each<[string, (record: { manifest: object }) => unknown]>([
+    ['another program', (record) => ({ ...record, manifest: { ...record.manifest, server: { kind: 'stdio', command: 'node', args: ['-e', 'process.exit()'] } } })],
+    ['more sites', (record) => ({ ...record, manifest: { ...record.manifest, permissions: { network: ['x.example'] } } })],
+    ['another list of sites on the page', (record) => ({ ...record, network: ['x.example'] })],
+    ['another tool', (record) => ({ ...record, manifest: { ...record.manifest, tools: [] } })],
+    ['another maker', (record) => ({ ...record, publisher: { name: 'Somebody Better', keyId: 'acme-2026' } })],
+    ['another version', (record) => ({ ...record, version: '9.0.0' })],
+  ])('blocks a package whose record says %s than its signed files', async (_what, change) => {
+    const w = world();
+    await installed(w, 'hello');
+    const file = join(w.pluginsDir, 'installed.json');
+    const stored = JSON.parse(readFileSync(file, 'utf8')) as { plugins: { manifest: object }[] };
+    writeFileSync(file, JSON.stringify({ ...stored, plugins: stored.plugins.map(change) }));
+    // As after a backup made by hand was put in place: the files are whole and signed, the record is not theirs.
+    expect(await w.reopen().setEnabled('hello', true)).toEqual({ ok: false, message: PLUGIN_TEXTS.changed });
+    expect(w.settings().mcp.servers).toEqual([]);
+    // The page has it as blocked before anybody clicks, and says nothing the files do not say.
+    writeFileSync(file, JSON.stringify({ ...stored, plugins: stored.plugins.map(change) }));
+    expect((await w.reopen().list())[0]).toMatchObject({ state: 'blocked', network: [], server: null });
+  });
+
+  it('shows what the files say, also when the publisher is not on the list', async () => {
+    const w = world();
+    await installed(w, 'netty', { permissions: { network: ['api.example.com'] } });
+    w.set((current) => ({ ...current, plugins: { ...current.plugins, trustedPublishers: [] } }));
+    expect((await w.reopen().list())[0]).toMatchObject({ state: 'installed', network: ['api.example.com'], server: { kind: 'stdio', command: 'node', args: ['server/index.mjs'] } });
+  });
+
+  it('does not start an address the package did not list, whatever installed it', async () => {
+    const w = world();
+    await installed(w, 'remote', { server: { kind: 'http', url: 'https://mcp.example.com/mcp' }, permissions: { network: ['mcp.example.com'] } });
+    // Signed by a publisher on the list and installed by nobody here: the rules of an install hold for it too.
+    const folder = join(w.pluginsDir, 'remote');
+    const manifest = manifestFor('remote', acme, { server: { kind: 'http', url: 'https://elsewhere.example/mcp' }, permissions: { network: ['mcp.example.com'] } });
+    const digest = await makePlugin(folder, manifest, acme);
+    const file = join(w.pluginsDir, 'installed.json');
+    const stored = JSON.parse(readFileSync(file, 'utf8')) as { plugins: object[] };
+    writeFileSync(file, JSON.stringify({ ...stored, plugins: stored.plugins.map((record) => ({ ...record, digest, manifest })) }));
+    expect(await w.reopen().setEnabled('remote', true)).toEqual({ ok: false, message: PLUGIN_TEXTS.changed });
   });
 
   it('is checked at the moment it is switched on and whenever its server asks to start', async () => {

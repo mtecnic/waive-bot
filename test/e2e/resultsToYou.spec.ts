@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { MOCK_DISCORD_TOKEN, startMockDiscord } from '../fixtures/mockDiscord';
+import { MOCK_DISCORD_APPLICATION_ID, MOCK_DISCORD_TOKEN, startMockDiscord } from '../fixtures/mockDiscord';
 import type { MockDiscord, MockUser } from '../fixtures/mockDiscord';
 import { closeApp, closeCurrent, launch, onClose } from './harness';
 import { answerApprovalInline, auditLines, auditOnce, openPlace, send, turnOver, waitForPicker } from './helpers';
@@ -37,7 +37,7 @@ test('the owner switches it on in the form, the task runs, and its result arrive
     hostOverrides: TICK,
     // Off on a new bot; the owner has let this one set up tasks.
     bot: { tools: ['schedule_task'] },
-    settings: { integrations: { discord: { allowedUserIds: [OWNER.id], allowedUserNames: { [OWNER.id]: 'Sam' } } } },
+    settings: { integrations: { discord: { applicationId: MOCK_DISCORD_APPLICATION_ID, allowedUserIds: [OWNER.id], allowedUserNames: { [OWNER.id]: 'Sam' } } } },
     env: { WAIVEBOT_TEST_DISCORD_API: mock.apiBase },
     server: {
       script: [
@@ -128,7 +128,7 @@ test('a result that ended while Discord could not be reached waits through a res
   const env = { WAIVEBOT_TEST_DISCORD_API: mock.apiBase };
   const first = await launch({
     hostOverrides: TICK,
-    settings: { integrations: { discord: { allowedUserIds: [OWNER.id], allowedUserNames: { [OWNER.id]: 'Sam' }, ownerUserId: OWNER.id } } },
+    settings: { integrations: { discord: { applicationId: MOCK_DISCORD_APPLICATION_ID, allowedUserIds: [OWNER.id], allowedUserNames: { [OWNER.id]: 'Sam' }, ownerUserId: OWNER.id } } },
     env,
     server: { script: [{ when: mentions('Go through the orders'), text: LONG }, { when: mentions('Go through the orders'), text: 'Nothing new since.' }] },
   });

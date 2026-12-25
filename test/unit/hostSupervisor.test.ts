@@ -221,6 +221,26 @@ describe('the supervisor and a request that has to wait for a person', () => {
   });
 });
 
+describe('the supervisor and the protected places', () => {
+  it('answers with the app\'s own data and the places of keys, and with nothing when they cannot be worked out', async () => {
+    const w = await start({});
+    w.child.say({ type: 'policy.protected', requestId: 'places' });
+    await settle();
+    const [answer] = w.child.of('policy.protected');
+    expect(answer?.requestId).toBe('places');
+    expect(answer?.paths).toEqual(expect.arrayContaining([dir, join(dir, 'home', '.ssh')]));
+    // Another bot's folder is the owner's to share: only what no bot may ever read is in the list.
+    expect(answer?.paths).not.toContain(join(dir, 'docs', 'waivebot', 'assistant'));
+    w.stop();
+
+    const broken = await start({}, { policyEnv: null as never });
+    broken.child.say({ type: 'policy.protected', requestId: 'places' });
+    await settle();
+    expect(broken.child.of('policy.protected')).toEqual([{ type: 'policy.protected', requestId: 'places', paths: null }]);
+    broken.stop();
+  });
+});
+
 describe('the supervisor and a button pressed on Discord', () => {
   const press = { userId: '600000000000000001', channelId: '500000000000000001', messageId: '900000000000000001', guild: false, channelType: 1, customId: 'wba:o:ap-00000000-0000-4000-8000-000000000000:abcdefghijklmnopqrstuvwxyzABCDEF' };
 

@@ -27,6 +27,7 @@ import { MemoryView } from './features/memory/MemoryView';
 import { ReminderBar } from './features/reminders/ReminderBar';
 import { RoutinesView } from './features/routines/RoutinesView';
 import { SettingsPanel } from './features/settings/SettingsPanel';
+import { RestoredNotice } from './features/backup/RestoredNotice';
 import { UpdateNotice } from './features/updates/UpdateNotice';
 import { NavRail } from './shell/NavRail';
 import { ShellHeader } from './shell/ShellHeader';
@@ -195,6 +196,7 @@ export function App() {
         <NavRail />
         <div className="shell-main">
           <StartupNotices />
+          <RestoredNotice />
           <PausedNotice />
           <UpdateNotice />
           <RoutineNotices />

@@ -47,7 +47,7 @@ function run(
   return { state, effects };
 }
 
-function requestIdOf(effects: SetupEffect[], type: 'check-token' | 'connect' | 'disconnect'): number {
+function requestIdOf(effects: SetupEffect[], type: 'check-token' | 'connect' | 'reconnect' | 'disconnect'): number {
   const found = [...effects].reverse().find((e) => e.type === type);
   if (found === undefined || !('requestId' in found)) throw new Error(`no ${type} effect`);
   return found.requestId;
@@ -532,6 +532,34 @@ describe('discord setup: replacing the token', () => {
     expect(result.state.step).toBe('invite');
     expect(result.state.changingToken).toBe(false);
     expect(botNameOf(result.state)).toBe('Second bot');
+  });
+});
+
+describe('discord setup: connecting again with the saved token', () => {
+  const off = resume(discordOff(), PLACED);
+
+  it('is one click on a bot that was switched off, and shows no token', () => {
+    expect([off.step, off.switchedOff]).toEqual(['token', true]);
+    const asked = run(off, [{ type: 'reconnect' }], PLACED);
+    expect(asked.effects).toEqual([{ type: 'reconnect', requestId: requestIdOf(asked.effects, 'reconnect') }]);
+    expect(asked.state.token.kind).toBe('connecting');
+    const online = status('online', { botName: 'Shopkeeper' });
+    const result = run(asked.state, [{ type: 'connect-result', requestId: requestIdOf(asked.effects, 'reconnect'), status: online }], PLACED);
+    expect([result.state.step, result.state.switchedOff]).toEqual(['invite', false]);
+    expect(result.effects).toContainEqual({ type: 'publish-status', status: online });
+  });
+
+  it('says why when the saved token does not work any more, and can be tried again', () => {
+    const asked = run(off, [{ type: 'reconnect' }], PLACED);
+    const refused = run(asked.state, [{ type: 'connect-result', requestId: requestIdOf(asked.effects, 'reconnect'), status: status('off', { error: 'no such token' }) }], PLACED);
+    expect(refused.state).toMatchObject({ step: 'token', switchedOff: true, token: { kind: 'failed', error: 'no such token' } });
+    expect(run(refused.state, [{ type: 'reconnect' }], PLACED).effects).toHaveLength(1);
+  });
+
+  it('is not there for a bot that was never set up, nor while a call is under way', () => {
+    expect(run(run(resume(discordOff(), FRESH), [{ type: 'next' }]).state, [{ type: 'reconnect' }]).effects).toEqual([]);
+    expect(run(off, [{ type: 'reconnect' }, { type: 'reconnect' }], PLACED).effects).toHaveLength(1);
+    expect(run(off, [{ type: 'disconnect', forget: true }, { type: 'reconnect' }], PLACED).effects).toHaveLength(1);
   });
 });
 

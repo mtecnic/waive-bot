@@ -11,6 +11,7 @@ import { removeTempDirAsync } from '../fixtures/platform';
 import type { ClientPort, ParentPortLike } from '../../src/agent-host/mainLink';
 import { ApprovalInbox } from '../../src/main/approvals/inbox';
 import { AuditLog } from '../../src/main/audit/auditLog';
+import { protectedPaths } from '../../src/main/policy/protectedPaths';
 import { resolveSandboxPolicy } from '../../src/main/policy/sandboxPolicy';
 import { runJob } from '../../src/parser-child/run';
 import type { ApprovalItem } from '../../src/shared/approvals';
@@ -581,6 +582,8 @@ class FakeMain implements ParentPortLike {
         }
         return reply({ type: 'policy.sandbox', policy });
       }
+      case 'policy.protected':
+        return reply({ type: 'policy.protected', paths: protectedPaths(this.policyEnv).deny });
       case 'event':
         this.events.push(m);
         return;

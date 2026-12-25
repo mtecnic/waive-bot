@@ -477,3 +477,70 @@ describe('Vault: scoped secrets (mailboxes, connectors, sign-in client secrets)'
     expect(await readdir(dir)).toEqual([]);
   });
 });
+
+describe('Vault on the way into a backup and out of one', () => {
+  let from: string;
+  let to: string;
+  beforeEach(async () => {
+    from = await mkdtemp(join(tmpdir(), 'waivebot-vault-from-'));
+    to = await mkdtemp(join(tmpdir(), 'waivebot-vault-to-'));
+  });
+  afterEach(async () => {
+    await rm(from, { recursive: true, force: true });
+    await rm(to, { recursive: true, force: true });
+  });
+
+  it('hands out every secret with its destination, and fills an empty vault with them', async () => {
+    const old = new Vault(from, new FakeCipher());
+    await old.setSecret('openai', 'sk-one', 'https://api.openai.com');
+    await old.setScopedSecret('mailbox', 'office', 'mail-secret', 'imap.example.com:993');
+    await old.setSecret('unbound', 'sk-two');
+    await old.setScopedSecret('relay', 'device', 'pairing', 'relay');
+    const out: { key: string; value: string; boundTo?: string }[] = [];
+    // A new object: nothing of it was released before.
+    const again = new Vault(from, new FakeCipher());
+    expect(await again.exportEach((secret) => Promise.resolve(void out.push(secret)), (key) => key.startsWith('relay:'))).toEqual([]);
+    expect(out).toEqual([
+      { key: 'openai', value: 'sk-one', boundTo: 'https://api.openai.com' },
+      { key: 'mailbox:office', value: 'mail-secret', boundTo: 'imap.example.com:993' },
+      { key: 'unbound', value: 'sk-two' },
+    ]);
+    expect([...again.releasedValues()]).toEqual(expect.arrayContaining(['sk-one', 'mail-secret', 'sk-two']));
+
+    const cipher = new FakeCipher();
+    cipher.generation = 7;
+    const fresh = new Vault(to, cipher);
+    expect(await fresh.importAll(out)).toBe(3);
+    // Locked by this vault's own cipher, and only for the destination it was bound to.
+    expect(Object.values(await readVaultFile(to)).every((data) => Buffer.from(data, 'base64').toString('utf8').startsWith('g7:'))).toBe(true);
+    const reopened = new Vault(to, cipher);
+    expect(await reopened.getSecret('openai', 'https://api.openai.com')).toBe('sk-one');
+    expect(await reopened.getSecret('openai', 'https://evil.example')).toBeNull();
+    expect(await reopened.getSecret('unbound', 'https://api.openai.com')).toBeNull();
+  });
+
+  it('names what it could not decrypt and goes on with the rest', async () => {
+    const vault = new Vault(from, new FakeCipher());
+    await vault.setSecret('openai', 'sk-one', 'a');
+    await vault.setSecret('other', 'sk-two', 'b');
+    const file = join(from, 'vault.json');
+    const entries = JSON.parse(await readFile(file, 'utf8')) as Record<string, { data: string }>;
+    entries['openai'] = { data: Buffer.from('from another PC').toString('base64') };
+    await writeFile(file, JSON.stringify(entries));
+    const out: string[] = [];
+    expect(await new Vault(from, new FakeCipher()).exportEach((secret) => Promise.resolve(void out.push(secret.key)), () => false)).toEqual(['openai']);
+    expect(out).toEqual(['other']);
+  });
+
+  it('is not filled when it holds something, without secure storage, or with keys the app does not make', async () => {
+    const full = new Vault(from, new FakeCipher());
+    await full.setSecret('openai', 'sk-one', 'a');
+    await expect(full.importAll([{ key: 'other', value: 'x' }])).rejects.toThrow('empty vault');
+    const locked = new FakeCipher();
+    locked.availableNow = false;
+    await expect(new Vault(to, locked).importAll([{ key: 'other', value: 'x' }])).rejects.toBeInstanceOf(VaultUnavailableError);
+    const vault = new Vault(to, new FakeCipher());
+    expect(await vault.importAll([{ key: 'made:up', value: 'x' }, { key: '__proto__', value: 'x' }, { key: '../x', value: 'x' }, { key: 'integration:else', value: 'x' }, { key: 'empty', value: '' }, { key: 'good', value: 'y', boundTo: 'z' }])).toBe(1);
+    expect(Object.keys(await readVaultFile(to))).toEqual(['good']);
+  });
+});

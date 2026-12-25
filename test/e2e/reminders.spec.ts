@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { MOCK_DISCORD_TOKEN, startMockDiscord } from '../fixtures/mockDiscord';
+import { MOCK_DISCORD_APPLICATION_ID, MOCK_DISCORD_TOKEN, startMockDiscord } from '../fixtures/mockDiscord';
 import type { MockUser } from '../fixtures/mockDiscord';
 import { closeApp, closeCurrent, launch, onClose } from './harness';
 import { answerApprovalInline, auditOnce, chatRequests, openPlace, send, turnOver, waitForPicker } from './helpers';
@@ -73,7 +73,7 @@ test('the owner writes one on the form and has them sent to their direct message
   onClose(() => mock.stop());
   const { page, dir } = await launch({
     hostOverrides: TICK,
-    settings: { integrations: { discord: { allowedUserIds: [OWNER.id], allowedUserNames: { [OWNER.id]: 'Sam' }, ownerUserId: OWNER.id } } },
+    settings: { integrations: { discord: { applicationId: MOCK_DISCORD_APPLICATION_ID, allowedUserIds: [OWNER.id], allowedUserNames: { [OWNER.id]: 'Sam' }, ownerUserId: OWNER.id } } },
     env: { WAIVEBOT_TEST_DISCORD_API: mock.apiBase },
     server: { script: [] },
   });

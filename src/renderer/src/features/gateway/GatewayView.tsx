@@ -58,18 +58,9 @@ function StatusLine({ platform, status, botName, showError = true }: { platform:
   );
 }
 
-/** The three steps for a platform that is not connected. */
-function Setup({ platform, status, onStatus }: { platform: GatewayPlatform; status: GatewayStatus | undefined; onStatus: (status: GatewayStatus) => void }) {
-  const words = PLATFORM_COPY[platform];
-  const two = platform === 'slack';
-  const pageUrl = words.pageUrl;
-  const [token, setToken] = useState('');
-  const [token2, setToken2] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [pageRefused, setPageRefused] = useState(false);
+/** Whether a token for the platform is saved on this PC. Asked again each time the bot changes state. */
+function useSavedToken(platform: GatewayPlatform, state: GatewayStatus['state'] | undefined): [boolean, (saved: boolean) => void] {
   const [hasSaved, setHasSaved] = useState(false);
-
   useEffect(() => {
     let live = true;
     window.waivebot.gateway.hasToken(platform).then(
@@ -81,7 +72,20 @@ function Setup({ platform, status, onStatus }: { platform: GatewayPlatform; stat
     return () => {
       live = false;
     };
-  }, [platform, status?.state]);
+  }, [platform, state]);
+  return [hasSaved, setHasSaved];
+}
+
+/** The three steps for a platform that is not connected. */
+function Setup({ platform, status, onStatus, hasSaved, onForgotten }: { platform: GatewayPlatform; status: GatewayStatus | undefined; onStatus: (status: GatewayStatus) => void; hasSaved: boolean; onForgotten: () => void }) {
+  const words = PLATFORM_COPY[platform];
+  const two = platform === 'slack';
+  const pageUrl = words.pageUrl;
+  const [token, setToken] = useState('');
+  const [token2, setToken2] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [pageRefused, setPageRefused] = useState(false);
 
   const connect = (): void => {
     const bot = token.trim();
@@ -113,7 +117,7 @@ function Setup({ platform, status, onStatus }: { platform: GatewayPlatform; stat
       .disconnect(platform, true)
       .then(
         (next) => {
-          setHasSaved(false);
+          onForgotten();
           onStatus(next);
         },
         () => setError(gatewayCopy.disconnectFailed),
@@ -340,6 +344,18 @@ function PlatformCard({ settings, platform, status, onStatus, refresh }: { setti
   // as one long form. The steps stay open once opened, and are shown without asking when a connection failed.
   const [open, setOpen] = useState(false);
   const steps = !running && (open || state === 'error');
+  const [hasSaved, setHasSaved] = useSavedToken(platform, status?.state);
+  const [reconnecting, setReconnecting] = useState(false);
+  const [notReached, setNotReached] = useState(false);
+  // A bot that was switched off, by the owner or by a restored backup, comes back with one click: its token is still here.
+  const reconnect = (): void => {
+    setReconnecting(true);
+    setNotReached(false);
+    window.waivebot.gateway
+      .reconnect(platform)
+      .then(onStatus, () => setNotReached(true))
+      .finally(() => setReconnecting(false));
+  };
   return (
     <section className="gw-card dc-settings" data-testid={`gateway-card-${platform}`} data-open={running || steps ? 'true' : 'false'}>
       <div className="gw-card-head">
@@ -350,12 +366,18 @@ function PlatformCard({ settings, platform, status, onStatus, refresh }: { setti
           </span>
         )}
         <span className="spacer" />
+        {!running && hasSaved && (
+          <button type="button" className="primary" data-testid={`gateway-reconnect-${platform}`} disabled={reconnecting} onClick={reconnect}>
+            {reconnecting ? <Spinner /> : null} {reconnecting ? gatewayCopy.connecting : gatewayCopy.reconnect}
+          </button>
+        )}
         {!running && state !== 'error' && (
-          <button type="button" className={open ? undefined : 'primary'} data-testid={`gateway-open-${platform}`} aria-expanded={open} onClick={() => setOpen(!open)}>
+          <button type="button" className={open || hasSaved ? undefined : 'primary'} data-testid={`gateway-open-${platform}`} aria-expanded={open} onClick={() => setOpen(!open)}>
             {open ? gatewayCopy.hideSteps : gatewayCopy.setUp}
           </button>
         )}
       </div>
+      {notReached && <p className="inline-error">{gatewayCopy.connectFailed}</p>}
       {/* Who answers here and who may write: on the card it is about. */}
       <p className="muted gw-card-facts" data-testid={`gateway-summary-${platform}`}>
         {cardFacts(settings, platform)}
@@ -364,7 +386,7 @@ function PlatformCard({ settings, platform, status, onStatus, refresh }: { setti
         <>
           <Untested platform={platform} />
           <AnsweringBot settings={settings} platform={platform} />
-          {running ? <Connected settings={settings} platform={platform} status={status} onStatus={onStatus} refresh={refresh} /> : <Setup platform={platform} status={status} onStatus={onStatus} />}
+          {running ? <Connected settings={settings} platform={platform} status={status} onStatus={onStatus} refresh={refresh} /> : <Setup platform={platform} status={status} onStatus={onStatus} hasSaved={hasSaved} onForgotten={() => setHasSaved(false)} />}
         </>
       )}
     </section>

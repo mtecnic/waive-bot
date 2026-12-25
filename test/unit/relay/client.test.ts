@@ -592,6 +592,8 @@ describe('relay client against the mock relay', () => {
   it('comes back after the relay drops the connection', async () => {
     const r = rig();
     await online(r);
+    // Online says that the first hello was sent. Dropped before the relay has read it, it is lost, and there are never two.
+    await relay.waitFor(() => relay.hellos.length === 1);
     relay.dropConnections();
     await relay.waitFor(() => relay.connections() === 2 && relay.hellos.length === 2 && r.client.status().state === 'online');
     expect(relay.hellos[0]).toBe(relay.hellos[1]);

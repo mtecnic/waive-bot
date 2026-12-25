@@ -233,6 +233,8 @@ interface GatewayConnection {
   open: boolean;
 }
 
+/** The application the stand-in says its bot is. Settings that have people in them before the bot connects need it: without it, they belong to nobody's bot. */
+export const MOCK_DISCORD_APPLICATION_ID = '100000000000000002';
 export const MOCK_DISCORD_TOKEN = 'mock-bot-token.abcDEF123456.zyxwvu-987654321_ABC';
 
 export class MockDiscord {
@@ -285,7 +287,7 @@ export class MockDiscord {
       username: 'waivebot-test',
       bot: true,
     };
-    this.applicationId = opts.applicationId ?? '100000000000000002';
+    this.applicationId = opts.applicationId ?? MOCK_DISCORD_APPLICATION_ID;
     this.guilds = opts.guilds ?? [];
     this.heartbeatIntervalMs = opts.heartbeatIntervalMs ?? 45_000;
     this.server = createServer((req, res) => void this.handleHttp(req, res));

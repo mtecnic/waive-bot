@@ -59,7 +59,7 @@ export interface Rig {
 
 export function rig(
   connector: DatabaseConnector,
-  options: { decide?: Decide; credential?: ConnectorCredential | null; tunnel?: TunnelOpener; handler?: DatabaseHandlerOptions; botTools?: string[] } = {},
+  options: { decide?: Decide; credential?: ConnectorCredential | null; tunnel?: TunnelOpener; protectedPlaces?: string[] | null; handler?: DatabaseHandlerOptions; botTools?: string[] } = {},
 ): Rig {
   let stored: DatabaseConnector | null = connector;
   const bot = { ...defaultBot(), tools: options.botTools ?? connectorToolNames({ ...connector, allowWrites: true }) };
@@ -76,6 +76,7 @@ export function rig(
       return Promise.resolve(options.credential === undefined ? {} : options.credential);
     },
     tunnel: options.tunnel ?? NO_TUNNEL,
+    protectedPlaces: () => Promise.resolve(options.protectedPlaces === undefined ? ['/nowhere/protected'] : options.protectedPlaces),
     settings,
     now: () => new Date('2026-06-01T00:00:00.000Z'),
     log: () => undefined,

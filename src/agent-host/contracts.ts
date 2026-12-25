@@ -69,6 +69,12 @@
  * | relay/state.json, relay/usage.json           | main       | Paired devices (public parts only) and counters against plan  |
  * |                                              |            | limits. Keys are in the vault                                 |
  * | signin/revoked.json                          | main       | Read only: sign-ins the app must no longer use                |
+ * | backup/state.json                            | main       | How the last restore went and what is left to do; the page    |
+ * |                                              |            | shows it                                                      |
+ * | restore/<id>/, restore.json                  | main       | A backup that was opened, and the note that it is put in      |
+ * |                                              |            | place at the next start                                       |
+ * | before-restore-<time>/                       | main       | What this PC had before a restore. Never deleted by the app   |
+ * | audit-earlier/<time>/                        | main       | The activity log of the PC a restored backup came from        |
  * | <workspace>/research/<slug>/                 | host       | A bot's research folder (brief, notes, sources), inside the   |
  * |                                              |            | bot's own folder                                              |
  *

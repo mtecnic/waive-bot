@@ -1,0 +1,59 @@
+/* "Backup and moving" in Settings. */
+
+[data-testid='settings-backup'] h4 {
+  margin: var(--space-3) 0 var(--space-1);
+}
+
+[data-testid='restore-contents'] h5 {
+  margin: var(--space-2) 0 var(--space-1);
+  font-size: inherit;
+}
+
+[data-testid='settings-backup'] form,
+[data-testid='restore-contents'] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+[data-testid='settings-backup'] form p,
+[data-testid='restore-contents'] p,
+[data-testid='restore-contents'] ul {
+  margin: 0;
+}
+
+[data-testid='restore-contents'] li + li {
+  margin-top: var(--space-1);
+}
+
+/* What is left to do comes in a few groups, which stand apart. */
+.backup-again {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* The words above the field, so that both fields begin at the same edge. */
+.backup-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+/* A tick with more than one line beside it stays at the first. */
+[data-testid='restore-places'] label {
+  align-items: flex-start;
+  flex-wrap: nowrap;
+  margin-top: var(--space-2);
+}
+
+/* Paths have no blanks to break at. */
+[data-testid='settings-backup'] li,
+[data-testid='restore-places'] span,
+[data-testid='last-restore'] {
+  overflow-wrap: anywhere;
+}
+
+[data-testid='restore-places'] .row > button {
+  margin-top: var(--space-2);
+}

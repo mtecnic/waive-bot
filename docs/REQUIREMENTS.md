@@ -1479,6 +1479,60 @@ The owner asked for true automation with Git and approved both as settings that 
 
 **Tests.** See ARCHITECTURE.md, 25.2. **Never tried on a Windows desktop, with a real model or against a real Git server.**
 
+## A backup in one locked file, and moving to a new PC (2026-12-25)
+
+Until now, moving to a new PC meant starting over: the data folder cannot simply be copied, because saved keys and passwords are locked to the PC they were saved on. Now Settings has a section "Backup and moving". Everything waivebot holds goes into one file locked with a password, and comes back out of it on this PC or on another. How it is built is in `ARCHITECTURE.md` section 27, what the file protects and what not in `SECURITY.md`.
+
+**What it does.**
+
+- *Making.* A password typed twice, a window of the system for the place, one file. The files in the bots' own folders come along with a tick, which is off as the app comes; the page says first how much they add. It shows progress, can be cancelled, and says at the end what is and what is not inside.
+- *Restoring.* The owner sees what is inside before anything changes: when it was made and on which kind of system, which bots with which level, how many conversations, mailboxes and keys, which scheduled tasks are on and what starts each, which add-ons and coding programs it has with their command line or address, every address that will be reached, which account counts as the owner on each messaging service, how many files go into which new folder, and which of the folders it names are on this PC. The owner ticks the ones to use again; nothing is ticked beforehand. Then "Replace what is on this PC". The app starts again in the restored state.
+- *Afterwards.* All bots are paused. A bar says once to close waivebot on the old PC before pressing Resume. Settings keeps the list of what is left to do, and says where the folder is with what was here before.
+
+**What was decided.**
+
+- *A file never gives a yes.* What a backup holds may be shown and offered. A permission, a trust or a place on the PC comes from a click of the owner on this PC.
+- *Nothing that lets something run without asking travels.* That is more than the folder `approvals/`: rules for sending mail, ticks for spreadsheets, accepted risks, "run without the container" and a higher level in a single conversation are taken out of the settings and conversations too.
+- *What else counted as a yes is taken back when a backup is opened, and named.* The levels "Trusted" and "Full auto" (they come back as "Auto inside its folder"), internet access of a bot, the two settings for Git by learned rule, trusted publishers, skills that were approved, the people whose mail could do more in a task, what people and places on messaging services may do and see, results sent to a chat, variables of the PC for add-ons, and what was added to the command line of a coding program. Files from mail that the owner had given to a bot belong here too.
+- *What came out of a file is not used as it is.* The databases for tasks and drafts are made anew by the app, from the rows it can read. Of what was sent every line is kept, but without the number the mail service gave it, because by that number the app would take a mail for the owner's own words.
+- *File names are exact.* One that only looks like a name the app knows makes the whole file one that waivebot did not make. A backup being made does not fail for that: the name is written as the app writes it (`agents.md` becomes `AGENTS.md`), and what is then there twice is left out and named.
+- *What stays on is on the page, or it is off.* There is room for 50 addresses and 50 tasks. What finds none is switched off when the backup is opened, and counted.
+- *A messaging bot keeps its people only when it is known to be the same one:* by the token that was saved, or by the same id on both sides. Else it starts with nobody. This holds for every connecting, not only after a restore.
+- *What a package runs is read from its signed files,* never from the list of what is installed. One whose list says something else is blocked.
+- *What starts, connects or lets somebody in is off after every restore.* A pause holds the bots, not the programs and connections around them, and whoever knows the password can write a backup by hand. Section 27.7 of the architecture has a table of everything the app begins with: off, held by the pause, shown, or harmless. A messaging bot comes back with one click, "Connect again", which is new for one that was switched off by hand as well.
+- *Finding memory by meaning is off after a restore,* and the model for it is picked again. It would send every line of memory to a service the file names, as soon as the owner presses Resume. Its index is not in a backup and is made anew.
+- *Mailboxes, model services and connections stay on.* A mailbox has no switch in the app, so one that came back switched off could only be connected anew. Mailboxes and model services are only read from when the app starts, and connections are reached when a bot uses them or by a click on their page.
+- *Words from the file are shown as names only.* In quotes, cut, on one line, without hidden characters, and limited in number. What is to be installed is named only when the app knows the program. What the file says about itself counts by codes from a closed list.
+- *Nothing in the words of the file is told before Resume,* reminders that were in the bar included. They are kept, and shown then.
+- *Nothing happens twice.* Mail waiting for a yes becomes a draft, tasks whose time has passed are noted as missed, and results and events waiting to be sent or worked on are dropped or held.
+- *Folders are never taken over silently.* One that is on this PC is offered, and nothing is ticked beforehand. The bots' files go into new folders where the app keeps those of its bots, never to a place the backup names, never into a folder that is there, and never into one that a bot of this PC works in: other programs may start what lies in it, and a list of such places would have no end. Of a link the page shows where it leads, and that is what is used. Protected places are not offered.
+- *A SQLite file in a protected place is never opened,* whoever chose it: the app's own data, keys, a browser's profile. Another bot's folder is not one of these, because one bot may keep a database that another one reads.
+- *A restore that is put back leaves nothing a bot could work with.* The files for the bots' folders are moved beside what this PC had, never deleted. On another disk they are renamed where they are and not copied, because no window is there yet and a copy needs time and room. On a PC without secure storage a "No" moves nothing, and the owner is told where the files are.
+- *The old activity log comes along as a record.* It is not joined to the log of this PC, whose chain would no longer prove anything.
+- *One table says what each entry of the data folder is.* A test fails when the app starts to use one that the table does not name.
+- *No compression, and no pause while a backup is made.* Section 27 says why.
+
+**Left out.** Backups by schedule, a backup of single bots, joining a backup with what is already here, keeping it in an online storage, and moving the browser's sign-ins.
+
+**Not proven.** All of it ran on one Linux machine, and the automatic tests on GitHub's Windows machine as well. Not tried: a Windows PC in daily use (files other programs hold open, long paths, its own secure storage), macOS, a real move between two PCs, folders on another disk, network folders, and a data folder that has grown for months. The largest file tried had 1.5 GB: ten seconds to make, fourteen to open.
+
+**Requirement whose status changed:** none.
+
+**Tests.** `test/unit/backup/`, `test/unit/gateway/sameBot.test.ts`, `test/unit/plugins/`, `test/unit/vault.test.ts` and `test/e2e/backup.spec.ts`. Each thing that is taken back or switched off has a test that fails when that is left out; this was tried for each. **Existing tests changed on purpose:**
+
+- `test/e2e/helpers.ts` lists the calls of the page, `contract.spec.ts` sends six more malformed calls (112 with the two of finding by meaning), and `testOverrides.test.ts` knows the new test switch.
+- `discordApprovals`, `reminders`, `resultsToYou`, `telegramOwner` and `screenshots` start with people in the settings before the bot connects for the first time. They now name the bot's id as well, because without it the bot starts with nobody.
+- `pluginStore.test.ts` and `pluginsModel.test.ts`: a package says what it runs from its files.
+- The backup's own tests: no folder is ticked beforehand, files go into new folders, and a level above "Auto inside its folder" comes back as that. The end-to-end test about folders became two. Since names from the file stand in quotes, `copy.test.ts` and `backup.spec.ts` expect them there; where nothing is offered the page now says "Not on this PC, or a place bots are kept out of".
+- After the fourth look: files out of the backup never go into the folder of a bot this PC has, so `aside.test.ts` expects them beside it, and `databases.test.ts` expects sent mails to be numbered from one.
+- `connectorsDb/handler.test.ts` compares with the full name of a file, as the system gives it. The first run on Windows failed there, because a folder can have a short name as well; the app was right.
+- `relay/client.test.ts` waits until the first hello has been read before it drops the connection. On a busy machine it could be lost, and the test then waited for a second one that never came. This has nothing to do with the backup; it came up in the same runs.
+- The rigs for connections (`connectorsDb`, `connectorsFiles`, `connectors`, `placeholders1c`), for reminders and for the scorecard (`test/evals/runner.ts`) answer the new questions, which places are protected and whether the bots are paused. No expectation in them changed.
+
+**A fourth independent look,** at the fixes of the third, found nothing that lets a file made by hand get a yes, reach a secret or lose data. Four smaller things are changed: a made-up row number after which no task would have run any more; a database that names so many tables that the app stands still while it is opened; and two moments in which a bot the owner has could have worked in the folder with the backup's files, between "Replace what is on this PC" and the restart, and after a restore that was put back while that folder was in use. Each has a test that fails without the change.
+
+**Runs on 2026-12-25,** on one Linux machine, after the fourth look and together with finding memory by meaning: both type checks, lint and `npm run build` clean; 11,059 unit tests passed, 90 skipped, 2 marked to do; 11 of 11 evals; the whole end-to-end suite, 316 passed, 14 skipped.
+
 ## Finding memory by meaning (2026-12-25)
 
 A bot that was asked "What did the customer in Bern complain about?" did not find the note "Mrs. Keller was unhappy with the late delivery" when the two share no word. Now the owner can pick a model for it on the Memory page, and a search finds such lines as well. It adds to M10. Tested against a stand-in with fixed vectors only: **no real embedding model has been tried, so how well it finds things is not known.**

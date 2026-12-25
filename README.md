@@ -603,6 +603,31 @@ Gaps: no version has been published yet, so there is nothing it could tell you a
 
 State: Works (tested here, against a stand-in)
 
+### A backup, and moving to a new PC
+
+In Settings, under "Backup and moving".
+
+1. **Make a backup.** Type a password twice (at least 12 characters) and choose where to save the file. Everything waivebot holds goes into this one locked file: bots and settings, saved keys and passwords, conversations, memory, tasks, reminders and drafts. With a tick, the files in the bots' own folders too; the page says first how much that adds. Write the password down and keep it apart from the file. **Without it nobody can open the file, us included.**
+2. **Close waivebot on the old PC** (Quit in the icon's menu). With both running, both would answer messages and run your tasks twice.
+3. **Restore on the new PC.** Install waivebot, choose the file and type the password. Before anything changes you see: what is inside, how much each bot may do without asking, which tasks go on and what starts them, the add-ons and coding programs with what they start or where they connect, every address waivebot will connect to, and who counts as you on Discord, Telegram and Slack. Tick the folders on this PC your bots may use again; one button ticks all of them. Then press "Replace what is on this PC". waivebot closes and opens again with what was in the backup.
+4. **All bots are paused, and some things are off.** Go through the list of what is left to do, then press Resume.
+
+The files of your bots go into new folders, and the page says where. waivebot puts nothing into a folder that is there already. A bot whose folder you did not tick works in a new one of its own.
+
+These are off after every restore, also on the same PC, and you switch on again what you use: add-ons, coding programs, Discord, Telegram and Slack (one click each, "Connect again"), the built-in model runner, voice and quick entry, starting tasks from other programs, signing in with ChatGPT, and sending traces.
+
+You allow these again after every restore: whatever could happen without asking, a level above "Auto inside its folder", internet access of a bot, skills you had approved, publishers of packages you trust, and what people on Discord, Telegram and Slack may do. A task that took orders by mail from people you had named is off until you name them again. The list says which of these you had. Trusted folders, sign-ins in the bots' browser and paired devices are said again too.
+
+On a new PC you also download the models again, and choose the folders that are not there. Mailboxes stay connected and are fetched again. A mail that was waiting for your yes comes back as a draft.
+
+Only restore a backup you made yourself. The page shows the names of the tasks but not what they or your bots are told to do, and after Resume the bots do what is in the file.
+
+What was on the PC before a restore is kept in a folder beside it. waivebot never deletes it, and Settings says where it is.
+
+Gaps: the automatic tests pass on Linux and Windows, but nobody has used it by hand on a Windows PC, and it was never tried between two real PCs. There is no backup by schedule.
+
+State: Works (tested here)
+
 ### Bringing a Hermes or OpenClaw setup across
 
 Hermes and OpenClaw are two other open-source agent apps. There is no screenshot of this part.
@@ -680,6 +705,7 @@ This is the single reference for the state of every feature. The tour sections a
 | Desktop control | Interface only | No driver for any system |
 | Docker for commands | Interface only | Never run against Docker |
 | Hermes and OpenClaw import | Tested against mock services only | Hand-written folders only |
+| Backup in one locked file, and moving to a new PC | Works (tested here) | Automatic tests on Linux and Windows only; never used by hand on a Windows PC or between two real PCs. No backup by schedule |
 | Traces and the friction report | Works (tested here) | Sending traces out was tried against a stand-in only |
 | A Windows service, or anything that runs while the app does not | Not built | The app stays in the notification area instead; when it quits, everything stops |
 | Windows command container | Works (tested here), on the hosted Windows CI runner only | Release-blocking until tried on real desktops (Windows 10 and 11, arm64, per-user tool installs, security products) |

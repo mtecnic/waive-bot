@@ -3,9 +3,9 @@ import type { Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseTelegramApprovalData } from '../../src/shared/telegramDm';
-import { MOCK_DISCORD_TOKEN, startMockDiscord } from '../fixtures/mockDiscord';
+import { MOCK_DISCORD_APPLICATION_ID, MOCK_DISCORD_TOKEN, startMockDiscord } from '../fixtures/mockDiscord';
 import type { MockDiscord } from '../fixtures/mockDiscord';
-import { MOCK_TELEGRAM_TOKEN, startMockTelegram } from '../fixtures/mockTelegram';
+import { MOCK_TELEGRAM_BOT_ID, MOCK_TELEGRAM_TOKEN, startMockTelegram } from '../fixtures/mockTelegram';
 import type { MockTelegram, TelegramBotMessage } from '../fixtures/mockTelegram';
 import { closeApp, closeCurrent, launch, onClose } from './harness';
 import { auditLines, auditOnce, HOST_TAP_ENV, openPlace, profileText, readSettings, readWorkspaceFile, send, sentToHost, settingsReachedHost, toolCard, turnOver, waitForPicker } from './helpers';
@@ -29,7 +29,7 @@ const mentions = (text: string) => (body: unknown): boolean => JSON.stringify((b
 const labels = (message: TelegramBotMessage): string[] => (message.keyboard ?? []).flat().map(({ text }) => text);
 
 const person = (over: Record<string, unknown> = {}): Record<string, unknown> => ({ userId: String(OWNER.id), name: 'Sam', approvedAt: '2026-01-01T00:00:00.000Z', ...over });
-const discord = { allowedUserIds: [ON_DISCORD.id], allowedUserNames: { [ON_DISCORD.id]: 'Sam' }, ownerUserId: ON_DISCORD.id };
+const discord = { applicationId: MOCK_DISCORD_APPLICATION_ID, allowedUserIds: [ON_DISCORD.id], allowedUserNames: { [ON_DISCORD.id]: 'Sam' }, ownerUserId: ON_DISCORD.id };
 const overrides = (mock: MockTelegram) => ({ telegramApiBase: mock.apiBase, gatewayPollMs: 50, schedulerTickMs: 200 });
 const resultRows = (dir: string): string[] => auditLines(dir).filter((line) => line['action'] === 'send-result').map((line) => `${String(line['status'])}: ${String(line['detail'])}`);
 
@@ -61,7 +61,7 @@ test('the owner switches it on under Telegram, a bot asks, a stranger’s press 
   onClose(() => mock.stop());
   onClose(() => other.stop());
   const { app, page, server, dir, workspaceDir } = await launch({
-    settings: { integrations: { telegram: { senders: [person()] }, discord: { ...discord, approvalsInDm: true } } },
+    settings: { integrations: { telegram: { botUserId: String(MOCK_TELEGRAM_BOT_ID), senders: [person()] }, discord: { ...discord, approvalsInDm: true } } },
     env: { ...HOST_TAP_ENV, WAIVEBOT_TEST_DISCORD_API: other.apiBase },
     hostOverrides: overrides(mock),
     server: { script: [{ toolCalls: [write('note.txt', FILE_BODY)] }] },
@@ -141,7 +141,7 @@ test('the owner asks in their own chat: the bot waits for the button there and t
   const { page, workspaceDir } = await launch({
     // The owner gave themselves tools on Telegram, and said yes to a bot that reads messages, keeps notes and answers outside.
     bot: { allowRiskyCombination: true },
-    settings: { integrations: { telegram: { senders: [person(tools)], ownerUserId: String(OWNER.id), approvalsInDm: true, allowTools: true } } },
+    settings: { integrations: { telegram: { botUserId: String(MOCK_TELEGRAM_BOT_ID), senders: [person(tools)], ownerUserId: String(OWNER.id), approvalsInDm: true, allowTools: true } } },
     hostOverrides: overrides(mock),
     server: { script: [{ toolCalls: [write('from-chat.txt', FILE_BODY)] }, { text: 'I wrote the note you asked for.' }, { toolCalls: [write('late.txt', FILE_BODY)] }] },
   });
@@ -183,7 +183,7 @@ test('a result goes to the places ticked on the form, Telegram and Discord each 
   onClose(() => mock.stop());
   onClose(() => other.stop());
   const { page, dir } = await launch({
-    settings: { integrations: { telegram: { senders: [person()], ownerUserId: String(OWNER.id) }, discord } },
+    settings: { integrations: { telegram: { botUserId: String(MOCK_TELEGRAM_BOT_ID), senders: [person()], ownerUserId: String(OWNER.id) }, discord } },
     env: { WAIVEBOT_TEST_DISCORD_API: other.apiBase },
     hostOverrides: overrides(mock),
     server: { script: [{ when: mentions('Add up the orders'), text: 'Three orders came in, 240 euros in all.\n/start see [the list](https://shop.example/orders?today=1)' }, { when: mentions('Add up the orders'), text: 'A second briefing.' }] },

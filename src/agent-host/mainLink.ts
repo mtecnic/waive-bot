@@ -495,6 +495,16 @@ export class MainLink {
     }
   }
 
+  /** The places nothing is opened in for a bot (src/main/policy/protectedPaths.ts). Null when main did not say: then nothing that depends on them is opened. */
+  async protectedPlaces(): Promise<string[] | null> {
+    try {
+      const response = await this.request((requestId) => ({ type: 'policy.protected', requestId }), 'policy.protected');
+      return response.type === 'policy.protected' ? response.paths : null;
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * The certificate authorities of this computer's own store, as main read them (Windows only). Empty when main
    * cannot say. What comes back is checked by the caller: each entry has to parse as a certificate.
@@ -1004,6 +1014,12 @@ export class MainLink {
         const parsed = SandboxPolicy.nullable().safeParse(raw.policy ?? null);
         // A policy that does not parse is no policy: the server is then not started rather than run uncontained.
         this.settle(raw.requestId, { type: 'policy.service', requestId: raw.requestId, policy: parsed.success ? parsed.data : null });
+        return;
+      }
+      case 'policy.protected': {
+        if (typeof raw.requestId !== 'string') return;
+        const paths = Array.isArray(raw.paths) && raw.paths.length > 0 && raw.paths.every((entry: unknown): entry is string => typeof entry === 'string' && entry !== '') ? raw.paths : null;
+        this.settle(raw.requestId, { type: 'policy.protected', requestId: raw.requestId, paths });
         return;
       }
       case 'system.trustRoots': {

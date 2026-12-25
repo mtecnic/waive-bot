@@ -1023,6 +1023,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         return released.reason === 'not-answering' ? 'not-answering' : null;
       },
       tunnel: createTunnelOpener({ log }),
+      protectedPlaces: () => link.protectedPlaces(),
       settings: getSettings,
       now,
       log,
