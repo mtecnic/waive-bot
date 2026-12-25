@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import type { Server } from 'node:net';
 import { homedir } from 'node:os';
@@ -74,6 +74,33 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
   const canaryInProfile = join(homedir(), `wb-canary-${String(process.pid)}-${String(Date.now())}.txt`);
   const CANARY = `canary-${String(Date.now())}-do-not-read`;
 
+  /**
+   * Where the time of a start went, told afterwards from what it left behind, in milliseconds after it was asked for:
+   * the folder Windows makes for a new container, the access entry a file of the workspace was given, and what the
+   * shell itself said about its start and its end. A measurement only: what cannot be read is left out.
+   */
+  const wayThereAndBack = (asked: number, back: number, fileInWorkspace: string, stdout: string): string => {
+    const steps: string[] = [];
+    const tell = (what: string, at: () => number | undefined): void => {
+      let when: number | undefined;
+      try {
+        when = at();
+      } catch {
+        // Not there, or not to be read by this account.
+      }
+      steps.push(`${what} ${when === undefined || Number.isNaN(when) ? '?' : String(Math.round(when - asked))}`);
+    };
+    tell('container made', () => {
+      const packages = join(process.env.LOCALAPPDATA ?? '', 'Packages');
+      const made = readdirSync(packages).filter((name) => /^waivebot\./i.test(name)).map((name) => statSync(join(packages, name)).birthtimeMs);
+      return made.filter((at) => at >= asked && at <= back).sort((a, b) => a - b)[0];
+    });
+    tell('rights given', () => statSync(fileInWorkspace).ctimeMs);
+    tell('shell started', () => Number(/wb-diag clock: started=(\d+)/.exec(stdout)?.[1]));
+    tell('shell done', () => Number(/wb-diag clock: .*ended=(\d+)/.exec(stdout)?.[1]));
+    tell('back', () => back);
+    return steps.join(', ');
+  };
   const policyIn = (name: string, over: Partial<SandboxPolicy> = {}): SandboxPolicy => {
     const dir = join(base, name);
     mkdirSync(join(dir, 'workspace'), { recursive: true });
@@ -234,10 +261,13 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
         step('written'),
         'Get-Content -LiteralPath made51.txt | Select-Object -First 1;',
         step('read'),
-        "[Console]::Out.WriteLine('wb-diag steps: before-the-prelude=' + [string]$wbSince + $wbSteps)",
+        "[Console]::Out.WriteLine('wb-diag steps: before-the-prelude=' + [string]$wbSince + $wbSteps);",
+        "$wbZero = [DateTime]::SpecifyKind([DateTime]'1970-01-01', [DateTimeKind]::Utc);",
+        "[Console]::Out.WriteLine('wb-diag clock: started=' + [string][int64]([System.Diagnostics.Process]::GetCurrentProcess().StartTime.ToUniversalTime() - $wbZero).TotalMilliseconds + ' ended=' + [string][int64]([DateTime]::UtcNow - $wbZero).TotalMilliseconds)",
       ].join(' ');
       const asked = Date.now();
       const result = await runner51.run({ shell: 'powershell', command, timeoutMs: 90_000 }, policy, never());
+      console.log(`[winContainerReal.test] Windows PowerShell inside the container, the way there and back: ${wayThereAndBack(asked, Date.now(), join(policy.workspaceRoot, 'seen.txt'), result.stdout)}`);
       console.log(`[winContainerReal.test] Windows PowerShell inside the container, a first everyday command: ${String(result.durationMs)} ms (${String(Date.now() - asked)} with what the app does around it), exit ${String(result.exitCode)}\n${containedDiagnosticLines(result.stdout).join('\n')}`);
       expect(result.exitCode, `${told(result)}\n${lines.join('\n')}`).toBe(0);
       // Commands that were loaded by name of file need no look through the module folders. The first real run

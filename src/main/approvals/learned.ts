@@ -3,7 +3,8 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { AuditInput } from '../../shared/audit';
-import { atomAuditKey, atomCovers, atomKey, domainAtom, LEARN_MAX_COUNT, LEARN_MIN_GAP_MS, LearnedAtom, LearnedRule, LEARNED_RULE_IDLE_DAYS } from '../../shared/learnedTrust';
+import { isPlainBranchName } from '../../shared/gitTrust';
+import { atomAuditKey, atomCovers, atomKey, domainAtom, LEARN_MAX_COUNT, LEARN_MIN_GAP_MS, LearnedAtom, LearnedRule, LEARNED_PUSH_DAILY_CAP, LEARNED_RULE_IDLE_DAYS } from '../../shared/learnedTrust';
 import type { AuditLog } from '../audit/auditLog';
 import { writeFileAtomic } from '../fsRetry';
 import { quarantineFile, readFileIfExists } from '../settingsStore';
@@ -32,6 +33,8 @@ const FILE_NAME = 'learned.json';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_RULES = 2000;
 const MAX_STREAKS = 5000;
+/** More than every bot there can be (64) could use up in a day, several times over. */
+const MAX_PUSHES = 10_000;
 
 const Streak = z.object({
   botId: z.string().min(1).max(64),
@@ -40,6 +43,10 @@ const Streak = z.object({
   answers: z.array(z.string().max(64)).max(LEARN_MAX_COUNT),
 });
 type Streak = z.infer<typeof Streak>;
+
+/** One push that went by rule. ISO 8601. */
+const Push = z.object({ botId: z.string().min(1).max(64), at: z.string().max(64) });
+type Push = z.infer<typeof Push>;
 
 /**
  * The file as a whole. Each rule and each count is read by itself afterwards: one whose shape this build does
@@ -50,6 +57,11 @@ const LearnedFile = z.object({
   version: z.union([z.literal(1), z.literal(STORE_VERSION)]),
   rules: z.array(z.unknown()).max(MAX_RULES),
   streaks: z.array(z.unknown()).max(MAX_STREAKS),
+  /**
+   * The pushes that went by rule lately, for the daily limit. Read as a whole: a list that is there and cannot be
+   * read makes the file unreadable, so the limit is never lost while a rule stays in force. Added later.
+   */
+  pushes: z.array(Push).max(MAX_PUSHES).default([]),
   /** What each rule's bot and mailbox looked like when this was last written, so a change can be noticed after a restart. */
   seen: z.object({ workspaces: z.record(z.string().max(64), z.string().max(4096)), mailboxes: z.record(z.string().max(64), z.string().max(320)) }).prefault({ workspaces: {}, mailboxes: {} }),
 });
@@ -75,6 +87,8 @@ export interface LearnedSurroundings {
   mailboxes: ReadonlyMap<string, string>;
   /** Which bot may send from which mailbox now, as "<botId>|<mailboxId>". Left out: not looked at. */
   maySend?: ReadonlySet<string>;
+  /** Whether the owner has it switched on that a push can be learned. Left out: not looked at. */
+  gitPush?: boolean;
 }
 
 const streakKey = (botId: string, atom: LearnedAtom): string => `${botId}\u0000${atomKey(atom)}`;
@@ -82,6 +96,7 @@ const streakKey = (botId: string, atom: LearnedAtom): string => `${botId}\u0000$
 export class LearnedTrust {
   private ruleList: LearnedRule[] = [];
   private readonly streaks = new Map<string, Streak>();
+  private pushes: Push[] = [];
   private seen: LearnedFile['seen'] = { workspaces: {}, mailboxes: {} };
   private writing: Promise<void> = Promise.resolve();
 
@@ -95,6 +110,7 @@ export class LearnedTrust {
   async load(): Promise<void> {
     this.ruleList = [];
     this.streaks.clear();
+    this.pushes = [];
     this.seen = { workspaces: {}, mailboxes: {} };
     let raw: string | null;
     try {
@@ -129,6 +145,7 @@ export class LearnedTrust {
       if (streak.success && keeps(streak.data.atom)) this.streaks.set(streakKey(streak.data.botId, streak.data.atom), { ...streak.data, answers: [...streak.data.answers] });
       else dropped += 1;
     }
+    this.pushes = parsed.pushes.map((entry) => ({ ...entry }));
     this.seen = { workspaces: { ...parsed.seen.workspaces }, mailboxes: { ...parsed.seen.mailboxes } };
     if (dropped > 0 || earlier) await this.save().catch(logFault);
     if (dropped > 0) {
@@ -280,6 +297,29 @@ export class LearnedTrust {
     return made;
   }
 
+  /** How many pushes of this bot went by rule within the last 24 hours. */
+  pushesLately(botId: string): number {
+    const now = this.deps.now().getTime();
+    return this.pushes.filter((entry) => entry.botId === botId && lately(entry, now)).length;
+  }
+
+  /**
+   * Takes one place against the daily limit of pushes by rule. False when the limit is reached, and when the
+   * place could not be written down: a push nobody counted is one the limit does not hold for.
+   */
+  async takePush(botId: string): Promise<boolean> {
+    const now = this.deps.now();
+    if (this.pushesLately(botId) >= LEARNED_PUSH_DAILY_CAP) return false;
+    this.pushes = [...this.pushes.filter((entry) => lately(entry, now.getTime())), { botId, at: now.toISOString() }].slice(-MAX_PUSHES);
+    try {
+      await this.save();
+      return true;
+    } catch (err) {
+      logFault(err);
+      return false;
+    }
+  }
+
   /** A rule answered a request: when, and one more use. Best effort; the answer does not wait for the file. */
   noteUsed(rules: readonly LearnedRule[]): void {
     const at = this.deps.now().toISOString();
@@ -294,16 +334,18 @@ export class LearnedTrust {
    * are not ones a rule may run under just then, learning was switched off, a file on the message is not the
    * bot's own). A no still unlearns: every rule and count of this bot that `matches` is gone. Wider than
    * `noteDenied`, because all that is known is who the message was for or where the command was to run.
+   * `ofOtherBots`: what goes of what the other bots learned. Only for a push: that no is about the folder.
    */
-  async forget(botId: string, matches: (atom: LearnedAtom) => boolean): Promise<LearnedRule[]> {
-    const removed = this.ruleList.filter((rule) => rule.botId === botId && matches(rule.atom));
+  async forget(botId: string, matches: (atom: LearnedAtom) => boolean, ofOtherBots: (atom: LearnedAtom) => boolean = () => false): Promise<LearnedRule[]> {
+    const goes = (entry: { botId: string; atom: LearnedAtom }): boolean => (entry.botId === botId ? matches(entry.atom) : ofOtherBots(entry.atom));
+    const removed = this.ruleList.filter(goes);
     let changed = removed.length > 0;
     if (changed) {
       const gone = new Set(removed.map((rule) => rule.id));
       this.ruleList = this.ruleList.filter((rule) => !gone.has(rule.id));
     }
     for (const [key, streak] of [...this.streaks]) {
-      if (streak.botId === botId && matches(streak.atom)) {
+      if (goes(streak)) {
         this.streaks.delete(key);
         changed = true;
       }
@@ -328,7 +370,8 @@ export class LearnedTrust {
 
   /**
    * Drops what no longer has ground to stand on: rules and counts of a bot that was removed; Git rules and
-   * counts of a bot whose own folder is another one now; mail rules and counts of a mailbox that is gone, has
+   * counts of a bot whose own folder is another one now; rules and counts for a push once the owner switched
+   * those off (switching them on again starts from nothing); mail rules and counts of a mailbox that is gone, has
    * another address, or that the bot may no longer send from. Called at start and whenever settings change.
    */
   async reconcile(now: LearnedSurroundings): Promise<void> {
@@ -338,6 +381,7 @@ export class LearnedTrust {
         const before = this.seen.workspaces[botId];
         const current = now.workspaces.get(botId);
         if (before !== undefined && current !== before) return 'the bot’s folder was changed';
+        if (atom.kind === 'push' && now.gitPush === false) return 'sending with Git without asking was switched off';
       }
       if (atom.type === 'mail') {
         const before = this.seen.mailboxes[atom.mailboxId];
@@ -408,7 +452,7 @@ export class LearnedTrust {
   }
 
   private save(): Promise<void> {
-    const snapshot: LearnedFile = { version: STORE_VERSION, rules: this.ruleList, streaks: [...this.streaks.values()], seen: this.seen };
+    const snapshot: LearnedFile = { version: STORE_VERSION, rules: this.ruleList, streaks: [...this.streaks.values()], pushes: this.pushes, seen: this.seen };
     const text = `${JSON.stringify(snapshot, null, 2)}\n`;
     const write = async (): Promise<void> => {
       await mkdir(this.deps.dir, { recursive: true });
@@ -434,15 +478,23 @@ export class LearnedTrust {
 
 /**
  * Whether a stored pattern is still one this build would make. A Git rule for fetching names its address with
- * the scheme, and over ssh with the user ("https://host/path", "ssh://user@host/path"); a rule for looking or
- * changing names none. An ssh address without its user is from a version that did not tell two users on one
- * computer apart: the rule is dropped, and what it covered asks again.
+ * the scheme, and over ssh with the user ("https://host/path", "ssh://user@host/path"), and one for a push also
+ * its branch; a rule for looking or changing names neither. An ssh address without its user is from a version
+ * that did not tell two users on one computer apart: the rule is dropped, and what it covered asks again.
  */
 function stillAPattern(atom: LearnedAtom): boolean {
   // A mail rule names an address in plain printable characters (or "@domain").
   if (atom.type === 'mail') return /^[\x21-\x7e]+$/.test(atom.to);
   if (atom.type !== 'git') return true;
-  return atom.kind === 'fetch' ? atom.remote !== undefined && /^(https:\/\/|ssh:\/\/[^/@]+@)/.test(atom.remote) : atom.remote === undefined;
+  const addressed = atom.remote !== undefined && /^(https:\/\/|ssh:\/\/[^/@]+@)/.test(atom.remote);
+  if (atom.kind === 'push') return addressed && atom.branch !== undefined && isPlainBranchName(atom.branch);
+  return (atom.kind === 'fetch' ? addressed : atom.remote === undefined) && atom.branch === undefined;
+}
+
+/** Whether a push still counts for the daily limit. A time that cannot be read, or one in the future (the clock was set back), counts. */
+function lately(entry: Push, nowMs: number): boolean {
+  const at = Date.parse(entry.at);
+  return !Number.isFinite(at) || nowMs - at < DAY_MS;
 }
 
 /** Whether a rule has gone unused for too long. A time that cannot be read counts as too long ago. */

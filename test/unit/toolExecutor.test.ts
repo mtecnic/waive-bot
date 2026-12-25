@@ -1275,7 +1275,7 @@ describe('executor: a Git command that goes by a learned rule has its folder to 
     writer.end();
     await first;
     await until(() => command.began() === 1);
-    expect(h.requests[1]?.facts).toEqual({ outsideContainer: true, folderQuiet: true });
+    expect(h.requests[1]?.facts).toEqual({ outsideContainer: true, folderQuiet: true, untrusted: { other: true, mailFrom: [] } });
     // Now the folder is the command's. What only reads goes on; what writes waits.
     const [third, look] = [h.execute('writer'), h.execute('looker')];
     await until(() => reader.began() === 1);
@@ -1295,7 +1295,7 @@ describe('executor: a Git command that goes by a learned rule has its folder to 
     const first = h.execute('writer');
     await until(() => writer.began() === 1);
     const r = await h.execute('command');
-    expect(h.requests[1]?.facts).toEqual({ outsideContainer: true, folderQuiet: false });
+    expect(h.requests[1]?.facts).toEqual({ outsideContainer: true, folderQuiet: false, untrusted: { other: true, mailFrom: [] } });
     expect(r).toMatchObject({ ok: false, status: 'policy_refused', summary: 'Not run: something else is at work in this folder' });
     expect(r.modelText).toContain('Send the call again');
     expect(command.began()).toBe(0);
@@ -1384,7 +1384,7 @@ describe('executor: a Git command that goes by a learned rule has its folder to 
     await until(() => save.began() === 2);
     const pushing = own.execute('push');
     await until(() => push.began() === 1);
-    expect(own.requests[0]?.facts).toEqual({ outsideContainer: true, folderQuiet: false });
+    expect(own.requests[0]?.facts).toEqual({ outsideContainer: true, folderQuiet: false, untrusted: { other: true, mailFrom: [] } });
     push.end();
     save.end();
     expect([(await pushing).status, (await again).status]).toEqual(['ok', 'ok']);
@@ -1583,6 +1583,28 @@ describe('what a conversation has taken in from outside, sent along with a reque
     // Inside the container with the network off it stays what it was.
     const inside = tool('run_it', { contentKind: 'command', run: fine });
     expect(await untrustedAfter([inside], ['run_it'], { policy: { botId: 'assistant', workspaceRoot: '/ws', network: { mode: 'off' } } })).toMatchObject({ untrusted: { other: false } });
+  });
+
+  it('a Git command the main process let through by rule, and of which it said that it prints only Git\'s own words, does not count; nothing else gets that by saying so', async () => {
+    const run = (approved: Partial<Extract<ApprovalDecision, { outcome: 'approved' }>>, spec: Partial<AnyToolSpec> = {}) => {
+      const outside = tool('run_it', { effect: 'write', contentKind: 'command', approval: () => Promise.resolve(descriptor({ command: 'git add -A' }, { facts: { outsideContainer: true } })), run: () => Promise.resolve({ ok: true, modelText: 'done', summary: 'ran', meta: { outside: 'content' as const } }), ...spec });
+      const decide: Decide = (input, signal) => ({ ...(approve()(input, signal) as Extract<ApprovalDecision, { outcome: 'approved' }>), ...approved });
+      return { outside, decide };
+    };
+    const after = async (made: ReturnType<typeof run>): Promise<unknown> => {
+      const h = harness([made.outside, sender], { ctx: { turnState: newConversation() }, decide: made.decide });
+      const first = await h.execute('run_it');
+      expect(first.ok).toBe(true);
+      // The request for the command itself says what the conversation had read by then: a push is judged by it.
+      expect(h.requests[0]?.facts).toEqual({ outsideContainer: true, folderQuiet: true, untrusted: { other: false, mailFrom: [] } });
+      await h.execute('send_it');
+      return h.requests.at(-1)?.facts;
+    };
+    expect(await after(run({ via: 'rule', ownWords: true }))).toMatchObject({ untrusted: { other: false, mailFrom: [] } });
+    expect(await after(run({ via: 'rule' }))).toMatchObject({ untrusted: { other: true } });
+    expect(await after(run({ via: 'user' }))).toMatchObject({ untrusted: { other: true } });
+    // A tool that reads from outside stays one, whatever the decision says.
+    expect(await after(run({ via: 'rule', ownWords: true }, { contentKind: 'external' }))).toMatchObject({ untrusted: { other: true } });
   });
 
   it('L2: a call to the outside that failed counts as well, because what the other side answered reaches the model', async () => {

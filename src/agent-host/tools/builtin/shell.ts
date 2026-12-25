@@ -8,7 +8,7 @@ import { RUNNER_TEXTS } from '../../sandbox/runner';
 import { statusLine } from '../guardrails';
 import { LIST_IT_NOTE, NO_OTHER_WAY_NOTE, PERMANENT_NOTE, REFUSAL_PREFIX, RETRY_NOTE, RefusedBeforeAsking, refusalText } from '../refusals';
 import { commandKind, commandTiming, deriveTimeout, timingWorkspaceId } from './commandTiming';
-import { botWritableRoots, commandUsesGit, gitNeedsOutside } from './gitRoute';
+import { botWritableRoots, commandUsesGit, gitMayRunAlone, gitNeedsOutside } from './gitRoute';
 import { classifyCommand, FINDING_DESCRIPTIONS } from './shellClassifier';
 import type { CommandClassification, CommandPart } from './shellClassifier';
 
@@ -59,7 +59,7 @@ export const OUTSIDE_CONTAINER_RULE_PREFIX = 'shell:outside-container:';
 
 /** The sentences the approval card shows for such a command. Fixed text: nothing of the command is in them. */
 export const GIT_OUTSIDE_REASON =
-  'This is a Git command, and it will run OUTSIDE the protective container. On Windows, Git cannot start inside the container, because a program in there is not allowed to open the “NUL” device that Git needs. So this command runs as an ordinary program under your account: it can read and change whatever your account can, and it can use the internet. That goes for every part of the command line, not only for Git. The app still starts it in the bot’s folder, stops it at its time limit, and switches off Git’s hooks. You are asked about such a command every time, unless you chose to stop being asked for this kind of Git command in this folder after allowing it several times in a row (a push, and a command that can throw work away, are asked about every time). There is no “Always allow” for it, and it never runs in scheduled or unattended work.';
+  'This is a Git command, and it will run OUTSIDE the protective container. On Windows, Git cannot start inside the container, because a program in there is not allowed to open the “NUL” device that Git needs. So this command runs as an ordinary program under your account: it can read and change whatever your account can, and it can use the internet. That goes for every part of the command line, not only for Git. The app still starts it in the bot’s folder, stops it at its time limit, and switches off Git’s hooks. You are asked about such a command every time, unless you chose to stop being asked for this kind of Git command in this folder after allowing it several times in a row (a command that can throw work away is asked about every time, and so is a push, unless you switched on in Settings that a push can stop asking too). There is no “Always allow” for it, and it never runs in scheduled or unattended work, unless you switched on in Settings that Git goes on while you are away.';
 
 /**
  * Refusals that only this tool gives. Fixed texts in the same form as every
@@ -234,6 +234,8 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
     // the container, and only on the owner's yes for this one command (gitRoute.ts), or, while the owner is at
     // the app, by a rule the main process learned from the owner's own answers. With nobody present there is
     // nobody to give that yes and no rule answers either; the request is not left waiting: it is refused here.
+    // Unless the owner switched on that such rules also answer then: the main process is asked, and answers at
+    // once, by a rule or with a no.
     let outside = false;
     if (gitNeedsOutside(capabilities) && typeof ctx.services.runner.runOutside === 'function') {
       try {
@@ -242,7 +244,7 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
         return refused(SHELL_REFUSALS.unclassifiable, 'policy_refused', 'Not run: the command could not be checked');
       }
     }
-    if (outside && ctx.unattended) return refused(SHELL_REFUSALS.gitUnattended, 'policy_refused', 'Not run: Git commands are not run in unattended work on this computer');
+    if (outside && ctx.unattended && !gitMayRunAlone(() => ctx.services.settings())) return refused(SHELL_REFUSALS.gitUnattended, 'policy_refused', 'Not run: Git commands are not run in unattended work on this computer');
 
     const limits = ctx.policy.limits;
     const wanted = args.timeout_seconds !== undefined ? args.timeout_seconds * 1000 : limits.shellTimeoutMs;
@@ -349,9 +351,10 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
       // it changed between the decision and now, the command is not run on the weaker runner: it is refused and
       // can be sent again, when it will be judged, and asked about, as an uncontained command.
       if (prepared.outside) {
-        // The yes was for a run outside a container that Git cannot start in. Unattended work never gets here
-        // (refused above), and is refused again should anything have changed in between.
-        if (ctx.unattended) return { ok: false, status: 'policy_refused', modelText: SHELL_REFUSALS.gitUnattended, summary: 'Not run: Git commands are not run in unattended work on this computer' };
+        // The yes was for a run outside a container that Git cannot start in. Unattended work gets here only
+        // where the owner has switched that on (refused above otherwise), which is looked at again: they may
+        // have switched it off in between.
+        if (ctx.unattended && !gitMayRunAlone(() => ctx.services.settings())) return { ok: false, status: 'policy_refused', modelText: SHELL_REFUSALS.gitUnattended, summary: 'Not run: Git commands are not run in unattended work on this computer' };
         const now = await ctx.services.runner.capabilities().catch(() => null);
         // A rule's yes names the repository it was given for, and the command is held to that one. Without the name it cannot be.
         const unnamed = ctx.allowed?.via === 'rule' && ctx.allowed.repository === undefined;

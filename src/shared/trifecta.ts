@@ -244,8 +244,11 @@ function ownSources(settings: Settings, bot: BotDefinition, facts: TrifectaFacts
   // ----- Ways out the owner does not see each use of -----
   // A Git command that runs outside the Windows container (where Git cannot start inside it) can use the
   // internet whatever the bot's network setting says. It is not counted here, because it is not a way out the
-  // owner does not see: each such command is put to them, nothing is remembered for it, and it never runs
-  // unattended. It stands where an approved send stands.
+  // owner does not see by default: each such command is put to them, or goes by a rule learned from their own
+  // answers, and with nobody present only where they switched that on. It stands where an approved send and a
+  // learned mail rule stand. A push by rule is held to more: it asks as soon as the conversation it belongs to
+  // has read other people's words (main/approvals/learnedGate.ts), and so does every run of a task a bot set up in
+  // such a conversation. What gets past that is a note or a file a bot left for itself earlier (SECURITY.md).
   if (online && tools.has('web_fetch')) add('outbound', 'opens web addresses of its own choosing');
   if (online && tools.has('watch_page')) add('outbound', 'opens web addresses of its own choosing');
   if (online && browser) add('outbound', 'opens and fills in pages in the browser');

@@ -267,6 +267,12 @@ export function gitHardeningArgs(emptyDir: string): string[] {
  *   An empty value does it on Linux and macOS; whether Windows hands an empty variable on is not known, and
  *   where it does not, nothing is lost and nothing gained.
  *
+ * - GIT_NO_REPLACE_OBJECTS=1 and `core.commitGraph=false`: Git takes no other commit in the place of the one that
+ *   is asked for (`refs/replace`), and works out what came before a commit from the commits themselves, not from
+ *   the summary file `objects/info/commit-graph`. Both are files a bot can write, and with either a plain push
+ *   that Git should refuse overwrote the other side's commits (tried, with and without). A loose object file
+ *   rewritten in place does the same and cannot be ruled out from here: Git does not compare it with its name.
+ *
  * What this does NOT cover, and cannot from outside the command: a command line that sets these itself
  * (`git -c core.hooksPath=…`, which the owner sees on the card), and the settings through which a repository
  * can make Git start a program that have no harmless value to pin them to: an alias, a filter, a diff or merge
@@ -313,6 +319,7 @@ export function gitHardeningConfigEnv(emptyDir: string, byRule?: { repository: s
     ['init.templateDir', emptyDir],
     // A forward slash on every system: Git takes it on Windows too, and the value is the same wherever this runs.
     ['core.attributesFile', `${emptyDir}/attributes`],
+    ['core.commitGraph', 'false'],
     // Tidying up after a commit or a fetch is a second Git, which would read the repository's settings anew.
     ...(byRule === undefined ? [] : ([['gc.auto', '0'], ['maintenance.auto', 'false']] as [string, string][])),
   ];
@@ -321,7 +328,7 @@ export function gitHardeningConfigEnv(emptyDir: string, byRule?: { repository: s
     env[`GIT_CONFIG_KEY_${index}`] = key;
     env[`GIT_CONFIG_VALUE_${index}`] = value;
   });
-  return { ...env, GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', PAGER: 'cat', GIT_EDITOR: ':', GIT_SEQUENCE_EDITOR: ':', GIT_ASKPASS: 'echo', GIT_LFS_SKIP_SMUDGE: '1', GIT_PROXY_COMMAND: '', ...(byRule !== undefined ? { GIT_DIR: slashes(join(byRule.repository, '.git')), GIT_WORK_TREE: slashes(byRule.repository) } : {}) };
+  return { ...env, GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', PAGER: 'cat', GIT_EDITOR: ':', GIT_SEQUENCE_EDITOR: ':', GIT_ASKPASS: 'echo', GIT_LFS_SKIP_SMUDGE: '1', GIT_NO_REPLACE_OBJECTS: '1', GIT_PROXY_COMMAND: '', ...(byRule !== undefined ? { GIT_DIR: slashes(join(byRule.repository, '.git')), GIT_WORK_TREE: slashes(byRule.repository) } : {}) };
 }
 
 /** A path the way Git takes it on every system. */

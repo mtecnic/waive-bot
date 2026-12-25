@@ -26,10 +26,21 @@ export const LEARNED_RULE_IDLE_DAYS = 60;
 /** How many messages a day one bot may send from one mailbox by learned rule. The mailbox's own daily ceiling applies as well. */
 export const LEARNED_SEND_DAILY_CAP = 20;
 
-/** The owner's settings for learning: on or off for every bot, and how many answers it takes. */
+/** How often one bot may send with Git by learned rule within any 24 hours. */
+export const LEARNED_PUSH_DAILY_CAP = 20;
+
+/**
+ * The owner's settings for learning: on or off for every bot, and how many answers it takes. The two about Git
+ * widen what a rule may answer, and are off until the owner switches them on. Added later; a file without them
+ * reads as off.
+ */
 export const LearningSettings = z.object({
   enabled: z.boolean().default(true),
   count: z.number().int().min(LEARN_MIN_COUNT).max(LEARN_MAX_COUNT).default(LEARN_DEFAULT_COUNT),
+  /** A push of one branch to one address can be learned like the other kinds of Git command. */
+  gitPush: z.boolean().default(false),
+  /** A learned Git rule also answers while the app's window is away and in work that runs with nobody present. */
+  gitAlone: z.boolean().default(false),
 });
 export type LearningSettings = z.infer<typeof LearningSettings>;
 
@@ -40,8 +51,8 @@ export type LearningSettings = z.infer<typeof LearningSettings>;
  *   message is a reply within a thread to people already on it, and whether it carries attachments.
  * - `message`: one platform and one channel or person there.
  * - `git`: one repository folder inside the bot's folder, one kind of command (looking; changing without
- *   discarding; fetching), and for fetching the one address it comes from, scheme included. Sending (`push`)
- *   is never learned.
+ *   discarding; fetching; sending), for fetching the one address it comes from, scheme included, and for sending
+ *   the one address and the one branch. Sending is learned only where the owner switched that on (`gitPush`).
  */
 export const LearnedAtom = z.discriminatedUnion('type', [
   z.object({
@@ -57,9 +68,11 @@ export const LearnedAtom = z.discriminatedUnion('type', [
     type: z.literal('git'),
     /** The repository folder as it really is on disk. */
     repo: z.string().min(1).max(4096),
-    kind: z.enum(['read', 'local', 'fetch']),
-    /** For `fetch`: the one address it comes from, as "https://host/path" or "ssh://user@host/path". */
+    kind: z.enum(['read', 'local', 'fetch', 'push']),
+    /** For `fetch`: the one address it comes from, as "https://host/path" or "ssh://user@host/path". For `push`: the one it goes to. */
     remote: z.string().min(1).max(2048).optional(),
+    /** For `push`: the one branch, here and there. */
+    branch: z.string().min(1).max(200).optional(),
   }),
 ]);
 export type LearnedAtom = z.infer<typeof LearnedAtom>;
@@ -72,7 +85,8 @@ export function atomKey(atom: LearnedAtom): string {
     case 'message':
       return `message|${atom.platform}|${atom.destination}`;
     case 'git':
-      return `git|${atom.kind}|${atom.remote ?? ''}|${atom.repo}`;
+      // A branch name holds no bar (isPlainBranchName), so the parts cannot run into each other.
+      return `git|${atom.kind}|${atom.remote ?? ''}|${atom.branch !== undefined ? `${atom.branch}|` : ''}${atom.repo}`;
   }
 }
 
@@ -264,6 +278,7 @@ const GIT_KIND_WORDS: Readonly<Record<GitKind, string>> = {
   read: 'Git commands that only look (status, log, diff and the like)',
   local: 'Git commands that change the repository on this PC without throwing anything away (add, commit, switch, merge and the like)',
   fetch: 'Git commands that fetch from another computer (fetch, pull)',
+  push: 'sending with Git (push)',
 };
 
 function folderName(path: string): string {
@@ -301,6 +316,7 @@ export function describeAtoms(atoms: readonly LearnedAtom[], names: DescribeName
     return `${what}${each}, ${first.attachments ? 'with or without attachments from the bot’s own folder' : 'without attachments'}`;
   }
   if (first.type === 'message') return `messages from ${names.botName} to ${first.destination} on ${first.platform}`;
+  if (first.kind === 'push') return `${GIT_KIND_WORDS.push}, by ${names.botName}, of the branch “${first.branch ?? ''}” in the folder “${folderName(first.repo)}”, to ${first.remote ?? ''} only`;
   const where = first.remote !== undefined ? `, from ${first.remote} only` : '';
   return `${GIT_KIND_WORDS[first.kind]} from ${names.botName} in the folder “${folderName(first.repo)}”${where}`;
 }
@@ -314,6 +330,15 @@ export function describeProgress(progress: Pick<LearnProgress, 'count' | 'needed
   const then = progress.automatic === true ? 'the app stops asking for this by itself and tells you' : 'you can stop being asked';
   if (progress.count === 0) return `If you allow this ${times(progress.needed)} in a row, ${then}.`;
   return `Allowed ${times(progress.count)} in a row; ${after} ${then}.`;
+}
+
+/**
+ * What the owner should know before they stop being asked about something, where there is more to know than what it
+ * covers. Null for everything but a push: whether a push only adds is worked out from files the bot can write.
+ */
+export function learnWarning(atoms: readonly LearnedAtom[]): string | null {
+  if (!atoms.some((atom) => atom.type === 'git' && atom.kind === 'push')) return null;
+  return 'The app cannot say what a push carries. And a bot that was tricked could overwrite or delete that branch there, not only add to it, unless the server protects the branch.';
 }
 
 /** Why a request asks although a rule covers it, in the app's own fixed words. */
