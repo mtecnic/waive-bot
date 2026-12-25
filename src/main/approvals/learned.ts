@@ -334,16 +334,18 @@ export class LearnedTrust {
    * are not ones a rule may run under just then, learning was switched off, a file on the message is not the
    * bot's own). A no still unlearns: every rule and count of this bot that `matches` is gone. Wider than
    * `noteDenied`, because all that is known is who the message was for or where the command was to run.
+   * `ofOtherBots`: what goes of what the other bots learned. Only for a push: that no is about the folder.
    */
-  async forget(botId: string, matches: (atom: LearnedAtom) => boolean): Promise<LearnedRule[]> {
-    const removed = this.ruleList.filter((rule) => rule.botId === botId && matches(rule.atom));
+  async forget(botId: string, matches: (atom: LearnedAtom) => boolean, ofOtherBots: (atom: LearnedAtom) => boolean = () => false): Promise<LearnedRule[]> {
+    const goes = (entry: { botId: string; atom: LearnedAtom }): boolean => (entry.botId === botId ? matches(entry.atom) : ofOtherBots(entry.atom));
+    const removed = this.ruleList.filter(goes);
     let changed = removed.length > 0;
     if (changed) {
       const gone = new Set(removed.map((rule) => rule.id));
       this.ruleList = this.ruleList.filter((rule) => !gone.has(rule.id));
     }
     for (const [key, streak] of [...this.streaks]) {
-      if (streak.botId === botId && matches(streak.atom)) {
+      if (goes(streak)) {
         this.streaks.delete(key);
         changed = true;
       }

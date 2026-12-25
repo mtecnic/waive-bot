@@ -836,7 +836,7 @@ export class ApprovalInbox {
     const { git, request } = issued;
     let holds = false;
     try {
-      const found = await this.judgeItem(request, this.deps.now());
+      const found = await this.judgeItem(request, this.deps.now(), undefined, true);
       holds = found !== null && found.judged.held === null && patternKey(found.judged.atoms) === patternKey([git]) && this.deps.learned?.store.covering(request.botId, [git]) != null;
     } catch (err) {
       logFault(err);
@@ -974,14 +974,16 @@ export class ApprovalInbox {
         // rule may run under just now, learning is switched off, a file is not the bot's own), everything of
         // this bot the request could have matched. That last, wider step is taken only for a request learned
         // trust is about in the first place: not one the rule on risky combinations holds, not one from a turn
-        // on a messaging platform, and not a Git command of a kind that is never learned (`couldHaveMatched`).
+        // on a messaging platform (a push in the owner's own conversation there excepted), and not a Git command of
+        // a kind that is never learned (`couldHaveMatched`).
         if (found !== null) await gate.store.noteDenied(item.botId, found.judged.atoms);
         if (shown !== undefined && (found === null || patternKey(shown) !== patternKey(found.judged.atoms))) await gate.store.noteDenied(item.botId, shown);
         // A no to one push is a no to sending from that repository: whatever branch, address or form it had. Where the
-        // app cannot say which repository it was about, it is a no to sending from any.
+        // app cannot say which repository it was about, it is a no to sending from any. It holds for every bot that
+        // works in that folder.
         if ((found === null || isPush(inspected)) && this.learnable(item)) {
-          const matches = gate.couldHaveMatched(asked, inspected);
-          if (matches !== null) await gate.store.forget(item.botId, matches);
+          const matches = gate.couldHaveMatched(asked, inspected, this.inOwnersConversation(asked));
+          if (matches !== null) await gate.store.forget(item.botId, matches, await gate.pushesOfOtherBots(asked, inspected));
         }
       } else if (found !== null && shown !== undefined && patternKey(shown) === patternKey(found.judged.atoms)) {
         // A yes counts only when the request still has the very pattern the card showed. Something changed in
@@ -1017,6 +1019,16 @@ export class ApprovalInbox {
     }
   }
 
+  /** Whether a request comes from the owner's own conversation with the bot on a messaging platform, as this process sees it. */
+  private inOwnersConversation(request: ApprovalRequestInput): boolean {
+    try {
+      return request.sessionId !== undefined && isMessagingSession(request.sessionId) && !request.unattended && this.deps.ownerAtMessaging?.(request) === true;
+    } catch (err) {
+      logFault(err);
+      return false;
+    }
+  }
+
   /** Whether a request is one of the two kinds learned trust is about at all (the same check as when it came in). */
   private learnable(item: ApprovalRequestInput): boolean {
     const reason = mustAlwaysAsk(item);
@@ -1024,12 +1036,12 @@ export class ApprovalInbox {
   }
 
   /** The pattern of a stored request and where it stands, worked out from the request itself; null when it has none. */
-  private async judgeItem(item: ApprovalRequestInput, now: Date, inspected?: Awaited<ReturnType<LearnedGate['inspectGit']>>): Promise<{ judged: Judged; place: LearnPlace } | null> {
+  private async judgeItem(item: ApprovalRequestInput, now: Date, inspected?: Awaited<ReturnType<LearnedGate['inspectGit']>>, admitted = false): Promise<{ judged: Judged; place: LearnPlace } | null> {
     const gate = this.deps.learned;
     if (gate === undefined) return null;
     const place = this.placeOfItem(item);
     if (place === null) return null;
-    const judged = await gate.judge(requestOf(item), place, now, inspected);
+    const judged = await gate.judge(requestOf(item), place, now, inspected, admitted);
     return judged === null ? null : { judged, place };
   }
 

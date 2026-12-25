@@ -1,4 +1,4 @@
-import { access } from 'node:fs/promises';
+import { access, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { ApprovalRequestInput } from '../../shared/approvals';
 import type { BotDefinition } from '../../shared/bots';
@@ -93,6 +93,13 @@ export const isPush = (inspected: GitJudgement | undefined): boolean => inspecte
 
 const LONGEST_LOOK_MS = 5000;
 
+const within = (parent: string, child: string): boolean => {
+  const rel = relative(parent, child);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+};
+/** Whether one of two folders is the other or holds it. */
+const sameTree = (one: string, other: string): boolean => within(one, other) || within(other, one);
+
 /** One name for a whole pattern: two requests are the same pattern exactly when these are equal. */
 export function patternKey(atoms: readonly LearnedAtom[]): string {
   return atoms.map(atomKey).sort().join('\n');
@@ -135,10 +142,13 @@ export class LearnedGate {
    * bot's own run in the app, or a turn that answers people on a messaging platform (somebody writing to the
    * bot there could otherwise make it ask for something to be declined, and so take the owner's rules away);
    * and a Git command of a kind that is never learned (a no to `reset --hard` is a no to that, not to `status`).
+   * One exception on a messaging platform: a push in the owner's own conversation there (`ownersConversation`, which
+   * the main process works out for itself). Nobody else writes in it, and a no to sending is a no to sending.
    * `inspected`: what the look at a Git command's repository found, where the caller has it.
    */
-  couldHaveMatched(request: ApprovalRequestInput, inspected?: GitJudgement): ((atom: LearnedAtom) => boolean) | null {
-    if (request.sessionId === undefined || isMessagingSession(request.sessionId)) return null;
+  couldHaveMatched(request: ApprovalRequestInput, inspected?: GitJudgement, ownersConversation = false): ((atom: LearnedAtom) => boolean) | null {
+    if (request.sessionId === undefined) return null;
+    if (isMessagingSession(request.sessionId) && !(ownersConversation && isPush(inspected))) return null;
     if (request.kind === 'mail-send') {
       const parsed = MailSendPayload.safeParse(request.payload);
       if (!parsed.success) return null;
@@ -157,13 +167,29 @@ export class LearnedGate {
       const cwd = (request.payload as { cwd?: unknown } | null)?.cwd;
       if (typeof cwd !== 'string' || cwd === '') return null;
       const start = inspected.ok ? inspected.atom.repo : resolve(inspected.start ?? cwd);
-      const within = (parent: string, child: string): boolean => {
-        const rel = relative(parent, child);
-        return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
-      };
-      return (atom) => atom.type === 'git' && (!push || atom.kind === 'push') && (within(atom.repo, start) || within(start, atom.repo));
+      return (atom) => atom.type === 'git' && (!push || atom.kind === 'push') && sameTree(atom.repo, start);
     }
     return null;
+  }
+
+  /**
+   * For a push the owner said no to: what other bots learned about sending from the same place. Two bots can be given
+   * one folder, and a no to sending from it is about the folder, not about who asked. The repository it was about, and
+   * where the check could not say which one that is, every one in a folder the asking bot works in.
+   * Only for a request `couldHaveMatched` has an answer for.
+   */
+  async pushesOfOtherBots(request: ApprovalRequestInput, inspected: GitJudgement | undefined): Promise<(atom: LearnedAtom) => boolean> {
+    if (inspected === undefined || !isPush(inspected)) return () => false;
+    let places: string[];
+    if (inspected.ok) places = [inspected.atom.repo];
+    else {
+      const policy = this.deps.policy(request.botId);
+      const folders = policy === null ? [] : [policy.workspaceRoot, ...policy.writablePaths];
+      // A rule names its repository by where it really is on the disk.
+      const real = this.deps.gitFs !== undefined ? (path: string) => (this.deps.gitFs as GitCheckFs).realpath(path) : (path: string) => realpath(path);
+      places = [...folders, ...(await Promise.all(folders.map((folder) => real(folder).catch(() => folder))))];
+    }
+    return (atom) => atom.type === 'git' && atom.kind === 'push' && places.some((place) => sameTree(atom.repo, place));
   }
 
   get store(): LearnedTrust {
@@ -183,15 +209,17 @@ export class LearnedGate {
    * The pattern a request belongs to, or null when it belongs to none: learning is switched off, the request
    * does not come from a bot's own run in the app, the bot is read only, the turn answers people on a
    * messaging platform, or the request is one a rule must never answer (see `mailPattern` and gitCheck.ts).
+   * `admitted`: this very request was let through by its rule already and is only looked at once more before it starts,
+   * so the place it took against the daily limit of pushes is its own.
    */
-  async judge(request: ApprovalRequestInput, place: LearnPlace, now: Date, inspected?: GitJudgement): Promise<Judged | null> {
+  async judge(request: ApprovalRequestInput, place: LearnPlace, now: Date, inspected?: GitJudgement, admitted = false): Promise<Judged | null> {
     const settings = this.deps.settings();
     if (!settings.approvals.learning.enabled || place.bot.learnsTrust === false) return null;
     if (place.level === 'locked' || place.messaging) return null;
     // A request raised from the Mail page or by the app itself is not a bot's run. Only a run has a conversation.
     if (request.sessionId === undefined) return null;
     if (request.kind === 'mail-send' && request.action === 'send') return this.mailPattern(request, place, settings, now);
-    if (request.kind === 'command' && request.action === 'shell' && runsOutsideContainer(request)) return this.gitPattern(request, place, inspected);
+    if (request.kind === 'command' && request.action === 'shell' && runsOutsideContainer(request)) return this.gitPattern(request, place, inspected, admitted);
     return null;
   }
 
@@ -250,7 +278,7 @@ export class LearnedGate {
   }
 
   /** Git outside the container. Everything about the command and its repository is decided in gitCheck.ts. */
-  private async gitPattern(request: ApprovalRequestInput, place: LearnPlace, inspected?: GitJudgement): Promise<Judged | null> {
+  private async gitPattern(request: ApprovalRequestInput, place: LearnPlace, inspected: GitJudgement | undefined, admitted: boolean): Promise<Judged | null> {
     // A rule answers for a Git command only while the owner is at the app, unless they switched on that it also
     // does while they are away. With nobody present, a command no rule answers is refused (inbox.ts).
     const alone = this.learning().gitAlone;
@@ -267,7 +295,7 @@ export class LearnedGate {
       // anybody counts, because no address is "known" to a repository. Nothing reported means nothing is known.
       const read = request.facts?.untrusted;
       if (read === undefined || read.other || read.mailFrom.length > 0) return { atoms: [judged.atom], held: 'untrusted-content' };
-      if (this.deps.store.pushesLately(request.botId) >= LEARNED_PUSH_DAILY_CAP) return { atoms: [judged.atom], held: 'daily-cap' };
+      if (this.deps.store.pushesLately(request.botId) - (admitted ? 1 : 0) >= LEARNED_PUSH_DAILY_CAP) return { atoms: [judged.atom], held: 'daily-cap' };
     }
     // "At the app" is the agent host's word as far as `unattended` goes: a chat the owner started stays attended
     // after they closed the window to the notification area or walked away with it minimised. What the main

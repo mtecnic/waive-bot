@@ -171,7 +171,6 @@ describe('Git command kinds: fetching, and why sending is none', () => {
       ['push -u origin feature/x-1', 'push origin feature/x-1'],
       ['push --set-upstream origin feature', 'push origin feature'],
       ['push -qv --no-verify origin main', 'push origin main'],
-      ['push --dry-run origin main', 'push origin main'],
       ['push -- origin main', 'push origin main'],
       ['push https://example.test/team/site.git main', 'push https://example.test/team/site.git main'],
       ['-C site push origin main', 'push origin main'],
@@ -197,6 +196,10 @@ describe('Git command kinds: fetching, and why sending is none', () => {
       ['push --all origin', 'unknown-option'],
       ['push --branches origin', 'unknown-option'],
       ['push --mirror origin', 'unknown-option'],
+      // Sends nothing: a yes to it is no yes to sending.
+      ['push --dry-run origin main', 'unknown-option'],
+      ['push -n origin main', 'unknown-option'],
+      ['push -un origin main', 'unknown-option'],
       // Overwrites or deletes.
       ['push --force origin main', 'unknown-option'],
       ['push -f origin main', 'unknown-option'],

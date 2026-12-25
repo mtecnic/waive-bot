@@ -47,6 +47,10 @@ let gitFs: GitCheckFs | undefined;
 /** What the main process sees of its own window: shown (true), closed to the notification area or minimised (false), or a fault. */
 let windowShown: (() => boolean) | undefined;
 let longestLookMs: number | undefined;
+/** The conversation on a messaging platform the main process takes for the owner's own, if any. */
+let ownersConversation: string | undefined;
+/** The folder a bot works in. */
+let folders: (botId: string) => string = () => work;
 let serial = 0;
 
 function bot(over: Partial<BotDefinition> = {}): BotDefinition {
@@ -78,13 +82,14 @@ async function start(): Promise<void> {
       store,
       settings: () => settings,
       sendRules,
-      policy: (botId) => (settings.bots.some((entry) => entry.id === botId) ? { workspaceRoot: work, writablePaths: [], scratchDir: join(base, 'scratch'), deniedPaths: [], readOnlyPaths: [], readablePaths: [] } : null),
+      policy: (botId) => (settings.bots.some((entry) => entry.id === botId) ? { workspaceRoot: folders(botId), writablePaths: [], scratchDir: join(base, 'scratch'), deniedPaths: [], readOnlyPaths: [], readablePaths: [] } : null),
       cameFromOutside: (sha256) => Promise.resolve(outsideHashes.has(sha256)),
       ...(gitFs !== undefined ? { gitFs } : {}),
       ...(longestLookMs !== undefined ? { longestLookMs } : {}),
       ...(windowShown !== undefined ? { ownerAtWindow: () => (windowShown as () => boolean)() } : {}),
     }),
     onLearned: (notice) => void notices.push(notice),
+    ...(ownersConversation !== undefined ? { ownerAtMessaging: (request) => request.sessionId === ownersConversation } : {}),
   });
   await inbox.load();
 }
@@ -107,6 +112,8 @@ beforeEach(async () => {
   gitFs = undefined;
   windowShown = () => true;
   longestLookMs = undefined;
+  ownersConversation = undefined;
+  folders = () => work;
   setSettings();
   await start();
 });
@@ -1296,14 +1303,24 @@ describe('a Git push by learned rule, where the owner switched that on', () => {
   it('goes by rule at most so many times in a day, counted per bot and kept over a restart', async () => {
     on();
     await learn(() => push());
-    for (let i = 0; i < LEARNED_PUSH_DAILY_CAP - 1; i += 1) expect(await goesByRule(push()), String(i)).toBe(true);
+    /** Asks, and starts it: the yes is handed in when the command's turn comes. */
+    const started = async (input: ApprovalRequestInput): Promise<boolean> => {
+      const result = await ask(input);
+      return 'decision' in result && result.decision.outcome === 'approved' && result.decision.via === 'rule' && (await inbox.redeem(result.decision.token, input.payload));
+    };
+    for (let i = 0; i < LEARNED_PUSH_DAILY_CAP - 1; i += 1) expect(await started(push()), String(i)).toBe(true);
     await inbox.settled();
     await store.settled();
     await start();
     // Two at the same moment: one of them takes the last place.
     clock += 1000;
-    const both = await Promise.all([ask(push()), ask(push('git push origin main '))]);
+    const last = [push(), push('git push origin main ')];
+    const both = await Promise.all(last.map((input) => ask(input)));
     expect(both.filter((one) => 'decision' in one)).toHaveLength(1);
+    // And the one that took it does start.
+    const at = both.findIndex((one) => 'decision' in one);
+    const taken = both[at] as { decision: ApprovalDecision };
+    expect(taken.decision.outcome === 'approved' && (await inbox.redeem(taken.decision.token, last[at]?.payload))).toBe(true);
     expect(await ask(push())).toMatchObject({ asked: { learn: { held: 'daily-cap' } } });
     // The other kinds do not count, and are not held.
     clock += 25 * 60 * 60 * 1000;
@@ -1349,6 +1366,74 @@ describe('a Git push by learned rule, where the owner switched that on', () => {
     await answer(git('git status && echo done'), DENY);
     await answer(push('git push --force origin main'), ALLOW);
     expect(store.rules()).toHaveLength(3);
+  });
+
+  it('a no in the owner\'s own conversation on a messaging platform counts too, given there or in the window; what somebody else leads to there does not', async () => {
+    on();
+    await learn(() => git('git status'));
+    // Where nothing says whose conversation it is, it is nobody's word.
+    await learn(() => push());
+    await answer(push('git push --force origin main', { other: false, mailFrom: [] }, { sessionId: 'discord-dm-1' }), DENY);
+    expect(store.rules()).toHaveLength(2);
+    await answer(push('git push --force origin main'), DENY);
+    ownersConversation = 'discord-dm-1';
+    await start();
+    for (const place of ['app', 'discord'] as const) {
+      for (const command of ['git push --force origin main', 'git push origin main']) {
+        await learn(() => push());
+        const denied = async (sessionId: string): Promise<void> => {
+          clock += LEARN_MIN_GAP_MS + 60_000;
+          const pending = inbox.request(push(command, { other: false, mailFrom: [] }, { sessionId }), `ref-${serial}`);
+          const item = await waitingItem(1);
+          expect(await inbox.decide(item.id, DENY, place)).toBe(true);
+          await pending;
+          await inbox.settled();
+        };
+        // Somebody else's turn: nobody is asked at all, so there is no answer to count.
+        expect(await ask(push(command, { other: false, mailFrom: [] }, { sessionId: 'discord-9' }))).toMatchObject({ decision: { outcome: 'denied', by: 'policy' } });
+        expect(store.rules(), command).toHaveLength(2);
+        await denied('discord-dm-1');
+        expect(store.rules(), command).toMatchObject([{ atom: { kind: 'read' } }]);
+      }
+    }
+    // A no to looking says nothing about sending there either.
+    await learn(() => push());
+    await answer(git('git status', { sessionId: 'discord-dm-1' }), DENY);
+    expect(store.rules()).toHaveLength(2);
+  });
+
+  it('a no to one bot holds for every bot that works in that folder, and for no other folder', async () => {
+    const other = join(base, 'other');
+    await mkdir(other);
+    setSettings({ learning: { gitPush: true }, bots: [bot(), bot({ id: 'second' }), bot({ id: 'third' })] });
+    folders = (botId) => (botId === 'third' ? other : work);
+    await learn(() => git('git status'));
+    for (const command of ['git push origin main', 'git push --force origin main', 'git push origin main && echo done', 'git push origin $BRANCH']) {
+      await learn(() => push());
+      expect(store.rules(), command).toHaveLength(2);
+      // The third bot works somewhere else: its no takes nothing here.
+      await answer(push('git push origin $BRANCH', { other: false, mailFrom: [] }, { botId: 'third', payload: { ...(push().payload as object), command: 'git push origin $BRANCH', cwd: other } }), DENY);
+      expect(store.rules(), command).toHaveLength(2);
+      await answer(push(command, { other: false, mailFrom: [] }, { botId: 'second' }), DENY);
+      expect(store.rules(), command).toMatchObject([{ botId: 'assistant', atom: { kind: 'read' } }]);
+    }
+    // A no to looking is about the bot that asked, also where the repository gives no pattern at that moment.
+    await learn(() => push());
+    await answer(git('git status', { botId: 'second' }), DENY);
+    await writeFile(join(repo, '.git', 'config'), `${GIT_CONFIG}[alias]\n\tst = status\n`);
+    await answer(git('git status', { botId: 'second' }), DENY);
+    expect(store.rules()).toHaveLength(2);
+  });
+
+  it('a trial run earns nothing: it asks every time, is not counted, and a no to it is a no to sending', async () => {
+    on();
+    for (const command of ['git push --dry-run origin main', 'git push -n origin main']) {
+      for (let i = 0; i < 4; i += 1) expect((await answer(push(command), ALLOW)).item.learn).toBeUndefined();
+      expect(await ask(push())).toMatchObject({ asked: { learn: { count: 0, offered: false } } });
+    }
+    await learn(() => push());
+    await answer(push('git push --dry-run origin main'), DENY);
+    expect(store.rules()).toEqual([]);
   });
 
   it('the form of the line does not save a push rule from a no: another command beside it, a setting given along, a word the app cannot know, text to read, or a start in another folder that leads back here', async () => {

@@ -301,14 +301,15 @@ const NETWORK_SPECS: Readonly<Record<string, { kind: 'fetch'; spec: OptionSpec }
  * A push of one branch that asks for nothing to be overwritten. Not here: everything that forces (`--force`, `--force-with-lease`), deletes
  * (`--delete`, `--prune`), sends more than the one branch (`--all`, `--branches`, `--mirror`, `--tags`,
  * `--follow-tags`), goes elsewhere (`--repo`), names a program on the other side (`--receive-pack`, `--exec`) or
- * hands words to it (`--push-option`), signs, or reaches into submodules.
+ * hands words to it (`--push-option`), signs, or reaches into submodules. Nor a trial run (`--dry-run`, `-n`): the yes to one is no yes
+ * to sending, and three of them would earn the offer to stop asking about the real thing.
  */
 const PUSH_SPEC: OptionSpec = {
   flags: [
-    '--quiet', '--verbose', '--progress', '--no-progress', '--porcelain', '--dry-run', '--set-upstream', '--atomic', '--no-atomic', '--ipv4', '--ipv6', '--no-verify', '--no-follow-tags', '--no-signed', '--thin',
+    '--quiet', '--verbose', '--progress', '--no-progress', '--porcelain', '--set-upstream', '--atomic', '--no-atomic', '--ipv4', '--ipv6', '--no-verify', '--no-follow-tags', '--no-signed', '--thin',
     '--no-thin',
   ],
-  short: 'quvn46',
+  short: 'quv46',
 };
 
 /** A plain name of a branch or tag, as a word on the command line: nothing that forces, deletes, maps or matches. */
