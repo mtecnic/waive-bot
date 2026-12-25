@@ -2,6 +2,8 @@ import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
 import type { CommandRequest } from '../../../shared/sandbox';
 import type { ShellFinding } from '../../../shared/tools';
+import { readPowershell } from './psReader';
+import type { PsDoing, PsWord } from './psReader';
 
 export interface CommandPart {
   /** The text of this part of the command line. */
@@ -90,6 +92,10 @@ interface Word {
    * list written with a comma. The labels do not depend on it; an exact list of arguments does.
    */
   uncertain?: boolean;
+  /** PowerShell, `-Path:value`: how long the name of the parameter is, with its sign. */
+  parameter?: number;
+  /** PowerShell: a block of code. What is in it has been read by itself. */
+  block?: boolean;
 }
 
 interface Nested {
@@ -127,6 +133,14 @@ interface Segment {
   groupFirst: boolean;
   /** Text is fed to the command on its input from the command line itself (a here-string). */
   fed?: boolean;
+  /** PowerShell: one command of a line whose every form is known (psReader.ts), so nothing about its shape is left to find out. */
+  known?: boolean;
+  /** PowerShell: texts in quotes inside the values it works with. */
+  texts?: Word[];
+  /** PowerShell: calls `.Replace(…)` on what may be a file, with places that are only known when it runs. */
+  replaces?: boolean;
+  /** PowerShell: what comes to it through the pipe is not plainly files of the bot's folder. */
+  unknownInput?: boolean;
   /** Only a part of what was written, taken out of an assignment or from behind a wrapper: its arguments are not all that is known of it. */
   excerpt?: boolean;
 }
@@ -1340,6 +1354,13 @@ function forEachPlain(args: string[]): boolean {
   return rest.length === 0 || (rest.length === 1 && PS_PLAIN_MEMBERS.has((rest[0] as string).toLowerCase()));
 }
 
+/** `Set-Variable` and its family, with names that are written down and mean nothing to PowerShell itself. `PSDefaultParameterValues` says which places its commands are given unasked. */
+function plainNames(args: string[]): Labels {
+  const named = args.findIndex((arg) => /^-n(a(m(e)?)?)?$/i.test(arg));
+  const names = (args[named + 1] ?? '').split(',');
+  return names.every((name) => /^[a-z_]\w*$/i.test(name) && !/^(ps|executioncontext$|host$|home$|pwd$)/i.test(name)) ? NONE : OPAQUE;
+}
+
 const CMDLETS: Record<string, Rule> = {
   'foreach-object': { extra: (args) => (forEachPlain(args) ? NONE : OPAQUE) },
   'remove-item': { always: DESTROY, writer: true, recursive: true },
@@ -1408,8 +1429,24 @@ const CMDLETS: Record<string, Rule> = {
   'register-scheduledtask': { always: ['opaque-shell', 'environment-injection'] },
   'register-scheduledjob': { always: ['opaque-shell', 'environment-injection'] },
   'set-executionpolicy': { always: ENV },
-  'set-alias': { always: ENV },
-  'new-alias': { always: ENV },
+  // A name that means something else from then on: what comes behind it is not what it says.
+  'set-alias': { always: ['environment-injection', 'opaque-shell'] },
+  'new-alias': { always: ['environment-injection', 'opaque-shell'] },
+  'import-alias': { always: ['environment-injection', 'opaque-shell'] },
+  // Names that steer PowerShell itself: which places its commands are given unasked, and how it finds a command.
+  'set-variable': { extra: plainNames },
+  'new-variable': { extra: plainNames },
+  'clear-variable': { extra: plainNames },
+  'get-variable': { extra: plainNames },
+  // A drive can stand for functions, other names or the environment: `q:git` is then `alias:git`.
+  'new-psdrive': { always: OPAQUE },
+  // Each of these runs something that stands elsewhere, or later.
+  'invoke-history': { always: OPAQUE },
+  'new-module': { always: OPAQUE },
+  'start-threadjob': { always: OPAQUE },
+  'register-objectevent': { always: OPAQUE },
+  'register-engineevent': { always: OPAQUE },
+  'set-psbreakpoint': { always: OPAQUE },
   'set-item': { writer: true },
   'new-service': { always: ['opaque-shell', 'environment-injection'] },
   'set-service': { always: ENV },
@@ -1502,6 +1539,53 @@ const POWERSHELL_ALIASES: Record<string, string> = {
   help: 'get-help',
   history: 'get-history',
   h: 'get-history',
+  clhy: 'clear-history',
+  clp: 'clear-itemproperty',
+  clv: 'clear-variable',
+  cvpa: 'convert-path',
+  epal: 'export-alias',
+  epcsv: 'export-csv',
+  etsn: 'enter-pssession',
+  fc: 'format-custom',
+  fhx: 'format-hex',
+  fl: 'format-list',
+  ft: 'format-table',
+  fw: 'format-wide',
+  gal: 'get-alias',
+  gcm: 'get-command',
+  gdr: 'get-psdrive',
+  ghy: 'get-history',
+  gi: 'get-item',
+  gm: 'get-member',
+  gmo: 'get-module',
+  gp: 'get-itemproperty',
+  gpv: 'get-itempropertyvalue',
+  group: 'group-object',
+  gu: 'get-unique',
+  gv: 'get-variable',
+  ihy: 'invoke-history',
+  ipal: 'import-alias',
+  ipcsv: 'import-csv',
+  mp: 'move-itemproperty',
+  ndr: 'new-psdrive',
+  nmo: 'new-module',
+  nsn: 'new-pssession',
+  nv: 'new-variable',
+  oh: 'out-host',
+  r: 'invoke-history',
+  rcjb: 'receive-job',
+  rdr: 'remove-psdrive',
+  rjb: 'remove-job',
+  rmo: 'remove-module',
+  rnp: 'rename-itemproperty',
+  rsn: 'remove-pssession',
+  rv: 'remove-variable',
+  rvpa: 'resolve-path',
+  sbp: 'set-psbreakpoint',
+  set: 'set-variable',
+  spjb: 'stop-job',
+  sv: 'set-variable',
+  wjb: 'wait-job',
 };
 
 /** Words that open a block in sh rather than start a program. The command after them is classified as usual. */
@@ -1774,6 +1858,12 @@ function pathLabels(segment: Segment, args: Word[], rule: Rule | undefined, scop
     }
   };
 
+  // A place written down in a value, to be used further on (`$p = 'C:\…'`). Only what is plainly one: there are patterns and web addresses, too.
+  for (const word of segment.texts ?? []) {
+    if (!word.dynamic && !/[\r\n]/.test(word.text) && /^(?:[a-z]:|~|\.\.)[\\/]|^\\\\\w/i.test(word.text)) checkRead(word);
+    if (!word.dynamic) checkProtected(word);
+  }
+  if (segment.replaces === true) labels.push('outside-workspace');
   for (const word of [...args, ...segment.writes, ...segment.reads]) checkProtected(word);
   for (const word of [...args, ...segment.reads]) checkRead(word);
   for (const word of segment.writes) checkWrite(word);
@@ -1785,8 +1875,13 @@ function pathLabels(segment: Segment, args: Word[], rule: Rule | undefined, scop
       return !(dialect === 'powershell' && before !== undefined && !before.quoted && DATA_PARAMETERS.test(before.text));
     });
     if (rule.targetArg !== undefined) targets = targets.filter((word) => rule.targetArg?.test(word.text) === true);
-    if (rule.copies === true) targets = targets.slice(-1);
+    if (rule.copies === true) {
+      const named = dialect === 'powershell' ? args.findIndex((word) => !word.quoted && /^-dest(i(n(a(t(i(o(n)?)?)?)?)?)?)?$/i.test(word.text)) : -1;
+      targets = named >= 0 ? args.slice(named + 1, named + 2) : targets.slice(-1);
+    }
     for (const word of targets) checkWrite(word);
+    // `$files | Remove-Item`: the places come through the pipe.
+    if (targets.length === 0 && segment.unknownInput === true) labels.push('outside-workspace');
   }
   if (rule?.fetcher === true) {
     // Where a download is saved.
@@ -1972,6 +2067,11 @@ function entryValue(segment: Segment): Word[] | null {
 }
 
 /** PowerShell: a call on a value (`$x.Name(…)`, `[Type]::Name(…)`) that may do more than give another value. */
+function parameterAndValue(word: Word): Word[] {
+  if (word.parameter === undefined) return [word];
+  return [{ text: word.text.slice(0, word.parameter), quoted: false, dynamic: false, variable: false, called: false }, restOf(word, word.parameter + 1)];
+}
+
 function doubtfulCall(word: Word): boolean {
   if (!word.called) return false;
   const plain = word.text;
@@ -1989,9 +2089,18 @@ function doubtfulCall(word: Word): boolean {
   return method === null || !PS_PLAIN_METHODS.has((method[1] as string).toLowerCase());
 }
 
+/** Without blanks and separators at both ends. Not with a pattern: one for the end begins anew at every blank inside. */
+function trimmed(raw: string): string {
+  const cut = /[\s;&|]/;
+  let [from, to] = [0, raw.length];
+  while (from < to && cut.test(raw[from] as string)) from += 1;
+  while (to > from && cut.test(raw[to - 1] as string)) to -= 1;
+  return raw.slice(from, to);
+}
+
 function classifySegment(segment: Segment, raw: string, scope: Scope, depth: number, pipeline: string, entry = false): void {
   const { dialect } = scope;
-  const text = raw.replace(/^[\s;&|]+|[\s;&|]+$/g, '');
+  const text = trimmed(raw);
   const firstPartIndex = scope.parts.length;
   // What is nested runs first, and is listed first.
   for (const inner of segment.nested) classifyText(inner.text, scope, depth + 1, `${pipeline}>`, inner.table === true);
@@ -2023,7 +2132,7 @@ function classifySegment(segment: Segment, raw: string, scope: Scope, depth: num
       addPart(scope, { text: clip(text), program: 'set-variable', ruleKey: 'shell:set-variable', findings: unique(labels), grantable: false }, { fetcher: false, runsCode: false, pipeline });
       return;
     }
-  } else {
+  } else if (segment.known !== true) {
     if (words.some(doubtfulCall)) labels.push('opaque-shell');
     if (entry && words.length > 0) {
       // `@{ name = value }`: the name says nothing, the value may be a command.
@@ -2083,9 +2192,9 @@ function classifySegment(segment: Segment, raw: string, scope: Scope, depth: num
     }
     return;
   }
-  const args = words.slice(1);
+  let args = words.slice(1);
 
-  if (dialect === 'powershell' && !segment.call && !head.called && ((head.variable && !head.quoted) || (segment.groupFirst && !head.quoted && head.text.startsWith('.') && head.text.length > 1))) {
+  if (dialect === 'powershell' && segment.known !== true && !segment.call && !head.called && ((head.variable && !head.quoted) || (segment.groupFirst && !head.quoted && head.text.startsWith('.') && head.text.length > 1))) {
     if (doubtfulType(args)) labels.push('opaque-shell');
     // A statement that begins with a variable or a group and calls nothing is a value being looked at
     // (`$_.Length -gt 100`, `(Get-Item x).Name`). PowerShell only runs a variable as a command after `&`.
@@ -2129,6 +2238,8 @@ function classifySegment(segment: Segment, raw: string, scope: Scope, depth: num
   if (dialect === 'powershell') {
     program = POWERSHELL_ALIASES[program] ?? program;
     rule = CMDLETS[program] ?? PROGRAMS[program];
+    // PowerShell reads `-Path:C:\x` for a command of its own as `-Path C:\x`, and works out a block for a place it writes to.
+    if (segment.known === true && /^[a-z]+-[a-z]+$/.test(program)) args = args.flatMap(parameterAndValue).filter((word) => word.block !== true || rule?.writer === true);
   } else {
     rule = PROGRAMS[program] ?? (program.startsWith('mkfs') ? { always: DESTROY } : undefined);
   }
@@ -2172,8 +2283,9 @@ function classifySegment(segment: Segment, raw: string, scope: Scope, depth: num
   if (rule?.extra !== undefined) labels.push(...rule.extra(argTexts, subcommand));
   labels.push(...pathLabels(segment, args, rule, scope, program));
   // PowerShell keeps functions, other names and the environment like files: `Set-Content function:git …` says what `git` means from then on.
+  if (dialect === 'powershell' && /^get-/.test(program) && argTexts.some((arg) => /^([\w.]+\\)?variable:/i.test(arg))) labels.push('opaque-shell');
   if (dialect === 'powershell' && /^(?!(get|test|select|where|sort|measure|format|write|split|join|resolve|convertto|convertfrom)-)[a-z]+-[a-z]+$/.test(program)) {
-    if (argTexts.some((arg) => /^([\w.]+\\)?(function|alias):/i.test(arg))) labels.push('opaque-shell');
+    if (argTexts.some((arg) => /^([\w.]+\\)?(function|alias|variable):/i.test(arg))) labels.push('opaque-shell');
     if (argTexts.some((arg) => /^([\w.]+\\)?env(ironment)?:/i.test(arg))) labels.push('environment-injection');
   }
 
@@ -2256,6 +2368,57 @@ export function classifyCommand(command: string, shell: CommandRequest['shell'],
   }
 }
 
+/** A word of the exact reader's in the shape the labels are worked out from. */
+function wordOf(word: PsWord): Word {
+  const quoted = word.quotes.length > 0;
+  return { text: word.text, quoted, ...(quoted ? { quotes: word.quotes } : {}), dynamic: !word.known, variable: false, called: false, uncertain: !word.exact, ...(word.parameter !== undefined ? { parameter: word.parameter } : {}), ...(word.block === true ? { block: true } : {}) };
+}
+
+/** What can stand between `Get-ChildItem` and the command that gets the files, and hands on nothing but these. */
+const FILE_SIEVES: ReadonlySet<string> = new Set(['where-object', 'sort-object']);
+
+/** PowerShell: the part, or the parts, for one thing a line does that was read to the end. */
+function classifyDoing(doing: PsDoing, command: string, scope: Scope, files: Map<number, boolean>): void {
+  const text = command.slice(doing.from, doing.to);
+  const words = doing.kind === 'command' ? [doing.name, ...doing.args].map(wordOf) : [];
+  const segment: Segment = {
+    words,
+    writes: doing.kind === 'command' || doing.kind === 'value' ? doing.writes.map(wordOf) : [],
+    reads: [],
+    nested: [],
+    pipeline: 0,
+    start: doing.from,
+    end: doing.to,
+    piped: doing.kind === 'command' && doing.piped,
+    call: doing.kind === 'command' && doing.call,
+    // A word that is worked out keeps a standing permission away.
+    group: words.some((word) => word.dynamic),
+    groupFirst: false,
+    known: true,
+    texts: doing.texts.map(wordOf),
+    unknownInput: doing.kind === 'command' && doing.piped && files.get(doing.pipeline) !== true,
+    replaces: doing.replaces,
+  };
+  if (doing.kind === 'command') {
+    classifySegment(segment, text, scope, 0, `/${String(doing.pipeline)}`);
+    const part = scope.parts.at(-1);
+    const passes = doing.piped ? files.get(doing.pipeline) === true && FILE_SIEVES.has(part?.program ?? '') : /^get-(child)?item$/.test(part?.program ?? '');
+    files.set(doing.pipeline, passes && part?.findings.length === 0 && !words.some((word) => word.dynamic && word.block !== true));
+    return;
+  }
+  const labels = pathLabels(segment, [], undefined, scope, '');
+  let program: string;
+  if (doing.kind === 'assign') {
+    program = 'set-variable';
+    // `$path` and `$shell` are names like any other here. Only `$env:PATH` is the environment.
+    if (doing.environment || doing.names.some((name) => SENSITIVE_VARIABLE.test(name.slice(1)) && !/^\$(path|env|shell)$/i.test(name))) {
+      // The folders in it are searched, not written to. That is what this label says.
+      labels.splice(0, labels.length, 'environment-injection', ...labels.filter((label) => label !== 'outside-workspace'));
+    }
+  } else program = doing.kind === 'flow' ? doing.word : doing.literal ? 'value' : 'expression';
+  addPart(scope, { text: clip(text), program, ruleKey: `shell:${program}`, findings: unique(labels), grantable: false }, { fetcher: false, runsCode: false, pipeline: '' });
+}
+
 function classify(command: string, shell: CommandRequest['shell'], context: ClassifyContext): CommandClassification {
   const scope: Scope = { dialect: shell === 'sh' ? 'sh' : 'powershell', context, parts: [], traits: [] };
   if (command.trim() === '') {
@@ -2279,7 +2442,15 @@ function classify(command: string, shell: CommandRequest['shell'], context: Clas
       );
     }
   } else {
-    classifyText(command, scope, 0, '');
+    const doings = scope.dialect === 'powershell' ? readPowershell(command, homeFolder()) : null;
+    const files = new Map<number, boolean>();
+    if (doings !== null) for (const doing of doings) classifyDoing(doing, command, scope, files);
+    else {
+      classifyText(command, scope, 0, '');
+      // What this reader makes of a line the other one does not know is good for the labels and nothing else: it
+      // follows PowerShell by the forms somebody thought of, and each of them was once a way to hide a command.
+      if (scope.dialect === 'powershell' && !scope.parts.some((part) => part.findings.includes('opaque-shell'))) opaquePart(scope, command);
+    }
   }
   const findings = unique(scope.parts.flatMap((part) => part.findings));
   return { parts: scope.parts, findings, opaque: findings.includes('opaque-shell') };

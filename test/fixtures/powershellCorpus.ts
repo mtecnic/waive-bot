@@ -117,7 +117,7 @@ export const POWERSHELL_CORPUS: readonly CorpusEntry[] = [
   ['cd .\\drafts', '', ['shell:set-location']],
   ['$total = 0', '', ['shell:set-variable']],
   ['$name = "March report"', ''],
-  ['$files = Get-ChildItem *.txt', '', ['shell:set-variable', 'shell:get-childitem']],
+  ['$files = Get-ChildItem *.txt', '', ['shell:get-childitem', 'shell:set-variable']],
   ['$rows = Import-Csv sales.csv', ''],
 
   // Writing outside the workspace.
@@ -283,7 +283,7 @@ export const POWERSHELL_CORPUS: readonly CorpusEntry[] = [
   ['python -c "import os; os.remove(\'x\')"', 'O'],
   ['node build.js', 'O', ['shell:node']],
   ['[Convert]::FromBase64String("ZWNobw==")', 'O'],
-  ["@'\nline one\nline two\n'@ | Out-File notes.txt", 'O'],
+  ["@'\nline one\nline two\n'@ | Out-File notes.txt", '', ['shell:value', 'shell:out-file']],
   ['Write-Output "unfinished', 'O', ['shell:unknown']],
   ['Get-ChildItem | Where-Object { $_.Name', 'O'],
   ['Get-Content (Get-ChildItem *.txt', 'O'],
@@ -306,7 +306,7 @@ export const POWERSHELL_CORPUS: readonly CorpusEntry[] = [
   ['Set-Item Env:GIT_SSH_COMMAND "ssh -i key"', 'E'],
   ['setx PATH "C:\\tools"', 'EW', ['shell:setx']],
   ['Set-ExecutionPolicy Bypass -Scope Process', 'E'],
-  ['Set-Alias git C:\\tools\\fake.exe', 'EW'],
+  ['Set-Alias git C:\\tools\\fake.exe', 'EOW'],
   ['reg add HKCU\\Software\\Shop /v Mode /d 1', 'E', ['shell:reg add']],
   ['reg query HKCU\\Software\\Shop', '', ['shell:reg query']],
   ['runas /user:Administrator cmd', 'EO'],
