@@ -10,8 +10,9 @@ import { isPlainName } from './names';
  * changes, with the place that would take its part here. A place under the
  * old home or Documents folder is offered under the new one. Anything else,
  * and whatever the owner does not accept, is chosen again: until then the bot
- * has no folder, the connection does without that folder, and the database or
- * program is switched off.
+ * has no folder, the connection does without that folder, and the database is
+ * switched off. Every program is off after a restore (switches.ts), and the
+ * file of a coding program is always picked again.
  */
 
 export interface PcPlaces {
@@ -113,18 +114,9 @@ function rewrite(settings: Settings, standingFolder: (botId: string) => string |
     return { ...server, transport: { ...server.transport, command, args } };
   });
 
-  const entries = Object.fromEntries(
-    Object.entries(settings.engines.entries).map(([id, entry]) => {
-      if (entry?.command === undefined) return [id, entry];
-      const here = one('program', id, entry.command);
-      const { command: _was, ...rest } = entry;
-      return [id, here === null ? { ...rest, enabled: false } : { ...rest, command: here }];
-    }),
-  );
-
   // The built-in model runner is a download for one PC. Files the owner picked for it are picked again.
   const { binaryPath: _binary, modelPath: _model, ...runtime } = settings.runtime;
-  return { ...settings, bots, connectors, mcp: { ...settings.mcp, servers }, engines: { ...settings.engines, entries }, runtime };
+  return { ...settings, bots, connectors, mcp: { ...settings.mcp, servers }, runtime };
 }
 
 export interface PlaceWorld {
@@ -179,5 +171,5 @@ export function applyPlaces(settings: Settings, offers: readonly PlaceOffer[], a
     open.set(place.what, [...(open.get(place.what) ?? []), `${place.owner}: ${was}`]);
     return null;
   });
-  return { settings: changed, again: [...open].map(([what, names]) => ({ what, names: names.slice(0, 200), count: names.length })) };
+  return { settings: changed, again: [...open].map(([what, names]) => ({ what, names, count: names.length })) };
 }

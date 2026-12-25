@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { OUTBOX_SCHEMA_VERSION } from '../../agent-host/mail/outbox';
 import { SCHEDULER_SCHEMA_VERSION } from '../../agent-host/scheduler/store';
-import type { BackupContents, DoAgain } from '../../shared/backup';
+import type { BackupContents, DoAgain, PlaceOffer } from '../../shared/backup';
 import { levelAtLeast } from '../../shared/sandbox';
 import { Settings, SETTINGS_VERSION } from '../../shared/settings';
 import { isNewerVersion } from '../../shared/updates';
@@ -23,6 +23,8 @@ import { isPlainName, NameBook } from './names';
 import { offerPlaces } from './places';
 import type { PlaceWorld } from './places';
 import { secretParts, travels } from './secrets';
+import { addressesIn, chatsIn, shownAgain, shownName, shownPlaces, startsIn, toldAgain } from './shown';
+import { switchOff } from './switches';
 import { partOf } from './table';
 
 /**
@@ -64,8 +66,10 @@ export interface OpenedBackup {
   /** Its folder in `restore/`; below it `new/` and `bots/<number>/`. */
   folder: string;
   manifest: Manifest;
-  /** Cleaned and valid, with the places still as they were on the other PC. */
+  /** Cleaned, switched off and valid, with the places still as they were on the other PC. */
   settings: Settings;
+  /** Every place in them, exactly as it is written there. `contents` has them as they are shown. */
+  offers: PlaceOffer[];
   folders: BotFolderInside[];
   world: PlaceWorld;
   contents: BackupContents;
@@ -87,7 +91,7 @@ export function mergeAgain(...lists: readonly (readonly DoAgain[])[]): DoAgain[]
     }
     const names = [...new Set([...(known.names ?? []), ...(item.names ?? [])])];
     const count = Math.max(known.count ?? 0, item.count ?? 0, names.length);
-    out.set(item.what, { what: item.what, ...(names.length > 0 ? { names: names.slice(0, 200) } : {}), ...(count > 0 ? { count } : {}) });
+    out.set(item.what, { what: item.what, ...(names.length > 0 ? { names } : {}), ...(count > 0 ? { count } : {}) });
   }
   return [...out.values()];
 }
@@ -215,7 +219,9 @@ async function unpack(deps: OpenDeps, req: OpenRequest, id: string, folder: stri
   if (manifest === null) throw new BackupError('contents');
   const read: Manifest = manifest;
 
-  const clean = cleanSettings(await settingsIn(fresh));
+  const was = await settingsIn(fresh);
+  const clean = cleanSettings(was);
+  const off = switchOff(clean.settings);
   await cleanFiles(fresh);
   const settled: DoAgain[] = [];
   const present = new Set((await walk(fresh, { max: Number.MAX_SAFE_INTEGER })).files.map((file) => file.path));
@@ -230,22 +236,37 @@ async function unpack(deps: OpenDeps, req: OpenRequest, id: string, folder: stri
   req.signal.throwIfAborted();
 
   const world = deps.world({ platform: read.system, home: read.home, documents: read.documents });
-  const settings = clean.settings;
+  const { settings } = off;
+  const offers = offerPlaces(settings, world);
+  const local = settings.providers.filter((provider) => provider.enabled && provider.local && provider.managed !== true).map((provider) => provider.label);
   const contents: BackupContents = {
     id,
     madeAt: read.madeAt,
     system: read.system === 'win32' ? 'windows' : read.system === 'darwin' ? 'mac' : 'linux',
     appVersion: read.app,
-    bots: settings.bots.map((bot) => ({ name: bot.name, level: bot.preset, acts: levelAtLeast(bot.preset, 'auto') })),
+    bots: settings.bots.map((bot) => ({ name: shownName(bot.name), level: bot.preset, acts: levelAtLeast(bot.preset, 'auto') })),
     conversations: [...present].filter((path) => /^sessions\/[^/]+\.jsonl$/.test(path)).length,
     mailboxes: settings.mail.mailboxes.length,
     secrets: stored,
     secretsKept,
     ...(read.folders !== undefined ? { botFiles: { files: folders.reduce((sum, entry) => sum + entry.files, 0), bytes: folders.reduce((sum, entry) => sum + entry.bytes, 0) } } : {}),
-    places: offerPlaces(settings, world),
-    again: mergeAgain(read.again, clean.again, settled, secretsKept ? [] : [{ what: 'no-secrets' }], leftOut.length > 0 ? [{ what: 'secrets', names: leftOut, count: leftOut.length }] : []),
+    starts: startsIn(was, await packagesIn(fresh)),
+    chats: chatsIn(was),
+    addresses: addressesIn(was),
+    places: shownPlaces(offers),
+    again: shownAgain(
+      mergeAgain(
+        off.again,
+        toldAgain(read.again),
+        clean.again,
+        local.length > 0 ? [{ what: 'local-models', names: local, count: local.length }] : [],
+        settled,
+        secretsKept ? [] : [{ what: 'no-secrets' }],
+        leftOut.length > 0 ? [{ what: 'secrets', names: leftOut, count: leftOut.length }] : [],
+      ),
+    ),
   };
-  return { id, folder, manifest: read, settings, folders, world, contents };
+  return { id, folder, manifest: read, settings, offers, folders, world, contents };
 }
 
 const DRAFT_NOTE = 'This waited for your yes on the other PC. Check there that it was not sent before you send it here.';
@@ -255,6 +276,15 @@ async function settingsIn(fresh: string): Promise<Settings> {
     return Settings.parse(JSON.parse(await readFile(join(fresh, 'settings.json'), 'utf8')));
   } catch {
     throw new BackupError('contents');
+  }
+}
+
+/** The list of installed add-on packages, or null when there is none that can be read. */
+async function packagesIn(fresh: string): Promise<unknown> {
+  try {
+    return JSON.parse(await readFile(join(fresh, 'plugins', 'installed.json'), 'utf8')) as unknown;
+  } catch {
+    return null;
   }
 }
 

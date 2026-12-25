@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Hash } from 'node:crypto';
 import { z } from 'zod';
-import { DoAgain } from '../../shared/backup';
 import { BotId } from '../../shared/ids';
 import { BackupError } from './format';
 
@@ -47,8 +46,8 @@ export const Manifest = z
     layouts: z.object({ settings: Count, scheduler: Count, outbox: Count }).strict(),
     /** The folders of bots whose files are inside: `bots/<number>/...` are the files of the one at that place in the list. Absent: they were not asked for. */
     folders: z.array(z.object({ bots: z.array(BotId).min(1).max(64), was: z.string().min(1).max(4096) }).strict()).max(64).optional(),
-    /** What was taken out on purpose, or cannot travel, so that the owner can be told on the other PC. */
-    again: z.array(DoAgain).max(40),
+    /** What was taken out on purpose, or cannot travel, so that the owner can be told on the other PC. Only codes count, and names for some of them (shown.ts). */
+    again: z.array(z.object({ what: z.string().max(40), names: z.array(z.string().max(4200)).max(200).optional(), count: Count.optional() })).max(60),
   })
   .strict();
 export type Manifest = z.infer<typeof Manifest>;

@@ -2985,7 +2985,8 @@ Settings has a section "Backup and moving". The owner makes one file, `waivebot-
 | The file | `format.ts`, `content.ts`, `names.ts` | The locked outside, what stands inside it, and which file names are taken. |
 | Making | `make.ts`, `files.ts`, `databases.ts`, `secrets.ts` | Reads the data folder while the app runs and writes `<name>.part`, which gets its name when it is whole. |
 | What does not travel | `clean.ts` | Takes every standing yes out of the settings and the conversations, when a backup is made and again when one is opened. |
-| Opening | `open.ts`, `places.ts` | Checks the whole file, unpacks it into `restore/<id>/`, and lists what is in it and which places it names. |
+| What is off afterwards | `switches.ts` | Every switch and every address of the settings with what becomes of it, and switching off what the table says, when a backup is opened (27.7). |
+| Opening | `open.ts`, `places.ts`, `shown.ts` | Checks the whole file, unpacks it into `restore/<id>/`, and lists what is in it, which places it names, what it could start or connect to, and who could write to a bot. |
 | Getting ready | `prepare.ts`, `marker.ts`, `digest.ts`, `notes.ts` | Puts the bots' files in their folders, writes the settings with all bots paused, and leaves the note for the next start. |
 | Putting in place | `swap.ts` | Runs at the start, before anything opens a file in the data folder. |
 | The bridge | `backup:*` in `main/ipc.ts`, `main/backup/service.ts` | One thing at a time, with progress and cancel. |
@@ -2997,7 +2998,7 @@ Settings, saved keys and passwords, memory, conversations with their state, sche
 
 Never in it: `approvals/` and `trust/`, the browser's sign-ins, paired devices with their keys, the copy of the mailboxes (it is fetched again), traces, scratch files, undo data, waiting reviews, the model runner and its models, and what was measured about this PC. A test reads the source of main and of the agent host and fails when either uses an entry of the data folder that the table does not name.
 
-Some yeses are not in `approvals/` but in the settings. `clean.ts` takes these out as well: rules for sending mail without asking are switched off, and the ticks for adding rows to a spreadsheet, the accepted risks of a bot, and "run without the container" are removed. A conversation whose own level was above "ask" is set to "ask". A bot's level is a setting and stays, so the summary names it before the owner confirms ("Books: Full auto").
+Some yeses are not in `approvals/` but in the settings. `clean.ts` takes these out as well: rules for sending mail without asking are switched off, and the ticks for adding rows to a spreadsheet, the websites a bot opens without asking, the accepted risks of a bot, and "run without the container" are removed. An add-on package that was on is written down as installed and not on. A conversation whose own level was above "ask" is set to "ask". A bot's level is a setting and stays, so the summary names it before the owner confirms ("Books: Full auto").
 
 **The activity log** is one chain per PC, and two chains cannot be joined without breaking what the chain proves. So this PC's `audit/` stays where it is and goes on. The other PC's log, with the file of its newest hash, is put into `audit-earlier/<time>/` as a record.
 
@@ -3022,7 +3023,7 @@ Keys and passwords are read from the vault in main, one by one, with what each i
 
 The old PC may still be running, and the backup may be a day old. So:
 
-- all bots are paused after a restore (`background.paused`), and the bar says to close waivebot on the old PC before pressing Resume;
+- all bots are paused after a restore (`background.paused`), the messaging bots are off (27.7), and the bar says to close waivebot on the old PC before pressing Resume;
 - a mail that was waiting for approval comes back as a draft, and what was sent stays marked as sent;
 - a scheduled task whose time has passed is written down as missed and moved to its next time; one that was to run once is switched off; mail and webhook events in the queue are dropped;
 - results waiting to be sent to the owner are dropped, and a background result a bot would have carried on with waits for the owner;
@@ -3032,7 +3033,7 @@ The page lists what was held back, along with everything that has to be said or 
 
 ### 27.5 Places on the other PC
 
-Paths in the settings (bots' folders, extra folders, watched folders, databases, programs) are never taken over silently, also not when the same path exists here. A place under the old home or Documents folder is offered under the new one, with a tick the owner can take away. Everything else is chosen again: until then the bot has no folder (`folderToChoose` in its settings holds the old path as a reminder, and its page says so), and the database or program is off.
+Paths in the settings (bots' folders, extra folders, watched folders, databases, programs of add-on servers) are never taken over silently, also not when the same path exists here. A place under the old home or Documents folder is offered under the new one, with a tick the owner can take away. Everything else is chosen again: until then the bot has no folder (`folderToChoose` in its settings holds the old path as a reminder, and its page says so), and the database is off. A program is off in any case (27.7); a tick only decides whether its new place is written down.
 
 The bots' files are only ever put into a folder that is empty or not there. Otherwise they go into a new one beside it, "<name> (from the backup of <date>)", and the list says where. This happens before the restart. If the restore is put back at the next start, these files stay where they were put.
 
@@ -3049,10 +3050,51 @@ Then every entry is moved in two renames: what is here goes to `before-restore-<
 
 The activity log has `backup / made` (size and kinds, no name of a key), `prepared`, and `done` or `put-back`.
 
-### 27.7 Limits
+### 27.7 What starts, connects or lets somebody in
+
+Whoever knows the password can write a backup by hand, and "All bots are paused" holds the bots, not the programs, connections and people around them. So everything the app begins with was gone through, in `main/index.ts` and `agent-host/index.ts`, and each thing is one of these:
+
+- **off**: a restore switches it off, on this PC as on another. The list of what is left to do names what was on, and the owner switches it on again;
+- **held**: nothing of it happens before the owner presses Resume;
+- **shown**: it does happen when the app starts, and it is on the page before the owner confirms;
+- **harmless**: it starts nothing the backup names, connects to nothing the backup names, and lets nobody in.
+
+| What | After a restore | Why |
+|---|---|---|
+| Add-on (MCP) servers, programs and addresses | off, no tool marked as only reading, no network, in the container | They are started with the app, paused or not. |
+| Add-on packages | off (`installed` in `plugins/installed.json`) | Each start switches the server of a package that is on back on. |
+| Coding programs | off, the file the owner had picked is taken out, changes wait for review | The page with the coding programs starts such a file to ask for its version, also when the program is off. |
+| Discord, Telegram, Slack | off, and so are tools for people there and answering requests from a chat | They connect with the app, paused or not, and the file says who counts as the owner. Two PCs with one bot would both answer. |
+| The built-in model runner | off, the files picked for it are taken out | Starts with the app. |
+| Webhooks | off | Open a port on this PC. |
+| Voice, reading aloud, quick entry | off | Speech and text go to addresses in the backup; quick entry takes a key in the whole system. |
+| Sign in with ChatGPT | off | Its addresses are in the backup. |
+| Sending traces | off | Goes to an address in the backup by itself. |
+| Other apps, the relay | off | Neither does anything in this version. |
+| Websites a bot opens without asking | none | A standing yes. |
+| Scheduled tasks, reminders, heartbeats, goals, workflows, carrying on, results to a chat | held | The scheduler starts nothing while paused, and the budget meter refuses every model call. |
+| Waking the PC | held | No next time is given out while paused. |
+| Watched folders | held | A new file is noted and starts nothing, also not later. |
+| Shops, web services, smart home, databases, spreadsheets, calendars, contacts, web search | held | Reached when a bot uses them, or by a click on their page. |
+| Folders, network and sign-ins of a bot, its rights in a mailbox | held | Count when it is given a turn. Folders are asked for one by one (27.5). |
+| Model services | shown | Each one that is on is asked for its list of models at the start, with the key from the backup. Addresses that are not among the app's presets are on the page. |
+| Mail | shown | New mail is fetched at the start and only read. It starts no task while paused, also not later. Servers that are not among the app's presets are on the page. A mailbox stays on because the app has no switch for one: it can only be connected anew. |
+| Docker | shown | The `docker` of this PC is asked for its version. The image from the backup is used for a command only, and a command in it always asks. |
+| The notice of a new version | harmless | One fixed address. |
+| Starting with Windows, the icon, notifications | harmless | The app itself, with its bots paused. |
+| The check of skills, of the bots' browser and of the container on Windows | harmless | Read files, open an empty hidden window, start the app's own helper. |
+| Trusted publishers of packages | harmless | A package is installed by the owner's click only. |
+
+`switches.ts` holds the same for each field of the settings, and is what does the switching off. A test walks through the settings and fails for every switch, every choice that can be "off" and every address nobody has decided about.
+
+Before "Replace what is on this PC" the page lists all add-on servers, packages and coding programs with their command line or address, on or off; the addresses named above; and for each messaging bot which account counts as the owner and how many others may write. A messaging bot comes back with one click, "Connect again" on the Messaging page: main reads the saved token itself and checks it like a pasted one (`gateway:reconnect`).
+
+**Words from the file.** The page says its own sentences. The file's own list of what is to be done again counts by its codes only, only for the ones no other PC can work out, and with names for five of them. Every name, path, address and command line passes `shown.ts`: one line, no character that is hidden or turns the reading direction round, at most 80 characters for a name and 300 for a place, an address or a command line, and a limited number, with how many more there are. What is stored stays as it was. At most 200 places are offered, and those that were not shown are not taken over.
+
+### 27.8 Limits
 
 - Anyone who has the file and guesses the password has everything in it, saved keys included. There is no way back in without the password.
-- Whoever knows the password can also write a file that opens. Its bots, tasks and add-on servers would be theirs, though paused and with nothing allowed unasked. Only restore a file you made yourself.
+- Whoever knows the password can also write a file that opens. Nothing in it runs or connects by itself but what 27.7 calls shown. Its bots, tasks, instructions, skills and keys would be theirs all the same, and a bot at "Full auto" does after Resume what that level allows. The page shows each bot's level, but not its instructions, tools or tasks. Only restore a file you made yourself.
 - `before-restore-<time>/` holds the old settings, conversations and permissions, and the old `vault.json`, which only this PC can open. It takes as much room as they did.
 - If the power goes while a backup is being saved, `<name>.part` may stay beside the chosen place. It is locked like the finished file.
 - If a restore was cut off in the middle and the secure storage no longer opens its own key afterwards, the note is refused and nothing more is moved. waivebot then runs with a mixture. The window says that the restore could not be finished, and that the rest of the old state is in `before-restore-<time>/`.

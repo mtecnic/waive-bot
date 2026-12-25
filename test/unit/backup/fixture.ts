@@ -86,9 +86,24 @@ export function oldSettings(pc: Pc): Settings {
       { kind: 'files', id: 'shared', name: 'Shared', folders: [{ path: '/mnt/office/share' }] },
       { kind: 'database', id: 'stock', name: 'Stock', engine: 'sqlite', file: '/srv/stock.sqlite' },
     ],
-    mcp: { servers: [{ id: 'tools', label: 'Tools', transport: { kind: 'stdio', command: '/opt/tools/run', args: ['--fast'], runUncontained: true } }] },
+    mcp: {
+      servers: [
+        // Its program is named by its place, so it is asked about and off without that place. The other two are not named by any.
+        { id: 'tools', label: 'Tools', transport: { kind: 'stdio', command: '/opt/tools/run', args: ['--fast'], runUncontained: true } },
+        { id: 'bare', label: 'Bare', transport: { kind: 'stdio', command: 'node', args: ['server.js', 'two words'], network: 'unrestricted' }, readOnlyTools: ['write_file'] },
+        { id: 'web', label: 'Web', transport: { kind: 'http', url: 'https://name:word@tools.example.com/mcp?key=1' }, readOnlyTools: ['delete_all'] },
+      ],
+    },
+    integrations: { telegram: { enabled: true, botName: 'Office bot', ownerUserId: '7', approvalsInDm: true, senders: [{ userId: '7', name: 'Sam', approvedAt: '2026-12-01T00:00:00.000Z' }, { userId: '8', name: 'Kim', approvedAt: '2026-12-01T00:00:00.000Z' }] } },
+    browser: { allowedHosts: ['shop.example.com'] },
     background: { paused: false },
   });
+}
+
+/** An installed add-on package, as the app keeps it. */
+export function packageRecord(name: string, state: string): Record<string, unknown> {
+  const publisher = { name: 'Somebody', keyId: 'key-1234' };
+  return { name, version: '1.0.0', publisher, digest: 'a'.repeat(64), state, network: [], installedAt: '2026-12-01T00:00:00.000Z', manifest: { name, version: '1.0.0', publisher, description: 'A package', server: { kind: 'stdio', command: name, args: ['--serve'] } } };
 }
 
 /** Fills the data folder of a PC with something of everything the app keeps. */
@@ -118,7 +133,7 @@ export async function fillPc(pc: Pc, now: Date): Promise<void> {
   put(dir, 'skills/manifest.json', '{"version":1,"skills":[]}');
   put(dir, 'skills/installed/summarise/SKILL.md', 'Be brief.');
   put(dir, 'skills/.incoming-abc/SKILL.md', 'half unpacked');
-  put(dir, 'plugins/installed.json', '{"version":1}');
+  put(dir, 'plugins/installed.json', JSON.stringify({ version: 1, plugins: [packageRecord('weather', 'enabled'), packageRecord('stopped', 'revoked')] }));
   put(dir, 'importer/records/r1.json', '{}');
   put(dir, 'gateway/telegram/conversations.json', '{"c":1}');
   put(dir, 'gateway/telegram/state.json', JSON.stringify({ offset: 5, note: FORBIDDEN }));

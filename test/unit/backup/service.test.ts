@@ -70,7 +70,7 @@ describe('backups as the page sees them', () => {
     expect(await backups.open({ password: PASSWORD })).toEqual({ ok: true });
     const contents = backups.status().contents;
     // Bots that work in the folder every bot has are told that it is in use here already.
-    expect(contents?.places.filter((place) => place.what === 'bot-folder').map((place) => [place.owner, place.exists ?? false])).toEqual([['Books', true], ['Helper', true]]);
+    expect(contents?.places.rows.filter((place) => place.what === 'bot-folder').map((place) => [place.owner, place.exists ?? false])).toEqual([['Books', true], ['Helper', true]]);
 
     expect(await backups.apply({ id: 'f'.repeat(16), accept: [] })).toEqual({ ok: false, message: BACKUP_TEXTS.gone });
     expect(await backups.apply({ id: contents?.id ?? '', accept: ['p0'] })).toEqual({ ok: true });

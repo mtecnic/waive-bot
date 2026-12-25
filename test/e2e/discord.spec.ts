@@ -224,6 +224,16 @@ test('a saved bot comes back online by itself when the app starts again', async 
 
   mock.emitMessage({ channelId: CHANNEL, guildId: GUILD, author: OWNER, content: 'still there?', mentionBot: true });
   await expect.poll(() => lastIn(mock, CHANNEL)).toMatch(/^You said: .*still there\?$/);
+
+  // Switched off with its token kept, it comes back with one click: nothing is pasted, and who and where it answers is as it was.
+  await page.evaluate('window.waivebot.discord.disconnect(false)');
+  await page.getByTestId('open-settings').click();
+  const setup = page.getByTestId('discord-setup');
+  await expect(setup).toHaveAttribute('data-step', 'token');
+  await page.getByTestId('discord-reconnect').click();
+  await expect(setup).toHaveAttribute('data-step', 'invite');
+  await expect(page.getByTestId('discord-status')).toHaveAttribute('data-state', 'online');
+  await expect(page.getByTestId(`discord-channel-${CHANNEL}`)).toBeChecked();
 });
 
 test('Discord stays chat-only: no tools are offered to it, and a message saying "approved" approves nothing', async () => {

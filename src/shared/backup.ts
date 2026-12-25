@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { GatewayPlatform } from './gateway';
 import type { PermissionPreset } from './sandbox';
 
 /**
@@ -43,6 +44,12 @@ export type RestoreOpenReq = z.infer<typeof RestoreOpenReq>;
 export const RestoreApplyReq = z.object({ id: z.string().regex(/^[0-9a-f]{16}$/), accept: z.array(z.string().regex(/^p\d{1,4}$/)).max(5000) }).strict();
 export type RestoreApplyReq = z.infer<typeof RestoreApplyReq>;
 
+/** How long a name may be on the page, and a path, an address or a command line. The main process cuts them (src/main/backup/shown.ts). */
+export const SHOWN_NAME = 80;
+export const SHOWN_LINE = 300;
+/** How many names one line of the list says. The rest are counted. */
+export const SHOWN_NAMES = 50;
+
 /** Something the owner has to do again after moving. The page has the words; `names` are what the owner called things, or a path. */
 export const DoAgain = z.object({
   what: z.enum([
@@ -52,7 +59,17 @@ export const DoAgain = z.object({
     'sheet-ticks',
     'risk',
     'uncontained',
+    'sites',
     'trusted-folders',
+    // Switched off by every restore (src/main/backup/switches.ts).
+    'servers',
+    'engines',
+    'chat',
+    'voice',
+    'webhooks',
+    'sign-in',
+    'traces',
+    'desktop',
     // Cannot travel.
     'browser',
     'devices',
@@ -75,7 +92,7 @@ export const DoAgain = z.object({
     'bot-files',
     'files-left-out',
   ]),
-  names: z.array(z.string().max(4200)).max(200).optional(),
+  names: z.array(z.string().max(SHOWN_LINE)).max(SHOWN_NAMES).optional(),
   count: z.number().int().min(0).optional(),
 });
 export type DoAgain = z.infer<typeof DoAgain>;
@@ -94,6 +111,40 @@ export interface PlaceOffer {
   exists?: boolean;
 }
 
+/** A program the backup knows, or an add-on server on the internet. All of them are off after a restore. */
+export interface StartLine {
+  what: 'server' | 'package' | 'engine' | 'docker';
+  name: string;
+  /** The command line or the address. Not there for a coding program that is looked for at its usual place. */
+  line?: string;
+}
+
+/** An address the app would connect to by itself, and which is not one every PC has in its lists. */
+export interface AddressLine {
+  what: 'model' | 'mail';
+  name: string;
+  address: string;
+}
+
+/** A messaging bot in the backup, and who could write to it. It is off after a restore. */
+export interface ChatLine {
+  platform: GatewayPlatform;
+  /** What the bot is called there. */
+  bot?: string;
+  /** The account that would count as the owner. */
+  owner?: { name?: string; id: string };
+  /** How many other people it would answer, and in how many channels or groups. */
+  others: number;
+  places: number;
+}
+
+/** A list from the file as the page shows it: its first rows, and how many more there are. */
+export interface Shown<T> {
+  rows: T[];
+  more: number;
+}
+
+/** Every text in here that comes from the file is a name, a path, an address or a command line, cut and on one line. */
 export interface BackupContents {
   /** Names this opened backup in `RestoreApplyReq`. */
   id: string;
@@ -110,7 +161,11 @@ export interface BackupContents {
   secretsKept: boolean;
   /** The files of the bots' own folders, when they are in the backup. */
   botFiles?: { files: number; bytes: number };
-  places: PlaceOffer[];
+  starts: Shown<StartLine>;
+  chats: ChatLine[];
+  addresses: Shown<AddressLine>;
+  /** Those that are not shown are not taken over: they are chosen again. */
+  places: Shown<PlaceOffer>;
   again: DoAgain[];
 }
 

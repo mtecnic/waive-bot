@@ -607,10 +607,14 @@ In Settings, under "Backup and moving".
 
 1. **Make a backup.** Type a password twice (at least 12 characters) and choose where to save the file. Everything waivebot holds goes into this one locked file: bots and settings, saved keys and passwords, conversations, memory, tasks, reminders and drafts. With a tick, the files in the bots' own folders too; the page says first how much that adds. Write the password down and keep it apart from the file. **Without it nobody can open the file, us included.**
 2. **Close waivebot on the old PC** (Quit in the icon's menu). With both running, both would answer messages and run your tasks twice.
-3. **Restore on the new PC.** Install waivebot, choose the file and type the password. You see what is inside, what each bot may do and which folders are meant, before anything changes. Then press "Replace what is on this PC". waivebot closes and opens again with everything in place.
-4. **All bots are paused.** Go through the list of what is left to do, then press Resume.
+3. **Restore on the new PC.** Install waivebot, choose the file and type the password. Before anything changes you see: what is inside, how much each bot may do without asking, which folders are meant, the add-ons and coding programs with what they start or where they connect, addresses of model and mail services waivebot does not know, and who counts as you on Discord, Telegram and Slack. Then press "Replace what is on this PC". waivebot closes and opens again with what was in the backup.
+4. **All bots are paused, and some things are off.** Go through the list of what is left to do, then press Resume.
 
-You do these again on the new PC: whatever you had allowed without asking, trusted folders, sign-ins in the bots' browser, paired devices, downloaded models, and folders that are not there. Mailboxes are fetched again. A mail that was waiting for your yes comes back as a draft.
+These are off after every restore, also on the same PC, and you switch on again what you use: add-ons, coding programs, Discord, Telegram and Slack (one click each, "Connect again"), the built-in model runner, voice and quick entry, starting tasks from other programs, signing in with ChatGPT, and sending traces.
+
+You do these again on the new PC: whatever you had allowed without asking, trusted folders, sign-ins in the bots' browser, paired devices, downloaded models, and folders that are not there. Mailboxes stay connected and are fetched again. A mail that was waiting for your yes comes back as a draft.
+
+Only restore a backup you made yourself. The page does not show a bot's instructions or its tasks, and after Resume the bots do what is in the file.
 
 What was on the PC before a restore is kept in a folder beside it. waivebot never deletes it, and Settings says where it is.
 

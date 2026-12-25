@@ -251,6 +251,7 @@ const PICK_TITLES: Record<PickFolderPurpose, string> = {
 };
 
 /** The vault entries that hold each messaging platform's tokens. */
+const NO_SAVED_TOKEN = 'There is no saved token for this bot on this PC. Paste it once more.';
 const GATEWAY_SECRETS: Record<GatewayPlatform, IntegrationId[]> = { discord: ['discord'], telegram: ['telegram'], slack: ['slack-bot', 'slack-app'] };
 
 const NOT_GATEWAY_TOKENS: Record<GatewayPlatform, string> = {
@@ -512,8 +513,7 @@ export function registerIpc(deps: IpcDeps): () => void {
     const parsed = GatewayTokensReq.parse(payload);
     return checkGatewayTokens(parsed.platform, parsed.tokens);
   });
-  handle(IPC.gatewayConnect, async (payload): Promise<GatewayStatus> => {
-    const { platform, tokens } = GatewayTokensReq.parse(payload);
+  const connectGateway = async (platform: GatewayPlatform, tokens: GatewayTokens): Promise<GatewayStatus> => {
     if (!gatewayTokensValid(platform, tokens)) return { ...(await gatewayStatusOf(platform)), state: 'error', error: NOT_GATEWAY_TOKENS[platform] };
     if (platform === 'discord') return discordAsGateway(await connectDiscord(tokens.bot));
     // Checked before anything is stored, so mistyped tokens never replace working ones.
@@ -549,6 +549,18 @@ export function registerIpc(deps: IpcDeps): () => void {
     });
     await supervisor.rpc({ method: 'gateway.start', platform });
     return gatewayStatusOf(platform);
+  };
+  handle(IPC.gatewayConnect, (payload): Promise<GatewayStatus> => {
+    const { platform, tokens } = GatewayTokensReq.parse(payload);
+    return connectGateway(platform, tokens);
+  });
+  // One click after the bot was switched off, by the owner or by a restore. The saved token is read here and goes the
+  // same way as a pasted one: it is checked again, and a token of another bot starts with nobody approved.
+  handle(IPC.gatewayReconnect, async (payload): Promise<GatewayStatus> => {
+    const { platform } = GatewayPlatformReq.parse(payload);
+    const [bot, app] = await Promise.all(GATEWAY_SECRETS[platform].map((id) => vault.getIntegrationSecret(id).catch(() => null)));
+    if (typeof bot !== 'string' || (platform === 'slack' && typeof app !== 'string')) return { ...(await gatewayStatusOf(platform)), state: 'error', error: NO_SAVED_TOKEN };
+    return connectGateway(platform, typeof app === 'string' ? { bot, app } : { bot });
   });
   handle(IPC.gatewayDisconnect, async (payload): Promise<GatewayStatus> => {
     const { platform, forget } = GatewayDisconnectReq.parse(payload);

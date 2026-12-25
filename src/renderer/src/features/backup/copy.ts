@@ -1,5 +1,5 @@
 import { BACKUP_MIN_PASSWORD, backupPasswordLength } from '../../../../shared/backup';
-import type { BackupContents, BackupMade, BackupSizes, DoAgain, PlaceOffer } from '../../../../shared/backup';
+import type { AddressLine, BackupContents, BackupMade, BackupSizes, ChatLine, DoAgain, PlaceOffer, StartLine } from '../../../../shared/backup';
 
 /** The words about backups and moving, apart from the page so they can be read and tested on their own. */
 export const backupCopy = {
@@ -18,7 +18,7 @@ export const backupCopy = {
   notInside: 'Not inside: what you allowed to happen without asking, trusted folders, the sign-ins of the bots\' browser, paired devices, downloaded models, and the copy of your mailboxes, which is fetched again.',
 
   restoreTitle: 'Restore a backup',
-  restoreHint: 'You see what is in the file before anything on this PC changes.',
+  restoreHint: 'Before anything on this PC changes, you see how much each bot may do without asking, the programs and addresses in the file, and who could write to your bots.',
   choose: 'Choose a backup…',
   chooseOther: 'Choose another file…',
   restorePassword: 'Password of this file',
@@ -28,6 +28,13 @@ export const backupCopy = {
 
   insideTitle: 'What is in this backup',
   noSecrets: 'This PC has no secure storage, so saved keys and passwords cannot be kept here. Everything else is restored.',
+  botsTitle: 'Bots, and how much each may do without asking',
+  startsTitle: 'Add-ons and other programs',
+  startsHint: 'After restoring, all add-ons and coding programs are off. Switch on only what you know.',
+  chatsTitle: 'Messaging bots, and who counts as you there',
+  chatsHint: 'After restoring, these are off. If an account here is not yours, do not connect that bot again.',
+  addressesTitle: 'Addresses waivebot connects to by itself',
+  addressesHint: 'These are not among the services waivebot knows. A model service is sent what you and your bots write to it. If you do not know an address, do not restore this backup.',
   placesTitle: 'Folders and programs',
   placesHint: 'These were named by their place on the PC the backup was made on. Ticked ones are used as shown here. Everything else is left out, and you choose it again.',
   againTitle: 'What you will have to do again',
@@ -101,6 +108,42 @@ export function insideText(contents: BackupContents, when: string): string {
   return `Made ${when} on ${SYSTEMS[contents.system]} with waivebot ${contents.appVersion}. ${many(contents.bots.length, 'bot', 'bots')}, ${many(contents.conversations, 'conversation', 'conversations')}, ${many(contents.mailboxes, 'mailbox', 'mailboxes')}, ${many(contents.secrets, 'saved key or password', 'saved keys and passwords')}. ${files}`;
 }
 
+const START_WORDS: Record<StartLine['what'], string> = { server: 'add-on server', package: 'add-on package', engine: 'coding program', docker: 'the Docker image commands run in' };
+
+/** What stands behind the name of a program. */
+export function startText(start: StartLine): string {
+  return START_WORDS[start.what];
+}
+
+const PLATFORM_WORDS: Record<ChatLine['platform'], string> = { discord: 'Discord', telegram: 'Telegram', slack: 'Slack' };
+
+/** One messaging bot, in parts, because the names in it are somebody else's words and are set apart on the page. */
+export function chatText(chat: ChatLine): { platform: string; owner: string | null; ownerId: string; rest: string } {
+  const others = [...(chat.others > 0 ? [`${many(chat.others, 'other person', 'other people')} can write to it`] : []), ...(chat.places > 0 ? [`it answers in ${many(chat.places, 'channel or group', 'channels and groups')}`] : [])];
+  return {
+    platform: PLATFORM_WORDS[chat.platform],
+    owner: chat.owner === undefined ? null : (chat.owner.name ?? 'an account without a name'),
+    ownerId: chat.owner === undefined ? 'no account counts as you' : `account number ${chat.owner.id}`,
+    rest: others.length === 0 ? '' : `. ${others.join(', and ')}`,
+  };
+}
+
+const ADDRESS_WORDS: Record<AddressLine['what'], string> = { model: 'Model service', mail: 'Mail server of' };
+
+export function addressText(row: AddressLine): string {
+  return ADDRESS_WORDS[row.what];
+}
+
+/** Under a list that is cut. */
+export function moreText(more: number): string {
+  return `and ${more} more`;
+}
+
+/** Under the list of places, where the rest cannot be ticked. */
+export function morePlacesText(more: number): string {
+  return `There are ${more} more than can be shown here. They are left out, and you choose them again.`;
+}
+
 const PLACE_WORDS: Record<PlaceOffer['what'], string> = {
   'bot-folder': 'the folder it works in',
   'extra-folder': 'another folder it may use',
@@ -126,19 +169,28 @@ const AGAIN: Record<DoAgain['what'], string> = {
   'mail-rules': 'Sending mail without asking is off. Switch it on again under Mail for',
   'sheet-ticks': 'Adding rows without asking is off for these spreadsheets',
   risk: 'The risk you accepted has to be accepted again on the page of',
+  sites: 'Bots ask again before they open these websites in their browser',
+  servers: 'Add-ons are off, their programs without access to the internet, and each of their tools asks. Under Web and add-ons (not shown in simple mode), switch on again the ones you know',
+  engines: 'Coding programs are off, and their changes wait for your review. Under Power tools (not shown in simple mode), pick the file again where you had picked one, and switch on again the ones you know',
+  chat: 'Messaging bots are off, and so are using tools and answering requests from a chat. Press "Connect again" on the Messaging page for',
+  voice: 'Voice and quick entry are off. Switch them on again in Settings, under Voice.',
+  webhooks: 'Other programs on this PC cannot start tasks. Switch that on again under Scheduled tasks, in the task it is for.',
+  'sign-in': 'Signing in with ChatGPT is off. Look at its addresses under Power tools (not shown in simple mode), then switch it on again.',
+  traces: 'Sending what your bots did to another program is off. Look at the address in Settings, under "How your models are doing", then switch it on again.',
+  desktop: 'Working in your other apps is off. Switch it on again under Power tools (not shown in simple mode).',
   uncontained: 'These programs run kept apart from the rest of the PC again, until you say otherwise',
   'trusted-folders': 'Trusted folders: you are asked again before a folder\'s own instructions are used.',
   browser: 'Sign in again on the websites your bots use in their browser.',
   devices: 'Pair your phone and other devices again.',
   'no-secrets': 'Enter keys and passwords again. This PC has no secure storage to keep them in.',
   secrets: 'Enter the keys and passwords again for',
-  runner: 'Install the built-in model runner again, and download its models.',
+  runner: 'The built-in model runner is off. Start it again, and on a new PC install it and its models first.',
   'local-models': 'Install these programs on this PC, with their models',
   'bot-folder': 'Choose a folder for these bots. Until then they cannot work with files or commands',
   'extra-folder': 'Give these bots their other folders again',
   'watched-folder': 'Choose these folders again under Your data',
   database: 'Choose the database file again under Your data',
-  program: 'These programs are switched off because they are not at the same place here',
+  program: 'The files of these add-ons are not at the same place here. Under Web and add-ons (not shown in simple mode), remove each and add it again with the new place',
   drafts: 'Mail that waited for your yes is a draft now. Check on the old PC that it was not sent before you send it',
   events: 'Messages and files that waited to start a task were dropped, because the old PC has them too.',
   missed: 'Tasks whose time passed since the backup were not made up, because the old PC may have run them',

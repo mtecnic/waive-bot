@@ -63,6 +63,8 @@ export type SetupEvent =
   | { type: 'check-result'; requestId: number; check: DiscordTokenCheck }
   | { type: 'check-failed'; requestId: number }
   | { type: 'connect'; token: string }
+  /** Connect with the token that is saved, after the bot was switched off. */
+  | { type: 'reconnect' }
   | { type: 'connect-result'; requestId: number; status: DiscordStatus }
   | { type: 'connect-failed'; requestId: number }
   | { type: 'open-invite' }
@@ -79,6 +81,8 @@ export type SetupEffect =
   | { type: 'open-external'; url: string }
   | { type: 'check-token'; token: string; requestId: number }
   | { type: 'connect'; token: string; requestId: number }
+  /** The same with the saved token, which the page never has. */
+  | { type: 'reconnect'; requestId: number }
   /** Empty the token field: the token has been handed over and must not linger on screen. */
   | { type: 'clear-token' }
   /** Share a status that came back from a call with the rest of the app. */
@@ -293,6 +297,13 @@ export function transition(state: SetupState, event: SetupEvent, ctx: SetupConte
         },
         [{ type: 'connect', token, requestId }],
       );
+    }
+
+    case 'reconnect': {
+      if (state.step !== 'token' || !state.switchedOff || state.token.kind === 'connecting' || state.disconnecting !== null) return stay(state);
+      const requestId = state.nextRequestId;
+      // A check of a pasted token that is still under way is superseded, as by another paste.
+      return stay({ ...state, token: { kind: 'connecting', requestId, botName: botNameOf(state), pushed: null }, nextRequestId: requestId + 1 }, [{ type: 'reconnect', requestId }]);
     }
 
     case 'connect-result': {

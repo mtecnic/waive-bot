@@ -14,6 +14,7 @@ import { writeNote } from './notes';
 import { mergeAgain } from './open';
 import type { OpenedBackup } from './open';
 import { applyPlaces } from './places';
+import { shownAgain } from './shown';
 import { restoredEntries } from './table';
 
 /**
@@ -79,7 +80,9 @@ async function place(from: string, to: string): Promise<void> {
 export async function prepareRestore(deps: PrepareDeps, opened: OpenedBackup, accept: readonly string[]): Promise<{ again: DoAgain[]; entries: number }> {
   const fresh = join(opened.folder, 'new');
   const now = deps.now();
-  const placed = applyPlaces(opened.settings, opened.contents.places, new Set(accept), opened.world);
+  // Only what was shown can be agreed to.
+  const shown = new Set(opened.contents.places.rows.map((place) => place.id));
+  const placed = applyPlaces(opened.settings, opened.offers, new Set(accept.filter((id) => shown.has(id))), opened.world);
   let { settings } = placed;
   let { again } = placed;
   const moved: { from: string; to: string }[] = [];
@@ -118,9 +121,9 @@ export async function prepareRestore(deps: PrepareDeps, opened: OpenedBackup, ac
     const open = settings.bots.filter((bot) => bot.folderToChoose !== undefined);
     again = again.flatMap((item) => (item.what !== 'bot-folder' ? [item] : open.length === 0 ? [] : [{ what: item.what, names: open.map((bot) => `${bot.name}: ${bot.folderToChoose ?? ''}`), count: open.length }]));
 
-    const all = mergeAgain(opened.contents.again, again);
+    const all = shownAgain(mergeAgain(opened.contents.again, again));
     const before = freeName(deps.dir, now);
-    await writeFileAtomic(join(fresh, 'settings.json'), `${JSON.stringify(Settings.parse({ ...settings, background: { ...settings.background, paused: true } }), null, 2)}\n`);
+    await writeFileAtomic(join(fresh, 'settings.json'), `${JSON.stringify(Settings.parse(settings), null, 2)}\n`);
     await writeNote(fresh, { v: 1, outcome: 'done', madeAt: opened.manifest.madeAt, before, again: all, seen: false, logged: false });
 
     const entries: RestorePlan['entries'] = [];

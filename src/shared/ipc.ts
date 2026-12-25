@@ -298,6 +298,8 @@ export const IPC = {
   gatewayStatusChanged: 'gateway:statusChanged',
   gatewayCheckToken: 'gateway:checkToken',
   gatewayConnect: 'gateway:connect',
+  /** Connects again with the token that is saved. */
+  gatewayReconnect: 'gateway:reconnect',
   gatewayDisconnect: 'gateway:disconnect',
   gatewayHasToken: 'gateway:hasToken',
   gatewayApprovePairing: 'gateway:approvePairing',
@@ -1213,6 +1215,8 @@ export interface WaivebotApi {
     checkToken(platform: GatewayPlatform, tokens: GatewayTokens): Promise<GatewayTokenCheck>;
     /** Checks the tokens, saves them in the vault and starts the bot. */
     connect(platform: GatewayPlatform, tokens: GatewayTokens): Promise<GatewayStatus>;
+    /** The same with the token that is saved already, after the bot was switched off. The page never sees it. */
+    reconnect(platform: GatewayPlatform): Promise<GatewayStatus>;
     disconnect(platform: GatewayPlatform, forget: boolean): Promise<GatewayStatus>;
     hasToken(platform: GatewayPlatform): Promise<boolean>;
     /** `tier` is what the person may make the bot do; absent means chat only. */

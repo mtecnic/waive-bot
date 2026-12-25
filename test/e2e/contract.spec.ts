@@ -291,6 +291,7 @@ test('every new channel refuses a malformed payload', async () => {
       'fleet.dismissInbox': () => w.fleet.dismissInbox(7),
       'gateway.checkToken': () => w.gateway.checkToken('whatsapp', { bot: 'x' }),
       'gateway.connect': () => w.gateway.connect('telegram', { bot: '' }),
+      'gateway.reconnect': () => w.gateway.reconnect('whatsapp'),
       'gateway.disconnect': () => w.gateway.disconnect('slack', 'yes'),
       'gateway.hasToken': () => w.gateway.hasToken('whatsapp'),
       'gateway.approvePairing': () => w.gateway.approvePairing('telegram', 'ABCD-1234', 'owner'),
@@ -328,7 +329,7 @@ test('every new channel refuses a malformed payload', async () => {
     return out;
   })()`)) as Record<string, string>;
   expect(Object.values(outcomes).filter((v) => v !== 'refused')).toEqual([]);
-  expect(Object.keys(outcomes)).toHaveLength(109);
+  expect(Object.keys(outcomes)).toHaveLength(110);
 
   // Connecting a mailbox with bad details is answered, not thrown: the form shows the sentence.
   const imap = (await page.evaluate(`window.waivebot.mail.connectImap({ label: '', address: 'nobody', imap: {}, password: '', features: {} })`)) as { ok: boolean; code?: string };

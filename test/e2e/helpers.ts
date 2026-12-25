@@ -295,7 +295,7 @@ export const BRIDGE_MEMBERS: Record<string, string[]> = {
   insights: ['friction', 'onReadiness', 'readiness', 'repairCounts'],
   traces: ['list', 'read'],
   fleet: ['board', 'dismissInbox', 'onChanged', 'startTask', 'stopTask'],
-  gateway: ['approvePairing', 'checkToken', 'connect', 'denyPairing', 'disconnect', 'hasToken', 'onStatus', 'status'],
+  gateway: ['approvePairing', 'checkToken', 'connect', 'denyPairing', 'disconnect', 'hasToken', 'onStatus', 'reconnect', 'status'],
   browser: ['close', 'hide', 'onStatus', 'show', 'status'],
   search: ['test'],
   serviceSecrets: ['has', 'remove', 'set'],

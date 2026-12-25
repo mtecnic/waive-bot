@@ -209,7 +209,8 @@ describe('restoring on another PC', () => {
       { name: 'Helper', level: 'ask', acts: false },
     ]);
     expect(released).toEqual(expect.arrayContaining([PLANTED, 'mail-password-of-the-office']));
-    expect(contents.places.map(({ what, was, here }) => ({ what, was, here }))).toEqual([
+    expect(contents.places.more).toBe(0);
+    expect(contents.places.rows.map(({ what, was, here }) => ({ what, was, here }))).toEqual([
       { what: 'bot-folder', was: join(old.documents, 'Accounts'), here: join(fresh.documents, 'Accounts') },
       { what: 'extra-folder', was: join(old.home, 'Scans'), here: join(fresh.home, 'Scans') },
       { what: 'extra-folder', was: '/somewhere/else', here: undefined },
@@ -217,14 +218,27 @@ describe('restoring on another PC', () => {
       { what: 'database', was: '/srv/stock.sqlite', here: undefined },
       { what: 'program', was: '/opt/tools/run', here: undefined },
     ]);
-    expect(contents.again.map((item) => item.what).sort()).toEqual(['browser', 'devices', 'drafts', 'mail-rules', 'missed', 'permissions', 'risk', 'sheet-ticks', 'trusted-folders', 'uncontained']);
+    expect(contents.again.map((item) => item.what).sort()).toEqual(['browser', 'chat', 'devices', 'drafts', 'mail-rules', 'missed', 'permissions', 'risk', 'servers', 'sheet-ticks', 'sites', 'trusted-folders', 'uncontained']);
+    expect(contents.again.find((item) => item.what === 'servers')?.names).toEqual(['Tools', 'Bare', 'Web']);
+    // What could start or connect is shown with what it starts, and who could write to a bot with who that is.
+    expect(contents.starts).toEqual({
+      rows: [
+        { what: 'server', name: 'Tools', line: '/opt/tools/run --fast' },
+        { what: 'server', name: 'Bare', line: 'node server.js "two words"' },
+        { what: 'server', name: 'Web', line: 'https://tools.example.com/mcp' },
+        { what: 'package', name: 'weather', line: 'weather --serve' },
+        { what: 'package', name: 'stopped', line: 'stopped --serve' },
+      ],
+      more: 0,
+    });
+    expect(contents.chats).toEqual([{ platform: 'telegram', bot: 'Office bot', owner: { id: '7', name: 'Sam' }, others: 1, places: 0 }]);
     expect(contents.again.find((item) => item.what === 'missed')?.names?.sort()).toEqual(['Send the letter', 'Weekly sum']);
     // Nothing of what this PC has was touched, and no secret was unpacked in the open.
     const during = treeOf(fresh.dir);
     for (const [path, digest] of Object.entries(before)) expect(during[path]).toBe(digest);
     for (const path of Object.keys(during)) expect(readFileSync(join(fresh.dir, path)).includes(PLANTED)).toBe(false);
 
-    await prepare(opened, contents.places.flatMap((place) => (place.here !== undefined ? [place.id] : [])));
+    await prepare(opened, contents.places.rows.flatMap((place) => (place.here !== undefined ? [place.id] : [])));
     expect(settingsOf(fresh).bots).toEqual(Settings.parse({}).bots);
     expect(await swap()).toBe('done');
 
@@ -238,7 +252,15 @@ describe('restoring on another PC', () => {
     ]);
     expect(settings.mail.sendRules.map((rule) => rule.enabled)).toEqual([false]);
     expect(settings.connectors.map((entry) => [entry.id, entry.enabled])).toEqual([['sheets', true], ['shared', false], ['stock', false]]);
-    expect(settings.mcp.servers[0]?.enabled).toBe(false);
+    // Off, whatever their program is called: the last two have no place that could be missing here.
+    expect(settings.mcp.servers.map((server) => [server.id, server.enabled, server.readOnlyTools, server.transport.kind === 'stdio' ? server.transport.network : 'an address'])).toEqual([
+      ['tools', false, [], 'off'],
+      ['bare', false, [], 'off'],
+      ['web', false, [], 'an address'],
+    ]);
+    const packages = JSON.parse(readFileSync(join(fresh.dir, 'plugins/installed.json'), 'utf8')) as { plugins: { name: string; state: string }[] };
+    expect(packages.plugins.map((entry) => [entry.name, entry.state])).toEqual([['weather', 'installed'], ['stopped', 'revoked']]);
+    expect(settings.integrations.telegram).toMatchObject({ enabled: false, approvalsInDm: false, ownerUserId: '7' });
     expect(readFileSync(join(fresh.documents, 'Accounts', '2026', 'january.csv'), 'utf8')).toBe('date;amount\n');
     expect(readFileSync(join(fresh.documents, 'waivebot', 'helper', 'notes.txt'), 'utf8')).toBe('Notes of the helper');
 
@@ -305,7 +327,7 @@ describe('restoring on another PC', () => {
     await make(true);
     put(fresh.documents, 'Accounts/mine.txt', 'mine');
     const opened = await openIt();
-    expect(opened.contents.places[0]).toMatchObject({ exists: true });
+    expect(opened.contents.places.rows[0]).toMatchObject({ exists: true });
     const { again } = await prepare(opened, ['p0']);
     const beside = join(fresh.documents, 'Accounts (from the backup of 2026-12-25)');
     expect(readdirSync(join(fresh.documents, 'Accounts'))).toEqual(['mine.txt']);

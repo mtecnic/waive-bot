@@ -140,17 +140,14 @@ async function dataFiles(dir: string, signal?: AbortSignal): Promise<DataFile[]>
   return out;
 }
 
-/** What the owner will have to do again on the other PC because it is not in the backup, as far as this PC has any of it. */
-function notCarried(dir: string, settings: Settings): DoAgain[] {
+/** What the owner will have to do again on the other PC because it is not in the backup, as far as this PC has any of it. What the settings say is worked out where it is opened. */
+function notCarried(dir: string): DoAgain[] {
   const here = (...parts: string[]): boolean => existsSync(join(dir, ...parts));
-  const local = settings.providers.filter((provider) => provider.enabled && provider.local).map((provider) => provider.label);
   return [
     ...(here('approvals', 'grants.json') || here('approvals', 'learned.json') || here('approvals', 'inbox.json') ? [{ what: 'permissions' as const }] : []),
     ...(here('trust', 'folders.json') ? [{ what: 'trusted-folders' as const }] : []),
     ...(here('Partitions') ? [{ what: 'browser' as const }] : []),
     ...(here('relay', 'state.json') ? [{ what: 'devices' as const }] : []),
-    ...(settings.runtime.enabled ? [{ what: 'runner' as const }] : []),
-    ...(local.length > 0 ? [{ what: 'local-models' as const, names: local.slice(0, 50) }] : []),
   ];
 }
 
@@ -206,7 +203,7 @@ export async function makeBackup(deps: MakeDeps, req: MakeRequest): Promise<Back
         documents: deps.here.documents,
         layouts: { settings: SETTINGS_VERSION, scheduler: SCHEDULER_SCHEMA_VERSION, outbox: OUTBOX_SCHEMA_VERSION },
         ...(req.botFiles ? { folders: folders.map((folder) => ({ bots: folder.bots, was: folder.path })) } : {}),
-        again: [...notCarried(deps.dir, settings), ...clean.again],
+        again: [...notCarried(deps.dir), ...clean.again],
       });
       await content.file('data/settings.json', Buffer.from(`${JSON.stringify(clean.settings, null, 2)}\n`, 'utf8'));
 

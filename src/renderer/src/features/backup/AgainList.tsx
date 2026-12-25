@@ -14,7 +14,9 @@ export function AgainList({ items, testId }: { items: readonly DoAgain[]; testId
             {names.length > 0 && (
               <ul>
                 {names.map((name, index) => (
-                  <li key={index}>{name}</li>
+                  <li key={index}>
+                    <bdi>{name}</bdi>
+                  </li>
                 ))}
               </ul>
             )}

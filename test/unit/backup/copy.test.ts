@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { againText, backupCopy, botFilesText, insideText, leftOutText, madeText, passwordProblem, placeHere, placeText, sizeText } from '../../../src/renderer/src/features/backup/copy';
+import { addressText, againText, backupCopy, botFilesText, chatText, insideText, leftOutText, madeText, morePlacesText, moreText, passwordProblem, placeHere, placeText, sizeText, startText } from '../../../src/renderer/src/features/backup/copy';
 import { BACKUP_TEXTS, BACKUP_WINDOWS, DoAgain, RESTORE_ASK, RESTORE_STUCK } from '../../../src/shared/backup';
 import type { BackupMade, PlaceOffer } from '../../../src/shared/backup';
 
@@ -38,13 +38,22 @@ describe('the words about backups', () => {
   });
 
   it('say what is in a backup, and never pass over that a folder has the same path here', () => {
-    const contents = { id: '', madeAt: '', system: 'windows' as const, appVersion: '1.0.0', bots: [], conversations: 2, mailboxes: 1, secrets: 0, secretsKept: true, places: [], again: [] };
+    const contents = { id: '', madeAt: '', system: 'windows' as const, appVersion: '1.0.0', bots: [], conversations: 2, mailboxes: 1, secrets: 0, secretsKept: true, starts: { rows: [], more: 0 }, chats: [], addresses: { rows: [], more: 0 }, places: { rows: [], more: 0 }, again: [] };
     expect(insideText(contents, 'today')).toBe("Made today on a Windows PC with waivebot 1.0.0. 0 bots, 2 conversations, 1 mailbox, 0 saved keys and passwords. The files in the bots' folders are not in it.");
     const place: PlaceOffer = { id: 'p0', what: 'bot-folder', owner: 'Books', was: 'C:\\A' };
     expect(placeText(place)).toBe('Books, the folder it works in');
     expect(placeHere(place)).toContain('choose it again');
     expect(placeHere({ ...place, here: 'C:\\A', exists: true })).toContain('The same place as before, on this PC. This folder is already on this PC, with what is in it now.');
     expect(placeHere({ ...place, here: 'C:\\B' })).toBe('C:\\B (was C:\\A). It does not exist yet and is made when it is needed.');
+  });
+
+  it('say what would be started, connected to, and who counts as the owner in a chat', () => {
+    expect((['server', 'package', 'engine', 'docker'] as const).map((what) => startText({ what, name: 'x' }))).toEqual(['add-on server', 'add-on package', 'coding program', 'the Docker image commands run in']);
+    expect((['model', 'mail'] as const).map((what) => addressText({ what, name: 'x', address: 'y' }))).toEqual(['Model service', 'Mail server of']);
+    expect(chatText({ platform: 'telegram', owner: { id: '7', name: 'Sam' }, others: 1, places: 2 })).toEqual({ platform: 'Telegram', owner: 'Sam', ownerId: 'account number 7', rest: '. 1 other person can write to it, and it answers in 2 channels and groups' });
+    expect(chatText({ platform: 'discord', others: 0, places: 0 })).toEqual({ platform: 'Discord', owner: null, ownerId: 'no account counts as you', rest: '' });
+    expect(chatText({ platform: 'slack', owner: { id: '7' }, others: 0, places: 0 }).owner).toBe('an account without a name');
+    expect([moreText(3), morePlacesText(3)]).toEqual(['and 3 more', 'There are 3 more than can be shown here. They are left out, and you choose them again.']);
   });
 
   it('list what is to be done again with names, and how many more there are', () => {

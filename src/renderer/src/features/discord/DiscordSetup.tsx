@@ -118,6 +118,21 @@ function TokenStep(props: {
   return (
     <StepFrame step="token" title={copy.tokenTitle}>
       <p>{state.switchedOff ? copy.tokenSwitchedOff : copy.tokenIntro}</p>
+      {state.switchedOff && (
+        <div className="row">
+          <button
+            type="button"
+            className="primary"
+            data-testid="discord-reconnect"
+            disabled={connecting || state.disconnecting !== null}
+            onClick={() => {
+              dispatch({ type: 'reconnect' });
+            }}
+          >
+            {copy.reconnect}
+          </button>
+        </div>
+      )}
       <div className="row dc-token-row">
         <input
           ref={tokenInput}

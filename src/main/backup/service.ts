@@ -17,6 +17,7 @@ import { openBackup } from './open';
 import type { OpenedBackup } from './open';
 import type { PcPlaces, PlaceWorld } from './places';
 import { prepareRestore } from './prepare';
+import { shownName } from './shown';
 
 /**
  * Making a backup and restoring one, as the page sees it: one thing at a
@@ -111,7 +112,7 @@ export function createBackupService(deps: BackupServiceDeps): BackupService {
     phase,
     doneBytes,
     totalBytes,
-    ...(source !== null ? { chosen: { name: source.name, bytes: source.bytes } } : {}),
+    ...(source !== null ? { chosen: { name: shownName(source.name), bytes: source.bytes } } : {}),
     ...(opened !== null ? { contents: opened.contents } : {}),
   });
   const tell = (): void => {

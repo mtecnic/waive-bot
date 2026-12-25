@@ -1445,12 +1445,15 @@ Until now, moving to a new PC meant starting over: the data folder cannot simply
 **What it does.**
 
 - *Making.* A password typed twice, a window of the system for the place, one file. The files in the bots' own folders come along with a tick, which is off as the app comes; the page says first how much they add. It shows progress, can be cancelled, and says at the end what is and what is not inside.
-- *Restoring.* The owner sees what is inside before anything changes: when it was made and on which kind of system, which bots with which level, how many conversations, mailboxes and keys, which folders and programs it names and where they would be here. Then "Replace what is on this PC". The app starts again in the restored state.
+- *Restoring.* The owner sees what is inside before anything changes: when it was made and on which kind of system, which bots with which level, how many conversations, mailboxes and keys, which folders and programs it names and where they would be here, which add-ons and coding programs it has with their command line or address, which addresses of model and mail services are not among the app's presets, and which account counts as the owner on each messaging service. Then "Replace what is on this PC". The app starts again in the restored state.
 - *Afterwards.* All bots are paused. A bar says once to close waivebot on the old PC before pressing Resume. Settings keeps the list of what is left to do, and says where the folder is with what was here before.
 
 **What was decided.**
 
 - *Nothing that lets something run without asking travels.* That is more than the folder `approvals/`: rules for sending mail, ticks for spreadsheets, accepted risks, "run without the container" and a higher level in a single conversation are taken out of the settings and conversations too. A bot's own level stays and is shown before the owner confirms.
+- *What starts, connects or lets somebody in is off after every restore.* A pause holds the bots, not the programs and connections around them, and whoever knows the password can write a backup by hand. Section 27.7 of the architecture has a table of everything the app begins with: off, held by the pause, shown, or harmless. A messaging bot comes back with one click, "Connect again", which is new for one that was switched off by hand as well.
+- *Mailboxes and model services stay on.* A mailbox has no switch in the app, so one that came back switched off could only be connected anew. Both only read when the app starts, and their addresses are shown when the app does not know them.
+- *Words from the file are shown as names only.* Cut, on one line, without hidden characters, and limited in number. What the file says about itself counts by codes from a closed list.
 - *Nothing happens twice.* Mail waiting for a yes becomes a draft, tasks whose time has passed are noted as missed, and results and events waiting to be sent or worked on are dropped or held.
 - *Folders are never taken over silently.* One under the old home or Documents folder is offered under the new one; any other is chosen again. The bots' files never go into a folder that has something in it.
 - *The old activity log comes along as a record.* It is not joined to the log of this PC, whose chain would no longer prove anything.
@@ -1463,6 +1466,6 @@ Until now, moving to a new PC meant starting over: the data folder cannot simply
 
 **Requirement whose status changed:** none.
 
-**Tests.** `test/unit/backup/`, `test/unit/vault.test.ts` and `test/e2e/backup.spec.ts`. **Existing tests changed:** `test/e2e/helpers.ts` lists the calls of the page, `contract.spec.ts` sends five more malformed calls (109 instead of 104), and `testOverrides.test.ts` knows the new test switch.
+**Tests.** `test/unit/backup/`, `test/unit/vault.test.ts` and `test/e2e/backup.spec.ts`. **Existing tests changed:** `test/e2e/helpers.ts` lists the calls of the page, `contract.spec.ts` sends six more malformed calls (110 instead of 104), and `testOverrides.test.ts` knows the new test switch.
 
-**Runs on 2026-12-25,** on one Linux machine: both type checks, lint and `npm run build` clean; 10,468 unit tests passed, 86 skipped, 2 marked to do; end to end `backup`, `contract`, `updates`, `background` and `bots`, 44 passed, 1 skipped (Windows only). The rest of the end-to-end suite was not run.
+**Runs on 2026-12-25,** on one Linux machine: both type checks, lint and `npm run build` clean; 10,515 unit tests passed, 86 skipped, 2 marked to do; end to end `backup`, `contract`, `gateway`, `telegramOwner`, `discord`, `mcp` and `plugins`, 39 passed. `updates`, `background` and `bots` passed before what is off after a restore was added, and were not run again. The rest of the end-to-end suite was not run.

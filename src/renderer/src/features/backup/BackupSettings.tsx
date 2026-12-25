@@ -3,7 +3,7 @@ import { BACKUP_MIN_PASSWORD, backupPasswordLength } from '../../../../shared/ba
 import type { BackupContents, BackupMade, BackupSizes, BackupStatus, RestoredNote } from '../../../../shared/backup';
 import { PRESET_COPY } from '../bots/botCopy';
 import { AgainList } from './AgainList';
-import { backupCopy, botFilesText, insideText, leftOutText, madeText, passwordProblem, placeHere, placeText } from './copy';
+import { addressText, backupCopy, botFilesText, chatText, insideText, leftOutText, madeText, morePlacesText, moreText, passwordProblem, placeHere, placeText, startText } from './copy';
 import { useBackupStatus } from './useBackupStatus';
 import './backup.css';
 
@@ -209,7 +209,7 @@ function RestoreBackup({ status }: { status: BackupStatus | null }) {
 }
 
 function Contents({ contents, status, idle, apply }: { contents: BackupContents; status: BackupStatus | null; idle: boolean; apply(accept: string[]): void }) {
-  const [accepted, setAccepted] = useState<ReadonlySet<string>>(() => new Set(contents.places.filter((place) => place.here !== undefined).map((place) => place.id)));
+  const [accepted, setAccepted] = useState<ReadonlySet<string>>(() => new Set(contents.places.rows.filter((place) => place.here !== undefined).map((place) => place.id)));
   const toggle = (id: string, on: boolean): void => {
     const next = new Set(accepted);
     if (on) next.add(id);
@@ -220,17 +220,86 @@ function Contents({ contents, status, idle, apply }: { contents: BackupContents;
     <div data-testid="restore-contents">
       <h4>{backupCopy.insideTitle}</h4>
       <p data-testid="restore-inside">{insideText(contents, whenText(contents.madeAt))}</p>
+      {contents.bots.length > 0 && <p>{backupCopy.botsTitle}</p>}
       <ul data-testid="restore-bots">
         {contents.bots.map((bot, index) => (
-          <li key={index}>{bot.acts ? <strong>{`${bot.name}: ${PRESET_COPY[bot.level].label}`}</strong> : `${bot.name}: ${PRESET_COPY[bot.level].label}`}</li>
+          <li key={index}>
+            <bdi>{bot.name}</bdi>: {bot.acts ? <strong>{PRESET_COPY[bot.level].label}</strong> : PRESET_COPY[bot.level].label}
+          </li>
         ))}
       </ul>
+      {contents.starts.rows.length > 0 && (
+        <div data-testid="restore-starts">
+          <p>{backupCopy.startsTitle}</p>
+          <p className="muted">{backupCopy.startsHint}</p>
+          <ul>
+            {contents.starts.rows.map((start, index) => (
+              <li key={index}>
+                <bdi>{start.name}</bdi>, {startText(start)}
+                {start.line !== undefined && (
+                  <>
+                    : <bdi className="mono">{start.line}</bdi>
+                  </>
+                )}
+              </li>
+            ))}
+            <More of={contents.starts} />
+          </ul>
+        </div>
+      )}
+      {contents.chats.length > 0 && (
+        <div data-testid="restore-chats">
+          <p>{backupCopy.chatsTitle}</p>
+          <p className="muted">{backupCopy.chatsHint}</p>
+          <ul>
+            {contents.chats.map((chat) => {
+              const { platform, owner, ownerId, rest } = chatText(chat);
+              return (
+                <li key={chat.platform} data-testid={`restore-chat-${chat.platform}`}>
+                  {platform}
+                  {chat.bot !== undefined && (
+                    <>
+                      , <bdi>{chat.bot}</bdi>
+                    </>
+                  )}
+                  :{' '}
+                  {owner === null ? (
+                    ownerId
+                  ) : (
+                    <>
+                      <strong>
+                        <bdi>{owner}</bdi>
+                      </strong>{' '}
+                      ({ownerId}) counts as you
+                    </>
+                  )}
+                  {rest}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+      {contents.addresses.rows.length > 0 && (
+        <div data-testid="restore-addresses">
+          <p>{backupCopy.addressesTitle}</p>
+          <p className="muted">{backupCopy.addressesHint}</p>
+          <ul>
+            {contents.addresses.rows.map((row, index) => (
+              <li key={index}>
+                {addressText(row)} <bdi>{row.name}</bdi>: <bdi className="mono">{row.address}</bdi>
+              </li>
+            ))}
+            <More of={contents.addresses} />
+          </ul>
+        </div>
+      )}
       {!contents.secretsKept && <p data-testid="restore-no-secrets">{backupCopy.noSecrets}</p>}
-      {contents.places.length > 0 && (
+      {contents.places.rows.length > 0 && (
         <fieldset data-testid="restore-places">
           <legend>{backupCopy.placesTitle}</legend>
           <p className="muted">{backupCopy.placesHint}</p>
-          {contents.places.map((place) => (
+          {contents.places.rows.map((place) => (
             <label key={place.id} className="row">
               <input type="checkbox" data-testid={`restore-place-${place.id}`} checked={accepted.has(place.id)} disabled={!idle || place.here === undefined} onChange={(e) => toggle(place.id, e.target.checked)} />
               <span>
@@ -238,6 +307,7 @@ function Contents({ contents, status, idle, apply }: { contents: BackupContents;
               </span>
             </label>
           ))}
+          {contents.places.more > 0 && <p>{morePlacesText(contents.places.more)}</p>}
         </fieldset>
       )}
       {contents.again.length > 0 && (
@@ -260,6 +330,11 @@ function Contents({ contents, status, idle, apply }: { contents: BackupContents;
       </div>
     </div>
   );
+}
+
+/** The last line of a list that is cut. */
+function More({ of }: { of: { more: number } }) {
+  return of.more > 0 ? <li>{moreText(of.more)}</li> : null;
 }
 
 /** Stays after the bar at the top was put away, so the list can be gone through in peace. */

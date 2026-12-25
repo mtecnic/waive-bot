@@ -16,7 +16,9 @@ describe('settings on their way', () => {
       { what: 'sheet-ticks', names: ['Income'], count: 1 },
       { what: 'risk', names: ['Books', 'Helper'], count: 2 },
       { what: 'uncontained', names: ['Tools'], count: 1 },
+      { what: 'sites', names: ['shop.example.com'], count: 1 },
     ]);
+    expect(clean.settings.browser.allowedHosts).toEqual([]);
     const text = JSON.stringify(clean.settings);
     for (const word of ['addRowsUnasked', 'acceptsGateRisk', '"allowRiskyCombination":true', '"runUncontained":true']) expect(text).not.toContain(word);
     expect(clean.settings.mail.sendRules).toEqual([{ ...settings.mail.sendRules[0], enabled: false }]);
@@ -36,6 +38,9 @@ describe('files on their way', () => {
     expect(cleanFile('sessions/a.state.json', '{"controls":{"permissionMode":"something new"}}')).toBe('{"controls":{"permissionMode":"ask"}}\n');
     expect(cleanFile('sessions/a.state.json', 'half a fi')).toBeNull();
     expect(cleanFile('results/telegram.json', '{"waiting":[1],"choices":[2]}')).toBe('{"waiting":[],"choices":[2],"heldBack":null}\n');
+    // A package that is on would be started, and switch its server on again, at the next start. One that was stopped stays so.
+    expect(cleanFile('plugins/installed.json', '{"version":1,"plugins":[{"name":"a","state":"enabled"},{"name":"b","state":"blocked"}]}')).toBe('{"version":1,"plugins":[{"name":"a","state":"installed"},{"name":"b","state":"blocked"}]}\n');
+    expect(cleanFile('plugins/installed.json', '{"version":1}')).toBe('{"version":1}\n');
     expect(cleanFile('memory/a/MEMORY.md', 'any text')).toBe('any text');
     expect(isEdited('sessions/a.jsonl')).toBe(false);
   });

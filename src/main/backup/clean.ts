@@ -1,3 +1,4 @@
+import { SHOWN_NAMES } from '../../shared/backup';
 import type { DoAgain } from '../../shared/backup';
 import type { Settings } from '../../shared/settings';
 import { sheetTicks, withoutSheetTicks } from '../sheetTicks';
@@ -8,8 +9,10 @@ import { sheetTicks, withoutSheetTicks } from '../sheetTicks';
  * a backup is made, so that it is not in the file, and once more when one is
  * restored, because a file may have been made by something else.
  *
- * A bot's level stays: it is a setting, it is shown by name before the owner
- * confirms, and all bots are paused after a restore.
+ * What would start or connect by itself is switched off when a backup is
+ * opened, and only then (switches.ts). A bot's level stays: it is a setting,
+ * it is shown by name before the owner confirms, and all bots are paused
+ * after a restore.
  */
 
 export interface CleanSettings {
@@ -17,7 +20,7 @@ export interface CleanSettings {
   again: DoAgain[];
 }
 
-const listed = (what: DoAgain['what'], names: string[]): DoAgain[] => (names.length === 0 ? [] : [{ what, names: names.slice(0, 200), count: names.length }]);
+const listed = (what: DoAgain['what'], names: string[]): DoAgain[] => (names.length === 0 ? [] : [{ what, names: names.slice(0, SHOWN_NAMES), count: names.length }]);
 
 /** The settings without any standing yes, and what was taken out, by the names the owner gave things. */
 export function cleanSettings(settings: Settings): CleanSettings {
@@ -36,6 +39,7 @@ export function cleanSettings(settings: Settings): CleanSettings {
       ...settings.mcp.servers.filter((server) => server.transport.kind === 'stdio' && server.transport.runUncontained).map((server) => server.label),
       ...Object.entries(settings.engines.entries).flatMap(([id, entry]) => (entry?.runUncontained === true ? [id] : [])),
     ]),
+    ...listed('sites', settings.browser.allowedHosts),
   ];
   return {
     again,
@@ -45,6 +49,7 @@ export function cleanSettings(settings: Settings): CleanSettings {
         const { acceptsGateRisk: _accepted, trustConfirmed: _confirmed, ...rest } = bot;
         return { ...rest, allowRiskyCombination: false };
       }),
+      browser: { ...settings.browser, allowedHosts: [] },
       mail: { ...settings.mail, sendRules: settings.mail.sendRules.map((rule) => ({ ...rule, enabled: false })) },
       connectors: settings.connectors.reduce((all, connector) => withoutSheetTicks(all, connector.id), settings).connectors,
       mcp: { ...settings.mcp, servers: settings.mcp.servers.map((server) => (server.transport.kind === 'stdio' ? { ...server, transport: { ...server.transport, runUncontained: false } } : server)) },
@@ -82,6 +87,11 @@ const EDITS: readonly { file: RegExp; edit: (value: Record<string, unknown>) => 
     file: /^results\/(?:state|telegram)\.json$/,
     // Messages waiting to go to the owner: the other PC sends them.
     edit: (file) => ({ ...file, waiting: [], heldBack: null }),
+  },
+  {
+    file: /^plugins\/installed\.json$/,
+    // A package that was on would be started, and its entry in the settings switched on again, at the next start.
+    edit: (file) => ({ ...file, ...(Array.isArray(file.plugins) ? { plugins: file.plugins.map((item: unknown) => (isRecord(item) && item.state === 'enabled' ? { ...item, state: 'installed' } : item)) } : {}) }),
   },
 ];
 

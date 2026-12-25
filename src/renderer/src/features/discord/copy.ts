@@ -36,7 +36,8 @@ export const copy = {
   tokenFound: (name: string): string => `Found your bot: ${name}`,
   connect: 'Connect',
   connecting: 'Connecting…',
-  tokenSwitchedOff: 'Your bot is switched off. Paste its token to turn it back on.',
+  tokenSwitchedOff: 'Your bot is switched off. Its token is still saved: connect again, or paste another token.',
+  reconnect: 'Connect again',
   tokenEmpty: 'Paste the token first. You copy it from the Bot tab on Discord’s bot page.',
   tokenMalformed:
     'That does not look like a bot token. On Discord’s bot page, open the Bot tab, press "Reset Token", then "Copy", and paste it here.',
