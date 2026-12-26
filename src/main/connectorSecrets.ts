@@ -82,6 +82,28 @@ export interface QuickbooksCompany {
 type SignInTokens = NonNullable<StoredConnectorSecret['oauthTokens']>;
 /** What became of a sign-in at Intuit. 'still-used': left alone there, because ending it would end one that is kept. */
 export type EndedAtIntuit = 'ended' | 'still-used' | 'not-confirmed';
+/**
+ * The right to change QuickBooks sign-ins, which one at a time has. What can be done with one is on it, so that
+ * nothing does it without.
+ */
+export interface QuickbooksTurn {
+  /**
+   * Keeps a finished sign-in in place of the one before. The company is part of it and comes from nowhere else.
+   * `config` is what it was made with: when it takes the place of one for another company, that one is ended at
+   * Intuit. False when the connection is for something else by now.
+   */
+  store(connectorId: string, tokens: OAuthTokenSet, company: QuickbooksCompany, binding: string, config: OAuthFlowConfig): Promise<boolean>;
+  /**
+   * Ends a sign-in at Intuit that is not kept here, or no longer. By Intuit's documentation this "both revokes the
+   * access token and removes permissions", which are given to the app and not to one sign-in: another sign-in to the
+   * same company with the same keys can end along with it. So while such a one is kept, nothing is ended. The one
+   * that was not kept is in nobody's hands then, and runs out.
+   *
+   * `company` is left out when it is not known for sure; then any sign-in with these keys counts.
+   */
+  endAtIntuit(config: OAuthFlowConfig | null, tokens: { accessToken: string; refreshToken?: string | undefined }, company?: string): Promise<EndedAtIntuit>;
+  release(): void;
+}
 type TokenOutcome<T = { company?: string }> = ({ ok: true; accessToken: string; expiresAt: string } & T) | { ok: false; reason: SecretRefusal; detail: string };
 
 /**
@@ -112,19 +134,17 @@ export class ConnectorSecrets {
   private readonly standing = new Map<string, { binding: string; tokens: Map<string, number>; company?: string }>();
   /** How often the sign-in of a connection has ended. Something that waited meanwhile compares it with what it saw before. */
   private readonly ends = new Map<string, number>();
-  /** QuickBooks: renewals under way, so that one refresh token is never sent twice. */
-  private readonly renewing = new Map<string, { connectorId: string; answer: Promise<TokenOutcome<{ company: string }>> }>();
+  /** QuickBooks: ends when everybody who asked for a turn before has had it. */
+  private lastTurn: Promise<void> = Promise.resolve();
   /**
    * QuickBooks: a renewed sign-in that could not be written to the vault. Intuit may have ended the one in there by
    * now, so this is the only good one. It is written before anything else is done, and lost only when the app closes.
    */
   private readonly unsaved = new Map<string, { binding: string; tokens: SignInTokens }>();
-  /** QuickBooks: the last renewal that failed, by the refresh token that was sent, and how. In memory only. */
-  private readonly failedRenewal = new Map<string, { refreshToken: string; until: number; outcome: { ok: false; reason: SecretRefusal; detail: string } }>();
-  /** QuickBooks: sign-ins that are being saved right now. They are in use already, although nobody would find them yet. */
-  private readonly arriving = new Map<string, { clientId: string; company: string }>();
-  /** QuickBooks: what became at Intuit of a renewal that came too late, for the sign-out that waits to say so. */
-  private readonly late = new Map<string, EndedAtIntuit>();
+  /** QuickBooks: connections as they were before a change to them, with the secret of that time. Whoever clears up next looks whether a sign-in is left of them. */
+  private leaving: { connector: QuickBooksConnector; secret: Promise<string | null> }[] = [];
+  /** QuickBooks: how the last renewal of the sign-in there is failed, until one works or there is a new sign-in. In memory only. */
+  private readonly failedRenewal = new Map<string, { until: number; outcome: { ok: false; reason: SecretRefusal; detail: string } }>();
 
   constructor(
     private readonly vault: Vault,
@@ -156,7 +176,7 @@ export class ConnectorSecrets {
 
   async remove(connectorId: string, botId: string): Promise<void> {
     if (!ID_PATTERN.test(connectorId) || !ID_PATTERN.test(botId)) return;
-    // Such a sign-in is not one bot's: taking a bot away leaves it, `forgetSheetsSignIn` or `forgetQuickbooksSignIn` ends it.
+    // Such a sign-in is not one bot's: taking a bot away leaves it, `forgetSheetsSignIn` or `endQuickbooksSignIn` ends it.
     if (hasOneSignIn(this.options.settings().connectors.find((entry) => entry.id === connectorId))) return;
     this.forgetTokens(connectorId);
     await this.vault.deleteScopedSecret('connector', secretKey(connectorId, botId));
@@ -195,28 +215,47 @@ export class ConnectorSecrets {
   }
 
   /**
-   * The same for QuickBooks. The company is part of the sign-in and comes from nowhere else. `config` is what the
-   * sign-in was made with: when it takes the place of one for another company, that one is ended at Intuit.
+   * QuickBooks: whoever renews, replaces or ends a sign-in, or needs its token, waits here for the one before, and for
+   * all connections together, because ending one sign-in at Intuit can end another's. All of it takes time (Intuit is
+   * asked, the vault is written), and in between a sign-in is neither the old one nor the new one. With one at a time
+   * nobody ever sees that. A turn ends: every request to Intuit in it has its time limit.
+   *
+   * The owner's sign-in holds its turn from the moment its code is used until it is saved or given up.
    */
-  async storeQuickbooksSignIn(connectorId: string, tokens: OAuthTokenSet, company: QuickbooksCompany, binding: string, config: OAuthFlowConfig): Promise<boolean> {
-    const connector = this.quickbooksAt(connectorId);
-    this.arriving.set(connectorId, { clientId: config.clientId, company: company.id });
+  async quickbooksTurn(): Promise<QuickbooksTurn> {
+    const before = this.lastTurn;
+    let release = (): void => undefined;
+    this.lastTurn = new Promise<void>((done) => (release = done));
+    await before;
+    return {
+      store: (connectorId, tokens, company, binding, config) => this.storeQuickbooksSignIn(connectorId, tokens, company, binding, config),
+      endAtIntuit: (config, tokens, company) => this.endQuickbooksAtIntuit(config, tokens, company),
+      release,
+    };
+  }
+
+  private async inTurn<T>(work: () => Promise<T>): Promise<T> {
+    const turn = await this.quickbooksTurn();
     try {
-      // First, and without waiting for anything: a renewal of the sign-in before this one that ends from here on is too late.
-      this.endStanding(connectorId);
-      const before = connector === undefined ? null : await this.quickbooksKept(connector).catch(() => null);
-      const kept = await this.keepSignIn(
-        connectorId,
-        QUICKBOOKS_SIGN_IN,
-        { accessToken: tokens.accessToken, ...(tokens.refreshToken !== undefined ? { refreshToken: tokens.refreshToken } : {}), expiresAt: tokens.expiresAt, scopes: tokens.scopes, company },
-        binding,
-        false,
-      );
-      if (kept && before !== null && before.company?.id !== company.id) await this.noteEnd(connectorId, await this.endQuickbooksAtIntuit(config, before, before.company?.id));
-      return kept;
+      return await work();
     } finally {
-      this.arriving.delete(connectorId);
+      turn.release();
     }
+  }
+
+  private async storeQuickbooksSignIn(connectorId: string, tokens: OAuthTokenSet, company: QuickbooksCompany, binding: string, config: OAuthFlowConfig): Promise<boolean> {
+    const connector = this.quickbooksAt(connectorId);
+    const before = connector === undefined ? null : await this.quickbooksKept(connector).catch(() => null);
+    const kept = await this.keepSignIn(
+      connectorId,
+      QUICKBOOKS_SIGN_IN,
+      { accessToken: tokens.accessToken, ...(tokens.refreshToken !== undefined ? { refreshToken: tokens.refreshToken } : {}), expiresAt: tokens.expiresAt, scopes: tokens.scopes, company },
+      binding,
+      false,
+    );
+    if (kept) this.failedRenewal.delete(connectorId);
+    if (kept && before !== null && before.company?.id !== company.id) await this.noteEnd(connectorId, await this.endQuickbooksAtIntuit(config, before, before.company?.id));
+    return kept;
   }
 
   private async keepSignIn(connectorId: string, kind: SignedInConnector['kind'], oauthTokens: SignInTokens, binding: string, renewed: boolean): Promise<boolean> {
@@ -243,37 +282,25 @@ export class ConnectorSecrets {
   }
 
   /** The same for QuickBooks, and then at Intuit too. Throws when it could not be forgotten here. */
-  async endQuickbooksSignIn(connector: QuickBooksConnector, config: OAuthFlowConfig | null): Promise<EndedAtIntuit> {
-    this.late.delete(connector.id);
-    // First of all: a renewal that has not written anything down yet is too late from here on, and one that has is found below.
+  endQuickbooksSignIn(connector: QuickBooksConnector, config: OAuthFlowConfig | null): Promise<EndedAtIntuit> {
+    // At once: whatever is under way, no bot uses it from this moment on, and a renewal that is still running gives nobody a token.
     this.endStanding(connector.id);
-    const kept = await this.quickbooksKept(connector).catch(() => null);
-    await this.forgetSignIn(connector.id, QUICKBOOKS_SIGN_IN);
-    // Such a renewal gets the one refresh token that works, notices that it is too late and ends it itself.
-    await Promise.all([...this.renewing.values()].filter((entry) => entry.connectorId === connector.id).map((entry) => entry.answer.catch(() => undefined)));
-    const late = this.late.get(connector.id);
-    if (late !== undefined) return late;
-    return kept === null ? 'not-confirmed' : this.endQuickbooksAtIntuit(config, kept, kept.company?.id);
+    return this.inTurn(async () => {
+      const kept = await this.quickbooksKept(connector).catch(() => null);
+      await this.forgetSignIn(connector.id, QUICKBOOKS_SIGN_IN);
+      return kept === null ? 'not-confirmed' : this.endQuickbooksAtIntuit(config, kept, kept.company?.id);
+    });
   }
 
-  /**
-   * Ends a sign-in at Intuit that is not kept here, or no longer. By Intuit's documentation this "both revokes the
-   * access token and removes permissions", which are given to the app and not to one sign-in: another sign-in to the
-   * same company with the same keys can end along with it. So while such a one is kept, nothing is ended. The one
-   * that was not kept is in nobody's hands then, and runs out.
-   *
-   * `company` is left out when it is not known for sure; then any sign-in with these keys counts. `dead`: a refresh
-   * token that is still written down and that Intuit has replaced.
-   */
-  async endQuickbooksAtIntuit(config: OAuthFlowConfig | null, tokens: { accessToken: string; refreshToken?: string | undefined }, company?: string, dead?: string): Promise<EndedAtIntuit> {
+  /** Only in a turn (`quickbooksTurn`). */
+  private async endQuickbooksAtIntuit(config: OAuthFlowConfig | null, tokens: { accessToken: string; refreshToken?: string | undefined }, company?: string): Promise<EndedAtIntuit> {
     if (config === null || this.options.quickbooksRevoke === undefined) return 'not-confirmed';
-    for (const arriving of this.arriving.values()) if (arriving.clientId === config.clientId && (company === undefined || arriving.company === company)) return 'still-used';
     for (const connector of this.options.settings().connectors) {
       if (connector.kind !== 'quickbooks' || connector.clientId !== config.clientId) continue;
-      // What cannot be looked at may be one that is needed.
       const kept = await this.quickbooksKept(connector).catch(() => 'unknown' as const);
-      if (kept === null || (kept !== 'unknown' && ((dead !== undefined && kept.refreshToken === dead) || (company !== undefined && kept.company?.id !== company)))) continue;
-      return 'still-used';
+      // One that cannot be looked at may be needed, so nothing is ended; but to say that it is needed would be a guess.
+      if (kept === 'unknown') return 'not-confirmed';
+      if (kept !== null && (company === undefined || kept.company?.id === company)) return 'still-used';
     }
     return (await this.options.quickbooksRevoke(config, tokens.refreshToken ?? tokens.accessToken).catch(() => false)) ? 'ended' : 'not-confirmed';
   }
@@ -314,19 +341,13 @@ export class ConnectorSecrets {
 
   /**
    * Writes to the vault what takes the place of a connection's sign-in: another one, or nothing. A renewed sign-in
-   * that waits in memory to be saved is out of the way before that, so that nobody saves it over the new one; and it is
-   * back when the vault did not take the new one, because then it is still the only good one.
+   * that waits in memory to be saved goes with the old one, and stays when the vault did not take the new one: then it
+   * is still the only good one.
    */
   private async inPlaceOfTheOld(connectorId: string, write: () => Promise<void>): Promise<void> {
-    const held = this.unsaved.get(connectorId);
-    this.unsaved.delete(connectorId);
     this.endStanding(connectorId);
-    try {
-      await write();
-    } catch (err) {
-      if (held !== undefined && !this.unsaved.has(connectorId)) this.unsaved.set(connectorId, held);
-      throw err;
-    }
+    await write();
+    this.unsaved.delete(connectorId);
     // Again, for whoever read the old one while it was being written.
     this.endStanding(connectorId);
   }
@@ -364,8 +385,7 @@ export class ConnectorSecrets {
     const kept = await this.quickbooksKept(connector);
     if (kept?.company === undefined) return null;
     const { id, name } = kept.company;
-    const failed = this.failedRenewal.get(connector.id);
-    const lapsed = failed !== undefined && failed.refreshToken === kept.refreshToken && failed.outcome.reason === 'needs-sign-in';
+    const lapsed = this.failedRenewal.get(connector.id)?.outcome.reason === 'needs-sign-in';
     return { company: { id, ...(name !== undefined ? { name } : {}) }, unsaved: this.unsaved.has(connector.id), lapsed };
   }
 
@@ -381,33 +401,30 @@ export class ConnectorSecrets {
   async quickbooksToken(connector: QuickBooksConnector): Promise<TokenOutcome<{ company: string }>> {
     const binding = connectorBinding(connector, '');
     if (binding === null) return { ok: false, reason: 'unknown', detail: 'no-such-connector' };
+    // What the owner ends while this waits for its turn is not handed out at the end of it.
     const asOf = this.ends.get(connector.id) ?? 0;
-    const key = `${String(asOf)}|${binding}`;
-    const running = this.renewing.get(key);
-    if (running !== undefined) return running.answer;
-    // From here to the entry in the list nothing is awaited: the next one to ask finds it.
-    const answer = this.currentQuickbooksToken(connector, binding, asOf).finally(() => this.renewing.delete(key));
-    this.renewing.set(key, { connectorId: connector.id, answer });
-    return answer;
+    return this.inTurn(() => this.currentQuickbooksToken(connector, binding, asOf));
   }
 
   private async currentQuickbooksToken(connector: QuickBooksConnector, binding: string, asOf: number): Promise<TokenOutcome<{ company: string }>> {
     const withdrawn = { ok: false, reason: 'needs-sign-in', detail: 'withdrawn-meanwhile' } as const;
-    const ended = (): boolean => (this.ends.get(connector.id) ?? 0) !== asOf;
     const give = (tokens: SignInTokens, company: string): TokenOutcome<{ company: string }> =>
       this.handOut(connector.id, binding, asOf, tokens.accessToken, tokens.expiresAt, company) ? { ok: true, accessToken: tokens.accessToken, expiresAt: tokens.expiresAt, company } : withdrawn;
-    /** Writes a renewed sign-in down. Until that has worked it stays in memory, and nothing else is done. */
+    /**
+     * Writes a renewed sign-in down, also when the owner has pressed "Sign out" meanwhile: whoever has the next turn
+     * finds the one that works, and ends that one. Until it is written it stays in memory. So it does when the
+     * connection is for something else by now; then `prune` finds it there.
+     */
     const keep = async (tokens: SignInTokens): Promise<TokenOutcome<{ company: string }> | null> => {
-      // Checked and asked for in one go, with nothing awaited between: a sign-in the owner ended is not brought back.
-      if (ended()) return withdrawn;
       this.unsaved.set(connector.id, { binding, tokens });
       const kept = await this.keepSignIn(connector.id, QUICKBOOKS_SIGN_IN, tokens, binding, true).catch(() => null);
       if (kept === null) {
         await this.record({ kind: 'credential', status: 'not-saved', resource: `connector ${connector.id}`, detail: 'renewed-sign-in' });
         return { ok: false, reason: 'vault', detail: 'renewed-sign-in-not-saved' };
       }
+      if (!kept) return withdrawn;
       this.unsaved.delete(connector.id);
-      return kept ? null : withdrawn;
+      return null;
     };
 
     const held = this.quickbooksUnsaved(connector.id, binding);
@@ -418,29 +435,30 @@ export class ConnectorSecrets {
     const saved = held ?? (await this.read(connector.id, QUICKBOOKS_SIGN_IN, binding))?.oauthTokens;
     const company = saved?.company?.id;
     if (saved === undefined || company === undefined) return { ok: false, reason: 'needs-sign-in', detail: 'not-signed-in' };
-    const now = (this.options.now?.() ?? new Date()).getTime();
-    if (Date.parse(saved.expiresAt) - now > MIN_TOKEN_LIFE_MS) return give(saved, company);
+    const now = (): number => (this.options.now?.() ?? new Date()).getTime();
+    if (Date.parse(saved.expiresAt) - now() > MIN_TOKEN_LIFE_MS) return give(saved, company);
 
     const secretBinding = connectorOAuthClientBinding(this.options.settings(), connector.id);
     const clientSecret = secretBinding === null ? null : await this.vault.getScopedSecret('connectoroauth', connector.id, secretBinding);
     const config = clientSecret === null || clientSecret === '' ? null : (this.options.quickbooksConfig?.(connector, clientSecret) ?? null);
     if (saved.refreshToken === undefined || this.options.oauth === undefined || config === null) return { ok: false, reason: 'needs-sign-in', detail: 'sign-in-lapsed' };
-    if (ended()) return withdrawn;
+    if ((this.ends.get(connector.id) ?? 0) !== asOf) return withdrawn;
     const failed = this.failedRenewal.get(connector.id);
-    if (failed?.refreshToken === saved.refreshToken && now < failed.until) return failed.outcome;
+    if (failed !== undefined && now() < failed.until) return failed.outcome;
     const fresh = await this.options.oauth.refresh(config, saved.refreshToken);
     if ('error' in fresh) {
-      if (fresh.error === 'other') return { ok: false, reason: 'unknown', detail: 'refresh-other' };
-      const outcome = fresh.error === 'invalid_grant' ? ({ ok: false, reason: 'needs-sign-in', detail: 'sign-in-lapsed' } as const) : ({ ok: false, reason: 'not-answering', detail: 'refresh-network' } as const);
-      if (!ended()) this.failedRenewal.set(connector.id, { refreshToken: saved.refreshToken, until: now + RENEWAL_PAUSE_MS, outcome });
-      return outcome;
+      const outcome = {
+        invalid_grant: { ok: false, reason: 'needs-sign-in', detail: 'sign-in-lapsed' },
+        network: { ok: false, reason: 'not-answering', detail: 'refresh-network' },
+        other: { ok: false, reason: 'unknown', detail: 'refresh-other' },
+      } as const;
+      // From now, not from when it was sent: a request that got no answer took a while itself.
+      this.failedRenewal.set(connector.id, { until: now() + RENEWAL_PAUSE_MS, outcome: outcome[fresh.error] });
+      return outcome[fresh.error];
     }
-    if (!ended()) this.failedRenewal.delete(connector.id);
+    this.failedRenewal.delete(connector.id);
     const next: SignInTokens = { ...saved, accessToken: fresh.accessToken, refreshToken: fresh.refreshToken ?? saved.refreshToken, expiresAt: fresh.expiresAt };
-    const problem = await keep(next);
-    // Too late: signed out, signed in again or changed meanwhile. What Intuit has just given out is in nobody's hands but these.
-    if (problem === withdrawn) this.late.set(connector.id, await this.endQuickbooksAtIntuit(config, next, company, saved.refreshToken));
-    return problem ?? give(next, company);
+    return (await keep(next)) ?? give(next, company);
   }
 
   /**
@@ -587,44 +605,43 @@ export class ConnectorSecrets {
    */
   attach(store: SettingsSource): () => void {
     let last = store.get();
-    void this.prune(last);
+    void this.clear(() => last);
     return store.onChange((settings) => {
       const before = last;
       last = settings;
-      void this.prune(settings, before);
+      void this.clear(() => last, before);
     });
   }
 
-  /** The QuickBooks sign-ins of `before` that the connections in `settings` are no longer for, with what each was made with. */
-  private leftBehind(settings: Settings, before: Settings): Promise<{ connectorId: string; config: OAuthFlowConfig | null; tokens: SignInTokens | null }>[] {
-    const now = new Map(settings.connectors.map((connector) => [connector.id, connectorBinding(connector, '')]));
-    return before.connectors.flatMap((connector) => {
-      if (connector.kind !== 'quickbooks' || now.get(connector.id) === connectorBinding(connector, '')) return [];
-      // Asked for right away, all of it: from the next moment on, whatever belongs to a connection that is gone is deleted.
-      const secretBinding = connectorOAuthClientBinding(before, connector.id);
-      const secret = secretBinding === null ? Promise.resolve(null) : this.vault.getScopedSecret('connectoroauth', connector.id, secretBinding).catch(() => null);
-      const tokens = this.quickbooksKept(connector).catch(() => null);
-      return [Promise.all([secret, tokens]).then(([clientSecret, kept]) => ({ connectorId: connector.id, config: clientSecret === null ? null : (this.options.quickbooksConfig?.(connector, clientSecret) ?? null), tokens: kept }))];
-    });
+  prune(settings: Settings): Promise<number> {
+    return this.clear(() => settings);
   }
 
-  /** `before`: the settings until now. With them, a QuickBooks sign-in that is taken out here is ended at Intuit as well. */
-  async prune(settings: Settings, before?: Settings): Promise<number> {
+  /**
+   * `before`: the settings until now. A QuickBooks sign-in of theirs that is taken out here is ended at Intuit as well.
+   * `current` is asked again when it is QuickBooks' turn: what was changed and changed back meanwhile, or is for new
+   * settings by then, stays.
+   */
+  private async clear(current: () => Settings, before?: Settings): Promise<number> {
     let removed = 0;
-    const left = before === undefined ? [] : this.leftBehind(settings, before);
-    try {
+    // First and without waiting for anything: what is in use under a sign-in that is about to go.
+    const signedInFor = (settings: Settings) => new Map(settings.connectors.flatMap((connector) => (hasOneSignIn(connector) ? [[connector.id, { kind: connector.kind, binding: connectorBinding(connector, '') }] as const] : [])));
+    const changed = signedInFor(current());
+    for (const [connectorId, entry] of [...this.standing]) if (changed.get(connectorId)?.binding !== entry.binding) this.endStanding(connectorId);
+    // Asked for right away too: from the next moment on, whatever belongs to a connection that is gone is deleted.
+    for (const connector of before?.connectors ?? []) {
+      if (before === undefined || connector.kind !== 'quickbooks' || changed.get(connector.id)?.binding === connectorBinding(connector, '')) continue;
+      const secretBinding = connectorOAuthClientBinding(before, connector.id);
+      this.leaving.push({ connector, secret: secretBinding === null ? Promise.resolve(null) : this.vault.getScopedSecret('connectoroauth', connector.id, secretBinding).catch(() => null) });
+    }
+    const sweep = async (settings: Settings, ofQuickbooks: boolean): Promise<void> => {
       const connectors = new Set(settings.connectors.map((connector) => connector.id));
-      const signedIn = new Map(settings.connectors.flatMap((connector) => (hasOneSignIn(connector) ? [[connector.id, { kind: connector.kind, binding: connectorBinding(connector, '') }] as const] : [])));
-      // First and without waiting for anything: what is in use under a sign-in that is about to go.
-      for (const [connectorId, entry] of [...this.standing, ...this.unsaved]) {
-        if (signedIn.get(connectorId)?.binding === entry.binding) continue;
-        this.endStanding(connectorId);
-        this.unsaved.delete(connectorId);
-      }
+      const signedIn = signedInFor(settings);
       const bots = new Set(settings.bots.map((bot) => bot.id));
-      for (const [key, entry] of this.tokens) if (!connectors.has(entry.connectorId)) this.tokens.delete(key);
+      if (!ofQuickbooks) for (const [key, entry] of this.tokens) if (!connectors.has(entry.connectorId)) this.tokens.delete(key);
       for (const key of await this.vault.scopedSecretKeys('connector')) {
         const [connectorId = '', botId = ''] = key.split(':');
+        if ((botId === QUICKBOOKS_SIGN_IN) !== ofQuickbooks) continue;
         const now = signedIn.get(connectorId);
         // A connection of these two kinds has its one sign-in, at the place of its kind, and nothing else. A bot may well be called "quickbooks".
         const signIn = now !== undefined ? botId === now.kind : SIGN_INS.has(botId) && !bots.has(botId);
@@ -635,10 +652,24 @@ export class ConnectorSecrets {
         removed += 1;
         await this.record({ kind: 'credential', status: 'removed', resource: `connector ${connectorId.slice(0, 64)}`, detail: signIn && now !== undefined ? 'signed-in-for-another-permission' : 'connector-or-bot-deleted' });
       }
-    } catch (err) {
-      console.error('[connector-secrets] could not clear old sign-in details', err instanceof Error ? err.name : typeof err);
-    }
-    for (const { connectorId, config, tokens } of await Promise.all(left)) if (tokens !== null) await this.noteEnd(connectorId, await this.endQuickbooksAtIntuit(config, tokens, tokens.company?.id));
+    };
+    const note = (err: unknown): void => console.error('[connector-secrets] could not clear old sign-in details', err instanceof Error ? err.name : typeof err);
+    await sweep(current(), false).catch(note);
+    await this.inTurn(async () => {
+      // Both in one go: these settings, and every change that led to them. What changes from here on has its own turn.
+      const settings = current();
+      const left = this.leaving.splice(0);
+      const now = signedInFor(settings);
+      const gone: { connector: QuickBooksConnector; config: OAuthFlowConfig | null; tokens: SignInTokens }[] = [];
+      for (const { connector, secret } of left) {
+        if (now.get(connector.id)?.binding === connectorBinding(connector, '')) continue;
+        const [clientSecret, tokens] = await Promise.all([secret, this.quickbooksKept(connector).catch(() => null)]);
+        if (tokens !== null) gone.push({ connector, config: clientSecret === null ? null : (this.options.quickbooksConfig?.(connector, clientSecret) ?? null), tokens });
+      }
+      for (const [connectorId, entry] of [...this.unsaved]) if (now.get(connectorId)?.binding !== entry.binding) this.unsaved.delete(connectorId);
+      await sweep(settings, true).catch(note);
+      for (const { connector, config, tokens } of gone) await this.noteEnd(connector.id, await this.endQuickbooksAtIntuit(config, tokens, tokens.company?.id));
+    });
     return removed;
   }
 

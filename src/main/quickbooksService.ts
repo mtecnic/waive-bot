@@ -6,7 +6,7 @@ import type { OkMessage, QuickbooksSignOutResult, QuickbooksStatus } from '../sh
 import { missingScopes } from '../shared/oauth';
 import type { OAuthFlowConfig } from '../shared/oauth';
 import { companyUrl, QUICKBOOKS_ORIGINS, QUICKBOOKS_RETURN_TO, QUICKBOOKS_SCOPE } from '../shared/quickbooks';
-import type { ConnectorSecrets } from './connectorSecrets';
+import type { ConnectorSecrets, QuickbooksTurn } from './connectorSecrets';
 import type { OAuthService } from './oauth/oauthService';
 import { pastedAnswer } from './oauth/pasteReceiver';
 import { quickbooksEndpoints } from './oauth/providers';
@@ -25,7 +25,7 @@ import type { Vault } from './vault';
 
 export interface QuickbooksServiceDeps {
   store: Pick<SettingsStore, 'get'>;
-  secrets: Pick<ConnectorSecrets, 'storeQuickbooksSignIn' | 'endQuickbooksSignIn' | 'endQuickbooksAtIntuit' | 'quickbooksSignedIn'>;
+  secrets: Pick<ConnectorSecrets, 'quickbooksTurn' | 'endQuickbooksSignIn' | 'quickbooksSignedIn'>;
   oauth: Pick<OAuthService, 'runPastedFlow' | 'paste'>;
   vault: Pick<Vault, 'available' | 'getScopedSecret'>;
   fetch: typeof fetch;
@@ -126,13 +126,13 @@ export function createQuickbooksService(deps: QuickbooksServiceDeps): Quickbooks
   };
 
   /** What the company is called; 'refused' when Intuit does not let this sign-in near it, null when it did not say. */
-  const nameOf = async (connector: QuickBooksConnector, company: string, accessToken: string): Promise<string | 'refused' | null> => {
+  const nameOf = async (connector: QuickBooksConnector, company: string, accessToken: string, cancelled: AbortSignal): Promise<string | 'refused' | null> => {
     try {
       const res = await deps.fetch(companyUrl(deps.apiBase ?? QUICKBOOKS_ORIGINS[connector.books], company), {
         headers: { authorization: `Bearer ${accessToken}`, accept: 'application/json' },
         // The token goes to the one address and nowhere it points to.
         redirect: 'error',
-        signal: AbortSignal.timeout(deps.requestMs ?? REQUEST_TIMEOUT_MS),
+        signal: AbortSignal.any([cancelled, AbortSignal.timeout(deps.requestMs ?? REQUEST_TIMEOUT_MS)]),
       });
       const json = await readCapped(res);
       // Asked to come back later is no answer about the company; every other "no" is.
@@ -162,35 +162,47 @@ export function createQuickbooksService(deps: QuickbooksServiceDeps): Quickbooks
     if (!(await deps.vault.available().catch(() => false))) return fail('no-vault', QUICKBOOKS_COPY.noVault);
     const config = await configOf(connector);
     if (binding === null || config === null) return fail('no-keys', QUICKBOOKS_COPY.noKeys);
-    const done = await deps.oauth.runPastedFlow({ ...config, returnTo: QUICKBOOKS_RETURN_TO });
-    if ('error' in done) {
-      if (done.unwanted !== undefined) await deps.secrets.endQuickbooksAtIntuit(config, done.unwanted);
-      return fail(done.error, FLOW_WORDS[done.error] ?? FLOW_FAILED);
-    }
-    const { tokens, answer } = done;
-    /** What is not kept is ended at Intuit, unless that would end a sign-in that is kept (connectorSecrets.ts). */
-    const drop = async (why: string, message: string, known?: string): Promise<OkMessage> => {
-      await deps.secrets.endQuickbooksAtIntuit(config, tokens, known);
-      return fail(why, message);
-    };
-    if (missingScopes(config.scopes, tokens.scopes).length > 0) return drop('permission-missing', QUICKBOOKS_COPY.notAllowed);
-    if (tokens.refreshToken === undefined) return drop('no-refresh-token', QUICKBOOKS_COPY.notKept);
-    // The company came back in the same address as the one-time code, and the code was good. Intuit has the last word on
-    // it all the same: a number that was changed on the way belongs to a company this sign-in may not open. An address
-    // without a company was not taken in the first place (`paste`).
-    const company = QuickBooksCompanyId.safeParse(answer.get('realmId'));
-    if (!company.success) return drop('no-company', QUICKBOOKS_COPY.noCompany);
-    const name = await nameOf(connector, company.data, tokens.accessToken);
-    if (name === 'refused') return drop('company-refused', QUICKBOOKS_COPY.wrongBooks[connector.books]);
-    // Known for sure once Intuit has answered for it.
-    const known = name !== null ? company.data : undefined;
-    let kept: boolean;
+    // Its turn begins when the code is about to be used: from then on there is a sign-in at Intuit that nobody but this
+    // function knows of, and until it is saved or ended nobody may end another one for the same company.
+    const held: { turn?: QuickbooksTurn } = {};
     try {
-      kept = await deps.secrets.storeQuickbooksSignIn(connectorId, tokens, { id: company.data, ...(name !== null ? { name } : {}) }, binding, config);
-    } catch {
-      return drop('not-stored', QUICKBOOKS_COPY.notStored, known);
+      const done = await deps.oauth.runPastedFlow({ ...config, returnTo: QUICKBOOKS_RETURN_TO }, async () => {
+        held.turn = await deps.secrets.quickbooksTurn();
+      });
+      const { turn } = held;
+      if ('error' in done || turn === undefined) {
+        const { error, unwanted } = 'error' in done ? done : { error: 'exchange-failed', unwanted: undefined };
+        if (unwanted !== undefined) await turn?.endAtIntuit(config, unwanted);
+        return await fail(error, FLOW_WORDS[error] ?? FLOW_FAILED);
+      }
+      const { tokens, answer, signal } = done;
+      /** What is not kept is ended at Intuit, unless that would end a sign-in that is kept (connectorSecrets.ts). */
+      const drop = async (why: string, message: string, known?: string): Promise<OkMessage> => {
+        await turn.endAtIntuit(config, tokens, known);
+        return fail(why, message);
+      };
+      if (missingScopes(config.scopes, tokens.scopes).length > 0) return await drop('permission-missing', QUICKBOOKS_COPY.notAllowed);
+      if (tokens.refreshToken === undefined) return await drop('no-refresh-token', QUICKBOOKS_COPY.notKept);
+      // The company came back in the same address as the one-time code, and the code was good. Intuit has the last word on
+      // it all the same: a number that was changed on the way belongs to a company this sign-in may not open. An address
+      // without a company was not taken in the first place (`paste`).
+      const company = QuickBooksCompanyId.safeParse(answer.get('realmId'));
+      if (!company.success) return await drop('no-company', QUICKBOOKS_COPY.noCompany);
+      const name = await nameOf(connector, company.data, tokens.accessToken, signal);
+      if (name === 'refused') return await drop('company-refused', QUICKBOOKS_COPY.wrongBooks[connector.books]);
+      // Known for sure once Intuit has answered for it.
+      const known = name !== null ? company.data : undefined;
+      if (signal.aborted) return await drop('cancelled', FLOW_WORDS['cancelled'] ?? FLOW_FAILED, known);
+      let kept: boolean;
+      try {
+        kept = await turn.store(connectorId, tokens, { id: company.data, ...(name !== null ? { name } : {}) }, binding, config);
+      } catch {
+        return await drop('not-stored', QUICKBOOKS_COPY.notStored, known);
+      }
+      if (!kept) return await drop('changed-meanwhile', QUICKBOOKS_COPY.changedMeanwhile, known);
+    } finally {
+      held.turn?.release();
     }
-    if (!kept) return drop('changed-meanwhile', QUICKBOOKS_COPY.changedMeanwhile, known);
     await record(connectorId, 'quickbooks-sign-in', 'ok', connector.books === 'test' ? 'test company' : 'real books');
     return { ok: true };
   };

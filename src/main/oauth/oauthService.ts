@@ -57,9 +57,11 @@ export interface OAuthService {
   runFlow(config: OAuthFlowConfig, signal?: AbortSignal): Promise<OAuthTokenSet | { error: string }>;
   /**
    * The same for a service that sends nobody back to this computer: the answer is what the owner pastes (`paste`).
-   * With the tokens come the other parts of that answer, such as which company the sign-in is for.
+   * With the tokens come the other parts of that answer, such as which company the sign-in is for. `beforeExchange`
+   * is waited for before the code in it is used. `signal`: Cancel still counts until whoever asked has saved the
+   * sign-in, which can take another request.
    */
-  runPastedFlow(config: PastedFlowConfig): Promise<{ tokens: OAuthTokenSet; answer: URLSearchParams } | { error: string; unwanted?: OAuthTokenSet }>;
+  runPastedFlow(config: PastedFlowConfig, beforeExchange?: () => Promise<void>): Promise<{ tokens: OAuthTokenSet; answer: URLSearchParams; signal: AbortSignal } | { error: string; unwanted?: OAuthTokenSet }>;
   /** Hands over a pasted address to the sign-in that waits for one. */
   paste(text: string): PasteVerdict;
   refresh(config: OAuthFlowConfig, refreshToken: string): Promise<OAuthTokenSet | { error: 'invalid_grant' | 'network' | 'other' }>;
@@ -108,7 +110,7 @@ const TokenReply = z.object({
 
 type FlowFailure = Exclude<OAuthFailureCode, 'unverified-address' | 'no-client-id' | 'vault-unavailable'>;
 /** `unwanted`: the service signed the owner in although they had pressed Cancel by then. Whoever asked for the sign-in ends it there. */
-type FlowOutcome = { ok: true; tokens: OAuthTokenSet; answer: URLSearchParams } | { ok: false; code: FlowFailure; unwanted?: OAuthTokenSet };
+type FlowOutcome = { ok: true; tokens: OAuthTokenSet; answer: URLSearchParams; signal: AbortSignal } | { ok: false; code: FlowFailure; unwanted?: OAuthTokenSet };
 
 async function readCapped(res: Response): Promise<string | null> {
   const reader = res.body?.getReader();
@@ -155,6 +157,8 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
   const requestMs = deps.timeouts?.requestMs ?? REQUEST_TIMEOUT_MS;
   /** The one sign-in in progress. A second one is refused: two browser tabs racing for two ports helps nobody. */
   let active: AbortController | null = null;
+  /** The newest sign-in with a pasted address: Cancel counts for it somewhat longer (`runPastedFlow`). */
+  let lastPasted: AbortController | null = null;
   /** Where a pasted address goes, while a sign-in waits for one. */
   let pasting: PasteReceiver | null = null;
   /** Refreshes under way, by token, so two callers at the same moment make one request and share its answer. */
@@ -253,11 +257,12 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
     await back.body?.cancel().catch(() => undefined);
   };
 
-  const flow = async (config: OAuthFlowConfig | PastedFlowConfig, outer?: AbortSignal): Promise<FlowOutcome> => {
+  const flow = async (config: OAuthFlowConfig | PastedFlowConfig, outer?: AbortSignal, beforeExchange?: () => Promise<void>): Promise<FlowOutcome> => {
     if (active !== null) return { ok: false, code: 'busy' };
     if (!endpointAllowed(config.authUrl, testBuild) || !endpointAllowed(config.tokenUrl, testBuild) || config.clientId === '') return { ok: false, code: 'exchange-failed' };
     const controller = new AbortController();
     active = controller;
+    if ('returnTo' in config) lastPasted = controller;
     const onOuterAbort = (): void => controller.abort();
     if (outer?.aborted === true) controller.abort();
     else outer?.addEventListener('abort', onOuterAbort, { once: true });
@@ -324,6 +329,10 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
       // It passed through the page and the clipboard: should it ever turn up in something that is written down, it is masked.
       if ('returnTo' in config) deps.vault.noteReleased(code);
 
+      if (beforeExchange !== undefined) {
+        await beforeExchange();
+        if (controller.signal.aborted) return { ok: false, code: 'cancelled' };
+      }
       const proof = clientProof(config);
       const reply = await post(
         config.tokenUrl,
@@ -353,7 +362,7 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
       // Registered at once, so the audit log masks them should anything ever try to write one down.
       deps.vault.noteReleased(tokens.accessToken);
       if (tokens.refreshToken !== undefined) deps.vault.noteReleased(tokens.refreshToken);
-      return { ok: true, tokens, answer: outcome.params };
+      return { ok: true, tokens, answer: outcome.params, signal: controller.signal };
     } catch {
       return { ok: false, code: controller.signal.aborted ? 'cancelled' : 'exchange-failed' };
     } finally {
@@ -487,6 +496,8 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
 
     cancel() {
       active?.abort();
+      // One whose code was exchanged is still on its way into the vault. When it has arrived there, nobody listens any more.
+      lastPasted?.abort();
     },
 
     async runFlow(config, signal) {
@@ -494,9 +505,9 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
       return outcome.ok ? outcome.tokens : { error: outcome.code };
     },
 
-    async runPastedFlow(config) {
-      const outcome = await flow(config);
-      return outcome.ok ? { tokens: outcome.tokens, answer: outcome.answer } : { error: outcome.code, ...(outcome.unwanted !== undefined ? { unwanted: outcome.unwanted } : {}) };
+    async runPastedFlow(config, beforeExchange) {
+      const outcome = await flow(config, undefined, beforeExchange);
+      return outcome.ok ? { tokens: outcome.tokens, answer: outcome.answer, signal: outcome.signal } : { error: outcome.code, ...(outcome.unwanted !== undefined ? { unwanted: outcome.unwanted } : {}) };
     },
     paste: (text) => pasting?.take(text) ?? 'not-waiting',
 

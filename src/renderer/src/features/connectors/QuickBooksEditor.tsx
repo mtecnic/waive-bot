@@ -51,10 +51,14 @@ export function QuickBooksEditor({ settings, saveSettings, saved, onSaved, onClo
   const [hasSecret, setHasSecret] = useState(false);
   const [status, setStatus] = useState<QuickbooksStatus>(SIGNED_OUT);
   const [address, setAddress] = useState('');
+  /** The address was the right one; what is left of the sign-in is between the app and Intuit. */
+  const [handedOver, setHandedOver] = useState(false);
   const [showSteps, setShowSteps] = useState(saved?.clientId === undefined);
   const [busy, setBusy] = useState<'none' | 'saving' | 'signing-in'>('none');
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  /** The owner has read that this sign-in could not be ended. Deleting the connection goes ahead all the same then. */
+  const toldNotEnded = useRef(false);
 
   // A sign-in can take minutes. What is saved afterwards is put into the settings as they are by then.
   const latest = useRef(settings);
@@ -77,6 +81,7 @@ export function QuickBooksEditor({ settings, saveSettings, saved, onSaved, onClo
   const watch = useCallback(
     async (id: string, ends: Promise<OkMessage | null>): Promise<void> => {
       watching.current = true;
+      setHandedOver(false);
       setBusy('signing-in');
       try {
         const result = await ends;
@@ -158,6 +163,7 @@ export function QuickBooksEditor({ settings, saveSettings, saved, onSaved, onClo
       const id = await saveForm();
       if (id === null) return;
       setAddress('');
+      toldNotEnded.current = false;
       await watch(id, window.waivebot.connectors.quickbooksSignIn(id).catch(() => ({ ok: false, message: 'The sign-in could not be started. Please try again.' })));
     });
 
@@ -166,7 +172,8 @@ export function QuickBooksEditor({ settings, saveSettings, saved, onSaved, onClo
     if (savedId === undefined) return;
     setNote(null);
     const result = await window.waivebot.connectors.quickbooksPaste(savedId, address).catch(() => ({ ok: false, message: 'The address could not be taken over. Please try again.' }));
-    if (!result.ok) say(false, result.message ?? 'That is not the right address.');
+    if (result.ok) setHandedOver(true);
+    else say(false, result.message ?? 'That is not the right address.');
   };
 
   const save = (): Promise<void> =>
@@ -200,9 +207,10 @@ export function QuickBooksEditor({ settings, saveSettings, saved, onSaved, onClo
       if (savedId === undefined) return;
       // Ended at Intuit too: once the connection is gone, nobody here knows the sign-in any more that would have to be ended.
       // When that did not work, the owner hears it while there is still a page to say it on.
-      if (status.signedIn) {
+      if (status.signedIn && !toldNotEnded.current) {
         const result = await endSignIn(savedId);
         if (!result.ok || result.atIntuit === 'not-confirmed') {
+          toldNotEnded.current = true;
           await refresh(savedId);
           setConfirmDelete(false);
           return say(false, `${result.message ?? ''} The connection is still here: press Delete again to remove it.`.trim());
@@ -309,7 +317,7 @@ export function QuickBooksEditor({ settings, saveSettings, saved, onSaved, onClo
             )}
           </span>
           <button type="button" className={signedIn && !lapsed ? '' : 'primary'} data-testid="quickbooks-sign-in" disabled={!idle} onClick={() => void signIn()}>
-            {busy === 'signing-in' ? 'Waiting for the address…' : signedIn ? 'Sign in again' : 'Sign in with Intuit'}
+            {busy === 'signing-in' ? (handedOver ? 'Finishing at Intuit…' : 'Waiting for the address…') : signedIn ? 'Sign in again' : 'Sign in with Intuit'}
           </button>
           {busy === 'signing-in' && (
             <button type="button" data-testid="quickbooks-sign-in-cancel" onClick={() => void window.waivebot.mail.cancelOAuth().catch(() => undefined)}>
@@ -332,7 +340,7 @@ export function QuickBooksEditor({ settings, saveSettings, saved, onSaved, onClo
             The renewed sign-in could not be saved on this computer, so bots cannot read these books right now. The app tries again the next time a bot needs it. If it does not work until you close the app, sign in again.
           </p>
         )}
-        {busy === 'signing-in' && savedId !== undefined && (
+        {busy === 'signing-in' && !handedOver && savedId !== undefined && (
           <label className="connector-field">
             The address you landed on
             <span className="row">

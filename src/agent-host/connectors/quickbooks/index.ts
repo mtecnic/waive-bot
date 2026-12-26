@@ -270,8 +270,17 @@ function judged(report: Report, asked: BooksReport['report']): 'rows' | 'nothing
   const named = (kind: string): boolean => report.Header.ReportName.replace(/[^a-z]/gi, '').toLowerCase() === kind.toLowerCase();
   if (!named(asked) && Object.values(REPORTS).some((other) => named(other.report))) return 'not-understood';
   if (report.Rows.Row.length > 0) return 'rows';
-  return (report.Header.Option ?? []).some((option) => option.Name === 'NoReportData' && option.Value?.toLowerCase() === 'true') ? 'nothing' : 'not-understood';
+  return saysNoData(report) ? 'nothing' : 'not-understood';
 }
+
+/** Whether there is anything beside the names in the first column. Headings and names alone say nothing about an amount. */
+const hasFigures = (rows: readonly ReportRow[], depth = 0): boolean =>
+  rows.some((row) => {
+    const filled = (cells: { value?: string | undefined }[] | undefined): boolean => (cells ?? []).slice(1).some((cell) => (cell.value ?? '').trim() !== '');
+    return filled(row.Header?.ColData) || filled(row.ColData) || filled(row.Summary?.ColData) || (depth < MAX_REPORT_DEPTH && hasFigures(row.Rows?.Row ?? [], depth + 1));
+  });
+
+const saysNoData = (report: Report): boolean => (report.Header.Option ?? []).some((option) => option.Name === 'NoReportData' && option.Value?.toLowerCase() === 'true');
 
 export function createQuickbooksHandler(options: QuickbooksHandlerOptions = {}): ConnectorKindHandler<QuickBooksConnector> {
   const now = (registered: QuickBooksConnector, deps: ConnectorDeps): QuickBooksConnector | null => {
@@ -381,12 +390,14 @@ export function createQuickbooksHandler(options: QuickbooksHandlerOptions = {}):
       const seen = new Set<string>();
       let unsure = 0;
       let moved = false;
+      let short = false;
       let used = 0;
       let more = true;
       while (more && at < until) {
         const max = keep === undefined ? want + 1 : BOOKS_MAX_RESULTS;
         const answer = await ask(opened.client, { start: at, max });
         if (!answer.ok) return problemOutput(answer.problem, label);
+        if (answer.short === true) short = true;
         let full = false;
         for (const entry of answer.value) {
           const fits = seen.has(entry.Id) ? false : (keep?.(entry) ?? true);
@@ -413,13 +424,14 @@ export function createQuickbooksHandler(options: QuickbooksHandlerOptions = {}):
       if (total !== undefined) lines.push(`Added up, only the ${String(rows.length)} shown here: ${total}.`);
       if (unsure > 0) lines.push(`(Whether ${unsure === 1 ? '1 of these fits' : `${String(unsure)} of these fit`} could not be told, because the supplier, the day it is due or what is left to pay is missing. ${unsure === 1 ? 'It is' : 'They are'} shown so that nothing is overlooked.)`);
       if (moved) lines.push('(The list changed while it was read, so an entry may be missing here. Ask again to be sure.)');
+      if (short) lines.push('(QuickBooks says it sent more entries than arrived here, so some are missing. Ask again to be sure.)');
       if (more) {
         const looked = keep === undefined ? 'There is more' : `Looked through the list as far as place ${String(at - 1)}, and it goes on`;
         lines.push(at > BOOKS_LAST_START ? `(${looked}, but no further than this can be read. Ask with narrower conditions.)` : `(${looked}. This is not everything. Ask again with start ${String(at)} for the next ones.)`);
       } else if (rows.length === 0) {
         lines.push((args.start ?? 1) > 1 ? 'There is nothing more in the list.' : 'Nothing in the books fits this.');
       } else {
-        lines.push((args.start ?? 1) > 1 ? 'This is the end of the list.' : 'This is all of them.');
+        lines.push((args.start ?? 1) > 1 ? 'This is the end of the list.' : short ? 'The list goes no further.' : 'This is all of them.');
       }
       await audit(ctx, deps, opened.current, tool, `rows=${String(rows.length)}`);
       return framed(opened.current, tool, lines, rows.length === 0 ? `Found no ${noun}s` : `Found ${count(rows.length, noun)}${more ? ', and there are more' : ''}`);
@@ -579,6 +591,7 @@ export function createQuickbooksHandler(options: QuickbooksHandlerOptions = {}):
             }
             lines.push(line);
           }
+          if (!hasFigures(answer.value.Rows.Row)) lines.push(saysNoData(answer.value) ? '(QuickBooks says there is no data for this report and time.)' : '(No amounts came with this report. That does not mean they are zero.)');
           if (cut) lines.push('(The report is longer than this and was cut off here. Ask for a shorter time or fewer columns.)');
         }
         await audit(ctx, deps, opened.current, QUICKBOOKS_TOOL_REPORT, args.report);
@@ -598,6 +611,11 @@ export function createQuickbooksHandler(options: QuickbooksHandlerOptions = {}):
     const has = (tool: string): boolean => mine.has(connectorToolName(connector.id, tool));
     const one = { start: 1, max: 1 };
     const today = dayOf(deps.now());
+    const readReport = async (): Promise<BooksAnswer<Report>> => {
+      const got = await client.report({ report: 'BalanceSheet', from: today, to: today, by: 'Total' });
+      // By the same measure as when a bot asks for it.
+      return got.ok && judged(got.value, 'BalanceSheet') === 'not-understood' ? { ok: false, problem: { why: 'unreadable' } } : got;
+    };
     const answer = has(QUICKBOOKS_TOOL_CUSTOMERS)
       ? await client.search('Customer', customersStatement(one))
       : has(QUICKBOOKS_TOOL_ACCOUNTS)
@@ -607,7 +625,7 @@ export function createQuickbooksHandler(options: QuickbooksHandlerOptions = {}):
           : has(QUICKBOOKS_TOOL_BILLS)
             ? await client.search('Bill', billsStatement(one))
             : has(QUICKBOOKS_TOOL_REPORT)
-              ? await client.report({ report: 'BalanceSheet', from: today, to: today, by: 'Total' })
+              ? await readReport()
               : null;
     if (answer !== null && !answer.ok) return { ok: false, message: `${problemOutput(answer.problem, connector.name).summary}.` };
     return { ok: true, message: connector.books === 'test' ? 'The books of the test company can be read.' : 'Your books can be read.' };

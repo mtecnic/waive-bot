@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { presetOperations, shopPreset } from '../../src/shared/shopPresets';
+import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildShopDatabase } from '../fixtures/db/buildShop';
 import { INJECTION_NOTE } from '../fixtures/db/shopSql';
@@ -788,7 +789,7 @@ test('QuickBooks: when Intuit no longer accepts the sign-in the page says so; a 
   onClose(() => intuit.close());
   // Every use needs a renewal.
   intuit.tokenLife = 30;
-  const { page } = await launch({ oauth: { endpoints: { quickbooks: intuit.endpoints }, browser: 'fetch' }, hostOverrides: { quickbooksApiBase: intuit.origin } });
+  const { page, dir } = await launch({ oauth: { endpoints: { quickbooks: intuit.endpoints }, browser: 'fetch' }, hostOverrides: { quickbooksApiBase: intuit.origin } });
   await waitForPicker(page, 'mock/mock-model');
   await page.getByTestId('nav-connectors').click();
   await page.getByTestId('connector-add').click();
@@ -816,6 +817,34 @@ test('QuickBooks: when Intuit no longer accepts the sign-in the page says so; a 
   await expect(page.getByTestId('connector-note')).toContainText('Intuit did not confirm that it ended there too');
   await expect(page.getByTestId('connector-note')).toContainText('The connection is still here: press Delete again to remove it.');
   await expect(page.getByTestId('quickbooks-signed-in')).toHaveAttribute('data-signed-in', 'no');
+  await expect(page.getByTestId('connector-row')).toHaveCount(1);
+  // Signed in once more, and this time nothing can be written to the vault: that must not hold the connection fast either.
+  intuit.clientSecret = MOCK_QB_CLIENT_SECRET;
+  await page.getByTestId('quickbooks-sign-in').click();
+  await expect.poll(() => intuit.landed.length).toBe(2);
+  await page.getByTestId('quickbooks-address').fill(intuit.landed[1]!);
+  // From the moment the address is taken there is nothing more to paste, and Cancel still counts.
+  let release = (): void => undefined;
+  intuit.before = (request) => (request.path.includes('/companyinfo/') ? new Promise((done) => (release = done)) : undefined);
+  await page.getByTestId('quickbooks-paste').click();
+  await expect(page.getByTestId('quickbooks-address')).toHaveCount(0);
+  await expect(page.getByTestId('quickbooks-sign-in')).toHaveText('Finishing at Intuit…');
+  await page.getByTestId('quickbooks-sign-in-cancel').click();
+  await expect(page.getByTestId('connector-note')).toContainText('The sign-in was cancelled. Nothing was saved.');
+  release();
+  delete intuit.before;
+  await expect(page.getByTestId('quickbooks-signed-in')).toHaveAttribute('data-signed-in', 'no');
+  await page.getByTestId('quickbooks-sign-in').click();
+  await expect.poll(() => intuit.landed.length).toBe(3);
+  await page.getByTestId('quickbooks-address').fill(intuit.landed[2]!);
+  await page.getByTestId('quickbooks-paste').click();
+  await expect(page.getByTestId('quickbooks-signed-in')).toHaveAttribute('data-signed-in', 'yes');
+  const vault = join(dir, 'vault.json');
+  rmSync(vault);
+  mkdirSync(join(vault, 'in the way'), { recursive: true });
+  await page.getByTestId('connector-delete').click();
+  await page.getByTestId('connector-delete-confirm').click();
+  await expect(page.getByTestId('connector-note')).toContainText('press Delete again to remove it.');
   await expect(page.getByTestId('connector-row')).toHaveCount(1);
   await page.getByTestId('connector-delete').click();
   await page.getByTestId('connector-delete-confirm').click();

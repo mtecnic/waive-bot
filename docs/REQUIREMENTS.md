@@ -1628,4 +1628,11 @@ Adds accounting to C8: a bot can answer "who still owes me money?" from the owne
 - *Sign-ins that were given up stayed alive at Intuit:* after signing out during a renewal, a late Cancel, signing in to another company, or changing the books.
 - *Smaller ones:* a customer's projects were not counted in what they owe, unusual line breaks came through, a refresh token was sent again and again after a lost answer.
 
+**After a second look at those fixes.** Three faults were left, all of them when a renewal took long and the owner did something meanwhile: "Sign out" could say that Intuit had ended the sign-in when it had ended the one before it; a sign-in that stayed could be ended, or its only good token lost, when a new one could not be saved; and a sign-in that was only just being made could be ended by a late renewal. They had one cause, that such actions could overlap. Now they take turns, and a test runs them in random order. Also from that look:
+
+- *Cancel* did nothing while Intuit was asked for the company's name.
+- *The pause after a failed renewal* was shorter than described after a timeout, and did not count for an answer nobody could read.
+- *A list with fewer entries than announced* was called complete, and a report with names and no amounts passed without a word. "Save and check" called a report good that a bot could not have read.
+- *A connection could not be deleted* while the vault could not be written.
+
 **What stays as a limit.** Nothing has met the real Intuit; whether the pasted sign-in works for real books is the first thing to find out. With a hosted model, names, amounts and notes out of the books go to that model's service; the page says so.

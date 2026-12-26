@@ -16,7 +16,8 @@ export type BooksProblem =
   | { why: 'not-allowed' | 'cancelled' | 'timeout' | 'connection' | 'too-large' | 'unreadable' }
   /** `code`: the number Intuit gives a fault. Never its words: they repeat what was asked. */
   | { why: 'status'; status: number; code?: string };
-export type BooksAnswer<T> = { ok: true; value: T } | { ok: false; problem: BooksProblem };
+/** `short`: QuickBooks says that it sent more entries than arrived. */
+export type BooksAnswer<T> = { ok: true; value: T; short?: true } | { ok: false; problem: BooksProblem };
 
 const Text = z.string().catch('');
 /** An amount comes as a number. One written out as a text is the same amount; anything else is none, which is not the same as zero. */
@@ -162,7 +163,7 @@ const partOf = (value: unknown, name: string): unknown => (typeof value === 'obj
 function faultIn(json: unknown): { code?: string } | null {
   for (const place of [json, partOf(json, 'QueryResponse')]) {
     const fault = partOf(place, 'Fault') ?? partOf(place, 'fault');
-    if (fault === undefined) continue;
+    if (fault === undefined || fault === null) continue;
     const errors = partOf(fault, 'Error') ?? partOf(fault, 'error');
     const code = FaultCode.safeParse(Array.isArray(errors) ? errors[0] : errors);
     return code.success ? { code: code.data.code } : {};
@@ -173,8 +174,14 @@ function faultIn(json: unknown): { code?: string } | null {
 /** What an answer to a search has beside the entries themselves. */
 const COUNTS: ReadonlySet<string> = new Set(['startPosition', 'maxResults', 'totalCount']);
 
-/** With nothing found the list is not empty but missing, and nothing else says that there would have been something. */
-const foundNothing = (reply: Record<string, unknown>): boolean => Object.keys(reply).every((name) => COUNTS.has(name)) && ['maxResults', 'totalCount'].every((name) => reply[name] === undefined || reply[name] === 0);
+/**
+ * With nothing found the list is not empty but missing, and nothing else says that there would have been something.
+ * Past the end of a list, how many there are in all is no contradiction.
+ */
+const foundNothing = (reply: Record<string, unknown>, start: number): boolean => {
+  const { maxResults: sent, totalCount: all } = reply;
+  return Object.keys(reply).every((name) => COUNTS.has(name)) && (sent === undefined || sent === 0) && (all === undefined || all === 0 || (typeof all === 'number' && all < start));
+};
 
 function parse(text: string): unknown {
   try {
@@ -226,8 +233,13 @@ export function createBooksClient(options: { base: string; company: string; hand
       const found = await get(queryUrl(base, company, statement), z.object({ QueryResponse: z.record(z.string(), z.unknown()) }));
       if (!found.ok) return found;
       const reply = found.value.QueryResponse;
-      const list = z.array(SHAPES[entry]).safeParse(foundNothing(reply) ? [] : reply[entry]);
-      return list.success ? { ok: true, value: list.data as Shape<typeof entry>[] } : { ok: false, problem: { why: 'unreadable' } };
+      const start = Number(/ STARTPOSITION (\d+)/.exec(statement)?.[1] ?? '1');
+      const list = z.array(SHAPES[entry]).safeParse(foundNothing(reply, start) ? [] : reply[entry]);
+      const sent = reply['maxResults'];
+      const short = list.success && typeof sent === 'number' && sent > list.data.length;
+      // An empty list that is said to hold something is no "nothing found".
+      if (!list.success || (short && list.data.length === 0)) return { ok: false, problem: { why: 'unreadable' } };
+      return { ok: true, value: list.data as Shape<typeof entry>[], ...(short ? { short } : {}) };
     },
     async open(entry, id) {
       const found = await get(entryUrl(base, company, entry, id), z.record(z.string(), z.unknown()));

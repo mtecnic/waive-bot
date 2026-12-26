@@ -283,6 +283,43 @@ describe('QuickBooks: what is missing or cannot be read is never taken for zero 
     }
   });
 
+  it('fewer entries than QuickBooks says it sent are not all of them; and past the end of a list there is nothing, however many there are in all', async () => {
+    const { run } = make();
+    const say = (body: unknown): void => void (intuit.nextAnswer = { status: 200, body: JSON.stringify(body) });
+    const one = list('Invoice')[0];
+    say({ QueryResponse: { Invoice: [one], startPosition: 1, maxResults: 3, totalCount: 3 } });
+    const part = await run('find_invoices');
+    expect(part.modelText).toContain('QuickBooks says it sent more entries than arrived here');
+    expect(part.modelText).not.toContain('This is all of them');
+    say({ QueryResponse: { Invoice: [], startPosition: 1, maxResults: 3, totalCount: 3 } });
+    expect((await run('find_invoices')).modelText).toContain('could not be read');
+    say({ QueryResponse: { startPosition: 1, maxResults: 'three' } });
+    expect((await run('find_invoices')).modelText).toContain('could not be read');
+    // "The first of 200" with none in it is a contradiction, "from 201 on there are none of 200" is not.
+    say({ QueryResponse: { startPosition: 1, maxResults: 0, totalCount: 200 } });
+    expect((await run('find_invoices')).modelText).toContain('could not be read');
+    say({ QueryResponse: { startPosition: 201, maxResults: 0, totalCount: 200 } });
+    expect((await run('find_invoices', { start: 201 })).modelText).toContain('There is nothing more in the list.');
+  });
+
+  it('a report with names and headings only does not pass for one that adds up to zero', async () => {
+    const { run } = make();
+    const answer = (Row: unknown, none?: string): void =>
+      void (intuit.nextAnswer = { status: 200, body: JSON.stringify({ Header: { ReportName: 'AgedReceivables', ...(none !== undefined ? { Option: [{ Name: 'NoReportData', Value: none }] } : {}) }, Rows: { Row } }) });
+    const ask = async (): Promise<string> => (await run('report', { report: 'who_owes_the_user' })).modelText;
+    for (const rows of [[{ Rows: {}, type: 'Section' }], [{ ColData: [] }], [{ Header: { ColData: [{ value: 'Amy' }, { value: '' }] }, Rows: { Row: [{ ColData: [{ value: 'Below' }, {}] }] } }]]) {
+      answer(rows, 'false');
+      expect(await ask(), JSON.stringify(rows)).toContain('No amounts came with this report. That does not mean they are zero.');
+    }
+    answer([{ Summary: { ColData: [{ value: 'TOTAL' }, { value: '' }] } }], 'true');
+    expect(await ask()).toContain('QuickBooks says there is no data for this report and time.');
+    // An amount anywhere is one, also in a heading, in a sum and further down.
+    for (const rows of [[{ Header: { ColData: [{ value: 'Amy' }, { value: '5.00' }] } }], [{ Summary: { ColData: [{ value: 'TOTAL' }, { value: '5.00' }] } }], [{ Rows: { Row: [{ ColData: [{ value: 'Below' }, { value: '5.00' }] }] } }]]) {
+      answer(rows);
+      expect(await ask(), JSON.stringify(rows)).not.toMatch(/No amounts came|there is no data/);
+    }
+  });
+
   it('lines of an invoice that cannot be read leave a mark where they stand', async () => {
     const { run } = make();
     list('Invoice')[0]!['Line'] = [{ Description: 'one', Amount: 10 }, 'odd', { Description: 'three', Amount: 'x' }];
@@ -324,6 +361,9 @@ describe('QuickBooks: what is missing or cannot be read is never taken for zero 
       intuit.nextAnswer = { status: 200, body: JSON.stringify(body) };
       expect((await run('find_customers')).modelText, JSON.stringify(body)).toContain('This is no answer about the books');
     }
+    // A place for one with nothing in it is none.
+    intuit.nextAnswer = { status: 200, body: JSON.stringify({ QueryResponse: {}, fault: null }) };
+    expect((await run('find_customers')).modelText).toContain('Nothing in the books fits this.');
   });
 
   it('what a customer owes with the projects below it stands beside what it owes itself', async () => {
@@ -442,5 +482,8 @@ describe('QuickBooks: the owner’s check', () => {
     intuit.nextAnswer = { status: 403 };
     expect(await verify(make())).toMatchObject({ ok: false, message: expect.stringContaining('did not allow') as string });
     expect((await verify(make({}, { signedIn: false }))).ok).toBe(false);
+    // What a bot could not make out is not said to work.
+    intuit.nextAnswer = { status: 200, body: JSON.stringify({ Header: { ReportName: 'AgedPayables' }, Rows: {} }) };
+    expect(await verify(make({}, { tools: ['quickbooks__report'] }))).toMatchObject({ ok: false, message: expect.stringContaining('could not be read') as string });
   });
 });
