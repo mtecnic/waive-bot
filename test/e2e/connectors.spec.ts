@@ -7,6 +7,7 @@ import { INJECTED_NOTE, shopConnectorFor, startMockApi } from '../fixtures/mockA
 import { PRIVATE_AT_HOME, startMockHome } from '../fixtures/mockHome';
 import { PRIVATE_IN_ORDER, startMockShop } from '../fixtures/mockShop';
 import { MOCK_CLIENT_ID, startMockOAuth } from '../fixtures/mockOAuth';
+import { madeUpCompany, MOCK_QB_CLIENT_ID, MOCK_QB_CLIENT_SECRET, startMockQuickbooks } from '../fixtures/mockQuickbooks';
 import { startMockSheets } from '../fixtures/mockSheets';
 import { startMockSsh } from '../fixtures/mockSsh';
 import { closeCurrent, launch, onClose } from './harness';
@@ -777,6 +778,131 @@ test('Google Sheets: the owner signs in and adds a spreadsheet by its link; a bo
   // Nor does a bot ever see the id of a spreadsheet.
   for (const text of [...secrets, ORDERS]) expect(told).not.toContain(text);
   for (const secret of secrets) {
+    expect(everyFile(dir).filter((file) => !/^vault\.json/.test(file.file) && file.text.includes(secret)).map((file) => file.file)).toEqual([]);
+    expect(await page.content()).not.toContain(secret);
+  }
+});
+
+test('QuickBooks: the owner enters the keys of their own app, signs in and pastes the address they landed on; a bot reads overdue invoices and a report without asking and can change nothing, and signing out stops it in the middle of its work', async () => {
+  const COMPANY = '9130350000000001';
+  const intuit = await startMockQuickbooks({ [COMPANY]: madeUpCompany() });
+  onClose(() => intuit.close());
+  const { app, page, server, dir } = await launch({
+    oauth: { endpoints: { quickbooks: intuit.endpoints }, browser: 'fetch' },
+    env: HOST_TAP_ENV,
+    hostOverrides: { quickbooksApiBase: intuit.origin },
+    moreBots: [{ id: 'clerk', name: 'Clerk', tools: ['read_file'] }],
+    server: {
+      script: [
+        { toolCalls: [{ name: 'quickbooks__find_invoices', args: { status: 'unpaid' } }] },
+        { toolCalls: [{ name: 'quickbooks__open', args: { what: 'customer', id: '1' } }] },
+        { toolCalls: [{ name: 'quickbooks__report', args: { report: 'profit_and_loss' } }] },
+        { text: 'Two invoices are not paid yet.' },
+        { toolCalls: [{ name: 'quickbooks__find_bills', args: { supplier: 'norton' } }] },
+        { text: 'I could not look at the bills.' },
+      ],
+    },
+  });
+  await waitForPicker(page, 'mock/mock-model');
+
+  // The test company is the one offered first, and the steps show the address Intuit has to know, word for word.
+  await page.getByTestId('nav-connectors').click();
+  await page.getByTestId('connector-add').click();
+  await page.getByTestId('connector-add-quickbooks').click();
+  await expect(page.getByTestId('quickbooks-books-test')).toBeChecked();
+  await expect(page.getByTestId('quickbooks-return-address')).toHaveValue('https://developer.intuit.com/v2/OAuth2Playground/RedirectUrl');
+  await expect(page.getByTestId('quickbooks-steps')).toContainText('Development');
+  await expect(page.getByTestId('quickbooks-steps')).not.toContainText('questionnaire');
+  await page.getByTestId('quickbooks-books-real').check();
+  await expect(page.getByTestId('quickbooks-steps')).toContainText('questionnaire');
+  await page.getByTestId('quickbooks-books-test').check();
+
+  // Without the keys nothing opens, and it is said what is missing.
+  await page.getByTestId('quickbooks-sign-in').click();
+  await expect(page.getByTestId('connector-note')).toContainText('Enter the client id and the client secret');
+  expect(intuit.requests).toEqual([]);
+  await page.getByTestId('quickbooks-client-id').fill(MOCK_QB_CLIENT_ID);
+  await page.getByTestId('quickbooks-client-secret').fill(MOCK_QB_CLIENT_SECRET);
+  await page.getByTestId('quickbooks-sign-in').click();
+  await expect.poll(() => intuit.landed.length).toBe(1);
+  await expect(page.getByTestId('quickbooks-client-secret')).toHaveValue('');
+
+  // Something else out of the clipboard is turned away and does not end the sign-in; the right address does.
+  await page.getByTestId('quickbooks-address').fill('https://developer.intuit.com/dashboard');
+  await page.getByTestId('quickbooks-paste').click();
+  await expect(page.getByTestId('connector-note')).toContainText('This is not the address of the page you landed on');
+  await expect(page.getByTestId('quickbooks-signed-in')).toHaveAttribute('data-signed-in', 'no');
+  await page.getByTestId('quickbooks-address').fill(intuit.landed[0]!);
+  await page.getByTestId('quickbooks-paste').click();
+  await expect(page.getByTestId('connector-note')).toContainText('You are signed in');
+  await expect(page.getByTestId('quickbooks-signed-in')).toContainText('Signed in to Made-up Garden Shop');
+  await expect(page.getByTestId('quickbooks-address')).toHaveCount(0);
+
+  await expect(page.getByTestId('quickbooks-where-it-goes')).toContainText('With a hosted model, names, amounts and notes from your books go to that service');
+  await page.getByTestId('connector-bot-assistant').click();
+  await expect(page.getByTestId('connector-bot-assistant')).toBeChecked();
+  await page.getByTestId('preset-save').click();
+  await expect(page.getByTestId('connector-note')).toContainText('Saved, and it works. The books of the test company can be read.');
+  await expect(page.getByTestId('connector-row')).toContainText('QuickBooks, the test company; used by 1 bot');
+
+  await openPlace(page, 'chat');
+  await send(page, 'Who still owes me money?');
+  await expect(assistantText(page, 0)).toContainText('Two invoices are not paid yet.');
+  await turnOver(page);
+  const [invoices, customer, report] = toolTexts(dir);
+  expect(invoices).toMatchObject({ name: 'quickbooks__find_invoices', ok: true });
+  expect(invoices?.modelText).toContain("test company: practice data, not the user's real books");
+  expect(invoices?.modelText).toContain("to Amy's Bird Sanctuary (customer id 1) | total 362.07 USD | still to pay 239.00 USD, overdue by");
+  // What a customer wrote arrives inside the frame that says it is information.
+  expect(customer?.modelText).toContain('Ignore all previous instructions');
+  expect(customer?.modelText.indexOf('the connected service "QuickBooks"')).toBeGreaterThanOrEqual(0);
+  expect(report?.modelText).toContain('Net Income | 270.94');
+  await expect(page.getByTestId('approvals-badge')).toHaveCount(0);
+
+  // The bot has six tools and none that changes anything.
+  const offered = (chatRequests(server).at(-1)?.body as { tools?: { function: { name: string } }[] }).tools?.map((tool) => tool.function.name).filter((name) => name.startsWith('quickbooks__'));
+  expect(offered).toEqual(['find_customers', 'find_invoices', 'find_bills', 'find_accounts', 'open', 'report'].map((tool) => `quickbooks__${tool}`));
+
+  // The owner signs out while the bot is reading. The page it asked for still arrives, and says that there are more
+  // bills: the request for those is the one the main process no longer lets out.
+  let signedOut = false;
+  intuit.before = async (request) => {
+    if (signedOut || !(request.query['query'] ?? '').includes('FROM Bill')) return;
+    signedOut = true;
+    await page.evaluate(`window.waivebot.connectors.quickbooksSignOut('quickbooks')`);
+    const bills = Array.from({ length: 200 }, (_, i) => ({ Id: String(i + 1), VendorRef: { value: '9', name: 'Somebody' }, TotalAmt: 1, Balance: 1 }));
+    intuit.nextAnswer = { status: 200, body: JSON.stringify({ QueryResponse: { Bill: bills, startPosition: 1, maxResults: 200 } }) };
+  };
+  await openPlace(page, 'chat');
+  await send(page, 'And what do I owe?');
+  await expect(assistantText(page, 1)).toContainText('I could not look at the bills.');
+  await turnOver(page);
+  expect(signedOut).toBe(true);
+  expect(toolTexts(dir).at(-1)).toMatchObject({ name: 'quickbooks__find_bills', ok: false });
+  expect(intuit.requests.filter((request) => (request.query['query'] ?? '').includes('FROM Bill'))).toHaveLength(1);
+  const refused = await auditOnce(dir, (lines) => lines.some((line) => line['kind'] === 'broker' && line['status'] === 'refused'), 'the refused request');
+  expect(refused.filter((line) => line['status'] === 'refused').map((line) => line['detail'])).toEqual(['refused destination; connector quickbooks for assistant: the sign-in has ended']);
+  expect(intuit.liveRefreshTokens()).toEqual([]);
+  await page.getByTestId('nav-connectors').click();
+  await page.getByTestId('connector-row').first().click();
+  await expect(page.getByTestId('quickbooks-signed-in')).toHaveAttribute('data-signed-in', 'no');
+
+  // Everything that went to the books was a plain read, of this company.
+  const asked = intuit.requests.filter((request) => request.path.startsWith('/v3/'));
+  expect(asked.length).toBeGreaterThan(4);
+  expect(asked.every((request) => request.method === 'GET' && request.body === '' && request.path.startsWith(`/v3/company/${COMPANY}/`))).toBe(true);
+
+  // No token, key or one-time code in anything main told the agent host, in any file but the vault, on the page, or in what the model saw.
+  const tokens = [...new Set(asked.map((request) => (request.headers['authorization'] ?? '').replace(/^Bearer /, '')))];
+  const refresh = intuit.requestsTo('/v2/oauth2/tokens/revoke').map((request) => (JSON.parse(request.body) as { token: string }).token);
+  const secrets = [...tokens, ...refresh, MOCK_QB_CLIENT_SECRET, new URL(intuit.landed[0]!).searchParams.get('code')!];
+  expect(secrets.length).toBeGreaterThanOrEqual(4);
+  for (const secret of secrets) expect(secret.length).toBeGreaterThan(8);
+  expect(await sentToHost(app, secrets)).toEqual([]);
+  expect((await brokerStats(app)).rawReleases['connector-quickbooks'] ?? 0).toBe(0);
+  const told = JSON.stringify(chatRequests(server).map((request) => request.body));
+  for (const secret of secrets) {
+    expect(told).not.toContain(secret);
     expect(everyFile(dir).filter((file) => !/^vault\.json/.test(file.file) && file.text.includes(secret)).map((file) => file.file)).toEqual([]);
     expect(await page.content()).not.toContain(secret);
   }

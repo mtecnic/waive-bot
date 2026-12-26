@@ -739,6 +739,10 @@ test('phase 3: reviews, coding programs, workflows, the desktop, voice, the rela
       'connectors.sheetsLookUp': () => w.connectors.sheetsLookUp('sheets', { link: 'x' }),
       'connectors.sheetsLetAddRows (a word for yes)': () => w.connectors.sheetsLetAddRows('sheets', 'made-up-orders-sheet', 'yes'),
       'connectors.sheetsLetAddRows (not an id)': () => w.connectors.sheetsLetAddRows('sheets', '../other', true),
+      'connectors.quickbooksSignIn': () => w.connectors.quickbooksSignIn('Bad Id'),
+      'connectors.quickbooksPaste': () => w.connectors.quickbooksPaste('books', { address: 'x' }),
+      'connectors.quickbooksSignOut': () => w.connectors.quickbooksSignOut(''),
+      'connectors.quickbooksStatus': () => w.connectors.quickbooksStatus(7),
       'mail.listFolders': () => w.mail.listFolders('Bad Id'),
       'files.readText': () => w.files.readText('Bad Bot', 'a.md'),
       'files.revisions': () => w.files.revisions('assistant', ''),
@@ -793,6 +797,8 @@ test('phase 3: reviews, coding programs, workflows, the desktop, voice, the rela
       oauthSecretForNothing: await refused(() => w.connectors.setOAuthClientSecret('no-such', 'long-enough-secret')),
       hasOAuthSecret: await w.connectors.hasOAuthClientSecret('no-such'),
       sheets: [await w.connectors.sheetsSignIn('no-such'), await w.connectors.sheetsLookUp('no-such', 'https://docs.google.com/spreadsheets/d/made-up-orders-sheet/edit'), await w.connectors.sheetsLetAddRows('no-such', 'made-up-orders-sheet', true)].map((answer) => [answer.ok, Object.keys(answer).sort().join()]),
+      books: [await w.connectors.quickbooksSignIn('no-such'), await w.connectors.quickbooksPaste('no-such', 'https://developer.intuit.com/v2/OAuth2Playground/RedirectUrl?code=x&state=y&realmId=1'), await w.connectors.quickbooksSignOut('no-such')].map((answer) => [answer.ok, Object.keys(answer).sort().join()]),
+      booksStatus: await w.connectors.quickbooksStatus('no-such'),
     };
     out.settings = await w.settings.get();
     return out;
@@ -849,6 +855,9 @@ test('phase 3: reviews, coding programs, workflows, the desktop, voice, the rela
   expect(answers.hasOAuthSecret).toBe(false);
   // Google Sheets: without such a connection no browser opens and nothing is looked up; the answer is a no and a sentence.
   expect(answers.sheets).toEqual([[false, 'message,ok'], [false, 'message,ok'], [false, 'message,ok']]);
+  // QuickBooks: the same, and an address that nobody waits for is taken by nobody.
+  expect(answers.books).toEqual([[false, 'message,ok'], [false, 'message,ok'], [false, 'message,ok']]);
+  expect(answers.booksStatus).toEqual({ signedIn: false });
   const everything = JSON.stringify(answers);
   expect(everything).not.toContain(CANARY_VOICE);
   expect(everything).not.toContain('smuggled');

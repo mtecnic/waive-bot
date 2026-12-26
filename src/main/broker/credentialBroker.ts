@@ -24,7 +24,9 @@ import type { AuditLog } from '../audit/auditLog';
 import { bareHost, isLocalhostName, isLoopbackAddress } from '../browser/addressRules';
 import type { Lookup } from '../browser/addressRules';
 import { GOOGLE_SHEETS_ORIGIN } from '../../shared/googleSheets';
+import { QUICKBOOKS_ORIGINS } from '../../shared/quickbooks';
 import { INTEGRATION_ORIGINS, serviceOrigin } from '../secretBinding';
+import { quickbooksRefusal } from './quickbooksGuard';
 import { sheetsRefusal } from './sheetsGuard';
 
 /**
@@ -118,6 +120,8 @@ export interface CredentialBrokerDeps {
   settings(): Settings;
   /** Google Sheets: whether the sign-in this token was handed out under still stands (connectorSecrets.ts). Asked for every request. */
   sheetsTokenStands(connectorId: string, accessToken: string): boolean;
+  /** The company the sign-in behind a QuickBooks token is for, or null when that sign-in does not stand any more. */
+  quickbooksCompany(connectorId: string, accessToken: string): string | null;
   audit: Pick<AuditLog, 'append'>;
   now(): Date;
   log(message: string, err?: unknown): void;
@@ -220,6 +224,7 @@ export type RawScope =
   | 'connector-tunnelled'
   | 'connector-database'
   | 'connector-sheets'
+  | 'connector-quickbooks'
   | 'connector-unknown'
   | 'mailbox-password'
   | 'mailbox-dav'
@@ -242,6 +247,7 @@ export function rawScopeOf(request: SecretResolveRequest, settings: Settings): R
       if (connector === undefined || connector.kind === 'files') return 'connector-unknown';
       if (connector.kind === 'database') return 'connector-database';
       if (connector.kind === 'google-sheets') return 'connector-sheets';
+      if (connector.kind === 'quickbooks') return 'connector-quickbooks';
       return connector.tunnel !== undefined ? 'connector-tunnelled' : 'connector-http';
     }
     case 'mailbox': {
@@ -268,6 +274,7 @@ const KIND_OF_SCOPE: Readonly<Partial<Record<RawScope, BrokeredKind>>> = {
   bot: 'bot',
   'connector-http': 'connector',
   'connector-sheets': 'connector',
+  'connector-quickbooks': 'connector',
   'integration-telegram': 'gateway',
   'integration-slack': 'gateway',
   'service-search': 'search',
@@ -676,6 +683,21 @@ export function createCredentialBroker(deps: CredentialBrokerDeps): CredentialBr
           label: `connector ${connector.id} for ${request.botId}`,
         };
         const out: ConnectorCredential = { oauth: { accessToken: mint(accessToken, destination), expiresAt } };
+        return JSON.stringify(out);
+      }
+      if (connector?.kind === 'quickbooks') {
+        const token = ConnectorCredential.safeParse(safeJson(value));
+        if (!token.success || token.data.oauth === undefined) return null;
+        const { accessToken, expiresAt, company } = token.data.oauth;
+        const who = { connectorId: connector.id, botId: request.botId, settings: deps.settings, company: () => deps.quickbooksCompany(connector.id, accessToken) };
+        const destination: BrokerDestination = {
+          // One of the two: a sign-in for the test company is never sent to the address of real books, or the other way round.
+          origins: compact([QUICKBOOKS_ORIGINS[connector.books], originOf(deps.hostOverrides.quickbooksApiBase)]),
+          readOnly: true,
+          refuse: (asked, handle) => quickbooksRefusal(asked, handle, who),
+          label: `connector ${connector.id} for ${request.botId}`,
+        };
+        const out: ConnectorCredential = { oauth: { accessToken: mint(accessToken, destination), expiresAt, ...(company !== undefined ? { company } : {}) } };
         return JSON.stringify(out);
       }
       // A database speaks its own protocol and a tunnelled service is reached through SSH in the host: neither can go through here.

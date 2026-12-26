@@ -43,6 +43,15 @@ export function sheetsOperations(connector: Pick<GoogleSheetsConnector, 'allowCh
   return [...SHEETS_READ_TOOLS, ...(connector.allowChanges ? SHEETS_CHANGE_TOOLS : [])];
 }
 
+/** The fixed tools of a QuickBooks connection. None of them changes anything. */
+export const QUICKBOOKS_TOOL_CUSTOMERS = 'find_customers';
+export const QUICKBOOKS_TOOL_INVOICES = 'find_invoices';
+export const QUICKBOOKS_TOOL_BILLS = 'find_bills';
+export const QUICKBOOKS_TOOL_ACCOUNTS = 'find_accounts';
+export const QUICKBOOKS_TOOL_OPEN = 'open';
+export const QUICKBOOKS_TOOL_REPORT = 'report';
+export const QUICKBOOKS_TOOLS = [QUICKBOOKS_TOOL_CUSTOMERS, QUICKBOOKS_TOOL_INVOICES, QUICKBOOKS_TOOL_BILLS, QUICKBOOKS_TOOL_ACCOUNTS, QUICKBOOKS_TOOL_OPEN, QUICKBOOKS_TOOL_REPORT] as const;
+
 /** Every tool name a connector provides, whether or not it is enabled. */
 export function connectorToolNames(connector: ConnectorConfig): string[] {
   if (connector.kind === 'files') {
@@ -56,6 +65,7 @@ export function connectorToolNames(connector: ConnectorConfig): string[] {
     return names;
   }
   if (connector.kind === 'google-sheets') return sheetsOperations(connector).map((tool) => connectorToolName(connector.id, tool));
+  if (connector.kind === 'quickbooks') return QUICKBOOKS_TOOLS.map((tool) => connectorToolName(connector.id, tool));
   return connector.operations.map((operation) => connectorToolName(connector.id, operation.name));
 }
 

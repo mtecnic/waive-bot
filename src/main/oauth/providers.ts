@@ -1,5 +1,6 @@
 import { OAUTH_ENDPOINTS } from '../../shared/oauth';
 import type { OAuthProviderId, OAuthSettings } from '../../shared/oauth';
+import { QUICKBOOKS_SIGN_IN } from '../../shared/quickbooks';
 import { isLoopbackUrl } from '../../shared/url';
 import type { TestOAuthOverrides } from '../testOverrides';
 
@@ -51,4 +52,10 @@ export function endpointsFor(provider: OAuthProviderId, settings: OAuthSettings,
   const tenant = encodeURIComponent(settings.microsoft.tenant);
   const real = OAUTH_ENDPOINTS.microsoft;
   return { authUrl: real.authUrl.replace('{tenant}', tenant), tokenUrl: real.tokenUrl.replace('{tenant}', tenant), userinfoUrl: real.userinfoUrl };
+}
+
+/** Intuit's sign-in addresses, or a test build's stand-ins under the same condition. */
+export function quickbooksEndpoints(overrides?: TestOAuthOverrides): { authUrl: string; tokenUrl: string; revokeUrl: string } {
+  const test = overrides?.endpoints?.quickbooks;
+  return test !== undefined && Object.values(test).every(isLoopbackHttp) ? { ...test } : { ...QUICKBOOKS_SIGN_IN };
 }

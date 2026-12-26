@@ -2,6 +2,7 @@ import { davPartitionsUnder } from './dav';
 import { DISCORD_ORIGIN } from './discord';
 import { SLACK_ORIGIN, TELEGRAM_ORIGIN } from './gateway';
 import { GOOGLE_SHEETS_ORIGIN } from './googleSheets';
+import { QUICKBOOKS_ORIGINS, QUICKBOOKS_SIGN_IN } from './quickbooks';
 import { OAUTH_ENDPOINTS } from './oauth';
 import { RUNTIME_DOWNLOAD_HOSTS } from './runtime';
 import { searchOrigin } from './search';
@@ -94,6 +95,11 @@ export function egressDestinations(settings: Settings): EgressDestination[] {
     if (connector.kind === 'google-sheets') {
       addUrl(GOOGLE_SHEETS_ORIGIN, why);
       for (const url of [OAUTH_ENDPOINTS.google.authUrl, OAUTH_ENDPOINTS.google.tokenUrl]) addUrl(url, `${why} (signing in)`);
+      continue;
+    }
+    if (connector.kind === 'quickbooks') {
+      addUrl(QUICKBOOKS_ORIGINS[connector.books], why);
+      for (const url of Object.values(QUICKBOOKS_SIGN_IN)) addUrl(url, `${why} (signing in)`);
       continue;
     }
     if (connector.tunnel !== undefined) add(connector.tunnel.port === 22 ? connector.tunnel.host.toLowerCase() : `${connector.tunnel.host.toLowerCase()}:${connector.tunnel.port}`, `${why} (secure tunnel)`);

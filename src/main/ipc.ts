@@ -114,6 +114,7 @@ import {
   ReviewDecideReq,
   ReviewIdReq,
   ReviewStatusReq,
+  QuickbooksPasteReq,
   SheetLetAddRowsReq,
   SheetLookUpReq,
   SignInRouteReq,
@@ -132,7 +133,7 @@ import { TOKEN_REFUSED } from './oauth/clientCredentials';
 import type { McpAuth } from './oauth/mcpAuth';
 import type { SignInRoutes } from './oauth/signInRoutes';
 import type { RelayClient } from './relay/client';
-import type { ConnectorPickFilePurpose, ExportBotResult, IntegrationId, OkMessage, PickedFile, PickFolderPurpose, PrepareImageResult, SheetLookUp } from '../shared/ipc';
+import type { ConnectorPickFilePurpose, ExportBotResult, IntegrationId, OkMessage, PickedFile, PickFolderPurpose, PrepareImageResult, QuickbooksStatus, SheetLookUp } from '../shared/ipc';
 import { MailboxConfig, reconnectedMailbox } from '../shared/mail';
 import { domainOfAddress } from '../shared/mailPresets';
 import type { MailAutodetectResult } from '../shared/mailPresets';
@@ -155,6 +156,7 @@ import type { BrowserService } from './browser/browserService';
 import type { ConnectorSecrets } from './connectorSecrets';
 import { connectedDiscord, connectedSlack, connectedTelegram } from './gatewayBot';
 import type { GoogleSheetsService } from './googleSheetsService';
+import type { QuickbooksService } from './quickbooksService';
 import type { Importer } from './importer/importer';
 import type { ImageService } from './images/imageService';
 import type { MailboxSecrets } from './mailboxSecrets';
@@ -197,6 +199,7 @@ export interface IpcDeps {
   mailboxSecrets: MailboxSecrets;
   connectorSecrets: ConnectorSecrets;
   googleSheets: GoogleSheetsService;
+  quickbooks: QuickbooksService;
   parser: ParserSupervisor;
   images: ImageService;
   browser: BrowserService;
@@ -777,7 +780,7 @@ export function registerIpc(deps: IpcDeps): () => void {
  * in through these channels goes to the vault (and, to be checked, to the
  * host for that one call); no channel returns one.
  */
-function registerDataIpc({ store, vault, supervisor, oauth, mailboxSecrets, connectorSecrets, googleSheets, parser, images, pickFileOverride, audit, mailAutodetect, davSetup }: IpcDeps): void {
+function registerDataIpc({ store, vault, supervisor, oauth, mailboxSecrets, connectorSecrets, googleSheets, quickbooks, parser, images, pickFileOverride, audit, mailAutodetect, davSetup }: IpcDeps): void {
   handle(IPC.providersContextFixOffer, (payload) =>
     supervisor.rpc({ method: 'providers.contextFixOffer', model: ContextFixReq.parse(payload).model }),
   );
@@ -1035,6 +1038,13 @@ function registerDataIpc({ store, vault, supervisor, oauth, mailboxSecrets, conn
     const { connectorId, spreadsheetId, on } = SheetLetAddRowsReq.parse(payload);
     return googleSheets.letAddRows(connectorId, spreadsheetId, on);
   });
+  handle(IPC.connectorsQuickbooksSignIn, (payload): Promise<OkMessage> => quickbooks.signIn(ConnectorIdReq.parse(payload).connectorId));
+  handle(IPC.connectorsQuickbooksPaste, (payload): OkMessage => {
+    const { connectorId, address } = QuickbooksPasteReq.parse(payload);
+    return quickbooks.paste(connectorId, address);
+  });
+  handle(IPC.connectorsQuickbooksSignOut, (payload): Promise<OkMessage> => quickbooks.signOut(ConnectorIdReq.parse(payload).connectorId));
+  handle(IPC.connectorsQuickbooksStatus, (payload): Promise<QuickbooksStatus> => quickbooks.status(ConnectorIdReq.parse(payload).connectorId));
   /**
    * The system's own file dialog, shown by the main process. For an API
    * description or a key the text is read here and handed back (the page

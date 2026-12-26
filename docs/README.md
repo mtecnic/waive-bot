@@ -5,7 +5,7 @@ Start with the [README](../README.md): it says what the app is, how to start it,
 | If you want to know | Read |
 |---|---|
 | How to get from a fresh install to a first working bot | [ONBOARDING.md](ONBOARDING.md) |
-| How to connect Gmail, Google Sheets or Microsoft 365 (you register your own app with them) | [OAUTH_SETUP.md](OAUTH_SETUP.md) |
+| How to connect Gmail, Google Sheets, Microsoft 365 or QuickBooks (you register your own app with them) | [OAUTH_SETUP.md](OAUTH_SETUP.md) |
 | What protects your data, what a bot can and cannot do without asking, and the known weaknesses | [../SECURITY.md](../SECURITY.md) |
 | How the app is put together: its processes, where things are stored, how mail, models and data connections work, and every known limit (section 3.1) | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Every requirement by its ID, whether it is done, and what was not verified | [REQUIREMENTS.md](REQUIREMENTS.md) |

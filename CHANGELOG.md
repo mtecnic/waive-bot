@@ -74,6 +74,7 @@ Every line below is built. What kind of test stands behind it, and on which mach
 - Shopify is connected with the client ID and secret of a small app you make there: bots look up orders, products, stock and customers, and may ask to write an order's note, tag an order, set a price or adjust the stock if you allow it. Shopify gives the orders of the last 60 days.
 - WooCommerce and Stripe are connected with an address and a key: bots look up orders, stock, customers, payments and payouts, and in WooCommerce may ask to change an order's state, a stock figure or a price if you allow it.
 - Spreadsheets in Google Sheets are added one by one by their link, after a sign-in with Google: bots read and search those and no others, and may ask to add rows or change cells if you allow it. You see the exact rows, or the old and the new value of each cell, first. For one spreadsheet at a time you can choose that bots add rows without asking, up to 200 a day.
+- QuickBooks Online is connected for reading only, with the keys of a small app you make at Intuit: bots find and open customers, invoices, bills and accounts and read four reports. You begin with Intuit's free test company. You finish the sign-in by pasting the address of the page you land on.
 - Any other web service is connected from its OpenAPI description or a form, and can reach only the addresses listed for it.
 - SQLite, PostgreSQL, MySQL, MariaDB and SQL Server databases are read-only unless you switch changes on.
 - A database on an office server can be reached through an SSH server, with the host key pinned.
@@ -173,7 +174,8 @@ Taken from the README, which gives the reason for each under [What is not built,
 - Answering a request from Slack; only Discord and Telegram have the buttons.
 - WhatsApp, Teams, Signal, and email as a chat channel.
 - In Google Sheets: deleting, clearing, formatting, sharing, formulas, and picking a spreadsheet from your Google Drive.
-- Ready-made connections for Shopify and accounting tools, and an add-on catalogue.
+- In QuickBooks: creating or changing anything.
+- Ready-made connections for other accounting tools, and an add-on catalogue.
 - Windows sign-in and Microsoft Entra ID sign-in for SQL Server.
 - A list of allowed sites for a bot's commands: inside a container a command has the whole internet or none.
 - The newest MCP revisions, and MCP resources and prompts.

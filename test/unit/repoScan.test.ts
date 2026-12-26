@@ -5,6 +5,7 @@ import { DAV_PRESETS } from '../../src/shared/dav';
 import { EXTERNAL_ORIGIN_ALLOWLIST } from '../../src/shared/externalLinks';
 import { OAUTH_ENDPOINTS } from '../../src/shared/oauth';
 import { PRESETS } from '../../src/shared/presets';
+import { QUICKBOOKS_ORIGINS, QUICKBOOKS_SIGN_IN } from '../../src/shared/quickbooks';
 
 /**
  * The repository scan (X-35).
@@ -131,6 +132,8 @@ const DOCUMENTED_HOSTS: ReadonlySet<string> = new Set([
   'api.stripe.com',
   // Google Sheets; contacted only once the owner made that connection and signed in (docs/ARCHITECTURE.md 20, src/shared/googleSheets.ts).
   'sheets.googleapis.com',
+  // QuickBooks; its two sets of books and its sign-in, contacted only once the owner made that connection (docs/ARCHITECTURE.md 29, src/shared/quickbooks.ts).
+  ...[...Object.values(QUICKBOOKS_ORIGINS), ...Object.values(QUICKBOOKS_SIGN_IN)].map(hostOfUrl),
   // The project's own page, named in the user-agent Discord asks every bot to send. Nothing is fetched from it.
   'github.com',
   // Not a host of its own: the first label of "autoconfig.<the domain of the owner's own mail address>", where a
@@ -279,7 +282,7 @@ describe('repository scan (X-35)', () => {
 
   it('keeps the allowlist short and made of what the docs describe', () => {
     for (const preset of PRESETS) if (preset.baseUrl !== '') expect(DOCUMENTED_HOSTS.has(hostOfUrl(preset.baseUrl)), preset.baseUrl).toBe(true);
-    expect(DOCUMENTED_HOSTS.size).toBeLessThan(40);
+    expect(DOCUMENTED_HOSTS.size).toBeLessThan(46);
     expect(Object.keys(PRIVATE_ADDRESS_FILES)).toHaveLength(1);
   });
 });

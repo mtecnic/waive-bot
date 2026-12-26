@@ -1081,11 +1081,12 @@ export class AgentHostSupervisor {
     }
   }
 
-  /** Whether a request is for the token of a sign-in (a model provider's, an add-on server's, or the one for Google Sheets). */
+  /** Whether a request is for the token of a sign-in (a model provider's, an add-on server's, or the ones for Google Sheets and QuickBooks). */
   private isSignInToken(message: SecretResolveRequest, settings: ReturnType<SettingsStore['get']>): boolean {
     if (message.scope === 'service') return message.kind === 'mcp' && mcpSignsIn(settings, message.id);
     // Google's token opens every spreadsheet of the account. What holds it to the owner's list is the broker, so it never goes anywhere else.
-    if (message.scope === 'connector') return settings.connectors.find((entry) => entry.id === message.connectorId)?.kind === 'google-sheets';
+    // Intuit's covers changing the books as well as reading them, and what holds it to reading is the broker too.
+    if (message.scope === 'connector') return ['google-sheets', 'quickbooks'].includes(settings.connectors.find((entry) => entry.id === message.connectorId)?.kind ?? '');
     if (message.scope !== undefined && message.scope !== 'provider') return false;
     return settings.providers.find((p) => p.id === message.key)?.signIn !== undefined;
   }

@@ -10,12 +10,13 @@ import { useAppStore } from '../../state/appStore';
 import { BotGrants } from './BotGrants';
 import { SheetsSection } from '../sheets/SheetsSection';
 import { GOOGLE_SHEETS_CHOICE, GoogleSheetsEditor } from './GoogleSheetsEditor';
+import { QUICKBOOKS_CHOICE, QuickBooksEditor } from './QuickBooksEditor';
 import { HttpConnectorEditor } from './HttpConnectorEditor';
 import { PresetConnectorEditor } from './PresetConnectorEditor';
 import { botsUsing, removeConnector, saveConnector, uniqueConnectorId } from './model';
 import './connectors.css';
 
-type Open = { kind: 'none' } | { kind: 'choose' } | { kind: 'new-api' } | { kind: 'new-database' } | { kind: 'new-sheets' } | { kind: 'new-preset'; preset: ShopPresetId } | { kind: 'connector'; id: string; all?: boolean };
+type Open = { kind: 'none' } | { kind: 'choose' } | { kind: 'new-api' } | { kind: 'new-database' } | { kind: 'new-sheets' } | { kind: 'new-quickbooks' } | { kind: 'new-preset'; preset: ShopPresetId } | { kind: 'connector'; id: string; all?: boolean };
 
 const ENGINE_WORDS: Record<DatabaseConnector['engine'], string> = { sqlite: 'SQLite file', postgresql: 'PostgreSQL', mysql: 'MySQL or MariaDB', mssql: 'SQL Server' };
 
@@ -27,7 +28,9 @@ function hintFor(connector: ConnectorConfig, bots: number): string {
         ? `Shared ${connector.folders.length === 1 ? 'folder' : 'folders'}`
         : connector.kind === 'google-sheets'
           ? `Google Sheets, ${connector.spreadsheets.length} ${connector.spreadsheets.length === 1 ? 'spreadsheet' : 'spreadsheets'}`
-          : `${connector.preset !== undefined ? shopPreset(connector.preset).name : 'Web service'}, ${connector.operations.length} ${connector.operations.length === 1 ? 'action' : 'actions'}`;
+          : connector.kind === 'quickbooks'
+            ? `QuickBooks, ${connector.books === 'test' ? 'the test company' : 'your real books'}`
+            : `${connector.preset !== undefined ? shopPreset(connector.preset).name : 'Web service'}, ${connector.operations.length} ${connector.operations.length === 1 ? 'action' : 'actions'}`;
   const who = bots === 0 ? 'no bot uses it yet' : bots === 1 ? 'used by 1 bot' : `used by ${bots} bots`;
   return `${what}; ${connector.enabled ? who : 'switched off'}`;
 }
@@ -201,6 +204,10 @@ export function ConnectorsPage({ settings, saveSettings }: PageProps) {
                 <strong>{GOOGLE_SHEETS_CHOICE.name}</strong>
                 <span className="muted">{GOOGLE_SHEETS_CHOICE.about}</span>
               </button>
+              <button type="button" className="connector-choice" data-testid="connector-add-quickbooks" onClick={() => show({ kind: 'new-quickbooks' })}>
+                <strong>{QUICKBOOKS_CHOICE.name}</strong>
+                <span className="muted">{QUICKBOOKS_CHOICE.about}</span>
+              </button>
               <button type="button" className="connector-choice" data-testid="connector-add-api" onClick={() => show({ kind: 'new-api' })}>
                 <strong>Another web service (API)</strong>
                 <span className="muted">An online tool or a program on your network that other software can talk to: a shop, a booking system, an accounting package.</span>
@@ -244,6 +251,16 @@ export function ConnectorsPage({ settings, saveSettings }: PageProps) {
               settings={settings}
               saveSettings={saveSettings}
               {...(current?.kind === 'google-sheets' ? { saved: current } : {})}
+              onSaved={(id) => setOpen({ kind: 'connector', id })}
+              onClose={() => show({ kind: 'none' })}
+            />
+          )}
+          {(open.kind === 'new-quickbooks' || current?.kind === 'quickbooks') && (
+            <QuickBooksEditor
+              key={formKey}
+              settings={settings}
+              saveSettings={saveSettings}
+              {...(current?.kind === 'quickbooks' ? { saved: current } : {})}
               onSaved={(id) => setOpen({ kind: 'connector', id })}
               onClose={() => show({ kind: 'none' })}
             />

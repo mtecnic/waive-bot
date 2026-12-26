@@ -324,6 +324,7 @@ export function connectorReadTools(connector: ConnectorConfig): string[] {
     const append = connectorToolName(connector.id, FILES_TOOL_APPEND);
     return connectorToolNames(connector).filter((name) => name !== append);
   }
+  if (connector.kind === 'quickbooks') return connectorToolNames(connector);
   if (connector.kind === 'google-sheets') return SHEETS_READ_TOOLS.map((tool) => connectorToolName(connector.id, tool));
   return connector.operations.filter((operation) => operationAccess(operation) === 'read').map((operation) => connectorToolName(connector.id, operation.name));
 }

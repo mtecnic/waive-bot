@@ -58,6 +58,8 @@ describe('the addresses on the page', () => {
           shop('shop', 'shop.example.com', { allowedHosts: ['shop.example.com', 'files.example.com'], tunnel: tunnel('tunnel.example.com', 2222), auth: { type: 'oauth2', grant: 'authorization_code', authorizationUrl: 'https://login.example.com/start', tokenUrl: 'https://tokens.example.com/get', clientId: 'x', scopes: [] } }),
           { kind: 'database', id: 'stock', name: 'Stock', engine: 'postgresql', host: 'db.example.com', port: 5432, database: 'x', username: 'x', tls: 'verify' },
           { kind: 'google-sheets', id: 'sheets', name: 'Sheets', spreadsheets: [] },
+          { kind: 'quickbooks', id: 'try', name: 'Try', books: 'test' },
+          { kind: 'quickbooks', id: 'ledger', name: 'Ledger', books: 'real' },
           { kind: 'files', id: 'folder', name: 'Folder', folders: [{ path: '/srv/x' }] },
         ],
         search: { providers: [{ id: 'web', kind: 'searxng', label: 'Search', baseUrl: 'https://search.example.com' }] },
@@ -72,6 +74,8 @@ describe('the addresses on the page', () => {
       'connection shop https://tokens.example.com/get',
       'connection Stock db.example.com:5432',
       'connection Sheets https://sheets.googleapis.com (known)',
+      'connection Try https://sandbox-quickbooks.api.intuit.com (known)',
+      'connection Ledger https://quickbooks.api.intuit.com (known)',
       'search Search https://search.example.com',
     ]);
   });
@@ -112,7 +116,7 @@ const FIXED = new Set(
   egressDestinations(
     Settings.parse({
       mail: { mailboxes: [{ id: 'g', label: 'g', provider: 'gmail', address: 'g@example.com' }, { id: 'm', label: 'm', provider: 'microsoft', address: 'm@example.com' }] },
-      connectors: [{ kind: 'google-sheets', id: 'sheets', name: 'Sheets', spreadsheets: [] }],
+      connectors: [{ kind: 'google-sheets', id: 'sheets', name: 'Sheets', spreadsheets: [] }, { kind: 'quickbooks', id: 'try', name: 'Try', books: 'test' }, { kind: 'quickbooks', id: 'ledger', name: 'Ledger', books: 'real' }],
     }),
   ).map(({ host }) => host),
 );

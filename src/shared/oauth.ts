@@ -193,6 +193,18 @@ export interface OAuthFlowConfig {
    * own network and connects to the address it checked.
    */
   strangerTokenUrl?: boolean;
+  /** The client id already stands in the Basic header, and the service documents its token requests without it in the form. */
+  clientIdInHeaderOnly?: boolean;
+}
+
+/**
+ * A sign-in whose answer cannot come back to this computer: the service
+ * sends the browser to a page of its own, and the owner copies the address
+ * of that page and pastes it. Such a service does not document PKCE, so none
+ * is sent: what the code is worth without the client secret is nothing.
+ */
+export interface PastedFlowConfig extends OAuthFlowConfig {
+  returnTo: string;
 }
 
 export interface OAuthTokenSet {

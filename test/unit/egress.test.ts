@@ -91,6 +91,15 @@ describe('where the app connects (D11)', () => {
     expect(why(settings, 'office.example.test:2222')).toBe('Your connection "Inner" (secure tunnel)');
   });
 
+  it('lists the books of a QuickBooks connection, the test company or the real ones, and where it signs in', () => {
+    const books = (over: Record<string, unknown>): Settings => Settings.parse({ connectors: [{ kind: 'quickbooks', id: 'quickbooks', name: 'QuickBooks', ...over }] });
+    const signIn = ['appcenter.intuit.com', 'developer.api.intuit.com', 'oauth.platform.intuit.com'];
+    expect(hosts(books({}))).toEqual([...signIn, 'sandbox-quickbooks.api.intuit.com']);
+    expect(hosts(books({ books: 'real' }))).toEqual([...signIn, 'quickbooks.api.intuit.com']);
+    expect(why(books({}), 'oauth.platform.intuit.com')).toBe('Your connection "QuickBooks" (signing in)');
+    expect(hosts(books({ enabled: false }))).toEqual([]);
+  });
+
   it('lists a messaging platform, a search provider, an add-on server, a trace address and the runner\'s downloads only once each is switched on', () => {
     const off = Settings.parse({
       search: { providers: [{ id: 'brave', kind: 'brave', label: 'Brave', enabled: false }] },

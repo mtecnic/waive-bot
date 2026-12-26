@@ -74,6 +74,7 @@ export function makeBroker(over: Partial<CredentialBrokerDeps> = {}): World {
     hostOverrides: {},
     settings: () => Settings.parse({}),
     sheetsTokenStands: () => true,
+    quickbooksCompany: () => null,
     audit: {
       append: (entry) => {
         audit.push(entry);

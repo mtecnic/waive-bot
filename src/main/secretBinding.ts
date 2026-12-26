@@ -9,6 +9,7 @@ import { imapEndpoints } from '../shared/mailAccess';
 import type { OAuthProviderId } from '../shared/oauth';
 import { authHeaderOf, signInEntryValid } from '../shared/settings';
 import type { ProviderConfig, Settings } from '../shared/settings';
+import { QUICKBOOKS_SIGN_IN } from '../shared/quickbooks';
 import { signInConfigured } from '../shared/signin';
 import type { SignInRouteId } from '../shared/signin';
 
@@ -149,6 +150,9 @@ export function connectorBinding(connector: ConnectorConfig, botId: string): str
   // One sign-in for the connection, not one per bot. Reading and changing are two different permissions at Google, so
   // switching changes on or off asks for a new sign-in: a saved one is never widened, and never kept wider than needed.
   if (connector.kind === 'google-sheets') return `connector|${connector.id}|google-sheets|${connector.allowChanges ? 'change' : 'read'}`;
+  // One sign-in for the connection here too. It was made with one app registration, for the test company or for real
+  // books: with either of them changed it is another connection, and the owner signs in again.
+  if (connector.kind === 'quickbooks') return `connector|${connector.id}|quickbooks|${connector.books}|${connector.clientId ?? ''}`;
   const tunnel =
     connector.tunnel === undefined
       ? 'direct'
@@ -300,6 +304,7 @@ export function relayBinding(name: string): string {
  */
 export function connectorOAuthClientBinding(settings: Settings, connectorId: string): string | null {
   const connector = settings.connectors.find((entry) => entry.id === connectorId);
+  if (connector?.kind === 'quickbooks') return connector.clientId === undefined ? null : `connectoroauth|${connectorId}|${connector.clientId}|${QUICKBOOKS_SIGN_IN.tokenUrl}|basic`;
   if (connector === undefined || connector.kind !== 'http-api' || connector.auth.type !== 'oauth2' || connector.auth.clientAuth === 'none') return null;
   return `connectoroauth|${connectorId}|${connector.auth.clientId}|${connector.auth.tokenUrl}|${connector.auth.clientAuth}`;
 }

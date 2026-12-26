@@ -14,7 +14,7 @@ function originOf(url: string): string | null {
  * The only sites the app will open in the system browser. The page can ask
  * for any URL, so the list is explicit: provider key pages from the preset
  * table, Discord (bot setup and invites), the two runtime download sites, and
- * the Google and Microsoft sign-in and app-registration pages.
+ * the Google, Microsoft and Intuit sign-in and app-registration pages.
  */
 export const EXTERNAL_ORIGIN_ALLOWLIST: readonly string[] = [
   ...new Set([
@@ -31,6 +31,9 @@ export const EXTERNAL_ORIGIN_ALLOWLIST: readonly string[] = [
     'https://console.cloud.google.com',
     'https://entra.microsoft.com',
     'https://aistudio.google.com',
+    // The same two for QuickBooks: Intuit's sign-in, and where the owner registers their own app.
+    'https://appcenter.intuit.com',
+    'https://developer.intuit.com',
   ]),
 ];
 

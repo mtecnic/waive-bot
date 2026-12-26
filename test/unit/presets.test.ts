@@ -242,10 +242,12 @@ describe('P-049: one preset table for the form and the registry', () => {
 });
 
 describe('external link allowlist', () => {
-  it('lists the key pages, Discord, the runtime sites and the sign-in and registration pages for mail', () => {
+  it('lists the key pages, Discord, the runtime sites and the sign-in and registration pages for mail and QuickBooks', () => {
     expect([...EXTERNAL_ORIGIN_ALLOWLIST].sort()).toEqual(
       [
         'https://accounts.google.com',
+        'https://appcenter.intuit.com',
+        'https://developer.intuit.com',
         'https://aistudio.google.com',
         'https://console.cloud.google.com',
         'https://entra.microsoft.com',
