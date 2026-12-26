@@ -26,6 +26,7 @@ import { rig, settingsWith } from '../oauth/helpers';
 import type { Rig } from '../oauth/helpers';
 
 const COMPANY = '9130350000000001';
+const OTHER = '9130350000000002';
 const HOUR = 3_600_000;
 
 let intuit: MockQuickbooks;
@@ -43,7 +44,7 @@ const withBooks = (over: Record<string, unknown> = {}, rest: Record<string, unkn
 const connector = (): QuickBooksConnector => r.settings.connectors[0] as QuickBooksConnector;
 const overrides = (): TestOAuthOverrides => ({ endpoints: { quickbooks: intuit.endpoints }, browser: 'fetch' });
 const makeSecrets = (): ConnectorSecrets =>
-  new ConnectorSecrets(r.vault, { settings: () => r.settings, audit: r.deps.audit, oauth: r.service, quickbooksConfig: (entry, secret) => quickbooksSignInConfig(entry, secret, overrides()), now: () => new Date(clock) });
+  new ConnectorSecrets(r.vault, { settings: () => r.settings, audit: r.deps.audit, oauth: r.service, quickbooksConfig: (entry, secret) => quickbooksSignInConfig(entry, secret, overrides()), quickbooksRevoke: (config, token) => r.service.revokeAt(intuit.endpoints.revokeUrl, config, token), now: () => new Date(clock) });
 const make = (over: Partial<QuickbooksServiceDeps> = {}): QuickbooksService =>
   createQuickbooksService({ store: { get: () => r.settings }, secrets, oauth: r.service, vault: r.vault, fetch: (input, init) => fetch(input, init), overrides: overrides(), apiBase: intuit.origin, audit: r.deps.audit, requestMs: 2000, ...over });
 const saveSecret = async (value = MOCK_QB_CLIENT_SECRET): Promise<void> => r.vault.setScopedSecret('connectoroauth', 'quickbooks', value, connectorOAuthClientBinding(r.settings, 'quickbooks') ?? '');
@@ -62,13 +63,25 @@ afterEach(async () => {
 });
 
 /** Signs in the way the owner does: presses the button, waits for the browser to end somewhere, pastes that address. */
-async function signIn(of = service, address = (landed: string): string => landed): Promise<OkMessage> {
+async function signIn(of = service, address = (landed: string): string => landed, id = 'quickbooks'): Promise<OkMessage> {
   const before = intuit.landed.length;
-  const done = of.signIn('quickbooks');
+  const done = of.signIn(id);
   await expect.poll(() => intuit.landed.length, { interval: 5 }).toBe(before + 1);
-  expect(of.paste('quickbooks', address(intuit.landed.at(-1) ?? ''))).toEqual({ ok: true });
+  expect(of.paste(id, address(intuit.landed.at(-1) ?? ''))).toEqual({ ok: true });
   return done;
 }
+/** A second connection with the same keys. */
+const withSecond = (over: Record<string, unknown> = {}): Settings => {
+  const settings = withBooks(over);
+  return { ...settings, connectors: [...settings.connectors, { ...(settings.connectors[0] as QuickBooksConnector), books: 'test', id: 'second', name: 'Second' }] };
+};
+const saveSecondSecret = (): Promise<void> => r.vault.setScopedSecret('connectoroauth', 'second', MOCK_QB_CLIENT_SECRET, connectorOAuthClientBinding(r.settings, 'second') ?? '');
+/** Until the returned function is called, nothing can be written to the vault. */
+const vaultIsFull = (): (() => void) => {
+  const set = r.vault.setScopedSecret.bind(r.vault);
+  r.vault.setScopedSecret = () => Promise.reject(new Error('disk full'));
+  return () => void (r.vault.setScopedSecret = set);
+};
 const resolve = () => secrets.resolve('quickbooks', 'reader', r.settings);
 const kept = async (): Promise<string> => (await Promise.all((await readdir(r.dir, { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile()).map((entry) => readFile(join(entry.parentPath, entry.name), 'utf8')))).join('\n');
 /** What stands in the vault for the connection, read the way the app reads it. */
@@ -160,7 +173,7 @@ describe('QuickBooks: signing in with a pasted address', () => {
     expect(intuit.requests).toEqual([]);
   });
 
-  it('a sign-in that is not kept is ended at Intuit: no lasting one, no company, the wrong company, the wrong keys, a changed connection', async () => {
+  it('a sign-in that is not kept is ended at Intuit: no lasting one, no permission, the wrong company, the wrong keys, a changed connection', async () => {
     const revoked = (): number => intuit.requestsTo('/v2/oauth2/tokens/revoke').length;
     intuit.omitRefreshToken = true;
     expect(await signIn()).toEqual({ ok: false, message: QUICKBOOKS_COPY.notKept });
@@ -168,8 +181,6 @@ describe('QuickBooks: signing in with a pasted address', () => {
     intuit.allowed = 'openid';
     expect(await signIn()).toEqual({ ok: false, message: QUICKBOOKS_COPY.notAllowed });
     delete intuit.allowed;
-    expect(await signIn(service, (landed) => landed.replace(/&realmId=[^&]*/, ''))).toEqual({ ok: false, message: QUICKBOOKS_COPY.noCompany });
-    expect(await signIn(service, (landed) => landed.replace(/realmId=[^&]*/, 'realmId=1/../2'))).toEqual({ ok: false, message: QUICKBOOKS_COPY.noCompany });
     // Whatever the address says, Intuit decides which company the sign-in may open.
     expect(await signIn(service, (landed) => landed.replace(/realmId=[^&]*/, 'realmId=9130350000000002'))).toEqual({ ok: false, message: QUICKBOOKS_COPY.wrongBooks.test });
     r.settings = withBooks({ books: 'real' });
@@ -179,8 +190,51 @@ describe('QuickBooks: signing in with a pasted address', () => {
     r.settings = withBooks();
     intuit.before = () => void (r.settings = withBooks({ books: 'real' }));
     expect(await signIn()).toEqual({ ok: false, message: QUICKBOOKS_COPY.changedMeanwhile });
-    expect(revoked()).toBe(7);
+    expect(revoked()).toBe(5);
     expect(intuit.requestsTo('/v2/oauth2/tokens/revoke')[1]).toMatchObject({ method: 'POST', headers: { 'content-type': 'application/json' }, body: expect.stringMatching(/^\{"token":"refresh-[0-9a-f]+"\}$/) as string });
+    expect(intuit.liveRefreshTokens()).toEqual([]);
+    expect(await inVault()).toBe('[]');
+  });
+
+  it('an address that was cut off is not taken, and the whole one still is: the code in it was not used up', async () => {
+    const done = service.signIn('quickbooks');
+    await expect.poll(() => intuit.landed.length).toBe(1);
+    const landed = intuit.landed[0] ?? '';
+    for (const cut of [landed.replace(/&realmId=[^&]*/, ''), landed.replace(/realmId=[^&]*/, 'realmId='), landed.replace(/realmId=[^&]*/, 'realmId=1/../2')]) expect(service.paste('quickbooks', cut), cut).toEqual({ ok: false, message: QUICKBOOKS_COPY.noCompany });
+    expect(intuit.requestsTo('/oauth2/v1/tokens/bearer')).toEqual([]);
+    expect(service.paste('quickbooks', landed)).toEqual({ ok: true });
+    expect(await done).toEqual({ ok: true });
+  });
+
+  it('a page that was left finds the sign-in that waits, and hears how it ends; for another connection, or with none waiting, there is nothing to hear and nothing starts', async () => {
+    r.settings = withSecond();
+    expect(await service.signInEnds('quickbooks')).toBeNull();
+    const first = service.signIn('quickbooks');
+    await expect.poll(() => intuit.landed.length).toBe(1);
+    expect(await service.status('quickbooks')).toEqual({ signedIn: false, waiting: true });
+    expect(await service.status('second')).toEqual({ signedIn: false });
+    expect(await service.signInEnds('second')).toBeNull();
+    const heard = service.signInEnds('quickbooks');
+    expect(service.paste('quickbooks', intuit.landed[0] ?? '')).toEqual({ ok: true });
+    expect([await first, await heard]).toEqual([{ ok: true }, { ok: true }]);
+    expect(await service.status('quickbooks')).toEqual({ signedIn: true, company: { id: COMPANY, name: 'Made-up Garden Shop' } });
+    expect(await service.signInEnds('quickbooks')).toBeNull();
+    expect(intuit.landed).toHaveLength(1);
+  });
+
+  it('a Cancel while the code is being exchanged waits for the answer, and ends the sign-in it brings', async () => {
+    const real = r.deps.fetch;
+    let left: AbortSignal | null | undefined;
+    r.deps.fetch = (async (input: string, init?: RequestInit) => {
+      if (!String(init?.body ?? '').includes('authorization_code')) return real(input, init);
+      const answer = real(input, init);
+      r.service.cancel();
+      left = init?.signal;
+      return answer;
+    }) as typeof fetch;
+    expect(await signIn()).toMatchObject({ ok: false, message: expect.stringContaining('cancelled') as string });
+    expect(left?.aborted).toBe(false);
+    expect(intuit.requestsTo('/v2/oauth2/tokens/revoke')).toHaveLength(1);
     expect(intuit.liveRefreshTokens()).toEqual([]);
     expect(await inVault()).toBe('[]');
   });
@@ -213,12 +267,12 @@ describe('QuickBooks: signing in with a pasted address', () => {
 
   it('signing out forgets it here first and then ends it at Intuit, and says when that second part did not work', async () => {
     await signIn();
-    expect(await service.signOut('quickbooks')).toEqual({ ok: true, message: QUICKBOOKS_COPY.signedOut });
+    expect(await service.signOut('quickbooks')).toEqual({ ok: true, atIntuit: 'ended', message: QUICKBOOKS_COPY.signedOut });
     expect(intuit.liveRefreshTokens()).toEqual([]);
     expect(await service.status('quickbooks')).toEqual({ signedIn: false });
     await signIn();
     intuit.clientSecret = 'changed at Intuit meanwhile';
-    expect(await service.signOut('quickbooks')).toEqual({ ok: true, message: QUICKBOOKS_COPY.signedOutHereOnly });
+    expect(await service.signOut('quickbooks')).toEqual({ ok: true, atIntuit: 'not-confirmed', message: QUICKBOOKS_COPY.signedOutHereOnly });
     expect(await inVault()).toBe('[]');
     expect(await resolve()).toMatchObject({ value: null, reason: 'needs-sign-in' });
   });
@@ -228,6 +282,125 @@ describe('QuickBooks: signing in with a pasted address', () => {
     expect(pastedAnswer(good, QUICKBOOKS_RETURN_TO)?.get('code')).toBe('a');
     expect(pastedAnswer(`${QUICKBOOKS_RETURN_TO}?error=access_denied&state=b`, QUICKBOOKS_RETURN_TO)?.get('error')).toBe('access_denied');
     for (const text of ['javascript:alert(1)?code=a&state=b', 'file:///x?code=a&state=b', '//developer.intuit.com/?code=a&state=b', 'https://developer.intuit.com:444/?code=a&state=b', good.replace('?', '#')]) expect(pastedAnswer(text, QUICKBOOKS_RETURN_TO), text).toBeNull();
+  });
+});
+
+// "This both revokes the access token and removes permissions", says Intuit's documentation of ending a sign-in. The
+// stand-in takes it at its word: every sign-in to that company with those keys ends.
+describe('QuickBooks: ending one sign-in at Intuit never ends another that is kept', () => {
+  it('"Sign in again" that comes to nothing leaves the sign-in there was working, whatever went wrong', async () => {
+    await signIn();
+    const works = async (): Promise<boolean> => {
+      clock += HOUR;
+      return (await resolve()).value !== null;
+    };
+    intuit.allowed = 'openid';
+    expect(await signIn()).toEqual({ ok: false, message: QUICKBOOKS_COPY.notAllowed });
+    delete intuit.allowed;
+    expect(await works(), 'without the permission').toBe(true);
+    expect(await signIn(service, (landed) => landed.replace(/realmId=[^&]*/, `realmId=${OTHER}`))).toEqual({ ok: false, message: QUICKBOOKS_COPY.wrongBooks.test });
+    expect(await works(), 'for a company it may not open').toBe(true);
+    const roomAgain = vaultIsFull();
+    expect(await signIn()).toEqual({ ok: false, message: QUICKBOOKS_COPY.notStored });
+    roomAgain();
+    expect(await works(), 'not saved').toBe(true);
+    expect(intuit.requestsTo('/v2/oauth2/tokens/revoke')).toEqual([]);
+  });
+
+  it('signing out of one of two connections to the same company leaves the other, and says so; the last one is ended there', async () => {
+    r.settings = withSecond();
+    await saveSecondSecret();
+    await signIn();
+    await signIn(service, undefined, 'second');
+    expect(await service.signOut('second')).toEqual({ ok: true, atIntuit: 'still-used', message: QUICKBOOKS_COPY.signedOutOtherStays });
+    expect(await service.status('second')).toEqual({ signedIn: false });
+    clock += HOUR;
+    expect((await resolve()).value).not.toBeNull();
+    expect(await service.signOut('quickbooks')).toMatchObject({ atIntuit: 'ended' });
+    expect(intuit.liveRefreshTokens()).toEqual([]);
+  });
+
+  it('two connections to different companies have nothing to do with each other', async () => {
+    r.settings = withSecond();
+    await saveSecondSecret();
+    await signIn();
+    intuit.chosen = OTHER;
+    await signIn(service, undefined, 'second');
+    expect(await service.signOut('second')).toMatchObject({ atIntuit: 'ended' });
+    clock += HOUR;
+    expect((await resolve()).value).not.toBeNull();
+  });
+});
+
+describe('QuickBooks: no sign-in that is given up here stays behind at Intuit', () => {
+  it('signing in to another company in its place ends the one before; to the same company again, it does not end the new one', async () => {
+    await signIn();
+    const [first] = intuit.liveRefreshTokens();
+    await signIn();
+    expect(intuit.requestsTo('/v2/oauth2/tokens/revoke')).toEqual([]);
+    clock += HOUR;
+    expect((await resolve()).value).not.toBeNull();
+    intuit.chosen = OTHER;
+    expect(await signIn()).toEqual({ ok: true });
+    expect(intuit.liveRefreshTokens()).toHaveLength(1);
+    expect(intuit.liveRefreshTokens()).not.toContain(first);
+    clock += HOUR;
+    expect((await resolve()).value).toMatchObject({ oauth: { company: OTHER } });
+    expect(r.audit.filter((row) => row.detail?.startsWith('old sign-in'))).toMatchObject([{ detail: 'old sign-in ended at Intuit' }]);
+  });
+
+  it('choosing other books, another client id, or deleting the connection ends it there, with the keys it was made with', async () => {
+    const listeners: ((next: Settings) => void)[] = [];
+    secrets.attach({ get: () => r.settings, onChange: (cb) => (listeners.push(cb), () => undefined) });
+    const change = (next: Settings): void => {
+      r.settings = next;
+      listeners.forEach((listener) => listener(next));
+    };
+    for (const next of [withBooks({ books: 'real' }), withBooks({ clientId: 'another-client-id' }), settingsWith({ connectors: [], bots: [] })]) {
+      change(withBooks());
+      expect(await signIn()).toEqual({ ok: true });
+      expect(intuit.liveRefreshTokens()).toHaveLength(1);
+      // Something else about the connection has nothing to do with the sign-in, there or in the log.
+      change({ ...r.settings, connectors: [{ ...connector(), name: 'Books' }] });
+      change(next);
+      // The secret goes along with a connection that is deleted, at the same moment.
+      if (next.connectors.length === 0) void r.vault.deleteScopedSecret('connectoroauth', 'quickbooks');
+      await expect.poll(() => intuit.liveRefreshTokens()).toEqual([]);
+      expect(await inVault()).toBe('[]');
+    }
+    await expect.poll(() => r.audit.filter((row) => row.detail?.startsWith('old sign-in')).map((row) => row.detail)).toEqual(Array.from({ length: 3 }, () => 'old sign-in ended at Intuit'));
+  });
+
+  it('a renewed one held in memory only is the one that is ended then', async () => {
+    const listeners: ((next: Settings) => void)[] = [];
+    secrets.attach({ get: () => r.settings, onChange: (cb) => (listeners.push(cb), () => undefined) });
+    await signIn();
+    clock += HOUR;
+    const roomAgain = vaultIsFull();
+    await resolve();
+    roomAgain();
+    const [renewed] = intuit.liveRefreshTokens();
+    r.settings = withBooks({ books: 'real' });
+    listeners.forEach((listener) => listener(r.settings));
+    await expect.poll(() => intuit.liveRefreshTokens()).toEqual([]);
+    expect(intuit.requestsTo('/v2/oauth2/tokens/revoke').at(-1)?.body).toContain(renewed);
+  });
+
+  it('the connection was changed while the new sign-in was being saved: it is not said to be kept, and is ended', async () => {
+    const listeners: ((next: Settings) => void)[] = [];
+    secrets.attach({ get: () => r.settings, onChange: (cb) => (listeners.push(cb), () => undefined) });
+    const set = r.vault.setScopedSecret.bind(r.vault);
+    r.vault.setScopedSecret = (...args) => {
+      const written = set(...args);
+      if (args[0] === 'connector') {
+        r.settings = withBooks({ books: 'real' });
+        listeners.forEach((listener) => listener(r.settings));
+      }
+      return written;
+    };
+    expect(await signIn()).toEqual({ ok: false, message: QUICKBOOKS_COPY.changedMeanwhile });
+    await expect.poll(inVault).toBe('[]');
+    expect(intuit.liveRefreshTokens()).toEqual([]);
   });
 });
 
@@ -353,7 +526,9 @@ describe('QuickBooks: renewing', () => {
     let ended: Promise<OkMessage> | undefined;
     intuit.duringRefresh = () => void (ended = service.signOut('quickbooks'));
     expect(await resolve()).toMatchObject({ value: null, reason: 'needs-sign-in' });
-    expect(await ended).toMatchObject({ ok: true });
+    // The renewal brings the one refresh token that works. It is that one that is ended, and the owner hears that it was.
+    expect(await ended).toEqual({ ok: true, atIntuit: 'ended', message: QUICKBOOKS_COPY.signedOut });
+    expect(intuit.liveRefreshTokens()).toEqual([]);
     delete intuit.duringRefresh;
     expect(await inVault()).toBe('[]');
     expect(await resolve()).toMatchObject({ value: null, reason: 'needs-sign-in' });
@@ -365,10 +540,54 @@ describe('QuickBooks: renewing', () => {
     await resolve();
     r.vault.setScopedSecret = set;
     const [newest] = intuit.liveRefreshTokens().slice(-1);
-    expect(await service.signOut('quickbooks')).toEqual({ ok: true, message: QUICKBOOKS_COPY.signedOut });
+    expect(await service.signOut('quickbooks')).toMatchObject({ ok: true, atIntuit: 'ended' });
     expect(intuit.requestsTo('/v2/oauth2/tokens/revoke').at(-1)?.body).toContain(newest);
     expect(await resolve()).toMatchObject({ value: null, reason: 'needs-sign-in' });
     expect(await inVault()).toBe('[]');
+  });
+
+  it('the renewal comes back before the vault has forgotten the old sign-in: that one is no reason to leave the new one alone', async () => {
+    await signIn();
+    clock += HOUR;
+    const forget = r.vault.deleteScopedSecret.bind(r.vault);
+    r.vault.deleteScopedSecret = async (...args) => {
+      await expect.poll(() => intuit.requestsTo('/v2/oauth2/tokens/revoke').length).toBe(1);
+      await forget(...args);
+    };
+    let ended: Promise<OkMessage> | undefined;
+    intuit.duringRefresh = () => void (ended = service.signOut('quickbooks'));
+    await resolve();
+    expect(await ended).toEqual({ ok: true, atIntuit: 'ended', message: QUICKBOOKS_COPY.signedOut });
+    expect(intuit.liveRefreshTokens()).toEqual([]);
+    expect(await inVault()).toBe('[]');
+  });
+
+  it('the renewal comes back while the new sign-in is on its way into the vault: ending what it brought would end the new one', async () => {
+    await signIn();
+    clock += HOUR;
+    const read = r.vault.getScopedSecret.bind(r.vault);
+    let done: Promise<OkMessage> | undefined;
+    intuit.duringRefresh = async () => {
+      delete intuit.duringRefresh;
+      // Nothing of the new sign-in is written until the renewal of the old one is all over.
+      const reached = new Promise<void>((tell) => {
+        r.vault.getScopedSecret = async (...args) => {
+          if (args[0] !== 'connector') return read(...args);
+          r.vault.getScopedSecret = read;
+          tell();
+          await renewal;
+          return read(...args);
+        };
+      });
+      done = signIn();
+      await reached;
+    };
+    const renewal = resolve();
+    expect(await renewal).toMatchObject({ value: null });
+    expect(await done).toEqual({ ok: true });
+    expect(intuit.requestsTo('/v2/oauth2/tokens/revoke')).toEqual([]);
+    clock += HOUR;
+    expect((await resolve()).value).not.toBeNull();
   });
 
   it('a new sign-in while an old one is being renewed is not overwritten by it', async () => {
@@ -382,27 +601,102 @@ describe('QuickBooks: renewing', () => {
     };
     expect(await resolve()).toMatchObject({ value: null, reason: 'needs-sign-in' });
     expect(await done).toEqual({ ok: true });
+    // What the renewal brought is not ended at Intuit: the new sign-in is for the same company.
+    expect(intuit.requestsTo('/v2/oauth2/tokens/revoke')).toEqual([]);
     // The token of the new sign-in lasts from its own beginning: no renewal is needed, and none of the old one was kept.
     expect((await resolve()).value).not.toBeNull();
     clock += HOUR;
     expect((await resolve()).value).not.toBeNull();
   });
 
-  it('when Intuit gives no usable answer it is said to be out of reach; when it says the sign-in is over, a new one is asked for and the old one is not thrown away', async () => {
+  it('a renewed one that waits to be saved is not lost to a new sign-in that cannot be saved either, and does not take the place of one that was', async () => {
+    await signIn();
+    clock += HOUR;
+    const roomAgain = vaultIsFull();
+    await resolve();
+    const [renewed] = intuit.liveRefreshTokens();
+    expect(await signIn()).toEqual({ ok: false, message: QUICKBOOKS_COPY.notStored });
+    expect(await service.status('quickbooks')).toMatchObject({ signedIn: true, unsaved: true });
+    roomAgain();
+    expect((await resolve()).value).not.toBeNull();
+    clock += HOUR;
+    await resolve();
+    expect(renewals().at(-1)).toBe(renewed);
+    // Again in memory only, and this time the new sign-in is saved. A bot asks while it is being written.
+    clock += HOUR;
+    const room = vaultIsFull();
+    await resolve();
+    room();
+    const set = r.vault.setScopedSecret.bind(r.vault);
+    const asked: Promise<unknown>[] = [];
+    r.vault.setScopedSecret = (...args) => {
+      const written = set(...args);
+      if (asked.length === 0) asked.push(resolve());
+      return written;
+    };
+    expect(await signIn()).toEqual({ ok: true });
+    await Promise.all(asked);
+    const newest = intuit.liveRefreshTokens().at(-1);
+    secrets = makeSecrets();
+    clock += HOUR;
+    expect((await resolve()).value).not.toBeNull();
+    expect(renewals().at(-1)).toBe(newest);
+  });
+
+  it('when Intuit gives no usable answer it is said to be out of reach; when it says the sign-in is over, a new one is asked for, the page shows it, and the old one is not thrown away', async () => {
+    const pause = (): number => (clock += 30_000);
     await signIn();
     clock += HOUR;
     const { tokenUrl } = intuit.endpoints;
     intuit.endpoints.tokenUrl = 'http://127.0.0.1:9/nothing';
     expect(await resolve()).toMatchObject({ value: null, reason: 'not-answering' });
+    expect(await service.status('quickbooks')).not.toHaveProperty('lapsed');
     intuit.endpoints.tokenUrl = tokenUrl;
+    pause();
     expect((await resolve()).value).not.toBeNull();
     // "invalid_grant" also comes when the service has a fault of its own, so it does not empty the vault.
     clock += HOUR;
     intuit.refusesRenewal = true;
     expect(await resolve()).toMatchObject({ value: null, reason: 'needs-sign-in' });
     expect(await inVault()).toBe('["quickbooks:quickbooks"]');
+    expect(await service.status('quickbooks')).toEqual({ signedIn: true, company: { id: COMPANY, name: 'Made-up Garden Shop' }, lapsed: true });
     intuit.refusesRenewal = false;
+    pause();
     expect((await resolve()).value).not.toBeNull();
+    expect(await service.status('quickbooks')).not.toHaveProperty('lapsed');
+    // A new sign-in puts an end to it as well.
+    clock += HOUR;
+    intuit.refusesRenewal = true;
+    await resolve();
+    expect(await service.status('quickbooks')).toHaveProperty('lapsed');
+    expect(await signIn()).toEqual({ ok: true });
+    expect(await service.status('quickbooks')).not.toHaveProperty('lapsed');
+    expect((await resolve()).value).not.toBeNull();
+  });
+
+  it('after a renewal without an answer nobody sends the same refresh token again for half a minute', async () => {
+    await signIn();
+    clock += HOUR;
+    const real = r.deps.fetch;
+    r.deps.fetch = (async (input: string, init?: RequestInit) => {
+      const answer = await real(input, init);
+      if (String(init?.body ?? '').includes('refresh_token')) throw new TypeError('connection lost');
+      return answer;
+    }) as typeof fetch;
+    for (let i = 0; i < 5; i += 1) expect(await resolve()).toMatchObject({ value: null, reason: 'not-answering' });
+    expect(renewals()).toHaveLength(1);
+    clock += 29_000;
+    await resolve();
+    expect(renewals()).toHaveLength(1);
+    clock += 1000;
+    await resolve();
+    expect(renewals()).toHaveLength(2);
+    // With a new sign-in there is another refresh token, and nothing to wait for.
+    r.deps.fetch = real;
+    intuit.tokenLife = 30;
+    expect(await signIn()).toEqual({ ok: true });
+    expect((await resolve()).value).not.toBeNull();
+    expect(renewals()).toHaveLength(3);
   });
 });
 

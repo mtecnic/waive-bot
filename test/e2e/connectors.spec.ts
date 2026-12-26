@@ -783,6 +783,45 @@ test('Google Sheets: the owner signs in and adds a spreadsheet by its link; a bo
   }
 });
 
+test('QuickBooks: when Intuit no longer accepts the sign-in the page says so; a connection whose sign-in Intuit does not confirm to have ended is deleted only after the owner has read that', async () => {
+  const intuit = await startMockQuickbooks({ '9130350000000001': madeUpCompany() });
+  onClose(() => intuit.close());
+  // Every use needs a renewal.
+  intuit.tokenLife = 30;
+  const { page } = await launch({ oauth: { endpoints: { quickbooks: intuit.endpoints }, browser: 'fetch' }, hostOverrides: { quickbooksApiBase: intuit.origin } });
+  await waitForPicker(page, 'mock/mock-model');
+  await page.getByTestId('nav-connectors').click();
+  await page.getByTestId('connector-add').click();
+  await page.getByTestId('connector-add-quickbooks').click();
+  await page.getByTestId('quickbooks-client-id').fill(MOCK_QB_CLIENT_ID);
+  await page.getByTestId('quickbooks-client-secret').fill(MOCK_QB_CLIENT_SECRET);
+  await page.getByTestId('quickbooks-sign-in').click();
+  await expect.poll(() => intuit.landed.length).toBe(1);
+  await page.getByTestId('quickbooks-address').fill(intuit.landed[0]!);
+  await page.getByTestId('quickbooks-paste').click();
+  await expect(page.getByTestId('quickbooks-signed-in')).toHaveAttribute('data-signed-in', 'yes');
+  await page.getByTestId('connector-bot-assistant').click();
+  await expect(page.getByTestId('connector-bot-assistant')).toBeChecked();
+
+  intuit.refusesRenewal = true;
+  await page.getByTestId('preset-save').click();
+  await expect(page.getByTestId('connector-note')).toContainText('Saved, but it does not work yet.');
+  await expect(page.getByTestId('quickbooks-signed-in')).toHaveAttribute('data-signed-in', 'lapsed');
+  await expect(page.getByTestId('quickbooks-signed-in')).toHaveText('No longer signed in to Made-up Garden Shop');
+  await expect(page.getByTestId('quickbooks-lapsed')).toContainText('Sign in again');
+
+  intuit.clientSecret = 'changed at Intuit meanwhile';
+  await page.getByTestId('connector-delete').click();
+  await page.getByTestId('connector-delete-confirm').click();
+  await expect(page.getByTestId('connector-note')).toContainText('Intuit did not confirm that it ended there too');
+  await expect(page.getByTestId('connector-note')).toContainText('The connection is still here: press Delete again to remove it.');
+  await expect(page.getByTestId('quickbooks-signed-in')).toHaveAttribute('data-signed-in', 'no');
+  await expect(page.getByTestId('connector-row')).toHaveCount(1);
+  await page.getByTestId('connector-delete').click();
+  await page.getByTestId('connector-delete-confirm').click();
+  await expect(page.getByTestId('connector-row')).toHaveCount(0);
+});
+
 test('QuickBooks: the owner enters the keys of their own app, signs in and pastes the address they landed on; a bot reads overdue invoices and a report without asking and can change nothing, and signing out stops it in the middle of its work', async () => {
   const COMPANY = '9130350000000001';
   const intuit = await startMockQuickbooks({ [COMPANY]: madeUpCompany() });
@@ -827,11 +866,25 @@ test('QuickBooks: the owner enters the keys of their own app, signs in and paste
   await expect.poll(() => intuit.landed.length).toBe(1);
   await expect(page.getByTestId('quickbooks-client-secret')).toHaveValue('');
 
+  // The owner looks at a chat meanwhile. Back on the page the sign-in still waits, with its field and its Cancel, and no second browser page opens.
+  await expect(page.getByTestId('quickbooks-address')).toBeVisible();
+  await openPlace(page, 'chat');
+  await expect(page.getByTestId('quickbooks-editor')).toHaveCount(0);
+  await page.getByTestId('nav-connectors').click();
+  await page.getByTestId('connector-row').first().click();
+  await expect(page.getByTestId('quickbooks-address')).toBeVisible();
+  await expect(page.getByTestId('quickbooks-sign-in-cancel')).toBeVisible();
+  await expect(page.getByTestId('quickbooks-sign-in')).toBeDisabled();
+  expect(intuit.landed).toHaveLength(1);
+
   // Something else out of the clipboard is turned away and does not end the sign-in; the right address does.
   await page.getByTestId('quickbooks-address').fill('https://developer.intuit.com/dashboard');
   await page.getByTestId('quickbooks-paste').click();
   await expect(page.getByTestId('connector-note')).toContainText('This is not the address of the page you landed on');
   await expect(page.getByTestId('quickbooks-signed-in')).toHaveAttribute('data-signed-in', 'no');
+  await page.getByTestId('quickbooks-address').fill(intuit.landed[0]!.replace(/&realmId=[^&]*/, ''));
+  await page.getByTestId('quickbooks-paste').click();
+  await expect(page.getByTestId('connector-note')).toContainText('its end is missing');
   await page.getByTestId('quickbooks-address').fill(intuit.landed[0]!);
   await page.getByTestId('quickbooks-paste').click();
   await expect(page.getByTestId('connector-note')).toContainText('You are signed in');

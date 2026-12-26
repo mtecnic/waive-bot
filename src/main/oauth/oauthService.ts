@@ -59,7 +59,7 @@ export interface OAuthService {
    * The same for a service that sends nobody back to this computer: the answer is what the owner pastes (`paste`).
    * With the tokens come the other parts of that answer, such as which company the sign-in is for.
    */
-  runPastedFlow(config: PastedFlowConfig): Promise<{ tokens: OAuthTokenSet; answer: URLSearchParams } | { error: string }>;
+  runPastedFlow(config: PastedFlowConfig): Promise<{ tokens: OAuthTokenSet; answer: URLSearchParams } | { error: string; unwanted?: OAuthTokenSet }>;
   /** Hands over a pasted address to the sign-in that waits for one. */
   paste(text: string): PasteVerdict;
   refresh(config: OAuthFlowConfig, refreshToken: string): Promise<OAuthTokenSet | { error: 'invalid_grant' | 'network' | 'other' }>;
@@ -107,7 +107,8 @@ const TokenReply = z.object({
 });
 
 type FlowFailure = Exclude<OAuthFailureCode, 'unverified-address' | 'no-client-id' | 'vault-unavailable'>;
-type FlowOutcome = { ok: true; tokens: OAuthTokenSet; answer: URLSearchParams } | { ok: false; code: FlowFailure };
+/** `unwanted`: the service signed the owner in although they had pressed Cancel by then. Whoever asked for the sign-in ends it there. */
+type FlowOutcome = { ok: true; tokens: OAuthTokenSet; answer: URLSearchParams } | { ok: false; code: FlowFailure; unwanted?: OAuthTokenSet };
 
 async function readCapped(res: Response): Promise<string | null> {
   const reader = res.body?.getReader();
@@ -335,11 +336,17 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
           ...(pkce !== null ? { code_verifier: pkce.verifier } : {}),
           ...proof.form,
         },
-        controller.signal,
+        // A pasted code is used up by being sent. Were the answer given up on now, a sign-in would be left at the service
+        // that nobody knows of; so it is waited for, no longer than any request, and a Cancel counts right after it.
+        'returnTo' in config ? undefined : controller.signal,
         proof.basic,
         config.strangerTokenUrl === true,
       );
-      if (controller.signal.aborted) return { ok: false, code: 'cancelled' };
+      if (controller.signal.aborted) {
+        const unwanted = 'returnTo' in config && reply?.status === 200 ? tokenSet(reply.json, config.scopes) : null;
+        for (const token of [unwanted?.accessToken, unwanted?.refreshToken]) if (token !== undefined) deps.vault.noteReleased(token);
+        return { ok: false, code: 'cancelled', ...(unwanted !== null ? { unwanted } : {}) };
+      }
       if (reply === null || reply.status !== 200) return { ok: false, code: 'exchange-failed' };
       const tokens = tokenSet(reply.json, config.scopes);
       if (tokens === null) return { ok: false, code: 'exchange-failed' };
@@ -489,7 +496,7 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
 
     async runPastedFlow(config) {
       const outcome = await flow(config);
-      return outcome.ok ? { tokens: outcome.tokens, answer: outcome.answer } : { error: outcome.code };
+      return outcome.ok ? { tokens: outcome.tokens, answer: outcome.answer } : { error: outcome.code, ...(outcome.unwanted !== undefined ? { unwanted: outcome.unwanted } : {}) };
     },
     paste: (text) => pasting?.take(text) ?? 'not-waiting',
 

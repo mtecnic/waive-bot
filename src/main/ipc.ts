@@ -133,7 +133,7 @@ import { TOKEN_REFUSED } from './oauth/clientCredentials';
 import type { McpAuth } from './oauth/mcpAuth';
 import type { SignInRoutes } from './oauth/signInRoutes';
 import type { RelayClient } from './relay/client';
-import type { ConnectorPickFilePurpose, ExportBotResult, IntegrationId, OkMessage, PickedFile, PickFolderPurpose, PrepareImageResult, QuickbooksStatus, SheetLookUp } from '../shared/ipc';
+import type { ConnectorPickFilePurpose, ExportBotResult, IntegrationId, OkMessage, PickedFile, PickFolderPurpose, PrepareImageResult, QuickbooksSignOutResult, QuickbooksStatus, SheetLookUp } from '../shared/ipc';
 import { MailboxConfig, reconnectedMailbox } from '../shared/mail';
 import { domainOfAddress } from '../shared/mailPresets';
 import type { MailAutodetectResult } from '../shared/mailPresets';
@@ -1039,11 +1039,12 @@ function registerDataIpc({ store, vault, supervisor, oauth, mailboxSecrets, conn
     return googleSheets.letAddRows(connectorId, spreadsheetId, on);
   });
   handle(IPC.connectorsQuickbooksSignIn, (payload): Promise<OkMessage> => quickbooks.signIn(ConnectorIdReq.parse(payload).connectorId));
+  handle(IPC.connectorsQuickbooksSignInEnds, (payload): Promise<OkMessage | null> => quickbooks.signInEnds(ConnectorIdReq.parse(payload).connectorId));
   handle(IPC.connectorsQuickbooksPaste, (payload): OkMessage => {
     const { connectorId, address } = QuickbooksPasteReq.parse(payload);
     return quickbooks.paste(connectorId, address);
   });
-  handle(IPC.connectorsQuickbooksSignOut, (payload): Promise<OkMessage> => quickbooks.signOut(ConnectorIdReq.parse(payload).connectorId));
+  handle(IPC.connectorsQuickbooksSignOut, (payload): Promise<QuickbooksSignOutResult> => quickbooks.signOut(ConnectorIdReq.parse(payload).connectorId));
   handle(IPC.connectorsQuickbooksStatus, (payload): Promise<QuickbooksStatus> => quickbooks.status(ConnectorIdReq.parse(payload).connectorId));
   /**
    * The system's own file dialog, shown by the main process. For an API

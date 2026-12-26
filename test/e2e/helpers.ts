@@ -293,7 +293,7 @@ export const BRIDGE_MEMBERS: Record<string, string[]> = {
     'syncNow',
   ],
   attachments: ['extract', 'prepareImage', 'preview', 'previewWorkspaceFile'],
-  connectors: ['connectOAuth', 'dbSchema', 'hasOAuthClientSecret', 'hasSecret', 'importOpenApi', 'pickFile', 'probeHostKey', 'quickbooksPaste', 'quickbooksSignIn', 'quickbooksSignOut', 'quickbooksStatus', 'removeSecret', 'setOAuthClientSecret', 'setSecret', 'sheetsLetAddRows', 'sheetsLookUp', 'sheetsSignIn', 'sheetsSignOut', 'testCall', 'verify'],
+  connectors: ['connectOAuth', 'dbSchema', 'hasOAuthClientSecret', 'hasSecret', 'importOpenApi', 'pickFile', 'probeHostKey', 'quickbooksPaste', 'quickbooksSignIn', 'quickbooksSignInEnds', 'quickbooksSignOut', 'quickbooksStatus', 'removeSecret', 'setOAuthClientSecret', 'setSecret', 'sheetsLetAddRows', 'sheetsLookUp', 'sheetsSignIn', 'sheetsSignOut', 'testCall', 'verify'],
   runtime: ['cancelInstall', 'catalogue', 'hardware', 'install', 'onStatus', 'pickBinary', 'pickModel', 'remove', 'start', 'status', 'stop'],
   insights: ['friction', 'onReadiness', 'readiness', 'repairCounts'],
   traces: ['list', 'read'],

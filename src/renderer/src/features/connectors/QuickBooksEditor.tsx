@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { QuickBooksConnector } from '../../../../shared/connectors';
 import { shownInFull } from '../../../../shared/googleSheets';
-import type { QuickbooksStatus } from '../../../../shared/ipc';
+import type { OkMessage, QuickbooksSignOutResult, QuickbooksStatus } from '../../../../shared/ipc';
 import { QUICKBOOKS_DEVELOPER_SITE, QUICKBOOKS_RETURN_TO } from '../../../../shared/quickbooks';
 import type { Books } from '../../../../shared/quickbooks';
 import type { Settings } from '../../../../shared/settings';
@@ -72,9 +72,30 @@ export function QuickBooksEditor({ settings, saveSettings, saved, onSaved, onClo
     setHasSecret(id !== undefined && (await window.waivebot.connectors.hasOAuthClientSecret(id).catch(() => false)));
     return now;
   }, []);
+  /** A sign-in under way, until it has ended, and then how. The owner may have started it, looked at something else, and come back with the address. */
+  const watching = useRef(false);
+  const watch = useCallback(
+    async (id: string, ends: Promise<OkMessage | null>): Promise<void> => {
+      watching.current = true;
+      setBusy('signing-in');
+      try {
+        const result = await ends;
+        setAddress('');
+        await refresh(id);
+        if (result === null) return;
+        setNote(result.ok ? { ok: true, text: 'You are signed in. Tick the bots that may read these books.' } : { ok: false, text: result.message ?? 'The sign-in did not finish. Nothing was saved.' });
+      } finally {
+        watching.current = false;
+        setBusy('none');
+      }
+    },
+    [refresh],
+  );
   useEffect(() => {
-    void refresh(savedId);
-  }, [refresh, savedId, saved?.books, saved?.clientId]);
+    void refresh(savedId).then((now) => {
+      if (savedId !== undefined && now.waiting === true && !watching.current) void watch(savedId, window.waivebot.connectors.quickbooksSignInEnds(savedId).catch(() => null));
+    });
+  }, [refresh, watch, savedId, saved?.books, saved?.clientId]);
 
   const say = (ok: boolean, text: string): void => setNote({ ok, text });
 
@@ -137,11 +158,7 @@ export function QuickBooksEditor({ settings, saveSettings, saved, onSaved, onClo
       const id = await saveForm();
       if (id === null) return;
       setAddress('');
-      const result = await window.waivebot.connectors.quickbooksSignIn(id).catch(() => ({ ok: false, message: 'The sign-in could not be started. Please try again.' }));
-      setAddress('');
-      await refresh(id);
-      if (result.ok) say(true, 'You are signed in. Tick the bots that may read these books.');
-      else say(false, result.message ?? 'The sign-in did not finish. Nothing was saved.');
+      await watch(id, window.waivebot.connectors.quickbooksSignIn(id).catch(() => ({ ok: false, message: 'The sign-in could not be started. Please try again.' })));
     });
 
   /** Hands the address over. When it was the right one, the sign-in above goes on and says how it ended. */
@@ -162,14 +179,18 @@ export function QuickBooksEditor({ settings, saveSettings, saved, onSaved, onClo
       const checkAs = now === undefined ? undefined : botsUsing(latest.current, now)[0];
       if (checkAs === undefined) return say(true, 'Saved. Tick a bot above to let it use this connection.');
       const result = await window.waivebot.connectors.verify(id, checkAs).catch(() => null);
+      // The check may have been the first to hear that Intuit no longer accepts the sign-in.
+      await refresh(id);
       if (result === null) say(false, 'Saved. The check could not be run. Press the button again to repeat it.');
       else say(result.ok, result.ok ? `Saved, and it works. ${result.message}` : `Saved, but it does not work yet. ${result.message}`);
     });
 
+  const endSignIn = (id: string): Promise<QuickbooksSignOutResult> => window.waivebot.connectors.quickbooksSignOut(id).catch(() => ({ ok: false, message: 'Signing out did not work. Please try again.' }));
+
   const signOut = (): Promise<void> =>
     run('saving', async () => {
       if (savedId === undefined) return;
-      const result = await window.waivebot.connectors.quickbooksSignOut(savedId).catch(() => ({ ok: false, message: undefined }));
+      const result = await endSignIn(savedId);
       if ((await refresh(savedId)).signedIn || !result.ok) say(false, result.message ?? 'Signing out did not work. Please try again.');
       else say(true, result.message ?? 'Signed out.');
     });
@@ -178,7 +199,15 @@ export function QuickBooksEditor({ settings, saveSettings, saved, onSaved, onClo
     run('saving', async () => {
       if (savedId === undefined) return;
       // Ended at Intuit too: once the connection is gone, nobody here knows the sign-in any more that would have to be ended.
-      if (status.signedIn) await window.waivebot.connectors.quickbooksSignOut(savedId).catch(() => undefined);
+      // When that did not work, the owner hears it while there is still a page to say it on.
+      if (status.signedIn) {
+        const result = await endSignIn(savedId);
+        if (!result.ok || result.atIntuit === 'not-confirmed') {
+          await refresh(savedId);
+          setConfirmDelete(false);
+          return say(false, `${result.message ?? ''} The connection is still here: press Delete again to remove it.`.trim());
+        }
+      }
       if (await saveSettings(removeConnector(latest.current, savedId))) onClose();
       else say(false, 'The connection could not be deleted. Please try again.');
     });
@@ -186,6 +215,7 @@ export function QuickBooksEditor({ settings, saveSettings, saved, onSaved, onClo
   const idle = busy === 'none';
   const changed = saved !== undefined && (books !== saved.books || clientId.trim() !== (saved.clientId ?? ''));
   const signedIn = status.signedIn && !changed;
+  const lapsed = signedIn && status.signedIn && status.lapsed === true;
   const under = KEYS_ARE_UNDER[books];
   return (
     <form
@@ -268,16 +298,17 @@ export function QuickBooksEditor({ settings, saveSettings, saved, onSaved, onClo
           You sign in on Intuit&apos;s own page in your browser, as someone who may manage the company, and choose the company there. Intuit has no permission for reading only, so its page says the app may also change things. This app does not: every request is checked, and only reading goes out.
         </p>
         <div className="row">
-          <span className={signedIn ? 'connector-ok' : 'connector-warning-inline'} data-testid="quickbooks-signed-in" data-signed-in={signedIn ? 'yes' : 'no'}>
+          <span className={signedIn && !lapsed ? 'connector-ok' : 'connector-warning-inline'} data-testid="quickbooks-signed-in" data-signed-in={lapsed ? 'lapsed' : signedIn ? 'yes' : 'no'}>
             {status.signedIn && signedIn ? (
               <>
-                Signed in to <bdi>{status.company.name !== undefined ? shownInFull(status.company.name) : `company ${status.company.id}`}</bdi>
+                {lapsed ? 'No longer signed in to ' : 'Signed in to '}
+                <bdi>{status.company.name !== undefined ? shownInFull(status.company.name) : `company ${status.company.id}`}</bdi>
               </>
             ) : (
               'Not signed in'
             )}
           </span>
-          <button type="button" className={signedIn ? '' : 'primary'} data-testid="quickbooks-sign-in" disabled={!idle} onClick={() => void signIn()}>
+          <button type="button" className={signedIn && !lapsed ? '' : 'primary'} data-testid="quickbooks-sign-in" disabled={!idle} onClick={() => void signIn()}>
             {busy === 'signing-in' ? 'Waiting for the address…' : signedIn ? 'Sign in again' : 'Sign in with Intuit'}
           </button>
           {busy === 'signing-in' && (
@@ -291,6 +322,11 @@ export function QuickBooksEditor({ settings, saveSettings, saved, onSaved, onClo
             </button>
           )}
         </div>
+        {lapsed && (
+          <p className="connector-error" data-testid="quickbooks-lapsed">
+            Intuit no longer accepts this sign-in, so bots cannot read these books. Sign in again. Intuit also says this when it has a fault of its own; if you signed in only lately, wait a few minutes and press &quot;Save and check&quot; first.
+          </p>
+        )}
         {status.signedIn && status.unsaved === true && (
           <p className="connector-error" data-testid="quickbooks-unsaved">
             The renewed sign-in could not be saved on this computer, so bots cannot read these books right now. The app tries again the next time a bot needs it. If it does not work until you close the app, sign in again.

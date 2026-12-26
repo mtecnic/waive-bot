@@ -234,7 +234,7 @@ For real books Intuit sends the answer of a sign-in to a secure web address only
 2. The browser ends on a page of Intuit's own (its "OAuth 2.0 Playground"). The answer stands in the address of that page. **Do not press anything on it.** A button there may use up the answer.
 3. Copy the whole address from the address bar, paste it into the connection and press "Finish". Give the address to nobody else: until it is used, it is as good as the sign-in.
 
-What the app checks before it uses the address: that it is a page of `https://developer.intuit.com` with nothing odd in it, that the one-time value in it belongs to the sign-in that is waiting, and that it names a company. An address that is something else is turned away and the sign-in goes on waiting. One with the wrong one-time value ends it. After ten minutes without an address the sign-in ends by itself. No port is opened on this computer.
+What the app checks before it uses the address: that it is a page of `https://developer.intuit.com` with nothing odd in it, that the one-time value in it belongs to the sign-in that is waiting, and that it names a company. An address that is something else, or one whose end is missing, is turned away and the sign-in goes on waiting, also while you look at another page of the app. One with the wrong one-time value ends it. After ten minutes without an address the sign-in ends by itself. No port is opened on this computer.
 
 Intuit's documentation does not mention PKCE, so this sign-in has none. What stands in for it: the code is worth nothing without the client secret, which never leaves the main process, and it can be used once.
 
@@ -254,14 +254,18 @@ Intuit's documentation does not mention PKCE, so this sign-in has none. What sta
 | Client secret | Secure storage, `connectoroauth:<connection>`, bound to the client id and Intuit's token address. Write-only from the page. |
 | Refresh token, last access token, expiry, the company's number and name | Secure storage, one entry per connection, bound to the client id and to which books it is for. Neither token leaves the main process. |
 
-- An access token lasts an hour. The refresh token changes about once a day, and from then on Intuit no longer takes the one before. The app therefore writes the new one down before it uses it. If that fails, the page says so and the app keeps trying while it runs; if it is closed before that works, you have to sign in again.
+- An access token lasts an hour. The refresh token changes about once a day, and from then on Intuit no longer takes the one before. The app therefore writes the new one down before it uses it. If that fails, the page says so, and the app tries again each time a bot needs the books; if it is closed before that works, you have to sign in again.
+- When Intuit no longer accepts the sign-in, the page says "No longer signed in" from the moment a bot, or "Save and check", has met it. The app does not ask Intuit by itself, so before that the page cannot know.
+- After a renewal that failed the app waits half a minute before it sends the same refresh token again. Intuit warns that sending it over and over can cost the sign-in.
 - A sign-in that is not used for 100 days ends, and every sign-in ends after five years at the latest.
 - **After a restore on a second computer only one of the two stays signed in**, because each renewal ends the other one's token. Sign in again on the one you want to use.
-- "Sign out" deletes the sign-in here first and then asks Intuit to end it there. Unlike Google's, it belongs to this connection alone, so nothing else ends with it. If Intuit does not confirm, the app says so: you can end it in QuickBooks yourself, among your connected apps.
+- "Sign out" deletes the sign-in here first and then asks Intuit to end it there. If Intuit does not confirm, the app says so: you can end it in QuickBooks yourself, among your connected apps. The same happens to a sign-in that is given up in another way: when you delete the connection, choose other books or another client id, or sign in to another company.
+- **Ending one sign-in at Intuit can end others.** Intuit writes that it "removes permissions", and those belong to your app and the company, not to one sign-in. So while another connection here is signed in to the same company with the same keys, the app does not end the one you give up; it forgets it and says so. It cannot know about other computers: if you use the same keys there, expect to sign in again there after you signed out here.
+- A backup you made earlier still holds the sign-in of that time, locked with your password. Once Intuit has renewed or ended it, that one is worth nothing.
 
 ### What has and has not been tested
 
-Tested against the stand-in only (`test/unit/connectors/quickbooksSignIn.test.ts`, `quickbooksTools.test.ts`, `test/unit/broker/quickbooksGuard.test.ts`, `test/e2e/connectors.spec.ts`): the address that is opened, what is taken for the pasted address, cancel, time-out, a used or foreign one-time value, missing keys, keys for the other books, the exchange, the renewal with a changed token, a renewal that cannot be saved, signing out in the middle of a bot's work.
+Tested against the stand-in only (`test/unit/connectors/quickbooksSignIn.test.ts`, `quickbooksTools.test.ts`, `test/unit/broker/quickbooksGuard.test.ts`, `test/e2e/connectors.spec.ts`): the address that is opened, what is taken for the pasted address, cancel, time-out, a used or foreign one-time value, missing keys, keys for the other books, the exchange, the renewal with a changed token, a renewal that cannot be saved or gets no answer, a sign-in Intuit no longer accepts, signing out in the middle of a bot's work, two connections to the same company.
 
 Not tested anywhere:
 

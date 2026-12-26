@@ -1610,10 +1610,22 @@ Adds accounting to C8: a bot can answer "who still owes me money?" from the owne
 - *Reading.* Customers, invoices, bills and accounts, by name, number, date, unpaid or overdue; one of them in full; profit and loss, balance sheet, who owes the user and what the user owes.
 - *Nothing that changes anything.* There is no such tool, and the main process lets nothing but these three kinds of reading request through, for this one company.
 - *Never half a list without saying so.* The answer says when there is more and how to go on, and what a sum is the sum of.
+- *Never "nothing" or zero by mistake.* What is missing or cannot be read is said to be so. An empty report counts only when QuickBooks itself says that there is no data.
 - *Left out.* Creating invoices and bills (a step of its own), everything else in QuickBooks, QuickBooks Desktop, other accounting services.
 
 **Requirement whose status changed:** C8 (one service more; still partial).
 
-**Existing tests changed for this.** `presets.test.ts`: two more pages may be opened in the browser (Intuit's sign-in and its developer site). `repoScan.test.ts`: Intuit's addresses are documented ones, so the list may hold 45 where it held 39. `testOverrides.test.ts`: two more addresses for tests that must be on this computer. `test/e2e/contract.spec.ts` (its list is in `helpers.ts`): the page may call four functions more, and each refuses a malformed call. In the backup tests the old settings hold a QuickBooks connection too, so its address stands among those shown before a restore. `egress.test.ts`, `trifecta.test.ts` and `broker/invariant.test.ts` gained cases. None was skipped or removed.
+**Existing tests changed for this.** `presets.test.ts`: two more pages may be opened in the browser (Intuit's sign-in and its developer site). `repoScan.test.ts`: Intuit's addresses are documented ones, so the list may hold 45 where it held 39. `testOverrides.test.ts`: two more addresses for tests that must be on this computer. `test/e2e/contract.spec.ts` (its list is in `helpers.ts`): the page may call five functions more, and each refuses a malformed call. In the backup tests the old settings hold a QuickBooks connection too, so its address stands among those shown before a restore. `egress.test.ts`, `trifecta.test.ts` and `broker/invariant.test.ts` gained cases. None was skipped or removed.
+
+**After an independent review.** The review found no way past the check and none to a token. What it found, each now with a test that fails without the fix:
+
+- *Answers read too kindly.* An answer that was no report became "nothing in the books", and a missing amount counted as zero in a sum or hid an overdue bill.
+- *Ending one sign-in ended another.* "Sign in again" that came to nothing, or signing out of one of two connections to the same company, ended at Intuit the sign-in that still worked.
+- *An address that was cut off* used up the sign-in. It is now turned away before that.
+- *Leaving the page* while the sign-in waited left the owner without a field to paste into and without a Cancel.
+- *A renewed sign-in that waited to be saved* was thrown away when a new one could not be saved either.
+- *The page said "Signed in"* although Intuit had refused the renewal.
+- *Sign-ins that were given up stayed alive at Intuit:* after signing out during a renewal, a late Cancel, signing in to another company, or changing the books.
+- *Smaller ones:* a customer's projects were not counted in what they owe, unusual line breaks came through, a refresh token was sent again and again after a lost answer.
 
 **What stays as a limit.** Nothing has met the real Intuit; whether the pasted sign-in works for real books is the first thing to find out. With a hosted model, names, amounts and notes out of the books go to that model's service; the page says so.

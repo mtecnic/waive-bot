@@ -419,6 +419,7 @@ export const IPC = {
   connectorsSheetsLookUp: 'connectors:sheetsLookUp',
   connectorsSheetsLetAddRows: 'connectors:sheetsLetAddRows',
   connectorsQuickbooksSignIn: 'connectors:quickbooksSignIn',
+  connectorsQuickbooksSignInEnds: 'connectors:quickbooksSignInEnds',
   connectorsQuickbooksPaste: 'connectors:quickbooksPaste',
   connectorsQuickbooksSignOut: 'connectors:quickbooksSignOut',
   connectorsQuickbooksStatus: 'connectors:quickbooksStatus',
@@ -624,8 +625,14 @@ export const SheetLookUpReq = z.object({ connectorId: ConnectorId, link: z.strin
 export const SheetLetAddRowsReq = z.object({ connectorId: ConnectorId, spreadsheetId: SpreadsheetId, on: z.boolean() });
 /** What a pasted link leads to. The title and the names of the tabs are somebody's text: shown, never trusted. */
 export const QuickbooksPasteReq = z.object({ connectorId: ConnectorId, address: z.string().max(16_384) });
-/** Whether a QuickBooks connection is signed in, and to which company. `unsaved`: the renewed sign-in could not be written down yet. */
-export type QuickbooksStatus = { signedIn: false } | { signedIn: true; company: { id: string; name?: string }; unsaved?: true };
+/**
+ * Whether a QuickBooks connection is signed in, and to which company. `unsaved`: the renewed sign-in could not be
+ * written down yet. `lapsed`: Intuit did not accept it when it was last to be renewed. `waiting`: a sign-in for this
+ * connection is under way.
+ */
+export type QuickbooksStatus = ({ signedIn: false } | { signedIn: true; company: { id: string; name?: string }; unsaved?: true; lapsed?: true }) & { waiting?: true };
+/** `atIntuit`: whether the sign-in has ended there too, was left because another connection needs it, or Intuit did not say. */
+export type QuickbooksSignOutResult = OkMessage & { atIntuit?: 'ended' | 'still-used' | 'not-confirmed' };
 export type SheetLookUp = { ok: true; id: string; title: string; tabs: string[] } | { ok: false; message: string };
 export const ConnectorSetSecretReq = ConnectorBotReq.extend({ input: ConnectorSecretInput });
 export const ConnectorPickFilePurpose = z.enum(['openapi', 'sqlite', 'ssh-key']);
@@ -1187,9 +1194,11 @@ export interface WaivebotApi {
     sheetsLetAddRows(connectorId: string, spreadsheetId: string, on: boolean): Promise<OkMessage>;
     /** QuickBooks: opens the sign-in in the browser and answers when it is finished, which takes the pasted address. */
     quickbooksSignIn(connectorId: string): Promise<OkMessage>;
+    /** How the sign-in of this connection that is under way ends, for a page that was left and opened again. Null when there is none. */
+    quickbooksSignInEnds(connectorId: string): Promise<OkMessage | null>;
     /** The whole address of the page the browser ended on. False with a message when it is not that address; the sign-in then goes on waiting. */
     quickbooksPaste(connectorId: string, address: string): Promise<OkMessage>;
-    quickbooksSignOut(connectorId: string): Promise<OkMessage>;
+    quickbooksSignOut(connectorId: string): Promise<QuickbooksSignOutResult>;
     quickbooksStatus(connectorId: string): Promise<QuickbooksStatus>;
   };
   /** The model runner the app starts and stops itself. */

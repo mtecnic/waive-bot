@@ -19,8 +19,8 @@ export type BooksProblem =
 export type BooksAnswer<T> = { ok: true; value: T } | { ok: false; problem: BooksProblem };
 
 const Text = z.string().catch('');
-/** An amount comes as a number; anything else is no amount. */
-const Amount = z.number().finite().nullable().catch(null);
+/** An amount comes as a number. One written out as a text is the same amount; anything else is none, which is not the same as zero. */
+const Amount = z.union([z.number(), z.string().regex(/^-?\d{1,15}(?:\.\d{1,10})?$/).transform(Number)]).nullable().catch(null);
 const Named = z.object({ value: Text, name: Text }).partial().nullable().catch(null);
 
 const Address = z.object({ Line1: Text, Line2: Text, City: Text, CountrySubDivisionCode: Text, PostalCode: Text, Country: Text }).partial().nullable().catch(null);
@@ -33,6 +33,8 @@ export const Customer = z.object({
   PrimaryPhone: z.object({ FreeFormNumber: Text }).partial().nullable().catch(null).optional(),
   BillAddr: Address.optional(),
   Balance: Amount.optional(),
+  /** With what the customers and projects kept under this one owe. */
+  BalanceWithJobs: Amount.optional(),
   CurrencyRef: Named.optional(),
   Active: z.boolean().catch(true).optional(),
   Notes: Text.optional(),
@@ -80,11 +82,21 @@ export const Paper = z.object({
   CustomerMemo: z.object({ value: Text }).partial().nullable().catch(null).optional(),
   EmailStatus: Text.optional(),
   TxnTaxDetail: z.object({ TotalTax: Amount }).partial().nullable().catch(null).optional(),
-  Line: z.array(Line).catch([]).optional(),
+  /** Null, for all of them or for one: there is something, and it could not be read. */
+  Line: z.array(Line.nullable().catch(null)).nullable().catch(null).optional(),
 });
 export type Paper = z.infer<typeof Paper>;
 
-const Cells = z.array(z.object({ value: Text }).partial()).catch([]);
+/** Stands where a report has something this app cannot make out. A gap would be read as "nothing". */
+const NOT_READ = '(could not be read)';
+const Cells = z
+  .array(
+    z
+      .object({ value: z.union([z.string(), z.number().transform(String), z.null().transform(() => '')]).catch(NOT_READ) })
+      .partial()
+      .catch({ value: NOT_READ }),
+  )
+  .catch([{ value: NOT_READ }]);
 export interface ReportRow {
   Header?: { ColData?: { value?: string | undefined }[] | undefined } | undefined;
   ColData?: { value?: string | undefined }[] | undefined;
@@ -140,17 +152,29 @@ async function readCapped(res: Response): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-const Fault = z.object({ Error: z.array(z.object({ code: z.coerce.string().regex(/^\d{1,8}$/) }).partial().catch({})).default([]) });
-/** A fault can stand at the top of an answer or inside the answer to a search, and with a search also under status 200. */
-const Faulty = z.object({ Fault: Fault.optional(), QueryResponse: z.object({ Fault: Fault.optional() }).optional() });
+const FaultCode = z.object({ code: z.coerce.string().regex(/^\d{1,8}$/) });
+const partOf = (value: unknown, name: string): unknown => (typeof value === 'object' && value !== null && Object.hasOwn(value, name) ? (value as Record<string, unknown>)[name] : undefined);
 
+/**
+ * A fault can stand at the top of an answer or inside the answer to a search, and with a search also under status
+ * 200. That there is one is enough, however it is made up and whichever of Intuit's two spellings it has.
+ */
 function faultIn(json: unknown): { code?: string } | null {
-  const parsed = Faulty.safeParse(json);
-  const fault = parsed.success ? (parsed.data.Fault ?? parsed.data.QueryResponse?.Fault) : undefined;
-  if (fault === undefined) return null;
-  const code = fault.Error[0]?.code;
-  return code !== undefined ? { code } : {};
+  for (const place of [json, partOf(json, 'QueryResponse')]) {
+    const fault = partOf(place, 'Fault') ?? partOf(place, 'fault');
+    if (fault === undefined) continue;
+    const errors = partOf(fault, 'Error') ?? partOf(fault, 'error');
+    const code = FaultCode.safeParse(Array.isArray(errors) ? errors[0] : errors);
+    return code.success ? { code: code.data.code } : {};
+  }
+  return null;
 }
+
+/** What an answer to a search has beside the entries themselves. */
+const COUNTS: ReadonlySet<string> = new Set(['startPosition', 'maxResults', 'totalCount']);
+
+/** With nothing found the list is not empty but missing, and nothing else says that there would have been something. */
+const foundNothing = (reply: Record<string, unknown>): boolean => Object.keys(reply).every((name) => COUNTS.has(name)) && ['maxResults', 'totalCount'].every((name) => reply[name] === undefined || reply[name] === 0);
 
 function parse(text: string): unknown {
   try {
@@ -201,8 +225,8 @@ export function createBooksClient(options: { base: string; company: string; hand
     async search(entry, statement) {
       const found = await get(queryUrl(base, company, statement), z.object({ QueryResponse: z.record(z.string(), z.unknown()) }));
       if (!found.ok) return found;
-      // With nothing found the list is not empty but missing.
-      const list = z.array(SHAPES[entry]).safeParse(found.value.QueryResponse[entry] ?? []);
+      const reply = found.value.QueryResponse;
+      const list = z.array(SHAPES[entry]).safeParse(foundNothing(reply) ? [] : reply[entry]);
       return list.success ? { ok: true, value: list.data as Shape<typeof entry>[] } : { ok: false, problem: { why: 'unreadable' } };
     },
     async open(entry, id) {

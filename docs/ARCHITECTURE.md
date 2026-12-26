@@ -3308,7 +3308,7 @@ A ready-made connection to the books of one company in QuickBooks Online. It has
 | Shared facts | `src/shared/quickbooks.ts` | The addresses, the return address, and the one way each request is written (`customersStatement`, `invoicesStatement`, `billsStatement`, `accountsStatement`, `queryUrl`, `entryUrl`, `reportUrl`). |
 | The check | `src/main/broker/quickbooksGuard.ts` | `quickbooksRefusal(request, handle, who)`: null, or one of eight fixed reasons (29.2). It is written separately from the builders and shares no code for the statements with them, so a mistake in one is not repeated in the other. |
 | The pasted sign-in | `src/main/oauth/pasteReceiver.ts`, `oauthService.ts` (`runPastedFlow`, `paste`, `revokeAt`) | 29.3. |
-| What the owner does | `src/main/quickbooksService.ts` | `signIn`, `paste`, `signOut`, `status`. |
+| What the owner does | `src/main/quickbooksService.ts` | `signIn`, `signInEnds`, `paste`, `signOut`, `status`. |
 | The tokens | `src/main/connectorSecrets.ts` | 29.4. |
 | The tools | `src/agent-host/connectors/quickbooks/` | `<id>__find_customers`, `__find_invoices`, `__find_bills`, `__find_accounts`, `__open`, `__report`. `client.ts` can speak through the broker only; without a handle nothing is sent. |
 | The page | `features/connectors/QuickBooksEditor.tsx` | The steps at Intuit, the keys, the sign-in, the ticks for bots, where the data goes. |
@@ -3335,12 +3335,13 @@ A ready-made connection to the books of one company in QuickBooks Online. It has
 Intuit sends the answer for real books to an https address only, so `runFlow` with its port on this computer cannot be used. `runPastedFlow` is the same flow with `startPasteReceiver` in the place of `startLoopbackServer`: a fixed return address (a page of Intuit's own), no port, and an answer that comes from `paste(text)`.
 
 - `pastedAnswer` accepts an address of `https://developer.intuit.com` without a user name in it, with `state` and with `code` or `error`, each at most once. The path is not compared: it is not known whether Intuit moves the visitor on to another page of that site. The origin is there to tell the owner about a wrong paste; what decides is `state`, single use, ten minutes, held in main.
-- A text that is not such an address does not end the sign-in. One with a foreign `state` does.
-- One sign-in at a time, for all kinds together; Cancel and a limit of ten minutes. The service remembers which connection is waiting, so an address pasted for another one is not taken.
+- A text that is not such an address does not end the sign-in, and neither does an address without a company in it (`paste` in `quickbooksService.ts` looks before the code is used up). One with a foreign `state` ends it.
+- One sign-in at a time, for all kinds together; Cancel and a limit of ten minutes. The service remembers which connection is waiting, so an address pasted for another one is not taken. `status` says `waiting`, and `signInEnds` gives a page that was left and opened again the end of that same sign-in; it starts none.
+- A Cancel while the code is being exchanged waits for the answer (no longer than any request) and then ends the sign-in it brings. Were the answer given up on, a sign-in would be left at Intuit that nobody knows of.
 - `code` goes to `vault.noteReleased`, so it is replaced wherever the app writes text.
 - No PKCE (Intuit's documentation does not mention it). The exchange carries the client id and secret in the header only, as Intuit writes it.
 - The company comes from `realmId` in the same address. It is believed only after Intuit has let the new token read that company's name: a 4xx answer throws the sign-in away and ends it at Intuit.
-- A sign-in that is not kept, for whatever reason, is ended at Intuit.
+- A sign-in that is not kept is ended at Intuit, unless that would end one that is (29.4).
 
 ### 29.4 Keeping and renewing the sign-in
 
@@ -3348,17 +3349,24 @@ One entry per connection in the vault (`connector`, key `<id>:quickbooks`), boun
 
 - *A renewal can end the token before it.* Intuit gives out a new refresh token about once a day and then no longer takes the old one. So one renewal runs at a time for a connection; every other request waits for it; and the new one is **saved before it is used**.
 - *When it cannot be saved* it stays in memory (`unsaved`), no bot gets a token, the activity log says `not-saved`, the page says so, and the next request tries to save it again.
-- *A renewal that comes back* after "Sign out" or a new sign-in is thrown away.
-- *`invalid_grant`* is answered with "sign in again", and nothing is deleted: Intuit's documentation says that a fault on its side can be answered the same way, and then the sign-in works again later.
+- *A new sign-in or "Sign out"* takes the waiting one out of the way before it writes, so that nobody can save it over the new one, and puts it back when the vault did not take the new one (`inPlaceOfTheOld`): then it is still the only good one.
+- *A renewal that comes back* after "Sign out" or a new sign-in is thrown away, and what it brought is ended at Intuit. "Sign out" waits for it, so that what it tells the owner is true of the token that works.
+- *`invalid_grant`* is answered with "sign in again", and nothing is deleted: Intuit's documentation says that a fault on its side can be answered the same way, and then the sign-in works again later. The page shows it (`lapsed`), for as long as the app runs and no renewal has worked since.
+- *After a renewal that failed* (no answer, or `invalid_grant`) everybody gets the same answer for 30 seconds without another request.
 - `quickbooksCompany(connectorId, token)` answers the guard: the company, if the token was handed out under the sign-in that is in force. "Sign out", a new sign-in and a change of `books` or `clientId` end every handle at once.
 - "Sign out" forgets here first and then asks Intuit to end it (`revokeAt`).
+- *Ending at Intuit* goes through one place, `endQuickbooksAtIntuit`. Intuit's words for it are "This both revokes the access token and removes permissions", and permissions belong to the app and the company. So nothing is ended while a sign-in with the same client id is kept for the same company, or for any company when the one of the new sign-in is not known for sure. What is left alone is in nobody's hands: its tokens are not written down anywhere.
+- *It is called* for a sign-in that is not kept, for "Sign out", for one that another company takes the place of, and from `prune` when the connection is deleted or its books or client id change; there with the secret and the tokens of the settings before, read before anything is deleted. The activity log says how it went.
 
 ### 29.5 What a bot gets
 
 - All six tools are `effect: 'read'` and `contentKind: 'external'`: answers are framed as data, and the conversation counts as having read other people's words. The line in front of a result (`modelSummary`) holds nothing out of the books.
 - The first line of every answer says whether these are the user's real books or the test company.
 - A list asks for one more than it shows. When there is more, the answer says so, names the number to go on from, and calls a sum the sum of what is shown. Sums are made per currency.
-- Intuit cannot filter bills by supplier. `find_bills` looks through the newest 1,000 on this computer and says how far it looked.
+- Intuit cannot filter bills by supplier. `find_bills` looks through the newest 1,000 on this computer and says how far it looked. If an entry turns up twice on the way, the list changed meanwhile, and the answer says that one may be missing.
+- *Missing is not zero.* With an amount missing there is no sum. A bill whose supplier, due day or balance is missing is shown, and said to be one that could not be judged. A list that is absent counts as empty only if nothing else in the answer says otherwise. A line or a cell that cannot be read leaves a mark where it stands.
+- *A report says "nothing"* only when it says so itself (`NoReportData`), has no rows, and does not carry the name of another report. Everything else without rows is "could not be read".
+- Text out of the books goes through `shownInFull`: on one line, whatever kind of line break is in it, with unseen characters written out as their codes.
 - For a fault only Intuit's number is told, never its words.
 - 401 and 403 become "sign in again" or "not allowed", 429 "wait a minute"; nothing is tried again by the app itself.
 
@@ -3366,19 +3374,22 @@ One entry per connection in the vault (`connector`, key `<id>:quickbooks`), boun
 
 ### 29.6 Protocol and storage additions
 
-- **Page to main:** `connectors.quickbooksSignIn(id)`, `quickbooksPaste(id, address)`, `quickbooksSignOut(id)`, `quickbooksStatus(id)`. The answers hold a yes or no, a sentence, and the company's number and name; never a token.
+- **Page to main:** `connectors.quickbooksSignIn(id)`, `quickbooksSignInEnds(id)`, `quickbooksPaste(id, address)`, `quickbooksSignOut(id)`, `quickbooksStatus(id)`. The answers hold a yes or no, a sentence, what became of the sign-in at Intuit, and the company's number and name; never a token.
 - **Main to host:** the credential's `oauth` has `company` beside the handle.
 - **Activity log:** `connector / quickbooks-sign-in`, `quickbooks-sign-out`, and one line per tool call with counts, without contents.
 - **Tests only:** `quickbooksApiBase` in `WAIVEBOT_TEST_HOST` and `endpoints.quickbooks` in `WAIVEBOT_TEST_OAUTH`, http on this computer only, ignored when packaged.
 
 ### 29.7 Tests
 
-`test/unit/broker/quickbooksGuard.test.ts`, `test/unit/broker/invariant.test.ts`, `test/unit/connectors/quickbooksSignIn.test.ts`, `quickbooksTools.test.ts`, and the QuickBooks test in `test/e2e/connectors.spec.ts`. The stand-in is `test/fixtures/mockQuickbooks.ts`.
+`test/unit/broker/quickbooksGuard.test.ts`, `test/unit/broker/invariant.test.ts`, `test/unit/connectors/quickbooksSignIn.test.ts`, `quickbooksTools.test.ts`, and the two QuickBooks tests in `test/e2e/connectors.spec.ts`. The stand-in is `test/fixtures/mockQuickbooks.ts`.
 
 ### 29.8 Limits and unverified points
 
 - **Nothing here has met the real Intuit.** Addresses, statements and fields were read from its documentation of December 2026 (minor version 75).
 - *Whether the pasted sign-in works for real books* is not known (`docs/OAUTH_SETUP.md`, section 13).
 - *Guesses:* that a backslash in a search has no documented way of being written (it becomes `%`, which fits anything), and how Intuit words a refusal for a company the keys are not for (any 4xx counts).
+- *Assumed:* that ending one sign-in at Intuit ends the others for the same company and keys. If it does not, a sign-in the app left alone runs out by itself after 100 days, and nobody holds it.
+- Lists are sorted by day only, or not at all. Which other fields Intuit can sort by stands on pages that could not be read. Should its order within one day change from one page to the next, an entry could be missed; only a repeated one is noticed, and only within one call.
+- A 401 from the API is answered with "sign in again" without trying a renewal first.
 - Between the renewal and the save there is a moment in which a power cut loses the new token. The owner then signs in again.
 - Reading only. Payments, sales receipts, estimates, credit notes, items, employees, attachments and all other reports are not reachable.

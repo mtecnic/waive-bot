@@ -67,6 +67,7 @@ import { createRelayClient } from './relay/client';
 import { botsUseBrowser, startupBrowserCheck } from './startupChecks';
 import { ConnectorSecrets } from './connectorSecrets';
 import { createGoogleSheetsService } from './googleSheetsService';
+import { quickbooksEndpoints } from './oauth/providers';
 import { createQuickbooksService, quickbooksSignInConfig } from './quickbooksService';
 import { ImageService } from './images/imageService';
 import { MailboxSecrets } from './mailboxSecrets';
@@ -382,7 +383,7 @@ async function main(): Promise<void> {
     ...(overrides.oauth !== undefined ? { overrides: overrides.oauth } : {}),
   });
   const mailboxSecrets = new MailboxSecrets(vault, oauth, { audit });
-  const connectorSecrets = new ConnectorSecrets(vault, { settings: () => store.get(), audit, oauth, quickbooksConfig: (connector, clientSecret) => quickbooksSignInConfig(connector, clientSecret, overrides.oauth), tokens: { listedFetch: createGuardedFetch({ allowLoopback: false, ownNetwork: true }), guardedFetch: createGuardedFetch({ allowLoopback: false }) } });
+  const connectorSecrets = new ConnectorSecrets(vault, { settings: () => store.get(), audit, oauth, quickbooksConfig: (connector, clientSecret) => quickbooksSignInConfig(connector, clientSecret, overrides.oauth), quickbooksRevoke: (config, token) => oauth.revokeAt(quickbooksEndpoints(overrides.oauth).revokeUrl, config, token), tokens: { listedFetch: createGuardedFetch({ allowLoopback: false, ownNetwork: true }), guardedFetch: createGuardedFetch({ allowLoopback: false }) } });
   const googleSheets = createGoogleSheetsService({
     store,
     secrets: connectorSecrets,

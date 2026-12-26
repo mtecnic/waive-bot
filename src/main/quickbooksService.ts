@@ -2,12 +2,13 @@ import { z } from 'zod';
 import type { AuditInput } from '../shared/audit';
 import type { QuickBooksConnector } from '../shared/connectors';
 import { QuickBooksCompanyId } from '../shared/connectors';
-import type { OkMessage, QuickbooksStatus } from '../shared/ipc';
+import type { OkMessage, QuickbooksSignOutResult, QuickbooksStatus } from '../shared/ipc';
 import { missingScopes } from '../shared/oauth';
 import type { OAuthFlowConfig } from '../shared/oauth';
 import { companyUrl, QUICKBOOKS_ORIGINS, QUICKBOOKS_RETURN_TO, QUICKBOOKS_SCOPE } from '../shared/quickbooks';
 import type { ConnectorSecrets } from './connectorSecrets';
 import type { OAuthService } from './oauth/oauthService';
+import { pastedAnswer } from './oauth/pasteReceiver';
 import { quickbooksEndpoints } from './oauth/providers';
 import { connectorBinding, connectorOAuthClientBinding } from './secretBinding';
 import type { SettingsStore } from './settingsStore';
@@ -24,8 +25,8 @@ import type { Vault } from './vault';
 
 export interface QuickbooksServiceDeps {
   store: Pick<SettingsStore, 'get'>;
-  secrets: Pick<ConnectorSecrets, 'storeQuickbooksSignIn' | 'forgetQuickbooksSignIn' | 'quickbooksSignedIn'>;
-  oauth: Pick<OAuthService, 'runPastedFlow' | 'paste' | 'revokeAt'>;
+  secrets: Pick<ConnectorSecrets, 'storeQuickbooksSignIn' | 'endQuickbooksSignIn' | 'endQuickbooksAtIntuit' | 'quickbooksSignedIn'>;
+  oauth: Pick<OAuthService, 'runPastedFlow' | 'paste'>;
   vault: Pick<Vault, 'available' | 'getScopedSecret'>;
   fetch: typeof fetch;
   audit: { append(entry: AuditInput): Promise<unknown> };
@@ -37,8 +38,10 @@ export interface QuickbooksServiceDeps {
 
 export interface QuickbooksService {
   signIn(connectorId: string): Promise<OkMessage>;
+  /** How the sign-in of this connection that is under way ends, or null when there is none. Starts nothing. */
+  signInEnds(connectorId: string): Promise<OkMessage | null>;
   paste(connectorId: string, address: string): OkMessage;
-  signOut(connectorId: string): Promise<OkMessage>;
+  signOut(connectorId: string): Promise<QuickbooksSignOutResult>;
   status(connectorId: string): Promise<QuickbooksStatus>;
 }
 
@@ -51,7 +54,7 @@ export const QUICKBOOKS_COPY = {
   noVault: 'Secure storage is not available on this computer, so the sign-in could not be saved. Nothing was stored.',
   notAllowed: 'Intuit did not give the permission this needs, so nothing was saved. Sign in again and allow access.',
   notKept: 'The sign-in finished, but Intuit did not let the app stay signed in. Nothing was saved. Try again.',
-  noCompany: 'The address you pasted did not say which company you signed in to, so nothing was saved. Sign in again and copy the whole address.',
+  noCompany: 'The address you pasted does not say which company you signed in to: its end is missing. Copy the whole address and paste it again.',
   wrongBooks: {
     test: 'You signed in, but Intuit does not let these keys open a test company, so nothing was saved. Under "Development" in your Intuit app are the keys for the test company. For your real books choose "My real books" and use the keys under "Production".',
     real: 'You signed in, but Intuit does not let these keys open real books, so nothing was saved. Use the keys under "Production" in your Intuit app. The ones under "Development" are for the test company only.',
@@ -59,6 +62,7 @@ export const QUICKBOOKS_COPY = {
   changedMeanwhile: 'This connection was changed while you were signing in, so the sign-in was not kept. Sign in again.',
   notStored: 'The sign-in worked, but it could not be saved on this computer.',
   signedOut: 'Signed out. The app has forgotten the sign-in, and Intuit has ended it.',
+  signedOutOtherStays: 'Signed out. The app has forgotten this sign-in. It was not ended at Intuit, because another connection here is signed in to the same company with the same keys, and that would sign it out too.',
   signedOutHereOnly: 'Signed out. The app has forgotten the sign-in, but Intuit did not confirm that it ended there too. You can end it in QuickBooks yourself: among your connected apps, choose Disconnect for this one.',
   notSignedOut: 'Signing out did not work. Please try again.',
   notWaiting: 'No sign-in is waiting for an address. Press "Sign in with Intuit" first.',
@@ -141,8 +145,11 @@ export function createQuickbooksService(deps: QuickbooksServiceDeps): Quickbooks
     }
   };
 
-  /** The connection whose sign-in waits for an address: one pasted for another connection is not taken for this one. */
-  let waiting: string | null = null;
+  /**
+   * The sign-in that is under way, and how it will end. An address pasted for another connection is not taken for this
+   * one; and an owner who looked at something else meanwhile finds it again.
+   */
+  let waiting: { connectorId: string; ends: Promise<OkMessage> } | null = null;
 
   const signInTo = async (connectorId: string): Promise<OkMessage> => {
     const connector = find(connectorId);
@@ -156,45 +163,56 @@ export function createQuickbooksService(deps: QuickbooksServiceDeps): Quickbooks
     const config = await configOf(connector);
     if (binding === null || config === null) return fail('no-keys', QUICKBOOKS_COPY.noKeys);
     const done = await deps.oauth.runPastedFlow({ ...config, returnTo: QUICKBOOKS_RETURN_TO });
-    if ('error' in done) return fail(done.error, FLOW_WORDS[done.error] ?? FLOW_FAILED);
+    if ('error' in done) {
+      if (done.unwanted !== undefined) await deps.secrets.endQuickbooksAtIntuit(config, done.unwanted);
+      return fail(done.error, FLOW_WORDS[done.error] ?? FLOW_FAILED);
+    }
     const { tokens, answer } = done;
-    /** What is not kept is ended at Intuit: this sign-in is this connection's own, so nothing else goes with it. */
-    const drop = async (why: string, message: string): Promise<OkMessage> => {
-      await deps.oauth.revokeAt(quickbooksEndpoints(deps.overrides).revokeUrl, config, tokens.refreshToken ?? tokens.accessToken).catch(() => false);
+    /** What is not kept is ended at Intuit, unless that would end a sign-in that is kept (connectorSecrets.ts). */
+    const drop = async (why: string, message: string, known?: string): Promise<OkMessage> => {
+      await deps.secrets.endQuickbooksAtIntuit(config, tokens, known);
       return fail(why, message);
     };
     if (missingScopes(config.scopes, tokens.scopes).length > 0) return drop('permission-missing', QUICKBOOKS_COPY.notAllowed);
     if (tokens.refreshToken === undefined) return drop('no-refresh-token', QUICKBOOKS_COPY.notKept);
     // The company came back in the same address as the one-time code, and the code was good. Intuit has the last word on
-    // it all the same: a number that was changed on the way belongs to a company this sign-in may not open.
+    // it all the same: a number that was changed on the way belongs to a company this sign-in may not open. An address
+    // without a company was not taken in the first place (`paste`).
     const company = QuickBooksCompanyId.safeParse(answer.get('realmId'));
     if (!company.success) return drop('no-company', QUICKBOOKS_COPY.noCompany);
     const name = await nameOf(connector, company.data, tokens.accessToken);
     if (name === 'refused') return drop('company-refused', QUICKBOOKS_COPY.wrongBooks[connector.books]);
+    // Known for sure once Intuit has answered for it.
+    const known = name !== null ? company.data : undefined;
     let kept: boolean;
     try {
-      kept = await deps.secrets.storeQuickbooksSignIn(connectorId, tokens, { id: company.data, ...(name !== null ? { name } : {}) }, binding);
+      kept = await deps.secrets.storeQuickbooksSignIn(connectorId, tokens, { id: company.data, ...(name !== null ? { name } : {}) }, binding, config);
     } catch {
-      return drop('not-stored', QUICKBOOKS_COPY.notStored);
+      return drop('not-stored', QUICKBOOKS_COPY.notStored, known);
     }
-    if (!kept) return drop('changed-meanwhile', QUICKBOOKS_COPY.changedMeanwhile);
+    if (!kept) return drop('changed-meanwhile', QUICKBOOKS_COPY.changedMeanwhile, known);
     await record(connectorId, 'quickbooks-sign-in', 'ok', connector.books === 'test' ? 'test company' : 'real books');
     return { ok: true };
   };
 
   return {
-    async signIn(connectorId) {
-      if (waiting !== null) return { ok: false, message: FLOW_WORDS['busy'] ?? FLOW_FAILED };
-      waiting = connectorId;
-      try {
-        return await signInTo(connectorId);
-      } finally {
+    signIn(connectorId) {
+      if (waiting !== null) return Promise.resolve({ ok: false, message: FLOW_WORDS['busy'] ?? FLOW_FAILED });
+      const ends = signInTo(connectorId).finally(() => {
         waiting = null;
-      }
+      });
+      waiting = { connectorId, ends };
+      return ends;
     },
 
+    signInEnds: (connectorId) => (waiting?.connectorId === connectorId ? waiting.ends : Promise.resolve(null)),
+
     paste(connectorId, address) {
-      const verdict = waiting === connectorId ? deps.oauth.paste(address) : 'not-waiting';
+      if (waiting?.connectorId !== connectorId) return { ok: false, message: QUICKBOOKS_COPY.notWaiting };
+      // Before the code in it is used up. An address that was cut off is easily copied once more; a used code is gone.
+      const answer = pastedAnswer(address, QUICKBOOKS_RETURN_TO);
+      if (answer?.has('code') === true && !QuickBooksCompanyId.safeParse(answer.get('realmId')).success) return { ok: false, message: QUICKBOOKS_COPY.noCompany };
+      const verdict = deps.oauth.paste(address);
       if (verdict === 'taken') return { ok: true };
       return { ok: false, message: verdict === 'not-waiting' ? QUICKBOOKS_COPY.notWaiting : QUICKBOOKS_COPY.notTheAddress };
     },
@@ -203,22 +221,21 @@ export function createQuickbooksService(deps: QuickbooksServiceDeps): Quickbooks
       const connector = find(connectorId);
       if (connector === undefined) return { ok: false, message: QUICKBOOKS_COPY.notSignedOut };
       const config = await configOf(connector);
-      let token: string | null;
       try {
         // Here first: whatever Intuit answers, no bot can use it from this moment on.
-        token = await deps.secrets.forgetQuickbooksSignIn(connector);
+        const atIntuit = await deps.secrets.endQuickbooksSignIn(connector, config);
+        await record(connectorId, 'quickbooks-sign-out', 'ok', atIntuit === 'ended' ? 'ended at Intuit' : 'forgotten here');
+        return { ok: true, atIntuit, message: { ended: QUICKBOOKS_COPY.signedOut, 'still-used': QUICKBOOKS_COPY.signedOutOtherStays, 'not-confirmed': QUICKBOOKS_COPY.signedOutHereOnly }[atIntuit] };
       } catch {
         return { ok: false, message: QUICKBOOKS_COPY.notSignedOut };
       }
-      const ended = token !== null && config !== null && (await deps.oauth.revokeAt(quickbooksEndpoints(deps.overrides).revokeUrl, config, token).catch(() => false));
-      await record(connectorId, 'quickbooks-sign-out', 'ok', ended ? 'ended at Intuit' : 'forgotten here');
-      return { ok: true, message: ended ? QUICKBOOKS_COPY.signedOut : QUICKBOOKS_COPY.signedOutHereOnly };
     },
 
     async status(connectorId) {
       const connector = find(connectorId);
       const found = connector === undefined ? null : await deps.secrets.quickbooksSignedIn(connector).catch(() => null);
-      return found === null ? { signedIn: false } : { signedIn: true, company: found.company, ...(found.unsaved ? { unsaved: true as const } : {}) };
+      const under = waiting?.connectorId === connectorId ? { waiting: true as const } : {};
+      return found === null ? { signedIn: false, ...under } : { signedIn: true, company: found.company, ...(found.unsaved ? { unsaved: true as const } : {}), ...(found.lapsed ? { lapsed: true as const } : {}), ...under };
     },
   };
 }

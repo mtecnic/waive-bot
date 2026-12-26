@@ -26,6 +26,7 @@ import {
 } from '../../../shared/quickbooks';
 import type { BooksEntry, BooksReport, PaperSearch } from '../../../shared/quickbooks';
 import { shownInFull } from '../../../shared/googleSheets';
+import { clip } from '../../../shared/plainText';
 import { findBot } from '../../../shared/settings';
 import type { AnyToolSpec, ToolOutput, ToolRunContext, ToolSpec } from '../../contracts';
 import { PERMANENT_NOTE, RETRY_NOTE } from '../../tools/refusals';
@@ -49,6 +50,9 @@ import type { BooksOutput } from './problems';
  *   how to go on, and a sum is said to be the sum of what is shown. A bot
  *   that adds up half the invoices and calls it the turnover is the mistake
  *   to prevent here.
+ * - Nor does it guess. An amount that is missing is not zero, a report that
+ *   merely has no rows is not "nothing", and what cannot be judged is shown
+ *   and said to be so.
  * - The first line says whose books these are: a test company looks exactly
  *   like a real one.
  * - The limits here are for the bot's sake. What holds the token to reading,
@@ -64,15 +68,15 @@ const SHOWN_LINES = 100;
 const RESULT_CHAR_BUDGET = 60_000;
 /** Reports by month or quarter get a column each. More than this is no longer readable. */
 const MAX_COLUMNS = 24;
-const MAX_REPORT_DEPTH = 12;
+const MAX_REPORT_DEPTH = 20;
 const NAME_CHARS = 80;
 
 const count = (n: number, one: string, many = `${one}s`): string => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
 
-/** Text out of the books on one line, bounded. */
+/** Text out of the books on one line, bounded. No kind of line break in a name can make it look like a line of this app. */
 function shown(text: string | undefined): string {
-  const flat = (text ?? '').replace(/\r\n|\r|\n/g, ' ⏎ ').trim();
-  return flat.length > SHOWN_CHARS ? `${flat.slice(0, SHOWN_CHARS)}… (${String(flat.length)} characters)` : flat;
+  const flat = shownInFull((text ?? '').replace(/[\u00a0\u202f]/g, ' ').trim());
+  return flat.length > SHOWN_CHARS ? `${clip(flat, SHOWN_CHARS)}… (${String(flat.length)} characters)` : flat;
 }
 
 function money(amount: number | null | undefined, currency?: string): string {
@@ -80,10 +84,15 @@ function money(amount: number | null | undefined, currency?: string): string {
   return `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${currency !== undefined && currency !== '' ? ` ${currency}` : ''}`;
 }
 
-/** Sums by currency: adding euros to dollars would give a number that means nothing. */
+/** Sums by currency: adding euros to dollars would give a number that means nothing. With an amount missing there is no sum. */
 function sums(rows: readonly { amount: number | null | undefined; currency: string }[]): string {
   const cents = new Map<string, number>();
-  for (const { amount, currency } of rows) cents.set(currency, (cents.get(currency) ?? 0) + Math.round((amount ?? 0) * 100));
+  let missing = 0;
+  for (const { amount, currency } of rows) {
+    if (amount === null || amount === undefined) missing += 1;
+    else cents.set(currency, (cents.get(currency) ?? 0) + Math.round(amount * 100));
+  }
+  if (missing > 0) return `not known, because ${count(missing, 'of them gives', 'of them give')} no amount`;
   return [...cents].map(([currency, sum]) => money(sum / 100, currency)).join(' and ');
 }
 
@@ -146,12 +155,16 @@ export interface QuickbooksHandlerOptions {
 type Refusal = { refusal: BooksOutput };
 
 function customerLine(entry: Customer): string {
+  const own = entry.Balance;
+  const all = entry.BalanceWithJobs;
+  const currency = entry.CurrencyRef?.value;
   return [
     `Customer id ${entry.Id}: ${shown(entry.DisplayName)}`,
     entry.CompanyName !== undefined && entry.CompanyName !== entry.DisplayName ? shown(entry.CompanyName) : '',
     shown(entry.PrimaryEmailAddr?.Address),
     shown(entry.PrimaryPhone?.FreeFormNumber),
-    `owes ${money(entry.Balance, entry.CurrencyRef?.value)}`,
+    `owes ${money(own, currency)}`,
+    all !== undefined && all !== null && all !== own ? `${money(all, currency)} with the customers and projects below it` : '',
     entry.Active === false ? 'inactive' : '',
   ]
     .filter((part) => part !== '')
@@ -174,16 +187,23 @@ function accountLine(entry: Account): string {
     .join(' | ');
 }
 
-const isOverdue = (entry: Paper, today: string): boolean => (entry.Balance ?? 0) > 0 && isDay(entry.DueDate ?? '') && (entry.DueDate ?? '') < today;
+/** Whether something is what was looked for. 'unsure': what would tell is missing. */
+type Fits = boolean | 'unsure';
+function overdue(entry: Paper, today: string): Fits {
+  const due = isDay(entry.DueDate ?? '') ? entry.DueDate : undefined;
+  const left = entry.Balance ?? undefined;
+  if ((left !== undefined && left <= 0) || (due !== undefined && due >= today)) return false;
+  return left === undefined || due === undefined ? 'unsure' : true;
+}
 
 function paperLine(entry: Paper, kind: 'Invoice' | 'Bill', today: string): string {
   const who = kind === 'Invoice' ? entry.CustomerRef : entry.VendorRef;
   const currency = entry.CurrencyRef?.value;
   const open = entry.Balance ?? null;
-  const state = open === null ? '' : open <= 0 ? 'nothing left to pay' : `still to pay ${money(open, currency)}${isOverdue(entry, today) ? `, overdue by ${count(daysBetween(entry.DueDate ?? today, today), 'day')}` : ''}`;
+  const state = open === null ? 'what is left to pay is not given' : open <= 0 ? 'nothing left to pay' : `still to pay ${money(open, currency)}${overdue(entry, today) === true ? `, overdue by ${count(daysBetween(entry.DueDate ?? today, today), 'day')}` : ''}`;
   return [
     `${kind} id ${entry.Id}${entry.DocNumber !== undefined && entry.DocNumber !== '' ? `, number ${shown(entry.DocNumber)}` : ', without a number'}`,
-    `dated ${shown(entry.TxnDate) || 'not given'}${entry.DueDate !== undefined && entry.DueDate !== '' ? `, due ${shown(entry.DueDate)}` : ''}`,
+    `dated ${shown(entry.TxnDate) || 'not given'}, due ${shown(entry.DueDate) || 'not given'}`,
     `${kind === 'Invoice' ? 'to' : 'from'} ${shown(who?.name) || 'nobody named'}${kind === 'Invoice' && who?.value !== undefined && who.value !== '' ? ` (customer id ${shown(who.value)})` : ''}`,
     `total ${money(entry.TotalAmt, currency)}`,
     state,
@@ -192,7 +212,8 @@ function paperLine(entry: Paper, kind: 'Invoice' | 'Bill', today: string): strin
     .join(' | ');
 }
 
-function lineOfPaper(line: Line): string {
+function lineOfPaper(line: Line | null): string {
+  if (line === null) return 'could not be read';
   const detail = line.SalesItemLineDetail ?? line.ItemBasedExpenseLineDetail;
   const what = line.DetailType === 'SubTotalLineDetail' ? 'Subtotal' : line.DetailType === 'DiscountLineDetail' ? 'Discount' : shown(detail?.ItemRef?.name) || shown(line.AccountBasedExpenseLineDetail?.AccountRef?.name);
   const quantity = detail?.Qty !== undefined && detail.Qty !== null ? `${String(detail.Qty)} at ${money(detail.UnitPrice)}` : '';
@@ -210,6 +231,7 @@ function details(entry: { kind: 'Customer'; value: Customer } | { kind: 'Account
   const all = paper.Line ?? [];
   const memo = shown(paper.CustomerMemo?.value);
   const lines = [paperLine(paper, entry.kind, today), ...all.slice(0, SHOWN_LINES).map((line, i) => `Line ${String(i + 1)}: ${lineOfPaper(line)}`)];
+  if (paper.Line === null) lines.push('(Its lines could not be read.)');
   if (all.length > SHOWN_LINES) lines.push(`(${count(all.length - SHOWN_LINES, 'more line')} not shown.)`);
   const tax = paper.TxnTaxDetail?.TotalTax;
   if (tax !== undefined && tax !== null) lines.push(`Tax: ${money(tax, paper.CurrencyRef?.value)}`);
@@ -229,16 +251,27 @@ function reportLines(report: Report): string[] {
       const head = cells(row.Header?.ColData);
       if (head.replace(/[ |]/g, '') !== '') lines.push(`${indent}${head}`);
       if (row.ColData !== undefined) lines.push(`${indent}${cells(row.ColData)}`);
-      if (row.Rows?.Row !== undefined && depth < MAX_REPORT_DEPTH) add(row.Rows.Row, depth + 1);
+      const below = row.Rows?.Row ?? [];
+      if (depth < MAX_REPORT_DEPTH) add(below, depth + 1);
+      else if (below.length > 0) lines.push(`${indent}  (${count(below.length, 'more row')} below this one, nested too deep to be shown.)`);
       if (row.Summary?.ColData !== undefined) lines.push(`${indent}${cells(row.Summary.ColData)}`);
+      if (row.Header === undefined && row.ColData === undefined && row.Rows === undefined && row.Summary === undefined) lines.push(`${indent}(A row that could not be read.)`);
     }
   };
   add(report.Rows.Row, 0);
   return lines;
 }
 
-/** Every report says itself whether it has data. Only that counts as "nothing": one that merely arrives without rows does not. */
-const empty = (report: Report): boolean => (report.Header.Option ?? []).some((option) => option.Name === 'NoReportData' && option.Value === 'true');
+/**
+ * What an answer to a report is. Every report says itself whether it has data, and only that counts as "nothing":
+ * one that merely arrives without rows is not understood, and neither is one that says it is another report.
+ */
+function judged(report: Report, asked: BooksReport['report']): 'rows' | 'nothing' | 'not-understood' {
+  const named = (kind: string): boolean => report.Header.ReportName.replace(/[^a-z]/gi, '').toLowerCase() === kind.toLowerCase();
+  if (!named(asked) && Object.values(REPORTS).some((other) => named(other.report))) return 'not-understood';
+  if (report.Rows.Row.length > 0) return 'rows';
+  return (report.Header.Option ?? []).some((option) => option.Name === 'NoReportData' && option.Value?.toLowerCase() === 'true') ? 'nothing' : 'not-understood';
+}
 
 export function createQuickbooksHandler(options: QuickbooksHandlerOptions = {}): ConnectorKindHandler<QuickBooksConnector> {
   const now = (registered: QuickBooksConnector, deps: ConnectorDeps): QuickBooksConnector | null => {
@@ -327,6 +360,7 @@ export function createQuickbooksHandler(options: QuickbooksHandlerOptions = {}):
     /**
      * Runs one of the lists and writes it down. One more entry is asked for than is shown: that is how "there is more"
      * is known. `keep` looks through entries where QuickBooks cannot, page by page and only so far; the answer says how far.
+     * What cannot be judged is shown too, and said to be so.
      */
     const list = async <T extends { Id: string }>(
       ctx: ToolRunContext,
@@ -335,7 +369,7 @@ export function createQuickbooksHandler(options: QuickbooksHandlerOptions = {}):
       args: { start?: number | undefined; max?: number | undefined },
       ask: (client: BooksClient, page: { start: number; max: number }) => Promise<BooksAnswer<T[]>>,
       line: (entry: T) => string,
-      extra?: { keep?: ((entry: T) => boolean) | undefined; sum?: ((rows: readonly T[]) => string) | undefined },
+      extra?: { keep?: ((entry: T) => Fits) | undefined; sum?: ((rows: readonly T[]) => string) | undefined },
     ): Promise<BooksOutput> => {
       const opened = await open(ctx);
       if ('refusal' in opened) return opened.refusal;
@@ -344,6 +378,9 @@ export function createQuickbooksHandler(options: QuickbooksHandlerOptions = {}):
       let at = args.start ?? 1;
       const until = Math.min(at + (keep === undefined ? want : MAX_LOOKED_AT), BOOKS_LAST_START + 1);
       const rows: T[] = [];
+      const seen = new Set<string>();
+      let unsure = 0;
+      let moved = false;
       let used = 0;
       let more = true;
       while (more && at < until) {
@@ -352,7 +389,10 @@ export function createQuickbooksHandler(options: QuickbooksHandlerOptions = {}):
         if (!answer.ok) return problemOutput(answer.problem, label);
         let full = false;
         for (const entry of answer.value) {
-          if (keep?.(entry) !== false) {
+          const fits = seen.has(entry.Id) ? false : (keep?.(entry) ?? true);
+          // Read in several goes, a list in which something was entered meanwhile shows an entry twice, and may have left one out.
+          if (seen.has(entry.Id)) moved = true;
+          if (fits !== false) {
             const size = line(entry).length;
             if (rows.length === want || (rows.length > 0 && used + size > RESULT_CHAR_BUDGET)) {
               full = true;
@@ -360,7 +400,9 @@ export function createQuickbooksHandler(options: QuickbooksHandlerOptions = {}):
             }
             rows.push(entry);
             used += size;
+            if (fits === 'unsure') unsure += 1;
           }
+          seen.add(entry.Id);
           at += 1;
         }
         if (full) break;
@@ -369,6 +411,8 @@ export function createQuickbooksHandler(options: QuickbooksHandlerOptions = {}):
       const lines = rows.map(line);
       const total = rows.length > 1 ? extra?.sum?.(rows) : undefined;
       if (total !== undefined) lines.push(`Added up, only the ${String(rows.length)} shown here: ${total}.`);
+      if (unsure > 0) lines.push(`(Whether ${unsure === 1 ? '1 of these fits' : `${String(unsure)} of these fit`} could not be told, because the supplier, the day it is due or what is left to pay is missing. ${unsure === 1 ? 'It is' : 'They are'} shown so that nothing is overlooked.)`);
+      if (moved) lines.push('(The list changed while it was read, so an entry may be missing here. Ask again to be sure.)');
       if (more) {
         const looked = keep === undefined ? 'There is more' : `Looked through the list as far as place ${String(at - 1)}, and it goes on`;
         lines.push(at > BOOKS_LAST_START ? `(${looked}, but no further than this can be read. Ask with narrower conditions.)` : `(${looked}. This is not everything. Ask again with start ${String(at)} for the next ones.)`);
@@ -432,13 +476,20 @@ export function createQuickbooksHandler(options: QuickbooksHandlerOptions = {}):
       run: async (args, ctx) => {
         const today = dayOf(deps.now());
         const supplier = args.supplier?.trim().toLowerCase() ?? '';
-        const overdue = args.status === 'overdue';
+        const from = (entry: Paper): Fits => {
+          const name = (entry.VendorRef?.name ?? '').toLowerCase();
+          return name === '' ? 'unsure' : name.includes(supplier);
+        };
         // QuickBooks filters bills neither by supplier nor by the day they are due, so that is done here.
-        const keep = supplier === '' && !overdue ? undefined : (entry: Paper): boolean => (supplier === '' || (entry.VendorRef?.name ?? '').toLowerCase().includes(supplier)) && (!overdue || isOverdue(entry, today));
+        const tests = [...(supplier === '' ? [] : [from]), ...(args.status === 'overdue' ? [(entry: Paper): Fits => overdue(entry, today)] : [])];
+        const keep = (entry: Paper): Fits => {
+          const found = tests.map((test) => test(entry));
+          return found.includes(false) ? false : found.includes('unsure') ? 'unsure' : true;
+        };
         return (
           badDay(args.from, args.to) ??
           badNumber(args.number) ??
-          (await list(ctx, QUICKBOOKS_TOOL_BILLS, 'bill', args, (client, page) => client.search('Bill', billsStatement({ ...page, ...paperSearch(args) })), (entry) => paperLine(entry, 'Bill', today), { keep, sum: sumOfPapers }))
+          (await list(ctx, QUICKBOOKS_TOOL_BILLS, 'bill', args, (client, page) => client.search('Bill', billsStatement({ ...page, ...paperSearch(args) })), (entry) => paperLine(entry, 'Bill', today), { keep: tests.length > 0 ? keep : undefined, sum: sumOfPapers }))
         );
       },
     };
@@ -506,7 +557,8 @@ export function createQuickbooksHandler(options: QuickbooksHandlerOptions = {}):
         if ('refusal' in opened) return opened.refusal;
         const answer = await opened.client.report(asked);
         if (!answer.ok) return problemOutput(answer.problem, label);
-        if (!empty(answer.value) && answer.value.Rows.Row.length === 0) return problemOutput({ why: 'unreadable' }, label);
+        const verdict = judged(answer.value, kind);
+        if (verdict === 'not-understood') return problemOutput({ why: 'unreadable' }, label);
         const { Header: head, Columns: columns } = answer.value;
         const basis = shown(head.ReportBasis);
         const lines = [
@@ -514,7 +566,7 @@ export function createQuickbooksHandler(options: QuickbooksHandlerOptions = {}):
           `${title}, ${kind === 'ProfitAndLoss' ? `${shown(head.StartPeriod) || from} to ${shown(head.EndPeriod) || to}` : `as of ${shown(head.EndPeriod) || to}`}${basis !== '' ? `, ${basis} basis` : ''}${shown(head.Currency) !== '' ? `, in ${shown(head.Currency)}` : ''}`,
         ];
         let cut = false;
-        if (empty(answer.value)) {
+        if (verdict === 'nothing') {
           lines.push('There is nothing in the books for this report and time.');
         } else {
           if (columns.Column.length > 0) lines.push(`Columns: ${columns.Column.map((column, i) => shown(column.ColTitle) || (i === 0 ? 'Name' : `column ${String(i + 1)}`)).join(' | ')}`);
