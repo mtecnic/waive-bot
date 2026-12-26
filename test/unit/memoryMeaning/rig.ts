@@ -57,9 +57,13 @@ export async function until(so: () => boolean): Promise<void> {
   while (!so()) await new Promise((resolve) => setImmediate(resolve));
 }
 
+/** Whether a file is being read or written right now. Those take real time, more of it on a busy computer. */
+const filesAreBusy = (): boolean => process.getActiveResourcesInfo().some((name) => name.startsWith('FSReq'));
+
 /**
  * Runs with a clock of its own, so that hours pass in a moment. `pass` moves it on in steps and lets what that set
- * off (files, stand-in requests) come to an end after each. `put`, `change` and `settled` of the rig wait for the
+ * off (files, stand-in requests) come to an end after each, however long the files take: were the clock moved on
+ * before that, the hours would hold less than they do. `put`, `change` and `settled` of the rig wait for the
  * real clock and are no use in here.
  */
 export async function withClock(run: (pass: (ms: number, step?: number) => Promise<void>) => Promise<void>): Promise<void> {
@@ -68,7 +72,7 @@ export async function withClock(run: (pass: (ms: number, step?: number) => Promi
     await run(async (ms, step = ms) => {
       for (let left = ms; left > 0; left -= step) {
         await vi.advanceTimersByTimeAsync(Math.min(step, left));
-        for (let i = 0; i < 40; i += 1) await new Promise((resolve) => setImmediate(resolve));
+        for (let still = 0; still < 40; still = filesAreBusy() ? 0 : still + 1) await new Promise((resolve) => setImmediate(resolve));
       }
     });
   } finally {

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MEANING_WAITS } from '../../../src/agent-host/memory/meaning';
 import { createTextTries, LAST_CHANCE_MS, MOST_TRIES } from '../../../src/agent-host/memory/textTries';
 import type { Behaviour, EmbedCall } from '../../fixtures/mockEmbeddings';
+import { WAIT } from '../../fixtures/waits';
 import { HOSTED_MODEL, LOCAL_MODEL, rig, withClock } from './rig';
 import type { Rig, RigOptions } from './rig';
 
@@ -101,14 +102,14 @@ describe('one line the service cannot handle', () => {
       await vi.waitFor(async () => {
         await pass(1);
         expect(r.meaning.status()).toMatchObject({ ready: 99, skipped: 1, trouble: null });
-      });
+      }, WAIT);
       const sent = r.service.calls.length;
       await pass(LAST_CHANCE_MS - 60_000, 600_000);
       expect(r.service.calls).toHaveLength(sent);
       // It was the service that had a bad moment.
       r.service.behave = () => undefined;
       await pass(120_000, 30_000);
-      await vi.waitFor(() => expect(r.meaning.status()).toMatchObject({ ready: 100, skipped: 0, trouble: null }));
+      await vi.waitFor(() => expect(r.meaning.status()).toMatchObject({ ready: 100, skipped: 0, trouble: null }), WAIT);
       expect(r.service.calls.slice(sent).map((call) => call.input)).toEqual([[POISON]]);
       await r.end();
     });

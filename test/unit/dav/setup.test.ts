@@ -17,6 +17,7 @@ import type { MailboxConfig, MailUse } from '../../../src/shared/mail';
 import { mailAccessFor } from '../../../src/shared/mailAccess';
 import { Settings } from '../../../src/shared/settings';
 import { FakeCipher } from '../oauth/helpers';
+import { WAIT } from '../../fixtures/waits';
 import { BOOK, CALENDAR, HOLIDAYS, never, OWN, PASSWORD, removeCertificate, startDavRig, WORK } from './rig';
 import type { DavRig } from './rig';
 
@@ -131,7 +132,7 @@ describe('the check', () => {
     let opened = 0;
     const slow = (): Promise<boolean> => ((opened += 1), new Promise((resolve) => (say = resolve)));
     const first = setup.check(both, slow);
-    await vi.waitFor(() => expect(opened).toBe(1));
+    await vi.waitFor(() => expect(opened).toBe(1), WAIT);
     for (const calendarUrl of [OWN, 'https://elsewhere.example/']) expect(await setup.check({ mailboxId: 'post', calendarUrl }, slow)).toMatchObject({ ok: false, message: expect.stringContaining('still running') as string });
     expect(opened).toBe(1);
     say(false);
