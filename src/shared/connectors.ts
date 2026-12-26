@@ -234,7 +234,27 @@ export const GoogleSheetsConnector = z.object({
 });
 export type GoogleSheetsConnector = z.infer<typeof GoogleSheetsConnector>;
 
-export const ConnectorConfig = z.discriminatedUnion('kind', [HttpApiConnector, DatabaseConnector, FilesConnector, GoogleSheetsConnector]);
+/** The number Intuit gives a company ("realm id"). Digits only, so it is always exactly one part of a path. */
+export const QuickBooksCompanyId = z.string().regex(/^\d{1,32}$/);
+
+/**
+ * The books of one company in QuickBooks Online, for reading. Which company
+ * that is, is not in here: it comes with the sign-in and is kept with it, so
+ * no change of the settings can point a sign-in at another one. The client
+ * id is that of the owner's own app at Intuit; its secret is in the vault.
+ */
+export const QuickBooksConnector = z.object({
+  kind: z.literal('quickbooks'),
+  id: ConnectorId,
+  name: z.string().min(1).max(80),
+  enabled: z.boolean().default(true),
+  /** 'test': the free test company every developer account has, with its own keys and its own address. 'real': the owner's books. */
+  books: z.enum(['test', 'real']).default('test'),
+  clientId: z.string().regex(/^[A-Za-z0-9_-]{8,256}$/).optional(),
+});
+export type QuickBooksConnector = z.infer<typeof QuickBooksConnector>;
+
+export const ConnectorConfig = z.discriminatedUnion('kind', [HttpApiConnector, DatabaseConnector, FilesConnector, GoogleSheetsConnector, QuickBooksConnector]);
 export type ConnectorConfig = z.infer<typeof ConnectorConfig>;
 
 const SecretText = z.string().min(1).max(16_384);
@@ -249,7 +269,14 @@ export const ConnectorCredential = z.object({
   bearer: SecretText.optional(),
   basic: z.object({ username: z.string().max(320), password: SecretText }).optional(),
   /** A short-lived access token only; the refresh token stays in the main process. */
-  oauth: z.object({ accessToken: SecretText, expiresAt: z.string().max(64) }).optional(),
+  oauth: z
+    .object({
+      accessToken: SecretText,
+      expiresAt: z.string().max(64),
+      /** QuickBooks: the company the sign-in is for. Not a secret: it stands in the address of every request. */
+      company: QuickBooksCompanyId.optional(),
+    })
+    .optional(),
   dbPassword: SecretText.optional(),
   tunnelKey: z.string().min(1).max(32_768).optional(),
   tunnelPassphrase: SecretText.optional(),

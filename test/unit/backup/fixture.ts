@@ -90,6 +90,7 @@ export function oldSettings(pc: Pc): Settings {
     },
     connectors: [
       { kind: 'google-sheets', id: 'sheets', name: 'Sheets', allowChanges: true, spreadsheets: [{ id: 'abcdefghijklmnop', name: 'Income', addRowsUnasked: true }] },
+      { kind: 'quickbooks', id: 'ledger', name: 'Ledger', books: 'real', clientId: 'made-up-client-id' },
       { kind: 'files', id: 'shared', name: 'Shared', folders: [{ path: '/mnt/office/share' }] },
       { kind: 'database', id: 'stock', name: 'Stock', engine: 'sqlite', file: '/srv/stock.sqlite' },
     ],

@@ -20,6 +20,7 @@ export const TestOAuthOverrides = z
       .object({
         google: z.object({ authUrl: LoopbackHttpUrl, tokenUrl: LoopbackHttpUrl, revokeUrl: LoopbackHttpUrl, userinfoUrl: LoopbackHttpUrl }).strict().optional(),
         microsoft: z.object({ authUrl: LoopbackHttpUrl, tokenUrl: LoopbackHttpUrl, userinfoUrl: LoopbackHttpUrl }).strict().optional(),
+        quickbooks: z.object({ authUrl: LoopbackHttpUrl, tokenUrl: LoopbackHttpUrl, revokeUrl: LoopbackHttpUrl }).strict().optional(),
       })
       .strict()
       .optional(),
@@ -166,6 +167,7 @@ const HostJson = HostTestOverrides.pick({
   telegramApiBase: true,
   slackApiBase: true,
   googleSheetsApiBase: true,
+  quickbooksApiBase: true,
   searchApiBases: true,
   managedRuntime: true,
   gatewayPollMs: true,
@@ -193,6 +195,7 @@ function credentialAddresses(host: z.infer<typeof HostJson>): string[] {
     host.telegramApiBase,
     host.slackApiBase,
     host.googleSheetsApiBase,
+    host.quickbooksApiBase,
     ...Object.values(host.searchApiBases ?? {}),
     host.managedRuntime?.downloadBase,
   ].filter((value): value is string => value !== undefined);
@@ -211,7 +214,7 @@ function parseJson(raw: string): unknown {
  * ignores all of them: an environment variable must never be able to move a
  * shipped app's profile, widen what it scans, redirect a bot token, shorten
  * a safety timeout, answer a folder or file dialog, move a bot's workspace,
- * point a mailbox, a spreadsheet connection, a sign-in, a messaging platform, a search provider or the
+ * point a mailbox, a spreadsheet or bookkeeping connection, a sign-in, a messaging platform, a search provider or the
  * model runner's downloads at another server, trust another certificate
  * authority, loosen the parser's limits, let the browser tool open pages on
  * this computer, make the importer read another folder, make the app
@@ -275,11 +278,12 @@ export function readTestOverrides(env: NodeJS.ProcessEnv, isPackaged: boolean): 
     const absolute = parsed.success && Object.values(parsed.data.programPaths ?? {}).every((path) => /^(\/|[A-Za-z]:[\\/])/.test(path));
     const safe = parsed.success && absolute && credentialAddresses(parsed.data).every(isLoopbackHttp);
     if (parsed.success && safe) {
-      const { telegramApiBase, slackApiBase, googleSheetsApiBase, ...rest } = parsed.data;
+      const { telegramApiBase, slackApiBase, googleSheetsApiBase, quickbooksApiBase, ...rest } = parsed.data;
       Object.assign(out.host, rest);
       if (telegramApiBase !== undefined) out.host.telegramApiBase = telegramApiBase.replace(/\/+$/, '');
       if (slackApiBase !== undefined) out.host.slackApiBase = slackApiBase.replace(/\/+$/, '');
       if (googleSheetsApiBase !== undefined) out.host.googleSheetsApiBase = googleSheetsApiBase.replace(/\/+$/, '');
+      if (quickbooksApiBase !== undefined) out.host.quickbooksApiBase = quickbooksApiBase.replace(/\/+$/, '');
     } else if (parsed.success) console.warn('[test] ignored WAIVEBOT_TEST_HOST: only http loopback addresses and full program paths are accepted');
     else console.warn('[test] ignored WAIVEBOT_TEST_HOST: not the expected JSON shape');
   }

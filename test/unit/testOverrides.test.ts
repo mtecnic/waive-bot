@@ -195,6 +195,7 @@ describe('readTestOverrides: mail, sign-in, parser and file-pick switches', () =
     endpoints: {
       google: { authUrl: 'http://127.0.0.1:9200/auth', tokenUrl: 'http://127.0.0.1:9200/token', revokeUrl: 'http://127.0.0.1:9200/revoke', userinfoUrl: 'http://127.0.0.1:9200/userinfo' },
       microsoft: { authUrl: 'http://localhost:9201/authorize', tokenUrl: 'http://localhost:9201/token', userinfoUrl: 'http://localhost:9201/me' },
+      quickbooks: { authUrl: 'http://127.0.0.1:9202/authorize', tokenUrl: 'http://127.0.0.1:9202/token', revokeUrl: 'http://127.0.0.1:9202/revoke' },
     },
     browser: 'fetch',
   };
@@ -243,6 +244,8 @@ describe('readTestOverrides: mail, sign-in, parser and file-pick switches', () =
       { endpoints: { google: { ...OAUTH.endpoints.google, tokenUrl: 'http://attacker.example/token' } } },
       { endpoints: { microsoft: { ...OAUTH.endpoints.microsoft, authUrl: 'https://localhost:9201/authorize' } } },
       { endpoints: { google: { authUrl: 'http://127.0.0.1:1/a' } } },
+      { endpoints: { quickbooks: { ...OAUTH.endpoints.quickbooks, tokenUrl: 'https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer' } } },
+      { endpoints: { quickbooks: { ...OAUTH.endpoints.quickbooks, revokeUrl: 'http://10.0.0.5/revoke' } } },
       { browser: 'chrome' },
       { endpoints: {}, somethingElse: true },
       'not an object',
@@ -271,6 +274,7 @@ describe('readTestOverrides: messaging, search, the model runner, the browser an
     telegramApiBase: 'http://127.0.0.1:9301',
     slackApiBase: 'http://localhost:9302',
     googleSheetsApiBase: 'http://127.0.0.1:9306',
+    quickbooksApiBase: 'http://127.0.0.1:9307',
     searchApiBases: { brave: 'http://127.0.0.1:9303', tavily: 'http://127.0.0.1:9304' },
     managedRuntime: { downloadBase: 'http://127.0.0.1:9305', cataloguePath: '/tmp/catalogue.json', nodeBinary: true },
     gatewayPollMs: 20,
@@ -307,12 +311,14 @@ describe('readTestOverrides: messaging, search, the model runner, the browser an
       expect(host({ ...HOST, slackApiBase: url }), url).toEqual({});
       // A Google token is sent here.
       expect(host({ ...HOST, googleSheetsApiBase: url }), url).toEqual({});
+      // An Intuit token is sent here.
+      expect(host({ ...HOST, quickbooksApiBase: url }), url).toEqual({});
       // A search key is sent here.
       expect(host({ ...HOST, searchApiBases: { brave: url } }), url).toEqual({});
       // The runner's program would be fetched from here and started.
       expect(host({ ...HOST, managedRuntime: { downloadBase: url } }), url).toEqual({});
     }
-    expect(warn).toHaveBeenCalledTimes(bad.length * 5);
+    expect(warn).toHaveBeenCalledTimes(bad.length * 6);
   });
 
   it('drops a document, a browser switch or import homes that are not in the documented shape', () => {

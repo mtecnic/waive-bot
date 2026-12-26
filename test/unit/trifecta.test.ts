@@ -163,6 +163,7 @@ describe('SEC5: what gives each leg', () => {
       legs: [],
     },
     { name: 'a connector tool is private data', bot: { tools: ['books__query'] }, rest: { connectors: [BOOKS] }, legs: ['private-data'] },
+    { name: 'a QuickBooks tool is private data and holds what customers typed, and can change nothing', bot: { tools: ['ledger__find_invoices'] }, rest: { connectors: [{ kind: 'quickbooks', id: 'ledger', name: 'Ledger' }] }, legs: ['private-data', 'untrusted-content'] },
     { name: 'a switched-off connector is nothing', bot: { tools: ['books__query'] }, rest: { connectors: [{ ...BOOKS, enabled: false }] }, legs: [] },
     { name: 'memory tools with a memory', bot: { tools: ['memory_search'], memoryScope: 'bot' }, legs: ['private-data'] },
     { name: 'memory tools with no memory', bot: { tools: ['memory_search'], memoryScope: 'none' }, legs: [] },

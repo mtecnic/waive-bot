@@ -288,6 +288,12 @@ const IPC: typeof SharedIpc = {
   connectorsSheetsSignOut: 'connectors:sheetsSignOut',
   connectorsSheetsLookUp: 'connectors:sheetsLookUp',
   connectorsSheetsLetAddRows: 'connectors:sheetsLetAddRows',
+  connectorsQuickbooksSignIn: 'connectors:quickbooksSignIn',
+  connectorsQuickbooksSignInEnds: 'connectors:quickbooksSignInEnds',
+  connectorsQuickbooksPaste: 'connectors:quickbooksPaste',
+  connectorsQuickbooksCancel: 'connectors:quickbooksCancel',
+  connectorsQuickbooksSignOut: 'connectors:quickbooksSignOut',
+  connectorsQuickbooksStatus: 'connectors:quickbooksStatus',
   mailListFolders: 'mail:listFolders',
   mailCheckDav: 'mail:checkDav',
   mailSaveDav: 'mail:saveDav',
@@ -641,6 +647,14 @@ const api: WaivebotApi = {
     },
     sheetsLookUp: (connectorId, link) => ipcRenderer.invoke(IPC.connectorsSheetsLookUp, { connectorId, link }),
     sheetsLetAddRows: (connectorId, spreadsheetId, on) => ipcRenderer.invoke(IPC.connectorsSheetsLetAddRows, { connectorId, spreadsheetId, on }),
+    quickbooksSignIn: (connectorId) => ipcRenderer.invoke(IPC.connectorsQuickbooksSignIn, { connectorId }),
+    quickbooksSignInEnds: (connectorId) => ipcRenderer.invoke(IPC.connectorsQuickbooksSignInEnds, { connectorId }),
+    quickbooksPaste: (connectorId, address) => ipcRenderer.invoke(IPC.connectorsQuickbooksPaste, { connectorId, address }),
+    quickbooksCancel: async (connectorId) => {
+      await ipcRenderer.invoke(IPC.connectorsQuickbooksCancel, { connectorId });
+    },
+    quickbooksSignOut: (connectorId) => ipcRenderer.invoke(IPC.connectorsQuickbooksSignOut, { connectorId }),
+    quickbooksStatus: (connectorId) => ipcRenderer.invoke(IPC.connectorsQuickbooksStatus, { connectorId }),
   },
   runtime: {
     status: () => ipcRenderer.invoke(IPC.runtimeStatus),

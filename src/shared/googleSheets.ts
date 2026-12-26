@@ -1,6 +1,9 @@
 import type { SheetValue } from './connectors';
 import { SpreadsheetId } from './connectors';
 import { clip, HIDDEN } from './plainText';
+import { encodeStrict } from './url';
+
+export { encodeStrict };
 
 /**
  * Google Sheets: the fixed facts of the ready-made connection, and the few
@@ -146,11 +149,6 @@ export function tabCanBeChanged(tab: string): boolean {
 }
 
 // ----- Requests ------------------------------------------------------------
-
-/** Every character but the ones that mean nothing in an address is written as its code: also the five `encodeURIComponent` leaves. */
-export function encodeStrict(text: string): string {
-  return encodeURIComponent(text).replace(/[!'()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
-}
 
 /** The only parts of a spreadsheet's description that are ever asked for: no owner, no sharing, no cells. */
 export const SPREADSHEET_FIELDS = [

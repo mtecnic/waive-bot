@@ -2,6 +2,7 @@ import type { AddressLine, DoAgain } from '../../shared/backup';
 import type { ConnectorConfig } from '../../shared/connectors';
 import { DAV_PRESETS } from '../../shared/dav';
 import { GOOGLE_SHEETS_ORIGIN } from '../../shared/googleSheets';
+import { QUICKBOOKS_ORIGINS } from '../../shared/quickbooks';
 import type { MailboxConfig } from '../../shared/mail';
 import { MAIL_PRESETS } from '../../shared/mailPresets';
 import { PRESETS } from '../../shared/presets';
@@ -49,6 +50,7 @@ const KNOWN_ORIGINS: ReadonlySet<string | null> = new Set([
   ...DAV_PRESETS.flatMap((preset) => [originOf(preset.calendarUrl), originOf(preset.contactsUrl)]),
   ...Object.values(SEARCH_ORIGINS),
   GOOGLE_SHEETS_ORIGIN,
+  ...Object.values(QUICKBOOKS_ORIGINS),
 ]);
 const KNOWN_MAIL: ReadonlySet<string> = new Set(MAIL_PRESETS.flatMap((preset) => [preset.imap.host, preset.smtp.host]));
 
@@ -84,6 +86,8 @@ function connectorRows(connector: ConnectorConfig): AddressLine[] {
       return [];
     case 'google-sheets':
       return rowsFor('connection', connector.name, web(GOOGLE_SHEETS_ORIGIN));
+    case 'quickbooks':
+      return rowsFor('connection', connector.name, web(QUICKBOOKS_ORIGINS[connector.books]));
     case 'database':
       return rowsFor('connection', connector.name, [...host(connector.tunnel?.host, connector.tunnel?.port), ...host(connector.host, connector.port)]);
     case 'http-api': {

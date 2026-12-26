@@ -5,7 +5,7 @@ import { EmailAddress, MailboxConfig } from '../../shared/mail';
 import type { MailFeatures } from '../../shared/mail';
 import { newMailboxId } from '../../shared/mailAccess';
 import { missingScopes, OAUTH_FAILURE_COPY, oauthClientSource, parseBuiltinOAuthClients, scopesFor } from '../../shared/oauth';
-import type { OAuthClientSource, OAuthFailureCode, OAuthFlowConfig, OAuthFlowResult, OAuthProviderId, OAuthTokenSet } from '../../shared/oauth';
+import type { OAuthClientSource, OAuthFailureCode, OAuthFlowConfig, OAuthFlowResult, OAuthProviderId, OAuthTokenSet, PastedFlowConfig } from '../../shared/oauth';
 import type { Settings } from '../../shared/settings';
 import { oauthClientBinding } from '../secretBinding';
 import { builtinOAuthClientsRaw } from './builtinClients';
@@ -13,6 +13,8 @@ import type { TestOAuthOverrides } from '../testOverrides';
 import type { Vault } from '../vault';
 import { startLoopbackServer } from './loopbackServer';
 import type { LoopbackServer } from './loopbackServer';
+import { startPasteReceiver } from './pasteReceiver';
+import type { PasteReceiver, PasteVerdict } from './pasteReceiver';
 import { createPkcePair } from './pkce';
 import { endpointAllowed, endpointsFor, isLoopbackHttp } from './providers';
 import { OAuthStateStore } from './stateStore';
@@ -49,13 +51,23 @@ export interface OAuthService {
    * mailbox (settings).
    */
   connectMailbox(req: ConnectMailboxRequest): Promise<{ result: OAuthFlowResult; mailbox?: MailboxConfig; tokens?: OAuthTokenSet }>;
-  /** Ends a sign-in that is waiting for the browser. */
+  /** Ends a sign-in that is waiting for the browser. Not one with a pasted address: that one is ended by whoever started it (`runPastedFlow`). */
   cancel(): void;
   /** Authorization code with PKCE, a state check and a redirect to 127.0.0.1 on a port chosen for this one sign-in. */
   runFlow(config: OAuthFlowConfig, signal?: AbortSignal): Promise<OAuthTokenSet | { error: string }>;
+  /**
+   * The same for a service that sends nobody back to this computer: the answer is what the owner pastes (`paste`).
+   * With the tokens come the other parts of that answer, such as which company the sign-in is for. `beforeExchange`
+   * is waited for before the code in it is used. `signal` ends the sign-in.
+   */
+  runPastedFlow(config: PastedFlowConfig, signal: AbortSignal, beforeExchange?: () => Promise<void>): Promise<{ tokens: OAuthTokenSet; answer: URLSearchParams } | { error: string; unwanted?: OAuthTokenSet }>;
+  /** Hands over a pasted address to the sign-in that waits for one. */
+  paste(text: string): PasteVerdict;
   refresh(config: OAuthFlowConfig, refreshToken: string): Promise<OAuthTokenSet | { error: 'invalid_grant' | 'network' | 'other' }>;
   /** True when the provider confirmed the token is no longer valid. */
   revoke(provider: OAuthProviderId, token: string): Promise<boolean>;
+  /** The same at a service that wants the client's own proof with it and the token as JSON. */
+  revokeAt(url: string, config: OAuthFlowConfig, token: string): Promise<boolean>;
   /** Null when there is no app registration for this provider: none of the owner's own, and none that came with the app. */
   configFor(provider: OAuthProviderId, features: MailFeatures): OAuthFlowConfig | null;
   /**
@@ -96,7 +108,8 @@ const TokenReply = z.object({
 });
 
 type FlowFailure = Exclude<OAuthFailureCode, 'unverified-address' | 'no-client-id' | 'vault-unavailable'>;
-type FlowOutcome = { ok: true; tokens: OAuthTokenSet } | { ok: false; code: FlowFailure };
+/** `unwanted`: the service signed the owner in although they had pressed Cancel by then. Whoever asked for the sign-in ends it there. */
+type FlowOutcome = { ok: true; tokens: OAuthTokenSet; answer: URLSearchParams } | { ok: false; code: FlowFailure; unwanted?: OAuthTokenSet };
 
 async function readCapped(res: Response): Promise<string | null> {
   const reader = res.body?.getReader();
@@ -143,6 +156,8 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
   const requestMs = deps.timeouts?.requestMs ?? REQUEST_TIMEOUT_MS;
   /** The one sign-in in progress. A second one is refused: two browser tabs racing for two ports helps nobody. */
   let active: AbortController | null = null;
+  /** Where a pasted address goes, while a sign-in waits for one. */
+  let pasting: PasteReceiver | null = null;
   /** Refreshes under way, by token, so two callers at the same moment make one request and share its answer. */
   const refreshing = new Map<string, Promise<OAuthTokenSet | { error: 'invalid_grant' | 'network' | 'other' }>>();
 
@@ -171,14 +186,14 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
   const configFor = (provider: OAuthProviderId, features: MailFeatures): OAuthFlowConfig | null => configWith(provider, scopesFor(provider, features));
 
   /** A form POST to a token or revoke address: never redirected, never left hanging. */
-  const post = async (url: string, form: Record<string, string>, signal?: AbortSignal, basic?: string, stranger = false): Promise<{ status: number; json: unknown } | null> => {
+  const post = async (url: string, form: Record<string, string>, signal?: AbortSignal, basic?: string, stranger = false, asJson = false): Promise<{ status: number; json: unknown } | null> => {
     if (!endpointAllowed(url, testBuild)) return null;
     const timeout = AbortSignal.timeout(requestMs);
     try {
       const res = await (stranger ? (deps.strangerFetch ?? deps.fetch) : deps.fetch)(url, {
         method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json', ...(basic !== undefined ? { authorization: `Basic ${basic}` } : {}) },
-        body: new URLSearchParams(form).toString(),
+        headers: { 'content-type': asJson ? 'application/json' : 'application/x-www-form-urlencoded', accept: 'application/json', ...(basic !== undefined ? { authorization: `Basic ${basic}` } : {}) },
+        body: asJson ? JSON.stringify(form) : new URLSearchParams(form).toString(),
         // A token address that answers "go elsewhere" would be asking for the code and the secret to be sent elsewhere.
         redirect: 'error',
         signal: signal === undefined ? timeout : AbortSignal.any([signal, timeout]),
@@ -205,6 +220,7 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
     }
     return { form: { client_secret: secret } };
   };
+  const clientId = (config: OAuthFlowConfig): Record<string, string> => (config.clientIdInHeaderOnly === true && config.clientAuth === 'basic' ? {} : { client_id: config.clientId });
   const extraToken = (config: OAuthFlowConfig): Record<string, string> => Object.fromEntries(Object.entries(config.extraTokenParams ?? {}).filter(([name]) => !CORE_TOKEN_PARAMS.has(name)));
 
   const tokenSet = (json: unknown, requested: readonly string[]): OAuthTokenSet | null => {
@@ -226,18 +242,19 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
    * itself and follows the one redirect by hand, and only ever to a stand-in
    * on this computer and back to the port just opened.
    */
-  const browseByFetch = async (authorizeUrl: string, server: LoopbackServer, signal: AbortSignal): Promise<void> => {
+  const browseByFetch = async (authorizeUrl: string, redirectUri: string, signal: AbortSignal): Promise<void> => {
     if (!isLoopbackHttp(authorizeUrl)) return;
     const res = await deps.fetch(authorizeUrl, { redirect: 'manual', signal });
     const location = res.headers.get('location');
     await res.body?.cancel().catch(() => undefined);
     if (res.status < 300 || res.status >= 400 || location === null) return;
-    if (!location.startsWith(`${server.redirectUri}?`)) return;
+    // An answer that is to be pasted leads to a page on the internet: a test takes it from its stand-in and pastes it itself.
+    if (!isLoopbackHttp(redirectUri) || !location.startsWith(`${redirectUri}?`)) return;
     const back = await deps.fetch(location, { redirect: 'manual', signal });
     await back.body?.cancel().catch(() => undefined);
   };
 
-  const flow = async (config: OAuthFlowConfig, outer?: AbortSignal): Promise<FlowOutcome> => {
+  const flow = async (config: OAuthFlowConfig | PastedFlowConfig, outer?: AbortSignal, beforeExchange?: () => Promise<void>): Promise<FlowOutcome> => {
     if (active !== null) return { ok: false, code: 'busy' };
     if (!endpointAllowed(config.authUrl, testBuild) || !endpointAllowed(config.tokenUrl, testBuild) || config.clientId === '') return { ok: false, code: 'exchange-failed' };
     const controller = new AbortController();
@@ -246,29 +263,40 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
     if (outer?.aborted === true) controller.abort();
     else outer?.addEventListener('abort', onOuterAbort, { once: true });
 
-    let server: LoopbackServer | null = null;
+    let receiver: LoopbackServer | PasteReceiver | null = null;
     let state: string | null = null;
     try {
-      server = await startLoopbackServer({ signal: controller.signal, ...(deps.timeouts?.callbackMs !== undefined ? { timeoutMs: deps.timeouts.callbackMs } : {}) });
-      const binding = { provider: new URL(config.tokenUrl).origin, port: server.port };
+      const waits = { signal: controller.signal, ...(deps.timeouts?.callbackMs !== undefined ? { timeoutMs: deps.timeouts.callbackMs } : {}) };
+      let port = 0;
+      if ('returnTo' in config) {
+        receiver = pasting = startPasteReceiver({ ...waits, returnTo: config.returnTo });
+      } else {
+        const server = await startLoopbackServer(waits);
+        receiver = server;
+        port = server.port;
+      }
+      const { redirectUri } = receiver;
+      const binding = { provider: new URL(config.tokenUrl).origin, port };
       state = states.issue(binding);
-      const pkce = createPkcePair();
+      const pkce = 'returnTo' in config ? null : createPkcePair();
 
       const authorize = new URL(config.authUrl);
       for (const [name, value] of Object.entries(config.extraParams ?? {})) if (!CORE_PARAMS.has(name)) authorize.searchParams.set(name, value);
       authorize.searchParams.set('client_id', config.clientId);
       authorize.searchParams.set('response_type', 'code');
-      authorize.searchParams.set('redirect_uri', server.redirectUri);
+      authorize.searchParams.set('redirect_uri', redirectUri);
       // Optional in the standard (RFC 6749 section 3.3): with nothing to ask for, the parameter is left out, since some
       // services refuse an empty one.
       if (config.scopes.length > 0) authorize.searchParams.set('scope', config.scopes.join(' '));
       authorize.searchParams.set('state', state);
-      authorize.searchParams.set('code_challenge', pkce.challenge);
-      authorize.searchParams.set('code_challenge_method', pkce.method);
+      if (pkce !== null) {
+        authorize.searchParams.set('code_challenge', pkce.challenge);
+        authorize.searchParams.set('code_challenge_method', pkce.method);
+      }
 
       if (deps.overrides?.browser === 'fetch') {
         // Not awaited: a sign-in page nobody answers must end by the timeout or by Cancel, like a real one.
-        void browseByFetch(authorize.toString(), server, controller.signal).catch(() => undefined);
+        void browseByFetch(authorize.toString(), redirectUri, controller.signal).catch(() => undefined);
       } else {
         try {
           await deps.openExternal(authorize.toString());
@@ -277,7 +305,7 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
         }
       }
 
-      const outcome = await server.wait();
+      const outcome = await receiver.wait();
       if (outcome.kind === 'timeout') return { ok: false, code: 'timeout' };
       if (outcome.kind === 'aborted') return { ok: false, code: 'cancelled' };
 
@@ -294,7 +322,13 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
       if (error !== null) return { ok: false, code: error === 'access_denied' || error === 'consent_required' ? 'denied' : 'exchange-failed' };
       const code = outcome.params.get('code');
       if (code === null || code === '' || code.length > 4096) return { ok: false, code: 'exchange-failed' };
+      // It passed through the page and the clipboard: should it ever turn up in something that is written down, it is masked.
+      if ('returnTo' in config) deps.vault.noteReleased(code);
 
+      if (beforeExchange !== undefined) {
+        await beforeExchange();
+        if (controller.signal.aborted) return { ok: false, code: 'cancelled' };
+      }
       const proof = clientProof(config);
       const reply = await post(
         config.tokenUrl,
@@ -302,29 +336,36 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
           ...extraToken(config),
           grant_type: 'authorization_code',
           code,
-          redirect_uri: server.redirectUri,
-          client_id: config.clientId,
-          code_verifier: pkce.verifier,
+          redirect_uri: redirectUri,
+          ...clientId(config),
+          ...(pkce !== null ? { code_verifier: pkce.verifier } : {}),
           ...proof.form,
         },
-        controller.signal,
+        // A pasted code is used up by being sent. Were the answer given up on now, a sign-in would be left at the service
+        // that nobody knows of; so it is waited for, no longer than any request, and a Cancel counts right after it.
+        'returnTo' in config ? undefined : controller.signal,
         proof.basic,
         config.strangerTokenUrl === true,
       );
-      if (controller.signal.aborted) return { ok: false, code: 'cancelled' };
+      if (controller.signal.aborted) {
+        const unwanted = 'returnTo' in config && reply?.status === 200 ? tokenSet(reply.json, config.scopes) : null;
+        for (const token of [unwanted?.accessToken, unwanted?.refreshToken]) if (token !== undefined) deps.vault.noteReleased(token);
+        return { ok: false, code: 'cancelled', ...(unwanted !== null ? { unwanted } : {}) };
+      }
       if (reply === null || reply.status !== 200) return { ok: false, code: 'exchange-failed' };
       const tokens = tokenSet(reply.json, config.scopes);
       if (tokens === null) return { ok: false, code: 'exchange-failed' };
       // Registered at once, so the audit log masks them should anything ever try to write one down.
       deps.vault.noteReleased(tokens.accessToken);
       if (tokens.refreshToken !== undefined) deps.vault.noteReleased(tokens.refreshToken);
-      return { ok: true, tokens };
+      return { ok: true, tokens, answer: outcome.params };
     } catch {
       return { ok: false, code: controller.signal.aborted ? 'cancelled' : 'exchange-failed' };
     } finally {
       // Every way out: the port is closed, an unused state is withdrawn, and the next sign-in may start.
       if (state !== null) states.discard(state);
-      await server?.close().catch(() => undefined);
+      await receiver?.close().catch(() => undefined);
+      if (pasting === receiver) pasting = null;
       outer?.removeEventListener('abort', onOuterAbort);
       if (active === controller) active = null;
     }
@@ -450,13 +491,19 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
     },
 
     cancel() {
-      active?.abort();
+      if (pasting === null) active?.abort();
     },
 
     async runFlow(config, signal) {
       const outcome = await flow(config, signal);
       return outcome.ok ? outcome.tokens : { error: outcome.code };
     },
+
+    async runPastedFlow(config, signal, beforeExchange) {
+      const outcome = await flow(config, signal, beforeExchange);
+      return outcome.ok ? { tokens: outcome.tokens, answer: outcome.answer } : { error: outcome.code, ...(outcome.unwanted !== undefined ? { unwanted: outcome.unwanted } : {}) };
+    },
+    paste: (text) => pasting?.take(text) ?? 'not-waiting',
 
     refresh(config, refreshToken) {
       const key = createHash('sha256').update(`${config.tokenUrl}\n${config.clientId}\n${refreshToken}`).digest('hex');
@@ -472,7 +519,7 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
             ...extraToken(config),
             grant_type: 'refresh_token',
             refresh_token: refreshToken,
-            client_id: config.clientId,
+            ...clientId(config),
             ...proof.form,
           },
           undefined,
@@ -496,6 +543,11 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
     },
 
     revoke,
+    async revokeAt(url, config, token) {
+      if (token === '') return false;
+      const reply = await post(url, { token }, undefined, clientProof(config).basic, false, true);
+      return reply !== null && reply.status === 200;
+    },
     configFor,
     async googleConfig(scopes) {
       const config = configWith('google', [...scopes]);

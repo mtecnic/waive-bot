@@ -157,6 +157,8 @@ function serverIsNetworked(server: McpServerConfig, facts: TrifectaFacts): { net
 function connectorWriteTools(connector: ConnectorConfig, tools: ReadonlySet<string>): string[] {
   if (connector.kind === 'database') return connector.allowWrites && tools.has(connectorToolName(connector.id, DB_TOOL_EXECUTE)) ? [DB_TOOL_EXECUTE] : [];
   if (connector.kind === 'google-sheets') return connector.allowChanges ? SHEETS_CHANGE_TOOLS.filter((tool) => tools.has(connectorToolName(connector.id, tool))) : [];
+  // Nothing in the books can be changed through this app; every request is held to that (main/broker/quickbooksGuard.ts).
+  if (connector.kind === 'quickbooks') return [];
   if (connector.kind === 'files') return filesAllowAppend(connector) && tools.has(connectorToolName(connector.id, FILES_TOOL_APPEND)) ? [FILES_TOOL_APPEND] : [];
   // A smart home in the owner's own network sends nothing to anybody, and what could do harm there asks at every
   // level (./homeAssistant). The mark alone does not say where the home is: at an address on the internet, the name
@@ -226,7 +228,8 @@ function ownSources(settings: Settings, bot: BotDefinition, facts: TrifectaFacts
 
   // A form writes what anyone typed into it straight into a sheet, and a shared one is written by several people.
   for (const connector of connectorsForBot(settings.connectors, bot.tools)) {
-    if (connector.kind === 'google-sheets') add('untrusted-content', `reads what others can write in "${connector.name}"`);
+    // Customers type their own names and notes in a web shop or on a payment page, and suppliers' bills are read in by machine.
+    if (connector.kind === 'google-sheets' || connector.kind === 'quickbooks') add('untrusted-content', `reads what others can write in "${connector.name}"`);
   }
 
   const platforms = platformsWithTools(settings, bot.id);

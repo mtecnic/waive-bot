@@ -61,3 +61,8 @@ export function isLoopbackUrl(url: string): boolean {
     return false;
   }
 }
+
+/** Every character but the ones that mean nothing in an address is written as its code: also the five `encodeURIComponent` leaves. */
+export function encodeStrict(text: string): string {
+  return encodeURIComponent(text).replace(/[!'()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+}

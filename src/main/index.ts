@@ -67,6 +67,8 @@ import { createRelayClient } from './relay/client';
 import { botsUseBrowser, startupBrowserCheck } from './startupChecks';
 import { ConnectorSecrets } from './connectorSecrets';
 import { createGoogleSheetsService } from './googleSheetsService';
+import { quickbooksEndpoints } from './oauth/providers';
+import { createQuickbooksService, quickbooksSignInConfig } from './quickbooksService';
 import { ImageService } from './images/imageService';
 import { MailboxSecrets } from './mailboxSecrets';
 import { createOAuthService } from './oauth/oauthService';
@@ -381,7 +383,7 @@ async function main(): Promise<void> {
     ...(overrides.oauth !== undefined ? { overrides: overrides.oauth } : {}),
   });
   const mailboxSecrets = new MailboxSecrets(vault, oauth, { audit });
-  const connectorSecrets = new ConnectorSecrets(vault, { settings: () => store.get(), audit, oauth, tokens: { listedFetch: createGuardedFetch({ allowLoopback: false, ownNetwork: true }), guardedFetch: createGuardedFetch({ allowLoopback: false }) } });
+  const connectorSecrets = new ConnectorSecrets(vault, { settings: () => store.get(), audit, oauth, quickbooksConfig: (connector, clientSecret) => quickbooksSignInConfig(connector, clientSecret, overrides.oauth), quickbooksRevoke: (config, token) => oauth.revokeAt(quickbooksEndpoints(overrides.oauth).revokeUrl, config, token), tokens: { listedFetch: createGuardedFetch({ allowLoopback: false, ownNetwork: true }), guardedFetch: createGuardedFetch({ allowLoopback: false }) } });
   const googleSheets = createGoogleSheetsService({
     store,
     secrets: connectorSecrets,
@@ -389,6 +391,16 @@ async function main(): Promise<void> {
     vaultAvailable: () => vault.available(),
     fetch: (input, init) => fetch(input, init),
     ...(overrides.host.googleSheetsApiBase !== undefined ? { apiBase: overrides.host.googleSheetsApiBase } : {}),
+    audit,
+  });
+  const quickbooks = createQuickbooksService({
+    store,
+    secrets: connectorSecrets,
+    oauth,
+    vault,
+    fetch: (input, init) => fetch(input, init),
+    ...(overrides.oauth !== undefined ? { overrides: overrides.oauth } : {}),
+    ...(overrides.host.quickbooksApiBase !== undefined ? { apiBase: overrides.host.quickbooksApiBase } : {}),
     audit,
   });
   // A removed mailbox, connector or bot takes its saved sign-ins with it.
@@ -417,7 +429,7 @@ async function main(): Promise<void> {
   // for those a raw value is never released, whatever the host asks.
   // Under test only (the overrides are empty in a packaged build): the made-up authority behind the stand-in servers.
   const mailTestCa = overrides.host.mailTestCaFile !== undefined ? readFileSync(overrides.host.mailTestCaFile, 'utf8') : undefined;
-  const broker = createCredentialBroker({ fetch: (input, init) => fetch(input, init), hostOverrides: overrides.host, settings: () => store.get(), sheetsTokenStands: (connectorId, token) => connectorSecrets.sheetsTokenStands(connectorId, token), enforce: BROKER_ENFORCED, audit, now, log, ...(mailTestCa !== undefined ? { testCa: mailTestCa } : {}) });
+  const broker = createCredentialBroker({ fetch: (input, init) => fetch(input, init), hostOverrides: overrides.host, settings: () => store.get(), sheetsTokenStands: (connectorId, token) => connectorSecrets.sheetsTokenStands(connectorId, token), quickbooksCompany: (connectorId, token) => connectorSecrets.quickbooksCompany(connectorId, token), enforce: BROKER_ENFORCED, audit, now, log, ...(mailTestCa !== undefined ? { testCa: mailTestCa } : {}) });
   // Test builds only: what main told the host and what the broker released, for a test that drives this process.
   const hostTap = overrides.hostTap === true ? createHostTap() : null;
   if (hostTap !== null) {
@@ -691,7 +703,7 @@ async function main(): Promise<void> {
       mcp: new Set(settings.mcp.servers.map((m) => m.id)),
       voice: new Set((['stt', 'tts'] as const).filter((id) => settings.voice[id].baseUrl !== undefined)),
       mcpoauth: new Set(settings.mcp.servers.filter((m) => m.transport.kind === 'http' && m.transport.auth === 'oauth').map((m) => m.id)),
-      connectoroauth: new Set(settings.connectors.filter((c) => c.kind === 'http-api' && c.auth.type === 'oauth2' && c.auth.clientAuth !== 'none').map((c) => c.id)),
+      connectoroauth: new Set(settings.connectors.filter((c) => c.kind === 'quickbooks' || (c.kind === 'http-api' && c.auth.type === 'oauth2' && c.auth.clientAuth !== 'none')).map((c) => c.id)),
       signin: new Set(SignInRouteId.options.filter((route) => settings.integrations.signIn[route].clientId !== undefined)),
     };
     for (const ns of ['search', 'mcp', 'voice', 'mcpoauth', 'connectoroauth', 'signin'] as const) {
@@ -884,6 +896,7 @@ async function main(): Promise<void> {
     }),
     connectorSecrets,
     googleSheets,
+    quickbooks,
     parser,
     images,
     browser,

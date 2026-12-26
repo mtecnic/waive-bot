@@ -24,6 +24,7 @@ function placeOf(connector: ConnectorConfig): string {
   if (connector.kind === 'files') return 'files';
   // Its address is fixed. Which spreadsheets it reaches is part of each permission's own key; see `sheetKeys`.
   if (connector.kind === 'google-sheets') return 'google-sheets';
+  if (connector.kind === 'quickbooks') return `quickbooks|${connector.books}`;
   // Behind a tunnel the same address is another machine when the tunnel ends somewhere else.
   const tunnel = connector.tunnel === undefined ? '' : `${connector.tunnel.host.toLowerCase()}:${connector.tunnel.port}`;
   return connector.kind === 'database' ? `database|${dbTarget(connector)}|${tunnel}` : `http-api|${connector.baseUrl}|${tunnel}`;

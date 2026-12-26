@@ -1,8 +1,8 @@
-# Setting up sign-in for Gmail, Google Sheets and Microsoft 365
+# Setting up sign-in for Gmail, Google Sheets, Microsoft 365 and QuickBooks
 
-Waivebot does not ship with an app registration of its own. To connect a Gmail or Microsoft 365 mailbox, the owner registers an app with Google or Microsoft once and enters its client id in the app (Mail, "Connect a mailbox"). A mailbox at any other provider needs none of this: it is connected with its server details and an app password. The Google Sheets connection (Your data, "Add a connection") uses the same Google registration as Gmail; there is no second client id to enter.
+Waivebot does not ship with an app registration of its own. To connect a Gmail or Microsoft 365 mailbox, the owner registers an app with Google or Microsoft once and enters its client id in the app (Mail, "Connect a mailbox"). A mailbox at any other provider needs none of this: it is connected with its server details and an app password. The Google Sheets connection (Your data, "Add a connection") uses the same Google registration as Gmail; there is no second client id to enter. A QuickBooks connection has a registration of its own, with Intuit: section 13.
 
-**Read this first: nothing on this page has been run against Google or Microsoft.** The sign-in, the two mail connections, the two calendars and the Google Sheets connection were built from the providers' published documentation and are tested against stand-in servers that run on the developer's machine (`test/fixtures/mockOAuth.ts`, `mockGoogle.ts`, `mockGraph.ts`, `mockSheets.ts`). The console steps below describe the providers' pages as documented; their wording changes often. Section 7 lists exactly what is and is not verified.
+**Read this first: nothing on this page has been run against Google, Microsoft or Intuit.** The sign-in, the two mail connections, the two calendars, the Google Sheets connection and the QuickBooks connection were built from the providers' published documentation and are tested against stand-in servers that run on the developer's machine (`test/fixtures/mockOAuth.ts`, `mockGoogle.ts`, `mockGraph.ts`, `mockSheets.ts`, `mockQuickbooks.ts`). The console steps below describe the providers' pages as documented; their wording changes often. Section 7 lists exactly what is and is not verified.
 
 Registration is a long-lead item. For personal use ("testing" mode at Google, your own tenant at Microsoft) it takes about ten minutes. Offering the app to other people is different: Google's verification for the mail permissions and Microsoft's publisher verification can each take weeks.
 
@@ -206,3 +206,71 @@ What the app does with it:
 - Google's client secret for a desktop registration is not confidential (Google's words), and its token address refuses a sign-in without it, so it may be put in the file. It is only ever sent with the client id it belongs to: the built-in secret with the built-in id, the owner's (from the vault) with the owner's.
 
 Not tested: a build made with a real registration. The tests give the app a stand-in for the build's constant and run the sign-in against the mock sign-in server.
+
+## 13. QuickBooks (Intuit)
+
+The steps for the owner stand in the app itself (Your data, "Add a connection", "QuickBooks"; `src/renderer/src/features/connectors/QuickBooksEditor.tsx`). When a step here changes, change it there too.
+
+### What you need
+
+- An account at Intuit's developer site. It is free, and Intuit adds a test company with made-up customers and invoices to it.
+- For your real books: a QuickBooks Online subscription, and a QuickBooks user who may manage the company (an administrator). QuickBooks Desktop is another product and does not work.
+
+### Your own app at Intuit
+
+1. Sign in at `https://developer.intuit.com/dashboard`. In the app dashboard add an app, give it a name and choose the permission "Accounting".
+2. In the app open "Settings", "Redirect URIs", and there "Development" (for the test company) or "Production" (for your real books). Add exactly this address: `https://developer.intuit.com/v2/OAuth2Playground/RedirectUrl`
+3. Open "Keys and credentials", choose "Development" or "Production" again and switch on "Show credentials". Copy the client id and the client secret into the connection.
+
+**Intuit gives out the keys for real books only after a questionnaire**, also when nobody but you uses the app. Among other things it asks whether what is read goes to an AI model. Answer that for the way you use waivebot: with a hosted model it does, with a model on your computer it does not leave it. Start with the test company; it needs no questionnaire.
+
+Development keys open test companies only, production keys open real books only. Changing "The test company" to "My real books" therefore needs the other pair of keys and a new sign-in.
+
+### Signing in, with an address you paste
+
+For real books Intuit sends the answer of a sign-in to a secure web address only, never to a program on your computer. So this sign-in does not end like the others:
+
+1. "Sign in with Intuit" opens Intuit's page in your browser. Sign in there, choose the company, allow access.
+2. The browser ends on a page of Intuit's own (its "OAuth 2.0 Playground"). The answer stands in the address of that page. **Do not press anything on it.** A button there may use up the answer.
+3. Copy the whole address from the address bar, paste it into the connection and press "Finish". Give the address to nobody else: until it is used, it is as good as the sign-in.
+
+What the app checks before it uses the address: that it is a page of `https://developer.intuit.com` with nothing odd in it, that the one-time value in it belongs to the sign-in that is waiting, and that it names a company. An address that is something else, or one whose end is missing, is turned away and the sign-in goes on waiting, also while you look at another page of the app. One with the wrong one-time value ends it. After ten minutes without an address the sign-in ends by itself. No port is opened on this computer.
+
+Intuit's documentation does not mention PKCE, so this sign-in has none. What stands in for it: the code is worth nothing without the client secret, which never leaves the main process, and it can be used once.
+
+### Which permission is asked for
+
+| Permission | What Intuit says it allows |
+|---|---|
+| `com.intuit.quickbooks.accounting` | Access to the accounting data of the company, reading and changing |
+
+**Intuit has no permission for reading only in this interface.** Its page therefore says that the app may change things. That this connection only reads is enforced by the app and not by Intuit (`SECURITY.md`, "QuickBooks").
+
+### What is stored, and signing out
+
+| What | Where |
+|---|---|
+| Client id, test company or real books | Settings file, with the connection. |
+| Client secret | Secure storage, `connectoroauth:<connection>`, bound to the client id and Intuit's token address. Write-only from the page. |
+| Refresh token, last access token, expiry, the company's number and name | Secure storage, one entry per connection, bound to the client id and to which books it is for. Neither token leaves the main process. |
+
+- An access token lasts an hour. The refresh token changes about once a day, and from then on Intuit no longer takes the one before. The app therefore writes the new one down before it uses it. If that fails, the page says so, and the app tries again each time a bot needs the books; if it is closed before that works, you have to sign in again.
+- When Intuit no longer accepts the sign-in, the page says "No longer signed in" from the moment a bot, or "Save and check", has met it. The app does not ask Intuit by itself, so before that the page cannot know.
+- Signing in, signing out and renewing wait for one another. If Intuit is not answering just then, that can take some 20 seconds, and so can Cancel once the address has been pasted.
+- After a renewal that failed the app waits half a minute before it sends the same refresh token again. Intuit warns that sending it over and over can cost the sign-in.
+- A sign-in that is not used for 100 days ends, and every sign-in ends after five years at the latest.
+- **After a restore on a second computer only one of the two stays signed in**, because each renewal ends the other one's token. Sign in again on the one you want to use.
+- "Sign out" deletes the sign-in here first and then asks Intuit to end it there. If Intuit does not confirm, the app says so: you can end it in QuickBooks yourself, among your connected apps. The same happens to a sign-in that is given up in another way: when you delete the connection, choose other books or another client id, or sign in to another company.
+- **Ending one sign-in at Intuit can end others.** Intuit writes that it "removes permissions", and those belong to your app and the company, not to one sign-in. So while another connection here is signed in to the same company with the same keys, the app does not end the one you give up; it forgets it and says so. It cannot know about other computers: if you use the same keys there, expect to sign in again there after you signed out here.
+- A backup you made earlier still holds the sign-in of that time, locked with your password. Once Intuit has renewed or ended it, that one is worth nothing.
+
+### What has and has not been tested
+
+Tested against the stand-in only (`test/unit/connectors/quickbooksSignIn.test.ts`, `quickbooksTools.test.ts`, `test/unit/broker/quickbooksGuard.test.ts`, `test/e2e/connectors.spec.ts`): the address that is opened, what is taken for the pasted address, cancel, time-out, a used or foreign one-time value, missing keys, keys for the other books, the exchange, the renewal with a changed token, a renewal that cannot be saved or gets no answer, a sign-in Intuit no longer accepts, signing out in the middle of a bot's work, two connections to the same company.
+
+Not tested anywhere:
+
+- **anything at the real Intuit**: no account, key, sign-in or company was involved;
+- **whether the page of the playground can be used as the return address for real books, and whether its address still holds the answer once it has loaded.** Intuit's current documentation recommends the playground to apps that cannot take part in a sign-in themselves, but does not name its address as a return address. That it works for real books too was found in an older help article of Intuit's and in other people's guides. It is the first thing to watch when you try it; if it does not work, this way of signing in is good for the test company only;
+- the names of the pages and buttons in the steps above;
+- the questionnaire, how long Intuit takes for it and what it accepts.

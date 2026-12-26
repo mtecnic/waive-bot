@@ -418,6 +418,12 @@ export const IPC = {
   connectorsSheetsSignOut: 'connectors:sheetsSignOut',
   connectorsSheetsLookUp: 'connectors:sheetsLookUp',
   connectorsSheetsLetAddRows: 'connectors:sheetsLetAddRows',
+  connectorsQuickbooksSignIn: 'connectors:quickbooksSignIn',
+  connectorsQuickbooksSignInEnds: 'connectors:quickbooksSignInEnds',
+  connectorsQuickbooksPaste: 'connectors:quickbooksPaste',
+  connectorsQuickbooksCancel: 'connectors:quickbooksCancel',
+  connectorsQuickbooksSignOut: 'connectors:quickbooksSignOut',
+  connectorsQuickbooksStatus: 'connectors:quickbooksStatus',
   mailListFolders: 'mail:listFolders',
   mailCheckDav: 'mail:checkDav',
   mailSaveDav: 'mail:saveDav',
@@ -619,6 +625,15 @@ export const ConnectorBotReq = z.object({ connectorId: ConnectorId, botId: BotId
 export const SheetLookUpReq = z.object({ connectorId: ConnectorId, link: z.string().max(4096) });
 export const SheetLetAddRowsReq = z.object({ connectorId: ConnectorId, spreadsheetId: SpreadsheetId, on: z.boolean() });
 /** What a pasted link leads to. The title and the names of the tabs are somebody's text: shown, never trusted. */
+export const QuickbooksPasteReq = z.object({ connectorId: ConnectorId, address: z.string().max(16_384) });
+/**
+ * Whether a QuickBooks connection is signed in, and to which company. `unsaved`: the renewed sign-in could not be
+ * written down yet. `lapsed`: Intuit did not accept it when it was last to be renewed. `waiting`: a sign-in for this
+ * connection is under way.
+ */
+export type QuickbooksStatus = ({ signedIn: false } | { signedIn: true; company: { id: string; name?: string }; unsaved?: true; lapsed?: true }) & { waiting?: true };
+/** `atIntuit`: whether the sign-in has ended there too, was left because another connection needs it, or Intuit did not say. */
+export type QuickbooksSignOutResult = OkMessage & { atIntuit?: 'ended' | 'still-used' | 'not-confirmed' };
 export type SheetLookUp = { ok: true; id: string; title: string; tabs: string[] } | { ok: false; message: string };
 export const ConnectorSetSecretReq = ConnectorBotReq.extend({ input: ConnectorSecretInput });
 export const ConnectorPickFilePurpose = z.enum(['openapi', 'sqlite', 'ssh-key']);
@@ -1178,6 +1193,16 @@ export interface WaivebotApi {
     sheetsLookUp(connectorId: string, link: string): Promise<SheetLookUp>;
     /** The owner's tick "Bots may add rows here without asking" for one spreadsheet in the list. The one way to set it: a save of the settings cannot. */
     sheetsLetAddRows(connectorId: string, spreadsheetId: string, on: boolean): Promise<OkMessage>;
+    /** QuickBooks: opens the sign-in in the browser and answers when it is finished, which takes the pasted address. */
+    quickbooksSignIn(connectorId: string): Promise<OkMessage>;
+    /** How the sign-in of this connection that is under way ends, for a page that was left and opened again. Null when there is none. */
+    quickbooksSignInEnds(connectorId: string): Promise<OkMessage | null>;
+    /** The whole address of the page the browser ended on. False with a message when it is not that address; the sign-in then goes on waiting. */
+    quickbooksPaste(connectorId: string, address: string): Promise<OkMessage>;
+    /** Ends the sign-in of this connection that is under way, and no other. How it ended is what `quickbooksSignIn` answers. */
+    quickbooksCancel(connectorId: string): Promise<void>;
+    quickbooksSignOut(connectorId: string): Promise<QuickbooksSignOutResult>;
+    quickbooksStatus(connectorId: string): Promise<QuickbooksStatus>;
   };
   /** The model runner the app starts and stops itself. */
   runtime: {
@@ -1511,6 +1536,8 @@ export const HostTestOverrides = z.object({
   slackApiBase: z.string().url().optional(),
   /** Base URL of a mock Google Sheets server. Http loopback only; main drops anything else. */
   googleSheetsApiBase: z.string().url().optional(),
+  /** Base URL of a mock QuickBooks server, for the test company and real books alike. Http loopback only; main drops anything else. */
+  quickbooksApiBase: z.string().url().optional(),
   /** Search provider kind -> the mock server that stands in for it. Http loopback only. */
   searchApiBases: z.partialRecord(z.enum(['searxng', 'brave', 'tavily']), z.string().url()).optional(),
   managedRuntime: z
