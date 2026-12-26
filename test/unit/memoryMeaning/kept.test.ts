@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createFtsIndex } from '../../../src/agent-host/memory/ftsIndex';
 import { openSqlite, SqliteUnavailableError } from '../../../src/agent-host/storage/sqlite';
 import type { SqliteDb } from '../../../src/agent-host/storage/sqlite';
+import { WAIT } from '../../fixtures/waits';
 import { HOSTED_MODEL, LOCAL_MODEL, rig } from './rig';
 import type { Rig, RigOptions } from './rig';
 
@@ -196,7 +197,7 @@ describe('the whole memory is not sent again after a short disturbance', () => {
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(r.service.texts()).toHaveLength(100);
     other.close();
-    await vi.waitFor(() => expect(r.meaning.status()).toMatchObject({ trouble: null, ready: 100 }));
+    await vi.waitFor(() => expect(r.meaning.status()).toMatchObject({ trouble: null, ready: 100 }), WAIT);
     expect(r.service.texts()).toHaveLength(100);
   });
 
@@ -214,7 +215,7 @@ describe('the whole memory is not sent again after a short disturbance', () => {
     expect((await r.meaning.search('books', 'number 7')).length).toBeGreaterThan(0);
     expect(r.meaning.status().trouble).toBe('not-saved');
     other.close();
-    await vi.waitFor(() => expect(r.meaning.status()).toMatchObject({ trouble: null, ready: 102 }));
+    await vi.waitFor(() => expect(r.meaning.status()).toMatchObject({ trouble: null, ready: 102 }), WAIT);
     expect(r.service.texts().slice(100).filter((text) => text !== 'number 7')).toEqual(['One more', 'And another']);
   });
 
@@ -238,7 +239,7 @@ describe('the whole memory is not sent again after a short disturbance', () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(r.service.texts()).toHaveLength(sent);
     db!.exec('PRAGMA max_page_count = 100000');
-    await vi.waitFor(() => expect(r.meaning.status()).toMatchObject({ trouble: null, ready: 300, saved: true }));
+    await vi.waitFor(() => expect(r.meaning.status()).toMatchObject({ trouble: null, ready: 300, saved: true }), WAIT);
     expect(r.service.texts()).toHaveLength(300);
   });
 
@@ -270,7 +271,7 @@ describe('an index that cannot be kept on the disk at all', () => {
     mkdirSync(vectorsAt(r));
     writeFileSync(join(vectorsAt(r), 'x'), '');
     r.meaning.start();
-    await vi.waitFor(() => expect(r.meaning.status()).toMatchObject({ ready: 50, trouble: null, saved: false }));
+    await vi.waitFor(() => expect(r.meaning.status()).toMatchObject({ ready: 50, trouble: null, saved: false }), WAIT);
     return r;
   };
 
@@ -279,14 +280,14 @@ describe('an index that cannot be kept on the disk at all', () => {
     expect(r.service.texts()).toHaveLength(50);
     for (let i = 0; i < 3; i += 1) {
       await r.restart();
-      await vi.waitFor(() => expect(r.meaning.status()).toMatchObject({ trouble: 'once-a-day', ready: 0 }));
+      await vi.waitFor(() => expect(r.meaning.status()).toMatchObject({ trouble: 'once-a-day', ready: 0 }), WAIT);
       expect(await r.meaning.search('books', 'number 7')).toEqual(await r.store.search('books', 'number 7'));
     }
     expect(r.service.texts()).toHaveLength(50);
     // The next day begins while the app runs.
     let now = new Date(2026, 11, 25, 23, 59, 59, 800);
     await r.restart({ now: () => now });
-    await vi.waitFor(() => expect(r.meaning.status().trouble).toBe('once-a-day'));
+    await vi.waitFor(() => expect(r.meaning.status().trouble).toBe('once-a-day'), WAIT);
     now = new Date(2026, 11, 26, 0, 0, 1);
     await vi.waitFor(() => expect(r.meaning.status()).toMatchObject({ ready: 50, trouble: null }), { timeout: 4000 });
     expect(r.service.texts()).toHaveLength(100);
@@ -311,14 +312,14 @@ describe('an index that cannot be kept on the disk at all', () => {
     }
     expect(r.service.texts()).toEqual([]);
     full = false;
-    await vi.waitFor(() => expect(r.meaning.status()).toMatchObject({ trouble: null, ready: 50, saved: true }));
+    await vi.waitFor(() => expect(r.meaning.status()).toMatchObject({ trouble: null, ready: 50, saved: true }), WAIT);
     expect(r.service.texts()).toHaveLength(50);
   });
 
   it('a model on this PC does it again at every start', async () => {
     const r = await blocked(LOCAL_MODEL);
     await r.restart();
-    await vi.waitFor(() => expect(r.meaning.status()).toMatchObject({ ready: 50, trouble: null, saved: false }));
+    await vi.waitFor(() => expect(r.meaning.status()).toMatchObject({ ready: 50, trouble: null, saved: false }), WAIT);
     expect(r.service.texts()).toHaveLength(100);
   });
 

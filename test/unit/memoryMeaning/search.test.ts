@@ -6,6 +6,7 @@ import { MEANING_USER } from '../../../src/agent-host/memory/meaning';
 import { openSqlite, SqliteUnavailableError } from '../../../src/agent-host/storage/sqlite';
 import { MeaningStatus } from '../../../src/shared/meaning';
 import type { Behaviour } from '../../fixtures/mockEmbeddings';
+import { WAIT } from '../../fixtures/waits';
 import { HOSTED_MODEL, LOCAL_MODEL, rig, until, withClock } from './rig';
 import type { Rig, RigOptions } from './rig';
 
@@ -369,16 +370,16 @@ describe('when finding by meaning does not work, the words answer', () => {
       r.service.behave = () => ({ kind: 'drop' });
       r.meaning.start();
       await turn(1);
-      await vi.waitFor(() => expect(r.service.calls).toHaveLength(1));
+      await vi.waitFor(() => expect(r.service.calls).toHaveLength(1), WAIT);
       await turn(900);
       expect(r.service.calls).toHaveLength(1);
       await turn(200);
-      await vi.waitFor(() => expect(r.service.calls).toHaveLength(2));
+      await vi.waitFor(() => expect(r.service.calls).toHaveLength(2), WAIT);
       await turn(4000);
       expect(r.service.calls).toHaveLength(2);
       r.service.behave = () => undefined;
       await turn(1100);
-      await vi.waitFor(() => expect(r.meaning.status()).toMatchObject({ trouble: null, ready: 9 }));
+      await vi.waitFor(() => expect(r.meaning.status()).toMatchObject({ trouble: null, ready: 9 }), WAIT);
       await r.end();
     } finally {
       vi.useRealTimers();
@@ -396,25 +397,25 @@ describe('when finding by meaning does not work, the words answer', () => {
       r.service.behave = () => ({ kind: 'status', status: 429, headers: { 'retry-after': '20' } });
       r.meaning.start();
       await turn(1);
-      await vi.waitFor(() => expect(r.meaning.status().trouble).toBe('refused'));
+      await vi.waitFor(() => expect(r.meaning.status().trouble).toBe('refused'), WAIT);
       r.service.behave = () => undefined;
       for (let i = 0; i < 15; i += 1) await turn(1000);
       expect(r.service.calls).toHaveLength(1);
       await turn(6000);
-      await vi.waitFor(() => expect(r.meaning.status()).toMatchObject({ trouble: null, ready: 9 }));
+      await vi.waitFor(() => expect(r.meaning.status()).toMatchObject({ trouble: null, ready: 9 }), WAIT);
 
       const asked = r.service.calls.length;
       r.service.behave = () => ({ kind: 'status', status: 429, headers: { 'retry-after': '99999999' } });
       await writeFile(join(r.dir, 'books', 'USER.md'), '- One more\n', 'utf8');
       r.meaning.memoryChanged();
       await turn(1);
-      await vi.waitFor(() => expect(r.meaning.status().trouble).toBe('refused'));
+      await vi.waitFor(() => expect(r.meaning.status().trouble).toBe('refused'), WAIT);
       expect(r.service.calls).toHaveLength(asked + 1);
       r.service.behave = () => undefined;
       await turn(80_000_000);
       expect(r.service.calls).toHaveLength(asked + 1);
       await turn(10_000_000);
-      await vi.waitFor(() => expect(r.meaning.status()).toMatchObject({ trouble: null, ready: 10 }));
+      await vi.waitFor(() => expect(r.meaning.status()).toMatchObject({ trouble: null, ready: 10 }), WAIT);
       await r.end();
     } finally {
       vi.useRealTimers();
@@ -462,7 +463,7 @@ describe('indexing in the background', () => {
     r.meaning.start();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(order).toEqual([]);
-    await vi.waitFor(() => expect(order).toEqual(['waits']));
+    await vi.waitFor(() => expect(order).toEqual(['waits']), WAIT);
     release();
     await r.meaning.settled();
     expect(order).toEqual(['waits', 'sends']);
@@ -478,7 +479,7 @@ describe('indexing in the background', () => {
     const turns = vi.spyOn(globalThis, 'setImmediate');
     try {
       r.meaning.start();
-      await vi.waitFor(() => expect(r.meaning.status().looked).toBe(true));
+      await vi.waitFor(() => expect(r.meaning.status().looked).toBe(true), WAIT);
       expect(turns.mock.calls.length).toBeGreaterThanOrEqual(30);
     } finally {
       clock.mockRestore();
@@ -490,7 +491,7 @@ describe('indexing in the background', () => {
     const r = await open({ files: FILES, model: LOCAL_MODEL, start: false });
     r.service.behave = () => ({ kind: 'hang' });
     r.meaning.start();
-    await vi.waitFor(() => expect(r.service.calls).toHaveLength(1));
+    await vi.waitFor(() => expect(r.service.calls).toHaveLength(1), WAIT);
     const begun = performance.now();
     await r.change((s) => (s.background.paused = true));
     // Cut off, not waited for: nothing would answer it.
@@ -508,7 +509,7 @@ describe('indexing in the background', () => {
     const r = await open({ files: many(40), model: LOCAL_MODEL, start: false });
     r.service.behave = () => ({ kind: 'hang' });
     r.meaning.start();
-    await vi.waitFor(() => expect(r.service.calls).toHaveLength(1));
+    await vi.waitFor(() => expect(r.service.calls).toHaveLength(1), WAIT);
     const begun = performance.now();
     await r.meaning.stop();
     expect(performance.now() - begun).toBeLessThan(500);

@@ -10,6 +10,7 @@ import { openSqlite } from '../../../src/agent-host/storage/sqlite';
 import { HostControlRequest, HostEvent } from '../../../src/shared/ipc';
 import { mockEmbeddings } from '../../fixtures/mockEmbeddings';
 import type { MockEmbeddings } from '../../fixtures/mockEmbeddings';
+import { WAIT } from '../../fixtures/waits';
 import { removeTempDirAsync } from '../../fixtures/platform';
 
 // The part that finds by meaning, where it sits in the agent host: started, told and stopped with it.
@@ -33,7 +34,7 @@ describe('finding by meaning in the agent host', () => {
       const found = sent.find((m) => m.type === 'rpc.result' && m['requestId'] === requestId);
       if (found === undefined) throw new Error('no answer yet');
       return found;
-    });
+    }, WAIT);
   };
   const start = (memory?: string): void => {
     sent = [];
@@ -77,7 +78,7 @@ describe('finding by meaning in the agent host', () => {
     expect((await rpc({ method: 'memory.meaningModels' }))['value']).toMatchObject({ models: [{ ref: MODEL, where: 'this-pc' }], ollamaHere: true });
 
     deliver({ type: 'settings.changed', settings: settings() });
-    await vi.waitFor(() => expect(events('memory.meaning').at(-1)?.['status']).toMatchObject({ model: null }));
+    await vi.waitFor(() => expect(events('memory.meaning').at(-1)?.['status']).toMatchObject({ model: null }), WAIT);
     expect((await rpc({ method: 'memory.meaning' }))['value']).toMatchObject({ model: null });
     expect(existsSync(join(dir, 'memory', 'vectors.sqlite'))).toBe(false);
     expect((await rpc({ method: 'memory.search', scope: 'shared', query: 'a complaint' }))['value']).toEqual([]);
@@ -112,7 +113,7 @@ describe('finding by meaning in the agent host', () => {
     start(MODEL);
     await vi.waitFor(() => expect(service.calls).toHaveLength(1), 10_000);
     await host.shutdown();
-    await vi.waitFor(() => expect(service.cutOff).toBe(1));
+    await vi.waitFor(() => expect(service.cutOff).toBe(1), WAIT);
     // SQLite takes these two away when the last connection is closed.
     expect(existsSync(join(dir, 'memory', 'vectors.sqlite'))).toBe(true);
     expect(existsSync(join(dir, 'memory', 'vectors.sqlite-wal'))).toBe(false);

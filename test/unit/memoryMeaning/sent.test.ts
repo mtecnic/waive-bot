@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MEANING_WAITS } from '../../../src/agent-host/memory/meaning';
 import { openSqlite } from '../../../src/agent-host/storage/sqlite';
 import type { MeaningModel } from '../../../src/shared/meaning';
+import { WAIT } from '../../fixtures/waits';
 import { HOSTED_MODEL, LOCAL_MODEL, rig, withClock } from './rig';
 import type { Rig, RigOptions } from './rig';
 
@@ -242,7 +243,7 @@ describe('searches and a service that is no use right now', () => {
       await vi.waitFor(async () => {
         await pass(1);
         expect(r.meaning.status().ready).toBe(4);
-      });
+      }, WAIT);
       r.service.behave = () => ({ kind: 'body', body: `{"data":[${'[],'.repeat(1000)}[]]}` });
       const sent = r.service.calls.length;
       for (let i = 0; i < 120; i += 1) {
@@ -305,7 +306,7 @@ describe('searches and a service that is no use right now', () => {
     r.service.behave = () => ({ kind: 'hang' });
     const begun = performance.now();
     const underWay = r.meaning.search('books', QUESTION);
-    await vi.waitFor(() => expect(r.service.texts()).toContain(QUESTION));
+    await vi.waitFor(() => expect(r.service.texts()).toContain(QUESTION), WAIT);
     await pause(true);
     expect(await underWay).toEqual(plain);
     expect(performance.now() - begun).toBeLessThan(1500);
