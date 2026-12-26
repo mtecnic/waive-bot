@@ -1044,6 +1044,7 @@ function registerDataIpc({ store, vault, supervisor, oauth, mailboxSecrets, conn
     const { connectorId, address } = QuickbooksPasteReq.parse(payload);
     return quickbooks.paste(connectorId, address);
   });
+  handle(IPC.connectorsQuickbooksCancel, (payload): void => quickbooks.cancel(ConnectorIdReq.parse(payload).connectorId));
   handle(IPC.connectorsQuickbooksSignOut, (payload): Promise<QuickbooksSignOutResult> => quickbooks.signOut(ConnectorIdReq.parse(payload).connectorId));
   handle(IPC.connectorsQuickbooksStatus, (payload): Promise<QuickbooksStatus> => quickbooks.status(ConnectorIdReq.parse(payload).connectorId));
   /**

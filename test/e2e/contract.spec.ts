@@ -742,6 +742,7 @@ test('phase 3: reviews, coding programs, workflows, the desktop, voice, the rela
       'connectors.quickbooksSignIn': () => w.connectors.quickbooksSignIn('Bad Id'),
       'connectors.quickbooksSignInEnds': () => w.connectors.quickbooksSignInEnds('../x'),
       'connectors.quickbooksPaste': () => w.connectors.quickbooksPaste('books', { address: 'x' }),
+      'connectors.quickbooksCancel': () => w.connectors.quickbooksCancel('Bad Id'),
       'connectors.quickbooksSignOut': () => w.connectors.quickbooksSignOut(''),
       'connectors.quickbooksStatus': () => w.connectors.quickbooksStatus(7),
       'mail.listFolders': () => w.mail.listFolders('Bad Id'),

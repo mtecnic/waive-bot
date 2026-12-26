@@ -1635,4 +1635,10 @@ Adds accounting to C8: a bot can answer "who still owes me money?" from the owne
 - *A list with fewer entries than announced* was called complete, and a report with names and no amounts passed without a word. "Save and check" called a report good that a bot could not have read.
 - *A connection could not be deleted* while the vault could not be written.
 
+**After a third look, at the turns only.** They hold: no turn stays taken, and no order of events was found in which a token outlives its sign-in. The waiting had a side effect, though: a bot that waited for more than ten seconds was told that nobody is signed in, also when its own sign-in was fine. Now it hears that there was no answer. Rarer things from that look, each with a test:
+
+- *A connection set to other books and back within a moment* could have its sign-in ended at Intuit by a "Sign out" elsewhere, or keep one the owner was told is not kept.
+- *A cancelled sign-in* could stay at Intuit with nothing in the log. The page has a Cancel of its own now, which no longer ends the sign-in of a mailbox, nor that one this.
+- *A wrong client secret that was put right* counted only after half a minute.
+
 **What stays as a limit.** Nothing has met the real Intuit; whether the pasted sign-in works for real books is the first thing to find out. With a hosted model, names, amounts and notes out of the books go to that model's service; the page says so.

@@ -1,6 +1,6 @@
 /**
  * QuickBooks sign-ins, in whatever order things happen. The owner signs in,
- * signs out and changes the books, one after another as the page allows;
+ * signs out and changes the books, one after another or all at once;
  * bots ask for a token at any moment; Intuit takes a while to answer and
  * gives a new refresh token or the same one; the vault now and then takes
  * nothing. Whatever comes of it, the page and the bots have to agree on who
@@ -29,7 +29,7 @@ const settings = (books = 'test', ids: readonly Id[] = IDS): Settings =>
   });
 const wait = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 
-async function round(seed: number, faults: boolean): Promise<string[]> {
+async function round(seed: number, faults: boolean, impatient: boolean): Promise<string[]> {
   let state = seed * 7919 + 13;
   const pick = (n: number): number => {
     state = (state * 1_103_515_245 + 12_345) & 0x7fffffff;
@@ -76,6 +76,22 @@ async function round(seed: number, faults: boolean): Promise<string[]> {
     return status.signedIn ? status.company.id : null;
   };
 
+  /** What an impatient owner does while a sign-in or a sign-out is still under way. */
+  const meanwhile = async (id: Id): Promise<void> => {
+    if (!impatient) return;
+    await wait(pick(25));
+    const what = pick(3);
+    if (what === 0) {
+      service.cancel(id);
+      log.push(`cancel ${id}`);
+    } else if (what === 1) {
+      change(settings('test', IDS.filter((entry) => entry !== IDS[pick(2)])));
+      await wait(pick(25));
+      change(settings());
+      log.push('changed and changed back meanwhile');
+    }
+  };
+
   for (let step = 0; step < STEPS; step += 1) {
     intuit.rotates = pick(2) === 0;
     full = faults && pick(4) === 0;
@@ -91,13 +107,18 @@ async function round(seed: number, faults: boolean): Promise<string[]> {
       const done = service.signIn(id);
       await expect.poll(() => intuit.landed.length, { interval: 2 }).toBe(before + 1);
       service.paste(id, intuit.landed.at(-1) ?? '');
+      const also = meanwhile(id);
       const { ok } = await done;
       log.push(`sign in ${id} to ${company.slice(-1)}: ${String(ok)}`);
-      if (ok && (await companyOf(id)) !== company) wrong.push('it says signed in, and the page says otherwise');
+      await also;
+      if (!impatient && ok && (await companyOf(id)) !== company) wrong.push('it says signed in, and the page says otherwise');
     } else if (what < 8) {
       const was = await companyOf(id);
+      const also = meanwhile(id);
       const out = await service.signOut(id);
       log.push(`sign out ${id}: ${out.atIntuit ?? 'failed'}`);
+      await also;
+      if (impatient) continue;
       if (out.ok && (await companyOf(id)) !== null) wrong.push('signed out, and still signed in');
       if (out.atIntuit === 'still-used' && was !== null && (await companyOf(id === 'second' ? 'quickbooks' : 'second')) !== was) wrong.push('it says another connection needs it, and none does');
       if (out.ok && (await secrets.resolve(id, 'reader', r.settings)).value !== null) wrong.push('a token after signing out');
@@ -113,7 +134,8 @@ async function round(seed: number, faults: boolean): Promise<string[]> {
   }
   full = false;
   await Promise.all(asked);
-  // Whoever still has something to do has had a turn when this one comes.
+  // Whoever still has something to do has had a turn when this one comes. After a change the vault is looked through first.
+  await wait(20);
   (await secrets.quickbooksTurn()).release();
 
   const kept = new Set<string>();
@@ -130,8 +152,12 @@ async function round(seed: number, faults: boolean): Promise<string[]> {
   return wrong.length === 0 ? [] : [`${String(seed)}: ${wrong.join('; ')} (${log.join(', ')})`];
 }
 
-it.each([['nothing fails', false], ['the vault takes nothing now and then', true]])('in whatever order it happens, the page, the bots and Intuit agree on who is signed in: %s', { timeout: 60_000 }, async (_name, faults) => {
+it.each([
+  ['nothing fails', false, false],
+  ['the vault takes nothing now and then', true, false],
+  ['the owner does not wait for one thing to end before the next', false, true],
+])('in whatever order it happens, the page, the bots and Intuit agree on who is signed in: %s', { timeout: 60_000 }, async (_name, faults, impatient) => {
   const wrong: string[] = [];
-  for (let first = 1; first <= 64; first += 8) wrong.push(...(await Promise.all(Array.from({ length: 8 }, (_, i) => round(first + i, faults)))).flat());
+  for (let first = 1; first <= 64; first += 8) wrong.push(...(await Promise.all(Array.from({ length: 8 }, (_, i) => round(first + i, faults, impatient)))).flat());
   expect(wrong).toEqual([]);
 });

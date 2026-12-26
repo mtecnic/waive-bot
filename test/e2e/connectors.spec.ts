@@ -830,9 +830,10 @@ test('QuickBooks: when Intuit no longer accepts the sign-in the page says so; a 
   await expect(page.getByTestId('quickbooks-address')).toHaveCount(0);
   await expect(page.getByTestId('quickbooks-sign-in')).toHaveText('Finishing at Intuit…');
   await page.getByTestId('quickbooks-sign-in-cancel').click();
-  await expect(page.getByTestId('connector-note')).toContainText('The sign-in was cancelled. Nothing was saved.');
+  await expect(page.getByTestId('quickbooks-sign-in-cancel')).toHaveText('Cancelling…');
   release();
   delete intuit.before;
+  await expect(page.getByTestId('connector-note')).toContainText('The sign-in was cancelled. Nothing was saved.');
   await expect(page.getByTestId('quickbooks-signed-in')).toHaveAttribute('data-signed-in', 'no');
   await page.getByTestId('quickbooks-sign-in').click();
   await expect.poll(() => intuit.landed.length).toBe(3);

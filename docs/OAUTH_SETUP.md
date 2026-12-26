@@ -256,7 +256,7 @@ Intuit's documentation does not mention PKCE, so this sign-in has none. What sta
 
 - An access token lasts an hour. The refresh token changes about once a day, and from then on Intuit no longer takes the one before. The app therefore writes the new one down before it uses it. If that fails, the page says so, and the app tries again each time a bot needs the books; if it is closed before that works, you have to sign in again.
 - When Intuit no longer accepts the sign-in, the page says "No longer signed in" from the moment a bot, or "Save and check", has met it. The app does not ask Intuit by itself, so before that the page cannot know.
-- Signing in, signing out and renewing wait for one another. If Intuit is not answering just then, that can take some 20 seconds.
+- Signing in, signing out and renewing wait for one another. If Intuit is not answering just then, that can take some 20 seconds, and so can Cancel once the address has been pasted.
 - After a renewal that failed the app waits half a minute before it sends the same refresh token again. Intuit warns that sending it over and over can cost the sign-in.
 - A sign-in that is not used for 100 days ends, and every sign-in ends after five years at the latest.
 - **After a restore on a second computer only one of the two stays signed in**, because each renewal ends the other one's token. Sign in again on the one you want to use.

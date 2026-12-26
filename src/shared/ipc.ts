@@ -421,6 +421,7 @@ export const IPC = {
   connectorsQuickbooksSignIn: 'connectors:quickbooksSignIn',
   connectorsQuickbooksSignInEnds: 'connectors:quickbooksSignInEnds',
   connectorsQuickbooksPaste: 'connectors:quickbooksPaste',
+  connectorsQuickbooksCancel: 'connectors:quickbooksCancel',
   connectorsQuickbooksSignOut: 'connectors:quickbooksSignOut',
   connectorsQuickbooksStatus: 'connectors:quickbooksStatus',
   mailListFolders: 'mail:listFolders',
@@ -1198,6 +1199,8 @@ export interface WaivebotApi {
     quickbooksSignInEnds(connectorId: string): Promise<OkMessage | null>;
     /** The whole address of the page the browser ended on. False with a message when it is not that address; the sign-in then goes on waiting. */
     quickbooksPaste(connectorId: string, address: string): Promise<OkMessage>;
+    /** Ends the sign-in of this connection that is under way, and no other. How it ended is what `quickbooksSignIn` answers. */
+    quickbooksCancel(connectorId: string): Promise<void>;
     quickbooksSignOut(connectorId: string): Promise<QuickbooksSignOutResult>;
     quickbooksStatus(connectorId: string): Promise<QuickbooksStatus>;
   };

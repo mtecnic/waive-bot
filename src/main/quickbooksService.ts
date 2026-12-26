@@ -41,6 +41,8 @@ export interface QuickbooksService {
   /** How the sign-in of this connection that is under way ends, or null when there is none. Starts nothing. */
   signInEnds(connectorId: string): Promise<OkMessage | null>;
   paste(connectorId: string, address: string): OkMessage;
+  /** Ends the sign-in of this connection that is under way. It counts until the sign-in is being saved. */
+  cancel(connectorId: string): void;
   signOut(connectorId: string): Promise<QuickbooksSignOutResult>;
   status(connectorId: string): Promise<QuickbooksStatus>;
 }
@@ -78,6 +80,14 @@ const FLOW_WORDS: Readonly<Record<string, string>> = {
   busy: 'Another sign-in is still waiting. Finish or cancel that one first.',
 };
 const FLOW_FAILED = 'The sign-in with Intuit could not be completed. Nothing was saved. Check the client id, the client secret and the redirect address in your Intuit app, and your internet connection, then try again.';
+
+/** For the activity log, behind why a sign-in was not kept: what became of it at Intuit when it did not end there. */
+const LEFT = { ended: '', 'still-used': '; left at Intuit, where another sign-in may need it', 'not-confirmed': '; Intuit did not confirm its end' } as const;
+const once = (signal: AbortSignal): Promise<undefined> =>
+  new Promise((done) => {
+    if (signal.aborted) done(undefined);
+    else signal.addEventListener('abort', () => done(undefined), { once: true });
+  });
 
 const CompanyReply = z.object({ CompanyInfo: z.object({ CompanyName: z.string().optional(), LegalName: z.string().optional() }) });
 
@@ -126,13 +136,13 @@ export function createQuickbooksService(deps: QuickbooksServiceDeps): Quickbooks
   };
 
   /** What the company is called; 'refused' when Intuit does not let this sign-in near it, null when it did not say. */
-  const nameOf = async (connector: QuickBooksConnector, company: string, accessToken: string, cancelled: AbortSignal): Promise<string | 'refused' | null> => {
+  const nameOf = async (connector: QuickBooksConnector, company: string, accessToken: string): Promise<string | 'refused' | null> => {
     try {
       const res = await deps.fetch(companyUrl(deps.apiBase ?? QUICKBOOKS_ORIGINS[connector.books], company), {
         headers: { authorization: `Bearer ${accessToken}`, accept: 'application/json' },
         // The token goes to the one address and nowhere it points to.
         redirect: 'error',
-        signal: AbortSignal.any([cancelled, AbortSignal.timeout(deps.requestMs ?? REQUEST_TIMEOUT_MS)]),
+        signal: AbortSignal.timeout(deps.requestMs ?? REQUEST_TIMEOUT_MS),
       });
       const json = await readCapped(res);
       // Asked to come back later is no answer about the company; every other "no" is.
@@ -149,9 +159,9 @@ export function createQuickbooksService(deps: QuickbooksServiceDeps): Quickbooks
    * The sign-in that is under way, and how it will end. An address pasted for another connection is not taken for this
    * one; and an owner who looked at something else meanwhile finds it again.
    */
-  let waiting: { connectorId: string; ends: Promise<OkMessage> } | null = null;
+  let waiting: { connectorId: string; ends: Promise<OkMessage>; stop: AbortController } | null = null;
 
-  const signInTo = async (connectorId: string): Promise<OkMessage> => {
+  const signInTo = async (connectorId: string, cancelled: AbortSignal): Promise<OkMessage> => {
     const connector = find(connectorId);
     if (connector === undefined) return { ok: false, message: QUICKBOOKS_COPY.notSaved };
     const fail = async (why: string, message: string): Promise<OkMessage> => {
@@ -166,21 +176,21 @@ export function createQuickbooksService(deps: QuickbooksServiceDeps): Quickbooks
     // function knows of, and until it is saved or ended nobody may end another one for the same company.
     const held: { turn?: QuickbooksTurn } = {};
     try {
-      const done = await deps.oauth.runPastedFlow({ ...config, returnTo: QUICKBOOKS_RETURN_TO }, async () => {
-        held.turn = await deps.secrets.quickbooksTurn();
+      const done = await deps.oauth.runPastedFlow({ ...config, returnTo: QUICKBOOKS_RETURN_TO }, cancelled, async () => {
+        // Whoever cancels does not wait for the turn. It comes all the same, and then goes straight on to the next.
+        const coming = deps.secrets.quickbooksTurn();
+        held.turn = await Promise.race([coming, once(cancelled)]);
+        if (held.turn === undefined) void coming.then((turn) => turn.release(), () => undefined);
       });
       const { turn } = held;
       if ('error' in done || turn === undefined) {
         const { error, unwanted } = 'error' in done ? done : { error: 'exchange-failed', unwanted: undefined };
-        if (unwanted !== undefined) await turn?.endAtIntuit(config, unwanted);
-        return await fail(error, FLOW_WORDS[error] ?? FLOW_FAILED);
+        const left = unwanted === undefined ? 'ended' : ((await turn?.endAtIntuit(config, unwanted)) ?? 'not-confirmed');
+        return await fail(`${error}${LEFT[left]}`, FLOW_WORDS[error] ?? FLOW_FAILED);
       }
-      const { tokens, answer, signal } = done;
+      const { tokens, answer } = done;
       /** What is not kept is ended at Intuit, unless that would end a sign-in that is kept (connectorSecrets.ts). */
-      const drop = async (why: string, message: string, known?: string): Promise<OkMessage> => {
-        await turn.endAtIntuit(config, tokens, known);
-        return fail(why, message);
-      };
+      const drop = async (why: string, message: string, known?: string): Promise<OkMessage> => fail(`${why}${LEFT[await turn.endAtIntuit(config, tokens, known)]}`, message);
       if (missingScopes(config.scopes, tokens.scopes).length > 0) return await drop('permission-missing', QUICKBOOKS_COPY.notAllowed);
       if (tokens.refreshToken === undefined) return await drop('no-refresh-token', QUICKBOOKS_COPY.notKept);
       // The company came back in the same address as the one-time code, and the code was good. Intuit has the last word on
@@ -188,11 +198,12 @@ export function createQuickbooksService(deps: QuickbooksServiceDeps): Quickbooks
       // without a company was not taken in the first place (`paste`).
       const company = QuickBooksCompanyId.safeParse(answer.get('realmId'));
       if (!company.success) return await drop('no-company', QUICKBOOKS_COPY.noCompany);
-      const name = await nameOf(connector, company.data, tokens.accessToken, signal);
+      // Not given up on when the owner cancels: only a company that is known for sure can be told from that of another sign-in.
+      const name = await nameOf(connector, company.data, tokens.accessToken);
       if (name === 'refused') return await drop('company-refused', QUICKBOOKS_COPY.wrongBooks[connector.books]);
       // Known for sure once Intuit has answered for it.
       const known = name !== null ? company.data : undefined;
-      if (signal.aborted) return await drop('cancelled', FLOW_WORDS['cancelled'] ?? FLOW_FAILED, known);
+      if (cancelled.aborted) return await drop('cancelled', FLOW_WORDS['cancelled'] ?? FLOW_FAILED, known);
       let kept: boolean;
       try {
         kept = await turn.store(connectorId, tokens, { id: company.data, ...(name !== null ? { name } : {}) }, binding, config);
@@ -210,11 +221,16 @@ export function createQuickbooksService(deps: QuickbooksServiceDeps): Quickbooks
   return {
     signIn(connectorId) {
       if (waiting !== null) return Promise.resolve({ ok: false, message: FLOW_WORDS['busy'] ?? FLOW_FAILED });
-      const ends = signInTo(connectorId).finally(() => {
+      const stop = new AbortController();
+      const ends = signInTo(connectorId, stop.signal).finally(() => {
         waiting = null;
       });
-      waiting = { connectorId, ends };
+      waiting = { connectorId, ends, stop };
       return ends;
+    },
+
+    cancel(connectorId) {
+      if (waiting?.connectorId === connectorId) waiting.stop.abort();
     },
 
     signInEnds: (connectorId) => (waiting?.connectorId === connectorId ? waiting.ends : Promise.resolve(null)),

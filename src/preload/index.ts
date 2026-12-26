@@ -291,6 +291,7 @@ const IPC: typeof SharedIpc = {
   connectorsQuickbooksSignIn: 'connectors:quickbooksSignIn',
   connectorsQuickbooksSignInEnds: 'connectors:quickbooksSignInEnds',
   connectorsQuickbooksPaste: 'connectors:quickbooksPaste',
+  connectorsQuickbooksCancel: 'connectors:quickbooksCancel',
   connectorsQuickbooksSignOut: 'connectors:quickbooksSignOut',
   connectorsQuickbooksStatus: 'connectors:quickbooksStatus',
   mailListFolders: 'mail:listFolders',
@@ -649,6 +650,9 @@ const api: WaivebotApi = {
     quickbooksSignIn: (connectorId) => ipcRenderer.invoke(IPC.connectorsQuickbooksSignIn, { connectorId }),
     quickbooksSignInEnds: (connectorId) => ipcRenderer.invoke(IPC.connectorsQuickbooksSignInEnds, { connectorId }),
     quickbooksPaste: (connectorId, address) => ipcRenderer.invoke(IPC.connectorsQuickbooksPaste, { connectorId, address }),
+    quickbooksCancel: async (connectorId) => {
+      await ipcRenderer.invoke(IPC.connectorsQuickbooksCancel, { connectorId });
+    },
     quickbooksSignOut: (connectorId) => ipcRenderer.invoke(IPC.connectorsQuickbooksSignOut, { connectorId }),
     quickbooksStatus: (connectorId) => ipcRenderer.invoke(IPC.connectorsQuickbooksStatus, { connectorId }),
   },

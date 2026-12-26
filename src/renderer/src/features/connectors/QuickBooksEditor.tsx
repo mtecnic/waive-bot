@@ -53,6 +53,8 @@ export function QuickBooksEditor({ settings, saveSettings, saved, onSaved, onClo
   const [address, setAddress] = useState('');
   /** The address was the right one; what is left of the sign-in is between the app and Intuit. */
   const [handedOver, setHandedOver] = useState(false);
+  /** Cancel was pressed. What Intuit was asked by then is still waited for, so that nothing is left there. */
+  const [cancelling, setCancelling] = useState(false);
   const [showSteps, setShowSteps] = useState(saved?.clientId === undefined);
   const [busy, setBusy] = useState<'none' | 'saving' | 'signing-in'>('none');
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
@@ -82,6 +84,7 @@ export function QuickBooksEditor({ settings, saveSettings, saved, onSaved, onClo
     async (id: string, ends: Promise<OkMessage | null>): Promise<void> => {
       watching.current = true;
       setHandedOver(false);
+      setCancelling(false);
       setBusy('signing-in');
       try {
         const result = await ends;
@@ -320,8 +323,17 @@ export function QuickBooksEditor({ settings, saveSettings, saved, onSaved, onClo
             {busy === 'signing-in' ? (handedOver ? 'Finishing at Intuit…' : 'Waiting for the address…') : signedIn ? 'Sign in again' : 'Sign in with Intuit'}
           </button>
           {busy === 'signing-in' && (
-            <button type="button" data-testid="quickbooks-sign-in-cancel" onClick={() => void window.waivebot.mail.cancelOAuth().catch(() => undefined)}>
-              Cancel
+            <button
+              type="button"
+              data-testid="quickbooks-sign-in-cancel"
+              disabled={cancelling}
+              onClick={() => {
+                if (savedId === undefined) return;
+                setCancelling(true);
+                void window.waivebot.connectors.quickbooksCancel(savedId).catch(() => setCancelling(false));
+              }}
+            >
+              {cancelling ? 'Cancelling…' : 'Cancel'}
             </button>
           )}
           {signedIn && idle && (
