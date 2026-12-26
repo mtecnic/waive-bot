@@ -284,6 +284,12 @@ describe('QuickBooks: when there is no answer', () => {
       expect(`${failed.modelText}${failed.summary}`).not.toContain('Nothing in the books');
       expect(`${failed.modelText}${failed.summary}`).not.toContain('canary words');
     }
+    // Nor is something that is no report a report with nothing in it.
+    for (const body of ['{}', '{"Header":{}}', '{"Rows":{}}', '[]', 'null', '{"Header":{"ReportName":"AgedReceivables"},"Rows":{}}', '{"Header":{"ReportName":"AgedReceivables","Option":[{"Name":"NoReportData","Value":"false"}]},"Rows":{}}']) {
+      intuit.nextAnswer = { status: 200, body };
+      const failed = await run('report', { report: 'who_owes_the_user' });
+      expect([failed.ok, failed.modelText.includes('could not be read'), failed.modelText.includes('nothing in the books')], body).toEqual([false, true, false]);
+    }
     // An empty answer is the one that means it.
     intuit.nextAnswer = { status: 200, body: '{"QueryResponse":{},"time":"x"}' };
     expect((await run('find_customers')).modelText).toContain('Nothing in the books fits this.');

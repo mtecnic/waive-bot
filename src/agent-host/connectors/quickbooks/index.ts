@@ -237,7 +237,8 @@ function reportLines(report: Report): string[] {
   return lines;
 }
 
-const empty = (report: Report): boolean => report.Rows.Row.length === 0 || (report.Header.Option ?? []).some((option) => option.Name === 'NoReportData' && option.Value === 'true');
+/** Every report says itself whether it has data. Only that counts as "nothing": one that merely arrives without rows does not. */
+const empty = (report: Report): boolean => (report.Header.Option ?? []).some((option) => option.Name === 'NoReportData' && option.Value === 'true');
 
 export function createQuickbooksHandler(options: QuickbooksHandlerOptions = {}): ConnectorKindHandler<QuickBooksConnector> {
   const now = (registered: QuickBooksConnector, deps: ConnectorDeps): QuickBooksConnector | null => {
@@ -505,6 +506,7 @@ export function createQuickbooksHandler(options: QuickbooksHandlerOptions = {}):
         if ('refusal' in opened) return opened.refusal;
         const answer = await opened.client.report(asked);
         if (!answer.ok) return problemOutput(answer.problem, label);
+        if (!empty(answer.value) && answer.value.Rows.Row.length === 0) return problemOutput({ why: 'unreadable' }, label);
         const { Header: head, Columns: columns } = answer.value;
         const basis = shown(head.ReportBasis);
         const lines = [

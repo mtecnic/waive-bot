@@ -100,10 +100,8 @@ const Row: z.ZodType<ReportRow> = z.lazy(() =>
   }),
 );
 const Report = z.object({
-  Header: z
-    .object({ ReportBasis: Text, StartPeriod: Text, EndPeriod: Text, Currency: Text, Option: z.array(z.object({ Name: Text, Value: Text }).partial()).catch([]) })
-    .partial()
-    .default({}),
+  // Every report has a heading, one without data too. An answer without it is no report, and no "nothing in the books".
+  Header: z.object({ ReportName: z.string() }).and(z.object({ ReportBasis: Text, StartPeriod: Text, EndPeriod: Text, Currency: Text, Option: z.array(z.object({ Name: Text, Value: Text }).partial()).catch([]) }).partial()),
   Columns: z.object({ Column: z.array(z.object({ ColTitle: Text }).partial()).default([]) }).default({ Column: [] }),
   Rows: z.object({ Row: z.array(Row).default([]) }).default({ Row: [] }),
 });

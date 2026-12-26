@@ -273,7 +273,7 @@ describe('restoring on another PC', () => {
       ['helper', 'ask', helper, []],
     ]);
     expect(settings.mail.sendRules.map((rule) => rule.enabled)).toEqual([false]);
-    expect(settings.connectors.map((entry) => [entry.id, entry.enabled])).toEqual([['sheets', true], ['shared', false], ['stock', false]]);
+    expect(settings.connectors.map((entry) => [entry.id, entry.enabled])).toEqual([['sheets', true], ['ledger', true], ['shared', false], ['stock', false]]);
     // Off, whatever their program is called: the last two have no place that could be missing here.
     expect(settings.mcp.servers.map((server) => [server.id, server.enabled, server.readOnlyTools, server.transport.kind === 'stdio' ? server.transport.network : 'an address'])).toEqual([
       ['tools', false, [], 'off'],
