@@ -930,6 +930,8 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
       const at = (home: string): CommandRunner => windowsSandboxRunner(log, container, { files: () => Promise.resolve([]), pythonHomes: () => Promise.resolve([home]) });
       const read = (home: string): string => `try { 'read: ' + (Get-Content -LiteralPath '${join(home, 'Lib', 'hello.txt')}' -ErrorAction Stop) } catch { 'closed' }; $null = 'python'`;
       const closed = await at(shut).run({ shell: 'powershell', command: read(shut), timeoutMs: 90_000 }, policyIn('py-shut'), never());
+      const priv = await runHostProgram({ file: join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'whoami.exe'), args: ['/priv'], cwd: base, env: hostEnvForTools, timeoutMs: 30_000 });
+      console.log(`DIAG ${priv.stdout}\n${await icacls(shut)}\n${await sddl(shut)}\n${await icacls(join(shut, 'Lib', 'hello.txt'))}\n${await sddl(open)}`);
       expect(closed, told(closed)).toMatchObject({ exitCode: 0, note: closedToolNote('Python', shut) });
       expect(closed.stdout.trim(), told(closed)).toBe('closed');
       const opened = await at(open).run({ shell: 'powershell', command: read(open), timeoutMs: 90_000 }, policyIn('py-open'), never());

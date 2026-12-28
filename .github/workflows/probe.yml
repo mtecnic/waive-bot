@@ -12,12 +12,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - part: files
-            args: test/unit/winContainerReal.test.ts -t "deleting, moving|Windows PowerShell 5.1, the one"
-          - part: python
-            args: test/unit/winContainerReal.test.ts -t "python works inside|may not open to a container"
-          - part: rest
-            args: test/unit/gitStops.test.ts test/unit/winContainer.test.ts test/unit/interpreters.test.ts test/unit/shellTool.test.ts test/unit/systemPrompt.test.ts test/unit/commandRunner.test.ts
+          - part: shut
+            args: test/unit/winContainerReal.test.ts -t "may not open to a container"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
