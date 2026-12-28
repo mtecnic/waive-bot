@@ -99,6 +99,8 @@ export const ToolUiPayload = z.discriminatedUnion('kind', [
     command: z.string(),
     exitCode: z.number().nullable(),
     timedOut: z.boolean(),
+    /** What the app itself says to the owner about this run, with a line to copy (see `CommandNote`). */
+    note: z.object({ text: z.string(), line: z.string().optional() }).optional(),
   }),
   z.object({ kind: z.literal('web'), url: z.string(), status: z.number() }),
   z.object({ kind: z.literal('subagent'), botId: z.string(), sessionId: z.string() }),

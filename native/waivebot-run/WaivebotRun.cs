@@ -26,9 +26,9 @@
 // WHAT AN APPCONTAINER DOES AND DOES NOT DO (read this before changing anything)
 //   - Files: the process CAN read the Windows folder and Program Files (those carry an entry for
 //     "ALL APPLICATION PACKAGES"). It CANNOT read the user's profile, other apps' data or other drives' folders
-//     unless this helper granted them. So a tool installed under the user profile (a per-user Node, Git or
-//     Python, the npm shims in %APPDATA%\npm) does not start in here unless the app passes its folder as a
-//     read-only grant. The app passes the folders of the tools it found; it cannot know every tool.
+//     unless this helper granted them. So a tool installed anywhere else (a per-user Node, Git or Python, the
+//     npm shims in %APPDATA%\npm, a Python in C:\Python313) does not start in here unless the app passes its
+//     folder. The app passes the folders of the tools it found; it cannot know every tool.
 //   - Profile folders: the app points USERPROFILE, APPDATA, LOCALAPPDATA, TEMP and TMP at a scratch folder of
 //     its own and lists that folder as read-write. Without a writable TEMP most programs fail early.
 //   - Network: with no capabilities the process has no network at all. With "internetClient" it may open
@@ -275,6 +275,8 @@ namespace Waivebot
     ///   env             the complete environment, as an object of strings; nothing of the helper's own is added
     ///   readWrite       folders the program may read and change (Modify, inherited by what is inside)
     ///   readOnly        folders and files the program may read and run (Read and Execute)
+    ///   readTools       folders of programs, to read and run; one that cannot be opened stays closed and ends nothing
+    ///   closedFile      where those that stayed closed are written, one full path to a line (no file when none did)
     ///   sealAll         places inside a granted folder the program must not open at all (cut off from what
     ///                   the folder hands down; see Seals)
     ///   sealWrite       places inside a granted folder the program may read but must not change
@@ -300,6 +302,11 @@ namespace Waivebot
         public Dictionary<string, string> Env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public List<string> ReadWrite = new List<string>();
         public List<string> ReadOnly = new List<string>();
+        public List<string> ReadTools = new List<string>();
+        /// <summary>Where the program folders that stayed closed are written down, for the app to read.</summary>
+        public string ClosedFile = "";
+        /// <summary>Not part of the file: the program folders that stayed closed to this start.</summary>
+        public List<string> Closed = new List<string>();
         public List<string> SealAll = new List<string>();
         public List<string> SealWrite = new List<string>();
         public List<string> Unseal = new List<string>();
@@ -389,6 +396,9 @@ namespace Waivebot
 
             request.ReadWrite = Paths(doc, "readWrite");
             request.ReadOnly = Paths(doc, "readOnly");
+            request.ReadTools = Paths(doc, "readTools");
+            request.ClosedFile = Text(doc, "closedFile", false);
+            if (request.ClosedFile.Length > 0 && !Grants.IsDrivePath(request.ClosedFile)) throw new HelperException(ExitCodes.BadRequest, "request", "\"closedFile\" is not a full path on a drive");
             request.SealAll = Paths(doc, "sealAll");
             request.SealWrite = Paths(doc, "sealWrite");
             request.Unseal = Paths(doc, "unseal");
@@ -656,6 +666,8 @@ namespace Waivebot
         public const uint GENERIC_READ = 0x80000000;
         public const uint GENERIC_WRITE = 0x40000000;
         public const uint READ_CONTROL = 0x00020000;
+        public const uint WRITE_DAC = 0x00040000;
+        public const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
         public const uint SYNCHRONIZE = 0x00100000;
         public const uint FILE_READ_ATTRIBUTES = 0x00000080;
         public const uint OPEN_EXISTING = 3;
@@ -963,7 +975,82 @@ namespace Waivebot
             if (SealList(request.SealAll, request, sid, false, "hidden", write) && !write) return true;
             if (SealList(request.SealWrite, request, sid, true, "kept unchanged", write) && !write) return true;
             if (ApplyList(request.ReadWrite, request.ProtectedRoots, sid, FileSystemRights.Modify, AccessControlType.Allow, true, "read-write", write) && !write) return true;
-            return ApplyList(request.ReadOnly, request.ProtectedRoots, sid, FileSystemRights.ReadAndExecute, AccessControlType.Allow, true, "read-only", write);
+            if (ApplyList(request.ReadOnly, request.ProtectedRoots, sid, FileSystemRights.ReadAndExecute, AccessControlType.Allow, true, "read-only", write) && !write) return true;
+            return ToolList(request, sid, write);
+        }
+
+        /// <summary>
+        /// The folders of programs, to read. Unlike every other list, one that cannot be opened ends nothing: the
+        /// access list of a folder an administrator made cannot be changed by the owner's own account, and that a
+        /// command cannot use this one program is no reason to run no command at all. Such a folder simply stays
+        /// closed, and is named in `Closed`. A folder every container may read already (an entry for "ALL
+        /// APPLICATION PACKAGES", as Program Files has) needs nothing. Where an entry may go is judged as strictly
+        /// as for the other lists.
+        /// </summary>
+        private static bool ToolList(Request request, SecurityIdentifier sid, bool write)
+        {
+            bool missing = false;
+            request.Closed.Clear();
+            foreach (string raw in request.ReadTools)
+            {
+                if (!IsFullPath(raw)) throw new HelperException(ExitCodes.Grant, "grant", "a program folder is not a full path on a drive");
+                string path;
+                try
+                {
+                    path = Normalize(raw);
+                }
+                catch (Exception err)
+                {
+                    throw new HelperException(ExitCodes.Grant, "grant", "a program folder is not a usable path (" + err.Message + ")");
+                }
+                string refusal = RefusalFor(path, request.ProtectedRoots);
+                if (refusal != null) throw new HelperException(ExitCodes.Grant, "grant", "access to \"" + path + "\" is never given to a container: " + refusal);
+                try
+                {
+                    if (!Ensure(path, AllPackages, FileSystemRights.ReadAndExecute, AccessControlType.Allow, false)) continue;
+                    if (!Ensure(path, sid, FileSystemRights.ReadAndExecute, AccessControlType.Allow, false)) continue;
+                    // Found out before anything is waited for: otherwise every start on this PC would take its turn
+                    // for a folder that cannot be opened anyway.
+                    if (!MayChangeRights(path))
+                    {
+                        request.Closed.Add(path);
+                        continue;
+                    }
+                    missing = true;
+                    if (write) Ensure(path, sid, FileSystemRights.ReadAndExecute, AccessControlType.Allow, true);
+                }
+                catch (Exception)
+                {
+                    request.Closed.Add(path);
+                }
+            }
+            return missing;
+        }
+
+        /// <summary>Whether this account may change the access list of a folder. Only asks: nothing is changed.</summary>
+        private static bool MayChangeRights(string path)
+        {
+            IntPtr handle = Native.CreateFileW(path, Native.READ_CONTROL | Native.WRITE_DAC, 7, IntPtr.Zero, Native.OPEN_EXISTING, Native.FILE_FLAG_BACKUP_SEMANTICS, IntPtr.Zero);
+            if (handle == new IntPtr(-1)) return false;
+            Native.CloseHandle(handle);
+            return true;
+        }
+
+        /// <summary>"ALL APPLICATION PACKAGES": every container is in this group. Only ever looked for, never written.</summary>
+        private static readonly SecurityIdentifier AllPackages = new SecurityIdentifier("S-1-15-2-1");
+
+        /// <summary>Writes the program folders that stayed closed where the app looks for them. Failing at that changes nothing about the start.</summary>
+        public static void TellClosed(Request request)
+        {
+            if (request.Closed.Count == 0 || request.ClosedFile.Length == 0) return;
+            try
+            {
+                File.WriteAllLines(request.ClosedFile, request.Closed.ToArray(), new UTF8Encoding(false));
+            }
+            catch (Exception)
+            {
+                // The command then fails without the app's explanation.
+            }
         }
 
         private static bool SealList(List<string> paths, Request request, SecurityIdentifier sid, bool readOnlyCopy, string what, bool write)
@@ -1648,6 +1735,7 @@ namespace Waivebot
                 // failure in either ends here: there is no path from a failed set-up to an uncontained start.
                 sid = Container.EnsureProfile(request.Container);
                 Grants.Apply(request, new SecurityIdentifier(sid));
+                Grants.TellClosed(request);
 
                 // 3: the job. Its handle is created not inheritable (no security attributes), so only this process holds it.
                 job = Native.CreateJobObjectW(IntPtr.Zero, null);
@@ -2519,7 +2607,7 @@ namespace Waivebot
     internal static class Program
     {
         /// <summary>Raised with every change to the request format or to what a mode prints. The app compares it.</summary>
-        public const string Version = "waivebot-run 5";
+        public const string Version = "waivebot-run 6";
 
         private static int Main(string[] args)
         {

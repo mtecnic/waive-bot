@@ -11,6 +11,7 @@ import { classifyCommand } from '../../src/agent-host/tools/builtin/shellClassif
 import { RefusedBeforeAsking, refusalText } from '../../src/agent-host/tools/refusals';
 import { canonicalJson } from '../../src/shared/canonical';
 import type { CommandRequest, CommandResult, RunnerCapabilities, SandboxPolicy } from '../../src/shared/sandbox';
+import { ToolUiPayload } from '../../src/shared/tools';
 import { removeTempDir } from '../fixtures/platform';
 
 const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'wb-shelltool-')));
@@ -343,6 +344,14 @@ describe('run_command: running', () => {
     expect(await runCommandTool.run(parse({ command: 'sleep 9' }), stopped.ctx)).toMatchObject({ ok: false, status: 'cancelled' });
     const cut = fixture('cut', CONTAINED, { result: { ...OK_RESULT, truncated: true } });
     expect((await runCommandTool.run(parse({ command: 'yes' }), cut.ctx)).modelText).toContain('[The output was longer than can be kept and was cut.]');
+    // What the app itself has to say about a run comes after what the program printed, marked as the app's.
+    const noted = fixture('noted', CONTAINED, { result: { ...OK_RESULT, exitCode: 1, stderr: 'Access is denied', note: { bot: 'Python is closed here.', owner: 'Open it.', line: 'icacls x' } } });
+    const told = await runCommandTool.run(parse({ command: 'python x.py' }), noted.ctx);
+    expect(told.modelText.split('\n').at(-1)).toBe('[Python is closed here.]');
+    // The owner's part goes to the card of the command, and is not in what the bot reads.
+    expect(told.modelText).not.toMatch(/Open it|icacls/);
+    expect(told.ui).toMatchObject({ kind: 'command', note: { text: 'Open it.', line: 'icacls x' } });
+    expect(ToolUiPayload.parse(told.ui)).toEqual(told.ui);
   });
 
   it('a command the runner could not start is an error with the runner’s reason; one it could not contain is a refusal (X-01)', async () => {

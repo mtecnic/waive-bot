@@ -388,12 +388,13 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
           // Timings are a convenience: losing one changes nothing about this result.
         }
       }
-      const ui = { kind: 'command' as const, command: firstLine(payload.command, 2000), exitCode: result.exitCode, timedOut: result.timedOut };
+      const ui = { kind: 'command' as const, command: firstLine(payload.command, 2000), exitCode: result.exitCode, timedOut: result.timedOut, ...(result.note !== undefined ? { note: { text: result.note.owner, ...(result.note.line !== undefined ? { line: result.note.line } : {}) } } : {}) };
       // A command that ran outside the container had the network, whatever the bot's own setting says: what it
       // printed may be what it fetched, and counts as content from outside (learned trust; tools/executor.ts).
       const meta = (exitCode: number | null): NonNullable<ToolOutput['meta']> => ({ exitCode, ...(prepared.outside ? { outside: 'content' as const } : {}) });
       const output = [...section('stdout', result.stdout), ...section('stderr', result.stderr)];
       if (result.truncated) output.push('[The output was longer than can be kept and was cut.]');
+      if (result.note !== undefined) output.push(`[${result.note.bot}]`);
 
       if (result.cancelled) {
         return { ok: false, status: 'cancelled', modelText: [refusalText('cancelled'), ...output].join('\n'), summary: 'Stopped', ui, meta: meta(null) };
