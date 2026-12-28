@@ -135,6 +135,8 @@ describe('the real execution environment (P-220)', () => {
     const plain = buildSystemPrompt(base({ capabilities: windows, shell: 'powershell' }));
     expect(plain).toContain('Commands run inside a container');
     expect(plain).toContain(CONTAINER_HABITS);
+    // What a Node script can start in there is measured in winContainerReal.test.ts.
+    expect(CONTAINER_HABITS).toMatch(/execSync, exec, spawn and fork as they are by default .*Use stdio: "inherit"/);
     expect(plain).not.toContain(NUL_CLOSED_LINE);
     const closed = buildSystemPrompt(base({ capabilities: { ...windows, nulDeviceClosed: true }, shell: 'powershell' }));
     expect(closed).toContain(NUL_CLOSED_LINE);

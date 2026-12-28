@@ -1746,3 +1746,13 @@ Until now a command with a warning sign asked at every level. The owner was aske
 **Requirement whose status changed:** SEC7 is as it was (rules in code, no model in the decision). The sentence "any command with a label asks at every level" has this one exception.
 
 **Tests.** `folderWork.test.ts` (which commands count, which container, the decision at every level, and the way from the command tool through the real inbox), `runnerFacts.test.ts` (what the main process believes about the container, and when it stops believing it), `winContainerReal.test.ts` (what a script could try to get out of the real container through Windows itself; each way is also run outside to show that it works there), `trustLevels.spec.ts` in the running app. Changed on purpose: `currentLevel.test.ts` and `trustLevels.test.ts` name the sentences of the card and of the level.
+
+## Node scripts that start another program (2026-12-28)
+
+**What was wrong.** In the Windows container a Node script that reads what another program prints never comes back: `execSync`, `spawn` and `fork` as they are by default. The bot sees a command that ran out of time, with no reason, and tries it again. It was found while measuring something else, and is as old as the container. Node makes a named pipe for this; Windows lets no contained program make one with the name Node chooses, and Node then tries the next name without end. The app cannot change either of them.
+
+**What it does now.** The bot is told, with what works in its place: letting the other program print directly (`stdio: "inherit"`), or into a file that the script reads afterwards. Worker threads and `npm run` work. README and SECURITY.md name the limit.
+
+**Requirement whose status changed:** none.
+
+**Tests.** `winContainerReal.test.ts`, on the Windows CI machine only: each of these ways in the real container, those that work and those that do not. `systemPrompt.test.ts`: that the bot is told.
