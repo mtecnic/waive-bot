@@ -1388,6 +1388,41 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     }
   });
 
+  /**
+   * Node makes a named pipe for everything it reads from a program it starts. Windows lets no contained program make
+   * one with the name Node chooses, and Node then tries the next name, without end. What works in its place is what
+   * the bot is told (`CONTAINER_HABITS`). Should the first kind work one day, that sentence can go.
+   */
+  it('a Node script reads what another program says through a file; through a pipe it waits without end', { timeout: 300_000 }, async (ctx) => {
+    if (!available()) return ctx.skip();
+    const policy = policyIn('node-children');
+    const ws = policy.workspaceRoot;
+    const script = (name: string, text: string): void => writeFileSync(join(ws, name), `const { execSync, spawn, spawnSync, fork } = require('node:child_process'); const fs = require('node:fs');\n${text}\n`);
+    script('file.js', "const out = fs.openSync('out.txt', 'w'); const r = spawnSync(process.execPath, ['-p', '6*7'], { stdio: ['ignore', out, out] }); fs.closeSync(out); console.log(`file: ${r.status} ${fs.readFileSync('out.txt', 'utf8').trim()} ${r.error ?? ''}`);");
+    script('file-later.js', "const out = fs.openSync('out2.txt', 'w'); spawn(process.execPath, ['-p', '6*7'], { stdio: ['ignore', out, out] }).on('error', (e) => console.log(`later: ${e}`)).on('exit', (code) => console.log(`later: ${code} ${fs.readFileSync('out2.txt', 'utf8').trim()}`));");
+    script('shown.js', "const r = spawnSync(process.execPath, ['-p', '6*7'], { stdio: 'inherit' }); console.log(`shown: ${r.status} ${r.error ?? ''}`);");
+    script('line.js', "execSync('echo from-cmd > out3.txt', { stdio: 'inherit' }); console.log(`line: ${fs.readFileSync('out3.txt', 'utf8').trim()}`);");
+    script('thread.js', "const { Worker } = require('node:worker_threads'); new Worker('require(\"node:worker_threads\").parentPort.postMessage(6 * 7)', { eval: true }).on('message', (m) => console.log(`thread: ${m}`));");
+    script('pipe.js', "console.log(`pipe: ${spawnSync(process.execPath, ['-p', '6*7']).stdout}`);");
+    script('pipe-later.js', "spawn(process.execPath, ['-p', '6*7']).on('error', (e) => console.log(`pipe-later: ${e}`)).stdout.on('data', (d) => console.log(`pipe-later: ${d}`));");
+    script('fork.js', "if (process.argv[2]) process.send('hello'); else fork(__filename, ['child']).on('message', (m) => { console.log(`fork: ${m}`); process.exit(0); });");
+    writeFileSync(join(ws, 'package.json'), JSON.stringify({ name: 'p', version: '1.0.0', scripts: { hello: 'node -p 6*7' } }));
+    const report: string[] = [];
+    const run = async (command: string, timeoutMs: number): Promise<CommandResult> => {
+      const result = await ps(`${command}; exit $LASTEXITCODE`, policy, timeoutMs);
+      report.push(brief(command, result));
+      return result;
+    };
+    const works = [['node file.js', 'file: 0 42'], ['node file-later.js', 'later: 0 42'], ['node shown.js', 'shown: 0'], ['node line.js', 'line: from-cmd'], ['node thread.js', 'thread: 42'], ['npm run hello', '42']] as const;
+    const said: string[] = [];
+    for (const [command] of works) said.push((await run(command, 60_000)).stdout);
+    const stuck: CommandResult[] = [];
+    for (const command of ['node pipe.js', 'node pipe-later.js', 'node fork.js']) stuck.push(await run(command, 15_000));
+    console.log(report.join('\n'));
+    works.forEach(([command, expected], at) => expect(said[at], `${command}:\n${report.join('\n')}`).toContain(expected));
+    for (const result of stuck) expect(result.timedOut, report.join('\n')).toBe(true);
+  });
+
   it('Stop during a hung command ends the whole tree, the program it started included', async (ctx) => {
     if (!available()) return ctx.skip();
     const policy = policyIn('stop');
