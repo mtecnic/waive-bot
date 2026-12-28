@@ -1679,6 +1679,18 @@ The owner reported that the levels did not change from the drop-down. In a chat 
 
 **Tests.** `currentLevel.test.ts` over the real link and the real inbox (looser, stricter, a warning sign at every level, the Bots page, a stop, and answers that cross with a change), `agentLoop.test.ts` (a plan, an action of the running step, a task of a goal), `fleet/group.test.ts`, `toolExecutor.test.ts` (asked anew is still one question), `telegramApprovals.test.ts` (and one wait), `trustLevels.spec.ts` in the running app, with a group chat. One expectation changed on purpose: `trustLevels.test.ts` had the picker of a read-only bot without a word beside it.
 
+## Commands that start at the same moment (2026-12-28)
+
+**What was wrong.** On Windows a command could be refused with "The command was not run: the protective container around it could not be set up" when others of the same bot started at the same moment, as they do when a bot works with copies of itself. Nothing ran without its container; work was not done. The helper asked Windows for the container on every start, and Windows' own function for that is not safe against itself: of 176 commands started eight at a time on the CI machine two failed, with 0x8000FFFF and 0x80070003, and in another run three of four.
+
+**What it does now.** The helper (`native/waivebot-run`) looks whether the container is there and asks Windows to make it only when it is not. Making and removing one container is done by one helper at a time. Each container has a turn of its own for that, so nobody waits for another's; the turn for access rights is a separate one, as before.
+
+**Requirement whose status changed:** none. A failed set-up still ends the start; nothing runs without the container.
+
+**Tests.** `winContainerReal.test.ts`, on the Windows CI machine only: eight commands at once, in ten containers one after the other that are new, in one that is there (in a row and after a pause), and in eight new ones side by side. The first form of it, with five new containers, failed before the change.
+
+**An independent review** found no way for the change to run a command without its container or in the wrong one. It found that one turn for all containers would have let the slow removal of one hold up the commands of every bot, and the container's check when the app starts. Hence a turn for each container.
+
 ## "Full auto" runs scripts and deletes by command (2026-12-28)
 
 Until now a command with a warning sign asked at every level. The owner was asked whether "Full auto" should run scripts and deletes in the bot's own folder without asking, was told what that gives up, and said yes, for that level only.

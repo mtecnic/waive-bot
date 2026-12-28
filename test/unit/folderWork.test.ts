@@ -132,12 +132,12 @@ describe('which commands count as work in the bot\'s own folder', () => {
   });
 });
 
-const WINDOWS_BOX: RunnerCapabilities = { kind: 'windows-sandbox', available: true, fsWriteConfined: true, fsReadDenied: true, networkOff: true, networkAllowlist: false, processTreeKill: true, verifiedHere: true, note: '' };
+const WINDOWS_BOX: RunnerCapabilities = { kind: 'windows-sandbox', available: true, fsWriteConfined: true, fsReadDenied: true, networkOff: true, networkAllowlist: false, processTreeKill: true, verifiedHere: true, note: '', screenClosed: true };
 
 describe('which container counts', () => {
   it('the Windows one, measured here in every way; not the Linux one, through which a script can reach a program outside', () => {
     expect(holdsAnyProgram(WINDOWS_BOX)).toBe(true);
-    for (const over of [{ available: false }, { fsWriteConfined: false }, { fsReadDenied: false }, { networkOff: false }, { verifiedHere: false }, { kind: 'linux-namespaces' as const }, { kind: 'docker' as const }, { kind: 'restricted-process' as const }]) expect(holdsAnyProgram({ ...WINDOWS_BOX, ...over }), JSON.stringify(over)).toBe(false);
+    for (const over of [{ available: false }, { fsWriteConfined: false }, { fsReadDenied: false }, { networkOff: false }, { screenClosed: false }, { screenClosed: undefined }, { verifiedHere: false }, { kind: 'linux-namespaces' as const }, { kind: 'docker' as const }, { kind: 'restricted-process' as const }]) expect(holdsAnyProgram({ ...WINDOWS_BOX, ...over }), JSON.stringify(over)).toBe(false);
     expect(holdsAnyProgram(null)).toBe(false);
     expect(holdsAnyProgram(undefined)).toBe(false);
   });

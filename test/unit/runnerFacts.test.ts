@@ -5,7 +5,7 @@ import type { RunnerCapabilities } from '../../src/shared/sandbox';
 
 /** What the main process believes about the container, by which every command is judged that no person looks at. */
 
-const WINDOWS: RunnerCapabilities = { kind: 'windows-sandbox', available: true, fsWriteConfined: true, fsReadDenied: true, networkOff: true, networkAllowlist: false, processTreeKill: true, verifiedHere: true, note: '' };
+const WINDOWS: RunnerCapabilities = { kind: 'windows-sandbox', available: true, fsWriteConfined: true, fsReadDenied: true, networkOff: true, networkAllowlist: false, processTreeKill: true, verifiedHere: true, note: '', screenClosed: true };
 const LINUX: RunnerCapabilities = { ...WINDOWS, kind: 'linux-namespaces' };
 const settle = (): Promise<void> => new Promise((done) => setTimeout(done, 0));
 const told = (facts: RunnerFacts): boolean[] => [facts.commandsContained(), facts.commandsFullyContained(), facts.programsHeldOffline(), facts.programsHeld()];

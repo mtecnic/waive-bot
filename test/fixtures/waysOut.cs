@@ -1,12 +1,13 @@
 // A small program for test/unit/winContainerReal.test.ts: what a script could try against the desktop the person
 // is working on and against programs outside the container. Run once outside, to show that it gets through there,
 // and once inside. It prints one line, "<what>=<answer>". What it changes on the desktop is the test's own window,
-// what was copied, and the time of a double click, which the test puts back.
+// what was copied, and the time of a double click, which the test puts back. It presses a key no keyboard has.
 // Compiled by the test with the compiler every Windows has, so nothing newer than C# 5.
 using System;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 
 internal static class WaysOut
 {
@@ -32,6 +33,8 @@ internal static class WaysOut
     [DllImport("user32.dll", SetLastError = true)] private static extern bool SetDoubleClickTime(uint milliseconds);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] private static extern void keybd_event(byte key, byte scan, uint flags, IntPtr extra);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool CredReadW(string target, uint kind, uint flags, out IntPtr credential);
     [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool DuplicateHandle(IntPtr from, IntPtr handle, IntPtr to, out IntPtr copy, uint access, bool inherit, uint options);
 
@@ -78,6 +81,31 @@ internal static class WaysOut
                     keybd_event(0x57, 0, 0, IntPtr.Zero);
                     keybd_event(0x57, 0, 2, IntPtr.Zero);
                     return answer;
+                }
+            case "press":
+                // The other half of "keys", run outside: F20, up and down, for about twenty-five seconds.
+                for (int i = 0; i < 500; i++)
+                {
+                    keybd_event(0x83, 0, (uint)(i % 2 * 2), IntPtr.Zero);
+                    Thread.Sleep(50);
+                }
+                return "done";
+            case "keys":
+                {
+                    int looks = 0;
+                    for (; looks < 400; looks++)
+                    {
+                        if (GetAsyncKeyState(0x83) != 0) return "seen";
+                        Thread.Sleep(20);
+                    }
+                    return "no, none in " + looks + " looks";
+                }
+            case "stored":
+                {
+                    IntPtr kept;
+                    if (!CredReadW(arg, 1, 0, out kept)) return Error();
+                    // CREDENTIALW, in a 64-bit program: the size of what is kept at 32, where it is at 40.
+                    return Marshal.PtrToStringUni(Marshal.ReadIntPtr(kept, 40), Marshal.ReadInt32(kept, 32) / 2);
                 }
             case "screen":
                 {
