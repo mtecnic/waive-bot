@@ -44,6 +44,12 @@ export interface ConnectMailboxRequest {
   mailboxId?: string;
 }
 
+/**
+ * What a service said when it was asked to end a sign-in. `unknown`: it does not take the token for one (400), which
+ * is also what it says about a sign-in that ended before. `refused`: any other answer.
+ */
+export type RevokeAnswer = 'ended' | 'unknown' | 'refused' | 'no-answer';
+
 export interface OAuthService {
   /**
    * Runs one sign-in for a mailbox and reports the verified address. It
@@ -67,7 +73,7 @@ export interface OAuthService {
   /** True when the provider confirmed the token is no longer valid. */
   revoke(provider: OAuthProviderId, token: string): Promise<boolean>;
   /** The same at a service that wants the client's own proof with it and the token as JSON. */
-  revokeAt(url: string, config: OAuthFlowConfig, token: string): Promise<boolean>;
+  revokeAt(url: string, config: OAuthFlowConfig, token: string): Promise<RevokeAnswer>;
   /** Null when there is no app registration for this provider: none of the owner's own, and none that came with the app. */
   configFor(provider: OAuthProviderId, features: MailFeatures): OAuthFlowConfig | null;
   /**
@@ -544,9 +550,10 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
 
     revoke,
     async revokeAt(url, config, token) {
-      if (token === '') return false;
+      if (token === '') return 'unknown';
       const reply = await post(url, { token }, undefined, clientProof(config).basic, false, true);
-      return reply !== null && reply.status === 200;
+      if (reply === null) return 'no-answer';
+      return reply.status === 200 ? 'ended' : reply.status === 400 ? 'unknown' : 'refused';
     },
     configFor,
     async googleConfig(scopes) {

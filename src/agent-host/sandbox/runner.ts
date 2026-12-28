@@ -818,7 +818,7 @@ export function windowsSandboxRunner(log: Log, container: WindowsContainer | nul
           tools = [...(await found.files()), ...python.map((home) => win32.join(home, 'python.exe'))];
           const env = withPathDirs(spec.env, python.flatMap((home) => [home, win32.join(home, 'Scripts')]));
           launch = await container.prepare(
-            { owner: policy.botId, file: spec.file, args: spec.args, cwd: spec.cwd, env, grants, open: homes, network: policy.network.mode, timeoutMs: spec.timeoutMs, signal },
+            { owner: policy.botId, file: spec.file, args: spec.args, cwd: spec.cwd, env, grants, open: homes, network: policy.network.mode, timeoutMs: spec.timeoutMs, signal, ...(request.onlyHeld === true ? { onlyHeld: true } : {}) },
             [...tools, ...(shellFile !== undefined ? [shellFile] : [])],
           );
         } catch (err) {
@@ -829,6 +829,7 @@ export function windowsSandboxRunner(log: Log, container: WindowsContainer | nul
           log(`windows container: the command was not started: ${launch.reason}`);
           if (launch.reason === NOT_PREPARED.stopped) return { ...failure(''), cancelled: true };
           if (launch.reason === NOT_PREPARED.rulesChanged) return failure(RUNNER_TEXTS.rulesChanged);
+          if (launch.reason === NOT_PREPARED.notHeld) return failure(RUNNER_TEXTS.notHeld);
           return failure(launch.reason === NOT_PREPARED.notFound ? launch.reason : RUNNER_TEXTS.notContained);
         }
         let result: CommandResult;

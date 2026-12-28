@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer as createWebServer } from 'node:http';
 import { createServer } from 'node:net';
 import type { Server } from 'node:net';
@@ -12,7 +12,7 @@ import { buildChildEnv } from '../../src/agent-host/sandbox/env';
 import { runHostProgram } from '../../src/agent-host/sandbox/hostProgram';
 import { containedDiagnosticLines, containedPowershellDiagnostics, namesPython } from '../../src/agent-host/sandbox/interpreters';
 import { spawnBounded } from '../../src/agent-host/sandbox/proc';
-import { closedToolNote, commandGrants, createCommandRunner, createHostProbe, createHostWindowsContainer, HOST_TOOLS, restrictedProcessRunner, windowsSandboxRunner } from '../../src/agent-host/sandbox/runner';
+import { closedToolNote, commandGrants, createCommandRunner, createHostProbe, createHostWindowsContainer, HOST_TOOLS, restrictedProcessRunner, RUNNER_TEXTS, windowsSandboxRunner } from '../../src/agent-host/sandbox/runner';
 import { CONTAINER_NOTES } from '../../src/agent-host/sandbox/winContainer';
 import type { CurrentRules, GrantInput, WindowsContainer } from '../../src/agent-host/sandbox/winContainer';
 import { REAL_WIN_TREE_OPS } from '../../src/agent-host/sandbox/winTree';
@@ -66,6 +66,14 @@ const told = (result?: CommandResult): string =>
 /** One result on a few lines, whole, for a failure message that lists several. */
 const brief = (what: string, result: CommandResult): string => `\n--- ${what} ---\nexit ${String(result.exitCode)}${result.timedOut ? ', timed out' : ''}, ${String(result.durationMs)} ms\nstdout: ${result.stdout.trim() || '(nothing)'}\nstderr: ${result.stderr.trim() || '(nothing)'}`;
 
+/** The .NET Framework every Windows has, with its C# compiler: the small programs of these tests are made from test/fixtures. */
+const NET = join(process.env['SystemRoot'] ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319');
+const hostEnvironment = (): Record<string, string> => Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+const compile = async (out: string, source: string, more: readonly string[] = []): Promise<void> => {
+  const made = await runHostProgram({ file: join(NET, 'csc.exe'), args: ['/nologo', '/target:exe', `/out:${out}`, ...more, resolve(__dirname, '..', 'fixtures', source)], cwd: dirname(out), env: hostEnvironment(), timeoutMs: 60_000 });
+  expect(existsSync(out), `${made.stdout}${made.stderr}`).toBe(true);
+};
+
 describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows only; needs the built helper)', { timeout: 180_000 }, () => {
   let base = '';
   let dataDir = '';
@@ -107,6 +115,14 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     tell('shell done', () => Number(/wb-diag clock: .*ended=(\d+)/.exec(stdout)?.[1]));
     tell('back', () => back);
     return steps.join(', ');
+  };
+  /** The helper as it would find another PC (test/fixtures/otherPc.cs says which there are). */
+  const otherPc = async (which: 'noDesktops' | 'ordinary'): Promise<string> => {
+    const dir = join(base, `pc-${which}`);
+    mkdirSync(dir, { recursive: true });
+    copyFileSync(HELPER, join(dir, 'real.exe'));
+    await compile(join(dir, `${which}.exe`), 'otherPc.cs');
+    return join(dir, `${which}.exe`);
   };
   const policyIn = (name: string, over: Partial<SandboxPolicy> = {}): SandboxPolicy => {
     const dir = join(base, name);
@@ -1076,15 +1092,13 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     const outside = join(dirname(ws), 'outside');
     const tag = `wbprobe${String(process.pid)}x${String(Date.now())}`;
     const system32 = join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32');
-    const hostEnv = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+    const hostEnv = hostEnvironment();
     const outsideRun = (file: string, args: string[], timeoutMs = 60_000): Promise<{ exitCode: number | null; stdout: string; stderr: string }> => runHostProgram({ file, args, cwd: ws, env: hostEnv, timeoutMs });
     const outsidePs = (line: string): Promise<{ exitCode: number | null; stdout: string; stderr: string }> => outsideRun(join(system32, 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', line]);
     const there = async (file: string, args: string[]): Promise<boolean> => (await outsideRun(join(system32, file), args)).exitCode === 0;
 
     const ways = join(ws, 'ways.exe');
-    const csc = join(process.env['SystemRoot'] ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
-    const compiled = await outsideRun(csc, ['/nologo', '/target:exe', `/out:${ways}`, resolve(__dirname, '..', 'fixtures', 'waysOut.cs')]);
-    expect(existsSync(ways), `${compiled.stdout}${compiled.stderr}`).toBe(true);
+    await compile(ways, 'waysOut.cs');
 
     // A file only a program outside the container can write: `go-<way>.cmd` says so, whoever is made to start it. The
     // first one it writes says that it was started at all: that one alone means "started, and held like the script".
@@ -1277,10 +1291,15 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     const ws = policy.workspaceRoot;
     const shown = join(dirname(ws), 'outside', 'shown.txt');
     const windows = process.env['SystemRoot'] ?? 'C:\\Windows';
-    const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+    const env = hostEnvironment();
     const probe = join(ws, 'desk.exe');
-    const compiled = await runHostProgram({ file: join(windows, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'), args: ['/nologo', '/target:exe', `/out:${probe}`, resolve(__dirname, '..', 'fixtures', 'deskProbe.cs')], cwd: ws, env, timeoutMs: 60_000 });
-    expect(existsSync(probe), `${compiled.stdout}${compiled.stderr}`).toBe(true);
+    await compile(probe, 'deskProbe.cs');
+    const recorder = join(ws, 'capture.exe');
+    const parts = (folder: string, names: string[]) => names.map((name) => `/r:${join(folder, name)}`);
+    await compile(recorder, 'captureProbe.cs', [
+      ...parts(NET, ['System.Runtime.dll', 'System.Runtime.InteropServices.WindowsRuntime.dll', 'System.Runtime.WindowsRuntime.dll']),
+      ...parts(join(windows, 'System32', 'WinMetadata'), ['Windows.Graphics.winmd', 'Windows.Foundation.winmd']),
+    ]);
     const title = `wbscreen${String(process.pid)}x${String(Date.now())}`;
     const colour = String(18 + 171 * 256 + 52 * 65_536);
     const window = spawn(
@@ -1296,24 +1315,76 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
       const number = /^window=(\d+)/m.exec(outside.stdout)?.[1] ?? '0';
       const inside = await ps(`& '${probe}' ${colour} ${title} ${number}`, policy, 120_000);
       report.push(brief('inside', inside));
-      // The container as it is on a PC that manages no desktop for it. The app must say so, and the same program, in
-      // there, must see the screen: otherwise it would show nothing that it sees none in the other.
-      const older = createHostWindowsContainer({ helperPath: HELPER, dataDir: join(base, 'older-data'), homeDir: homedir(), log, desk: 'person' });
+      // The two ways programs that record the screen use.
+      const recorded = await runHostProgram({ file: recorder, args: [colour, title], cwd: ws, env, timeoutMs: 120_000 });
+      report.push(`--- recording, outside ---\n${recorded.stdout}${recorded.stderr}`);
+      const numbers = /^numbers=(\d+ \d+)/m.exec(recorded.stdout)?.[1] ?? '0 0';
+      const recording = await ps(`& '${recorder}' ${colour} ${title} ${numbers}`, policy, 120_000);
+      report.push(brief('recording, inside', recording));
+      // The container as it is on a PC where nobody can make a desktop. The app must come to the person's by itself and
+      // say so, and the same program, in there, must see the screen: otherwise it would show nothing that it sees none in
+      // the other.
+      const older = createHostWindowsContainer({ helperPath: await otherPc('noDesktops'), dataDir: join(base, 'older-data'), homeDir: homedir(), log });
       const says = await older.checked();
       const there = await windowsSandboxRunner(log, older).run({ shell: 'powershell', command: `& '${probe}' ${colour} ${title} ${number}`, timeoutMs: 120_000 }, policy, never());
       report.push(brief('inside, on the desktop of the person', there));
+      // What was allowed without a question, because it cannot see the screen, does not start there.
+      const unasked = await windowsSandboxRunner(log, older).run({ shell: 'powershell', command: 'echo ran', onlyHeld: true }, policy, never());
       await older.reconcile(nobody);
+      expect(unasked).toMatchObject({ exitCode: null, stdout: '', stderr: RUNNER_TEXTS.notHeld });
       expect(says, told()).toMatchObject({ available: true, verifiedHere: true });
       expect(says.screenClosed).toBeUndefined();
       expect(says.note).toContain(CONTAINER_NOTES.screenOpen);
       expect(there.stdout, `inside, on the desktop of the person, the screen must be seen:\n${report.join('\n')}`).toMatch(/^screen=seen/m);
-      for (const seen of [/^screen=seen/m, /^its own picture=seen/m, /^station .*moved, screen seen/m, /^started on WinSta0\\Default=moved, screen seen/m]) expect(outside.stdout, `outside this must work, or the test shows nothing:\n${report.join('\n')}`).toMatch(seen);
+      for (const seen of [/^screen=seen/m, /^clipboard=open/m, /^its own picture=seen/m, /^station .*moved, screen seen/m, /^started on WinSta0\\Default=moved, screen seen/m]) expect(outside.stdout, `outside this must work, or the test shows nothing:\n${report.join('\n')}`).toMatch(seen);
       expect(inside.stdout, `the program did not come to its end:${told(inside)}`).toContain('done=yes');
       expect(inside.stdout, `a command saw the screen:\n${report.join('\n')}`).not.toMatch(/seen/);
       expect(inside.stdout, `a command came back to the person's desktop:\n${report.join('\n')}`).not.toMatch(/=open|=moved/);
+      expect(inside.stdout, `a program ran where it asked for the person's desktop:\n${report.join('\n')}`).not.toMatch(/^started on (?!\(the same\)).*=started/m);
+      const ways = ['a copy of the desktop', 'a recording of the monitor', 'a recording of the window'];
+      for (const way of ways) {
+        expect(recorded.stdout, `outside this must work, or the test shows nothing:\n${report.join('\n')}`).toContain(`${way}=seen`);
+        expect(recording.stdout, `a command recorded the screen, or could not try:\n${report.join('\n')}`).toMatch(new RegExp(`^${way}=no, .*0x80070005`, 'm'));
+      }
     } finally {
       window.kill();
       console.log(`[winContainerReal.test] looking at the screen:\n${report.join('\n')}`);
+    }
+  });
+
+  it('a command cannot open the desktop another bot’s command is on; one of the same bot can', { timeout: 200_000 }, async (ctx) => {
+    if (!available()) return ctx.skip();
+    const [first, second] = [policyIn('beside-first'), policyIn('beside-second')];
+    for (const policy of [first, second]) await compile(join(policy.workspaceRoot, 'desk.exe'), 'deskProbe.cs');
+    const where = join(first.workspaceRoot, 'where.txt');
+    const probe = (policy: SandboxPolicy) => join(policy.workspaceRoot, 'desk.exe');
+    const staying = ps(`& '${probe(first)}' stay '${where}'`, first, 150_000);
+    try {
+      await expect.poll(() => (existsSync(where) ? readFileSync(where, 'utf8') : ''), { timeout: 60_000 }).toMatch(/^waivebot-[0-9a-f]{32}$/);
+      const name = readFileSync(where, 'utf8');
+      const same = await ps(`& '${probe(first)}' beside ${name}`, first, 60_000);
+      const other = await ps(`& '${probe(second)}' beside ${name}`, second, 60_000);
+      const report = `${brief('the same bot', same)}\n${brief('another bot', other)}`;
+      expect(same.stdout, `where it may, it must be able to, or the test shows nothing:\n${report}`).toMatch(/^beside 1=open/m);
+      expect(other.stdout, report).toContain('done=yes');
+      expect(other.stdout, report).not.toMatch(/^beside .*=open|=started|=moved/m);
+    } finally {
+      rmSync(where, { force: true });
+      await staying;
+    }
+  });
+
+  it('for somebody who is no administrator the container passes the same check, with desktops of its own, and runs commands', { timeout: 200_000 }, async (ctx) => {
+    if (!available() || !ON_CI) return ctx.skip();
+    const policy = policyIn('ordinary');
+    const ordinary = createHostWindowsContainer({ helperPath: await otherPc('ordinary'), dataDir: join(base, 'ordinary-data'), homeDir: homedir(), log });
+    try {
+      expect(await ordinary.checked(), told()).toMatchObject({ available: true, verifiedHere: true, screenClosed: true, note: expect.stringContaining(CONTAINER_NOTES.ok) as string });
+      const result = await windowsSandboxRunner(log, ordinary).run({ shell: 'powershell', command: "Set-Content made.txt here; Get-Content made.txt; whoami /groups | Select-String 'S-1-16-|S-1-5-32-544'", timeoutMs: 60_000 }, policy, never());
+      expect(result.exitCode, told(result)).toBe(0);
+      expect(result.stdout, told(result)).toMatch(/^here/m);
+    } finally {
+      await ordinary.reconcile(nobody);
     }
   });
 

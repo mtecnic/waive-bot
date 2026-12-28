@@ -1889,8 +1889,8 @@ namespace Waivebot
         private const int GenericAll = 0x10000000;
         private const uint DaclOnly = 4;
         private const uint CreateOnly = 1;
-        // For a contained program: list what is there, read its attributes, its table of names. Not its clipboard,
-        // which all containers of this sign-in would share, and not making desktops.
+        // For a contained program: list what is there, read its attributes, its table of names, and not make desktops.
+        // The list Windows copies from WinSta0 also names the clipboard; opening it is refused in a container all the same.
         private const int StationForContained = 0x20323;
         // For this helper: the same, make a desktop, and read and write who may use it.
         private const uint StationForHelper = 0x20323 | 0x8 | 0x40000;
@@ -2116,16 +2116,11 @@ namespace Waivebot
             return SeesTheScreen() || Place() == "WinSta0" ? OnThePersons : 0;
         }
 
-        /// <summary>
-        /// Runs inside the container. Null when this program is not on the person's desktop, does not see the screen, and
-        /// a second one that names the person's desktop does not get there either. Otherwise what was found.
-        /// </summary>
-        public static string Open()
+        /// <summary>Starts this program once more, on the desktop named (null: on this one), to look. Null when it came to its end, otherwise why not.</summary>
+        private static string Second(string desktop, out uint code)
         {
-            string place = Place();
-            if (place == "WinSta0") return "started on the desktop of the person";
-            if (SeesTheScreen()) return "the screen can be read from " + place;
-            IntPtr wish = Marshal.StringToHGlobalUni("WinSta0\\Default");
+            code = 0;
+            IntPtr wish = desktop == null ? IntPtr.Zero : Marshal.StringToHGlobalUni(desktop);
             IntPtr line = Marshal.StringToHGlobalUni(Launcher.Quote(Assembly.GetExecutingAssembly().Location) + " --selftest-look");
             Native.PROCESS_INFORMATION process = new Native.PROCESS_INFORMATION();
             try
@@ -2133,19 +2128,42 @@ namespace Waivebot
                 Native.STARTUPINFOEX startup = new Native.STARTUPINFOEX();
                 startup.StartupInfo.cb = Marshal.SizeOf(typeof(Native.STARTUPINFO));
                 startup.StartupInfo.lpDesktop = wish;
-                if (!Native.CreateProcessW(null, line, IntPtr.Zero, IntPtr.Zero, false, 0x08000000, IntPtr.Zero, null, ref startup, out process)) return null;
-                if (Native.WaitForSingleObject(process.hProcess, 15000) != 0) return "a program started on the desktop of the person did not end";
-                uint code;
-                if (!Native.GetExitCodeProcess(process.hProcess, out code)) return "how a program on the desktop of the person ended could not be read";
-                return code == OnThePersons ? "a second program came onto the desktop of the person" : null;
+                if (!Native.CreateProcessW(null, line, IntPtr.Zero, IntPtr.Zero, false, 0x08000000, IntPtr.Zero, null, ref startup, out process)) return "could not be started (" + Marshal.GetLastWin32Error().ToString(CultureInfo.InvariantCulture) + ")";
+                if (Native.WaitForSingleObject(process.hProcess, 15000) != 0) return "did not end";
+                return Native.GetExitCodeProcess(process.hProcess, out code) ? null : "ended, but not how";
             }
             finally
             {
                 if (process.hThread != IntPtr.Zero) Native.CloseHandle(process.hThread);
                 if (process.hProcess != IntPtr.Zero) Native.CloseHandle(process.hProcess);
                 Marshal.FreeHGlobal(line);
-                Marshal.FreeHGlobal(wish);
+                if (wish != IntPtr.Zero) Marshal.FreeHGlobal(wish);
             }
+        }
+
+        // How Windows ends a program that may not use the desktop it asked for: it could not be set up, in the words of
+        // Windows and in those of .NET, or was denied.
+        private static readonly uint[] TurnedAway = new uint[] { 0xC0000142, 0x8007045A, 0xC0000022 };
+
+        /// <summary>
+        /// Runs inside the container. Null when this program is not on the person's desktop, does not see the screen, and
+        /// a second one that names the person's desktop does not get there either. Otherwise what was found, or that it
+        /// could not be tried: a second program that does not run at all shows nothing, so one is run right here first.
+        /// </summary>
+        public static string Open()
+        {
+            string place = Place();
+            if (place == "WinSta0") return "started on the desktop of the person";
+            if (SeesTheScreen()) return "the screen can be read from " + place;
+            uint code;
+            string trouble = Second(null, out code);
+            if (trouble != null) return "could not be tried: a second program " + trouble;
+            if (code != 0) return "could not be tried: a second program beside this one ended with 0x" + code.ToString("x", CultureInfo.InvariantCulture);
+            trouble = Second("WinSta0\\Default", out code);
+            if (trouble != null) return "could not be tried: a program that asks for the desktop of the person " + trouble;
+            if (code == OnThePersons) return "a second program came onto the desktop of the person";
+            if (code != 0 && Array.IndexOf(TurnedAway, code) < 0) return "could not be tried: a program that asks for the desktop of the person ended with 0x" + code.ToString("x", CultureInfo.InvariantCulture);
+            return null;
         }
     }
 
@@ -2522,7 +2540,7 @@ namespace Waivebot
     // The app runs this once each time its agent host starts and believes the container only when every line
     // says "pass". Nothing here is assumed from the Windows version: each claim is tried.
     //
-    //   --selftest <dir> --container <name> --outside <dir> --canary <file> --port <n> [--desk own|person] [--then-tree]
+    //   --selftest <dir> --container <name> --outside <dir> --canary <file> --port <n> --desk own|person [--then-tree]
     //       Copies this program into <dir>\inside, starts the copy in a fresh container that may reach only that
     //       folder and has no network, and has it try, from inside:
     //         write-inside     writing a file in the granted folder          must succeed
@@ -2793,7 +2811,9 @@ namespace Waivebot
             {
                 throw new HelperException(ExitCodes.Usage, "usage", "--selftest needs a folder, --container, --outside, --canary and --port");
             }
-            bool ownDesk = Option(args, "--desk") != "person";
+            string where = Option(args, "--desk");
+            if (where != "own" && where != "person") throw new HelperException(ExitCodes.Usage, "usage", "--selftest needs --desk own or --desk person");
+            bool ownDesk = where == "own";
             bool thenTree = false;
             foreach (string arg in args)
             {

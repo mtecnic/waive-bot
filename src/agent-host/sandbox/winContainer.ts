@@ -730,6 +730,8 @@ export function parseTreePids(stdout: string): [number, number] | null {
 /** Everything the probe found out, before it is turned into capabilities. */
 export interface SelfTestFacts {
   helperFound: boolean;
+  /** The desktop the test was made on. */
+  desk: ContainerDesk;
   /** The self-test's lines; empty when it could not be run. */
   lines: Map<string, SelfTestLine>;
   /** Connections the host's own loopback listener saw while the contained program tried to connect. */
@@ -821,7 +823,9 @@ export function capabilitiesFromSelfTest(facts: SelfTestFacts): RunnerCapabiliti
   }
   // Told, not judged: the container holds either way. The owner and the bot are told what does not work in it.
   const nulDeviceClosed = nulClosedInside(facts.lines);
-  const screenClosed = passed('desk');
+  // Never on the person's desktop, whatever a line says: where the app runs with no screen at all, that desktop shows
+  // none either, and the next start may be at one.
+  const screenClosed = facts.desk === 'own' && passed('desk');
   const note = [CONTAINER_NOTES.ok, ...(screenClosed ? [] : [CONTAINER_NOTES.screenOpen]), ...(nulDeviceClosed ? [CONTAINER_NOTES.nulClosed] : [])].join(' ');
   return { ...base, available: true, fsWriteConfined, fsReadDenied, networkOff, processTreeKill, verifiedHere: true, note, ...(nulDeviceClosed ? { nulDeviceClosed } : {}), ...(screenClosed ? { screenClosed } : {}) };
 }
@@ -1025,9 +1029,10 @@ export function parseRemembered(text: string, identity: CheckIdentity, shellNow:
   // not something this file ever writes.
   if (capabilities.available && (shell === null || !capabilities.verifiedHere)) return null;
   if (!capabilities.available && capabilities.verifiedHere) return null;
-  const { desk } = record;
-  if (desk !== 'own' && desk !== 'person') return null;
-  return { capabilities, shell: capabilities.available ? shell : null, aboveVisible: record.aboveVisible === true, desk, checkedAt: typeof record.checkedAt === 'string' ? record.checkedAt.slice(0, 40) : '' };
+  // Only a container with desktops of its own is used before this start's check has ended. What is started on the
+  // person's desktop stays there and sees the screen, also when the check then says that this PC manages the other.
+  if (record.desk !== 'own') return null;
+  return { capabilities, shell: capabilities.available ? shell : null, aboveVisible: record.aboveVisible === true, desk: 'own', checkedAt: typeof record.checkedAt === 'string' ? record.checkedAt.slice(0, 40) : '' };
 }
 
 export function rememberedText(identity: CheckIdentity, answer: ContainerAnswer, checkedAt: string): string {
@@ -1072,8 +1077,6 @@ export interface WindowsContainerOptions {
   trustRemembered?: boolean;
   /** TESTS ONLY: what is on the disk, for trying Windows paths on another system. */
   disk?: DiskLookup;
-  /** TESTS ONLY: the one desktop the check tries, as if this PC managed no other. */
-  desk?: ContainerDesk;
   log: Log;
 }
 
@@ -1093,6 +1096,8 @@ export interface ContainedStart {
   timeoutMs: number;
   /** Ask the helper to say on standard error when the program is running (for a program that keeps running). */
   announceReady?: boolean;
+  /** Not on the desktop of the person at the computer: it was allowed without a question because it cannot see the screen. */
+  onlyHeld?: boolean;
   /** Ends the wait for rights that are just being taken away. */
   signal?: AbortSignal;
 }
@@ -1102,6 +1107,7 @@ export const NOT_PREPARED = {
   notFound: 'The program was not found.',
   rulesChanged: 'The folders this bot may use were changed while it was at work.',
   stopped: 'Stopped before it began.',
+  notHeld: 'The container that is in force now starts programs on the desktop of the person at the computer.',
 } as const;
 
 /** What holds at the moment of asking: who a container may still be for (`containerOwners`), and what each bot may use. A bot whose rules are not known is missing, and its containers are left alone. */
@@ -1218,7 +1224,11 @@ export interface ShellCandidate {
 
 const noSignal = (): AbortSignal => new AbortController().signal;
 
-/** The check on a desktop of the program's own, and only where the container is not to be had that way, on the person's. */
+/**
+ * The check on a desktop of the program's own, and only where the container is not to be had that way, on the person's:
+ * for whatever reason, because a container that shows the screen is better than none. It holds for this start alone
+ * (`parseRemembered`), is said to the owner, and nothing that needs a closed screen goes by it.
+ */
 export async function onADeskThatWorks<T extends { answer: ContainerAnswer; complete: boolean }>(check: (desk: ContainerDesk) => Promise<T>): Promise<T> {
   const own = await check('own');
   if (own.answer.capabilities.available || !own.complete) return own;
@@ -1423,6 +1433,8 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
   };
 
   const prepare = async (start: ContainedStart, tools: readonly string[], desk: ContainerDesk = inForce?.desk ?? 'own'): Promise<ContainedLaunch> => {
+    // `desk` is settled for this start here: an answer that changes while it waits below does not move it.
+    if (start.onlyHeld === true && desk !== 'own') return { ok: false, reason: NOT_PREPARED.notHeld };
     // Windows only: a bare name is found through PATH and PATHEXT, and a .cmd file becomes cmd.exe with one
     // finished line, exactly as for an uncontained start (winCommand.ts). A CmdLineError is the caller's to report.
     const lookup = hostSpawnLookup(start.env, start.cwd);
@@ -1701,18 +1713,16 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
    * The self-test of this start. Where nothing runs on a desktop of its own, it is made once more on the person's: the
    * container then holds as it did before there were such desktops, and says that the screen is open.
    */
-  const runCheck = async (): Promise<{ answer: ContainerAnswer; complete: boolean }> => {
-    if (options.desk !== undefined) return await checkOn(options.desk);
-    return await onADeskThatWorks((desk) => {
+  const runCheck = (): Promise<{ answer: ContainerAnswer; complete: boolean }> =>
+    onADeskThatWorks((desk) => {
       if (desk === 'person') log('windows container: the check is made again on the desktop of the person at the computer');
       return checkOn(desk);
     });
-  };
 
   /** The whole self-test. `complete` is false when it could not be run (the helper did not start, a step threw): such a result is never written down. */
   const checkOn = async (desk: ContainerDesk): Promise<{ answer: ContainerAnswer; complete: boolean }> => {
     const began = Date.now();
-    const facts: SelfTestFacts = { helperFound: existsSync(helperPath), lines: new Map(), listenerConnections: 0, tree: null, shell: null, shellsTried: [] };
+    const facts: SelfTestFacts = { helperFound: existsSync(helperPath), desk, lines: new Map(), listenerConnections: 0, tree: null, shell: null, shellsTried: [] };
     if (!facts.helperFound) return { answer: { capabilities: capabilitiesFromSelfTest(facts), shell: null, aboveVisible: false, desk }, complete: false };
     let dir: string | undefined;
     let shellFound: ContainedShell | null = null;
@@ -1817,7 +1827,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
       .catch((err: unknown) => {
         // Nothing above is meant to throw. If it does, the answer is "not used", never a question left open.
         log('windows container: the check failed', err);
-        const failed: ContainerAnswer = { capabilities: capabilitiesFromSelfTest({ helperFound: true, lines: new Map(), listenerConnections: 0, tree: null, shell: null, shellsTried: [], problem: 'its check could not be run' }), shell: null, aboveVisible: false, desk: 'own' };
+        const failed: ContainerAnswer = { capabilities: capabilitiesFromSelfTest({ helperFound: true, desk: 'own', lines: new Map(), listenerConnections: 0, tree: null, shell: null, shellsTried: [], problem: 'its check could not be run' }), shell: null, aboveVisible: false, desk: 'own' };
         adopt(failed, 'the failed check');
         return failed;
       });
