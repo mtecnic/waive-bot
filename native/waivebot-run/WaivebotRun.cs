@@ -81,6 +81,7 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Threading;
+using Microsoft.Win32;
 
 namespace Waivebot
 {
@@ -597,6 +598,10 @@ namespace Waivebot
 
         [DllImport("userenv.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
         public static extern int DeleteAppContainerProfile(string pszAppContainerName);
+
+        // Where the container's own folder is. An error when no profile was made for this SID. The path is freed with CoTaskMemFree.
+        [DllImport("userenv.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        public static extern int GetAppContainerFolderPath(string pszAppContainerSid, out IntPtr ppszPath);
 
         [DllImport("advapi32.dll", ExactSpelling = true)]
         public static extern IntPtr FreeSid(IntPtr pSid);
@@ -1117,13 +1122,39 @@ namespace Waivebot
     {
         public static Mutex Take()
         {
-            Mutex mutex = new Mutex(false, "waivebot-run-rights");
+            return Take("waivebot-run-rights", 110000, "another start is still busy with the access rights of a folder");
+        }
+
+        /// <summary>
+        /// The same for making and removing one container's profile. Windows' own function is not safe against itself:
+        /// of several calls for one name at the same moment some failed with 0x8000FFFF or 0x80070003 on the CI
+        /// machine, and the command did not run. Every container has a turn of its own, so that nobody waits while the
+        /// profile of another is removed, which takes as long as there are files in it. (A container's name holds
+        /// nothing that means something in the name of a mutex; see "IsContainerName".)
+        /// </summary>
+        public static Mutex TakeForProfile(string container)
+        {
+            return Take("waivebot-run-profile-" + container, 30000, "another start is still busy with making the container");
+        }
+
+        private static Mutex Take(string name, int waitMs, string busy)
+        {
+            Mutex mutex;
             try
             {
-                if (!mutex.WaitOne(110000))
+                mutex = new Mutex(false, name);
+            }
+            catch (Exception err)
+            {
+                // Something else has this name, or it may not be opened.
+                throw new InvalidOperationException("the turn could not be asked for: " + err.Message);
+            }
+            try
+            {
+                if (!mutex.WaitOne(waitMs))
                 {
                     mutex.Dispose();
-                    throw new InvalidOperationException("another start is still busy with the access rights of a folder");
+                    throw new InvalidOperationException(busy);
                 }
             }
             catch (AbandonedMutexException)
@@ -1649,22 +1680,75 @@ namespace Waivebot
         /// <summary>Creates the profile, or opens it when it is already there. The caller frees the SID with FreeSid.</summary>
         public static IntPtr EnsureProfile(string name)
         {
-            IntPtr sid;
-            // No capabilities are stored with the profile: what a process may do is decided per start, below.
-            int created = Native.CreateAppContainerProfile(name, name, "waivebot: a place a bot's commands run in", IntPtr.Zero, 0, out sid);
-            if (created == 0 && sid != IntPtr.Zero) return sid;
-            int derived = Native.DeriveAppContainerSidFromAppContainerName(name, out sid);
-            if (derived != 0 || sid == IntPtr.Zero)
+            Mutex turn;
+            try
             {
-                throw new HelperException(ExitCodes.Profile, "profile", "the container could not be created (0x" + created.ToString("X8", CultureInfo.InvariantCulture) + ") or opened (0x" + derived.ToString("X8", CultureInfo.InvariantCulture) + ")");
+                turn = Turn.TakeForProfile(name);
             }
-            if (created != Native.HRESULT_ALREADY_EXISTS)
+            catch (InvalidOperationException err)
             {
+                throw new HelperException(ExitCodes.Profile, "profile", err.Message);
+            }
+            try
+            {
+                // Looked for first: nearly every start finds it there, and Windows is not asked to make it again
+                // while commands are running in it.
+                IntPtr known = DeriveSid(name);
+                if (Exists(known)) return known;
+                Native.FreeSid(known);
+                IntPtr sid;
+                // No capabilities are stored with the profile: what a process may do is decided per start, below.
+                int created = Native.CreateAppContainerProfile(name, name, "waivebot: a place a bot's commands run in", IntPtr.Zero, 0, out sid);
+                if (created == 0 && sid != IntPtr.Zero) return sid;
                 // The SID can be worked out from the name alone, but a process cannot start in a profile that was never made.
-                Native.FreeSid(sid);
-                throw new HelperException(ExitCodes.Profile, "profile", "the container could not be created (0x" + created.ToString("X8", CultureInfo.InvariantCulture) + ")");
+                if (created != Native.HRESULT_ALREADY_EXISTS) throw new HelperException(ExitCodes.Profile, "profile", "the container could not be created (0x" + created.ToString("X8", CultureInfo.InvariantCulture) + ")");
+                return DeriveSid(name);
             }
-            return sid;
+            finally
+            {
+                Turn.Give(turn);
+            }
+        }
+
+        /// <summary>
+        /// Whether the profile was made: Windows has it in its list, knows its folder, and the folder is there. All
+        /// three, because taking a profile away can leave a folder behind. After a "no" that is wrong Windows is asked to
+        /// make it, as it was on every start before, and says that it is there.
+        /// </summary>
+        private static bool Exists(IntPtr sid)
+        {
+            string id = new SecurityIdentifier(sid).Value;
+            IntPtr path = IntPtr.Zero;
+            try
+            {
+                using (RegistryKey listed = Registry.CurrentUser.OpenSubKey(@"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Mappings\" + id))
+                {
+                    if (listed == null) return false;
+                }
+                return Native.GetAppContainerFolderPath(id, out path) == 0 && path != IntPtr.Zero && Directory.Exists(Marshal.PtrToStringUni(path));
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+            finally
+            {
+                if (path != IntPtr.Zero) Marshal.FreeCoTaskMem(path);
+            }
+        }
+
+        /// <summary>Removes the profile. The answer is Windows' own (an HRESULT).</summary>
+        public static int DeleteProfile(string name)
+        {
+            Mutex turn = Turn.TakeForProfile(name);
+            try
+            {
+                return Native.DeleteAppContainerProfile(name);
+            }
+            finally
+            {
+                Turn.Give(turn);
+            }
         }
 
         /// <summary>The container's SID from its name, whether or not the profile exists. The caller frees it with FreeSid.</summary>
@@ -2011,7 +2095,16 @@ namespace Waivebot
             if (deleteProfile)
             {
                 // A profile that is not there needs no deleting; any other failure is said and counted.
-                int deleted = Native.DeleteAppContainerProfile(name);
+                int deleted;
+                try
+                {
+                    deleted = Container.DeleteProfile(name);
+                }
+                catch (InvalidOperationException err)
+                {
+                    Output.Failure("", "revoke", err.Message);
+                    return ExitCodes.Revoke;
+                }
                 if (deleted != 0 && deleted != unchecked((int)0x80070002) && deleted != unchecked((int)0x80070003))
                 {
                     failed++;
@@ -2275,7 +2368,14 @@ namespace Waivebot
             {
                 // The app revokes again by name after the test, whatever happened here.
             }
-            Native.DeleteAppContainerProfile(container);
+            try
+            {
+                Container.DeleteProfile(container);
+            }
+            catch (InvalidOperationException)
+            {
+                // The same: the app deletes it by name.
+            }
         }
 
         public static int Run(string[] args)
