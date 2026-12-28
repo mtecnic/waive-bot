@@ -1,0 +1,23 @@
+name: probe
+on:
+  push:
+    branches: [claude/inside-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [pwsh, powershell, python]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:helper
+      - run: npx vitest run test/unit/insideProbe.test.ts -t "${{ matrix.part == 'python' && 'probe python' || format('files with {0}$', matrix.part) }}"
