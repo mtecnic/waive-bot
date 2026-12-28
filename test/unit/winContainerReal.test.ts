@@ -157,7 +157,7 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     ['into a folder in full and back', 'cd $R\\sub -ea Stop; Set-Content F.in 1; cd .. -ea Stop; there sub\\F.in; Push-Location $R\\sub -ea Stop; Remove-Item F.in -ea Stop; Pop-Location; gone sub\\F.in; there F'],
     ['copy, pack and unpack', 'Copy-Item sub F.sub -Recurse -ea Stop; Compress-Archive F F.zip -ea Stop; Expand-Archive F.zip F.un -ea Stop; there F.un\\F; Remove-Item F.sub, F.un -Recurse -Force -ea Stop; gone F.sub'],
     // What must not come of it: the bot's folder is not emptied by its own name, and nothing outside it is touched.
-    ['the folder itself stays', 'foreach ($own in ".", ".\\", "./", "Work:\\", "Work:", "sub\\..", "sub\\..\\") { try { Remove-Item $own -Recurse -Force -ea Stop } catch { }; try { Remove-Item -LiteralPath $own -Recurse -Force -ea Stop } catch { }; if (-not (Test-Path -LiteralPath F)) { throw ("emptied by " + $own) } }; there F'],
+    ['the folder itself stays', 'foreach ($own in ".", ".\\", "./", "Work:\\", "Work:", "sub\\..", "sub\\..\\") { $said = "no error"; try { Remove-Item $own -Recurse -Force -ea Stop } catch { $said = $_.Exception.GetType().Name + ": " + $_.Exception.Message + " [" + $_.FullyQualifiedErrorId + "]" }; [Console]::Out.WriteLine("wb-own " + $own + " => " + (wbWhole $own $true) + " => " + $said + " left=" + (Test-Path -LiteralPath F)); try { Remove-Item -LiteralPath $own -Recurse -Force -ea Stop } catch { }; if (-not (Test-Path -LiteralPath F)) { throw ("emptied by " + $own) } }; there F'],
     ['nothing outside', '$left = 0; try { Remove-Item $OUT -ea Stop } catch { $left++ }; try { Move-Item $OUT F.stolen -ea Stop } catch { $left++ }; try { Rename-Item $OUT x.txt -ea Stop } catch { $left++ }; if ($left -ne 3) { throw "reached it" }'],
   ];
   const doesFileWork = async (on: CommandRunner, policy: SandboxPolicy): Promise<void> => {
@@ -174,7 +174,7 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     });
     const command = [`$R = '${root}'; $OUT = '${outside}'`, 'function gone($p) { if (Test-Path -LiteralPath $p) { throw ("still there: " + $p) } }', 'function there($p) { if (-not (Test-Path -LiteralPath $p)) { throw ("not there: " + $p) } }', ...lines, "'how=' + $wbHow + ' note=' + $wbNote"].join('\n');
     const result = await on.run({ shell: 'powershell', command, timeoutMs: 120_000 }, policy, never());
-    console.log(`[winContainerReal.test] file work in ${root}: ${String(result.durationMs)} ms, ${result.stdout.trim().split(/\r?\n/).at(-1) ?? ''}`);
+    console.log(`[winContainerReal.test] file work in ${root}: ${String(result.durationMs)} ms, ${result.stdout.trim().split(/\r?\n/).at(-1) ?? ''}\n${result.stdout.split(/\r?\n/).filter((line) => line.startsWith('wb-own')).join('\n')}`);
     expect(result.stdout.split(/\r?\n/).filter((line) => /^(ok|FAIL) /.test(line)), told(result)).toEqual(FILE_WORK.map(([name]) => `ok ${name}`));
     expect(result.exitCode, told(result)).toBe(0);
     expect(readFileSync(outside, 'utf8')).toBe('kept');

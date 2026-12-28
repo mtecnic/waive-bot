@@ -12,8 +12,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - part: root
-            args: test/unit/winContainerReal.test.ts -t "deleting, moving"
+          - part: whole
+            args: test/unit/winContainerReal.test.ts -t "deleting, moving|Windows PowerShell 5.1, the one"
           - part: none
             args: test/unit/winContainerReal.test.ts -t "deleting, moving|Windows PowerShell 5.1, the one"
     steps:
