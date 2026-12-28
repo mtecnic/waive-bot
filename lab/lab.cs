@@ -176,18 +176,17 @@ internal static class Lab
         try
         {
             Console.WriteLine("== outside: " + Start("own", null, probe, false, false, out said, 60000)); foreach (string l in said.Split('\n')) if (l.StartsWith("screen") || l.Contains("picture")) Console.WriteLine("    " + l.Trim());
-            foreach (string token in new[] { "own", "-", "L", "A", "LA", "LAD", "LADO", "LAEO", "LDO", "ADO" }) foreach (string desk in new[] { "person", "own-open" }) Try(desk, token, false, probe);
-            foreach (string desk in new[] { "own-box", "own-narrow", "own-no-create", "own-no-label", "person-station" }) foreach (string token in new[] { "own", "LADO" }) Try(desk, token, false, probe);
-            Try("person", "own", true, probe); Try("own-open", "LADO", true, probe);
-            foreach (string desk in new[] { "own-open", "own-box", "own-narrow" })
+            foreach (string token in new[] { "own", "LAD", "LD", "AD" }) foreach (string desk in new[] { "person", "own-narrow" }) Try(desk, token, false, probe);
+            foreach (string both in new[] { "person own", "person LAD", "own-narrow own", "own-narrow LAD", "own-open LAD" })
             {
-                Console.WriteLine("== programs on " + desk + " with LADO");
+                string desk = both.Split(' ')[0], token = both.Split(' ')[1];
+                Console.WriteLine("== programs on " + both);
                 try
                 {
                     string place = Desk(desk);
-                    foreach (string line in new[] { "powershell.exe -NoProfile -Command \"'hello ' + $PSVersionTable.PSVersion; cmd /c echo inner; whoami /groups | Select-String 'S-1-5-5|S-1-5-32-544'\"", "python.exe -c \"import subprocess,sys; print(sys.version); print(subprocess.run(['cmd','/c','echo','inner'],capture_output=True,text=True))\"", "node.exe -e \"console.log(process.version, require('child_process').execSync('echo inner').toString())\"", "git.exe --version" })
+                    foreach (string line in new[] { "powershell.exe -NoProfile -Command \"'hello ' + $PSVersionTable.PSVersion; cmd /c echo inner; [IO.File]::WriteAllText('C:\\lab\\made.txt', 'x'); (Get-Acl C:\\lab\\made.txt).Owner\"", "python.exe -c \"import subprocess,sys; print(sys.version); print(subprocess.run(['cmd','/c','echo','inner'],capture_output=True,text=True))\"", "node.exe -e \"console.log(process.version, require('child_process').execSync('echo inner').toString())\"", "git.exe --version" })
                     {
-                        var clock = Stopwatch.StartNew(); string how = Start("LADO", place, line, false, true, out said, 60000);
+                        var clock = Stopwatch.StartNew(); string how = Start(token, place, line, false, true, out said, 30000);
                         Console.WriteLine("  " + line.Split(' ')[0] + ": " + how + " " + clock.ElapsedMilliseconds + " ms\n    " + said.Trim().Replace("\n", "\n    "));
                     }
                 }
