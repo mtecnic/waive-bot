@@ -21,6 +21,8 @@ import {
   savedBotId,
   PRESET_COPY,
   PRESET_ORDER,
+  LEVEL_NOT_SAVED,
+  levelUnchangedYet,
   syncedFolderNote,
   TOOL_COPY,
   toggleToolName,
@@ -601,6 +603,12 @@ export function BotsView() {
               <span className="muted" data-testid="bot-preset-hint">
                 {PRESET_COPY[draft.preset].hint}
               </span>
+              {/* Leaving the page without Save keeps the old level, and the chat then shows that one. */}
+              {!isNew && draft.preset !== (settings.bots.find((bot) => bot.id === draft.id)?.preset ?? draft.preset) && (
+                <strong className="bot-level-unsaved" data-testid="bot-level-unsaved">
+                  {LEVEL_NOT_SAVED}
+                </strong>
+              )}
               {/* Learned trust, for this bot only. Absent in the file means on; the box is only stored when it is unticked. */}
               <label className="bot-check">
                 <input
@@ -621,6 +629,7 @@ export function BotsView() {
                 // Asked once per bot and level. Nothing in the form has changed yet; "No" leaves it exactly as it was.
                 <div className="bot-level-confirm" role="alertdialog" aria-label={`Confirm ${PRESET_COPY[levelAsked].label}`} data-testid="bot-level-confirm" data-level={levelAsked}>
                   <p data-testid="bot-level-question">{TRUST_CONFIRM_COPY[levelAsked].question(draft.name.trim() === '' ? 'this bot' : draft.name.trim())}</p>
+                  <strong data-testid="bot-level-unchanged">{levelUnchangedYet(draft.preset)}</strong>
                   <div className="row">
                     <button type="button" className="primary" data-testid="bot-level-yes" onClick={() => applyLevel(levelAsked, levelAsked)}>
                       {TRUST_CONFIRM_COPY[levelAsked].yes}

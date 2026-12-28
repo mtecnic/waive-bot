@@ -135,6 +135,7 @@ import type { ContextBudget, ContextBudgetInput } from './context/budget';
 import type { RenderRequestInput } from './context/requestRenderer';
 import type { Retention, RetentionThresholds } from './context/retention';
 import type { SystemPromptInput } from './context/systemPrompt';
+import type { LevelChanges } from './loop/currentLevel';
 import type { Nudger } from './loop/nudges';
 import type { Presummariser } from './context/presummary';
 import type { EngineService } from './engines/service';
@@ -974,8 +975,9 @@ export interface SubagentReport {
 export interface HostServices {
   approvals: {
     /**
-     * `onWaiting` is called, at most once, when the main process has put the request to a person: with the id
-     * it waits under in the approvals inbox. A request answered at once (by a rule, a standing permission, a
+     * `onWaiting` is called when the main process has put the request to a person: with the id it waits under in
+     * the approvals inbox. Once, or again with a new id where the owner chose another level meanwhile and the
+     * request had to be made anew (loop/currentLevel.ts). A request answered at once (by a rule, a standing permission, a
      * refusal, or by being queued for later) never calls it. It is for what the conversation shows; the answer
      * is only ever what the promise resolves to.
      */
@@ -1402,6 +1404,8 @@ export interface AgentLoopDeps {
 }
 
 export interface LoopExtras {
+  /** Says when the owner chose another level, so that a request waiting for them is asked again at that one. */
+  levelChanges?: LevelChanges;
   /** Where the retention marks of a conversation are kept between turns, so the request prefix stays the same. */
   marks?: { read(sessionId: string): Promise<string | null>; write(sessionId: string, json: string): Promise<void> };
   /** Reports how full the context is for a task, for the meters bar and for the result caps. */

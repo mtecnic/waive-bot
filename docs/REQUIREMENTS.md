@@ -1659,3 +1659,18 @@ Until now the container for commands had only run on the hosted Windows machine 
 **Requirement whose status changed:** none.
 
 **Tests.** `winContainerReal.test.ts`, which only the Windows job runs: 25 kinds of everyday work with files, in PowerShell 7 and in Windows PowerShell 5.1; Python by both names; a program folder that cannot be opened, and one that is open to every container; a protected place inside one, over several commands. `gitStops.test.ts` with the real Git on every system. That Git runs inside the container could not be tried there: on that machine the NUL device is closed inside, and Git runs outside after a yes. The rest in `winContainer.test.ts`, `interpreters.test.ts`, `shellTool.test.ts`, `appNote.test.ts` and `systemPrompt.test.ts`. **Existing tests changed** in `winContainer.test.ts`, because the folders of programs are now a list of their own in the plan of a start and in the request to the helper.
+
+## A level that is chosen counts at once (2026-12-28)
+
+The owner reported that the levels did not change from the drop-down. The drop-down itself did what it should, by mouse and by keyboard, but in several places a choice had no effect that could be seen:
+
+- **While a question waited, a new level did nothing for it.** The level was read at the start of each step of the bot, so the question on the screen and the other actions of the same reply still went by the level that had just been left. Choosing "Auto inside its folder" because of the question is the most natural moment to do it. Now the waiting request is withdrawn and made again at the new level, and the main process judges it from the start: a file change then runs, a command with a warning sign asks again, and "Read only" refuses it. The same goes for a level saved on the Bots page, in a chat that has none of its own.
+- **"Trusted" and "Full auto" ask once whether that is meant**, and until the answer the drop-down shows the old level. That looked like nothing had happened. The question now says "Not changed yet", with the level that still counts.
+- **On the Bots page a level counts once it is saved.** Leaving the page without "Save" kept the old one, and nothing said so. Now the page says it under the level.
+- **Some things ask at every level**, "Full auto" included: a command with a warning sign, and Git outside the container on Windows. The card of such a command now says that. Which commands these are has not changed.
+
+**Requirement whose status changed:** none. M9 (one inbox) and SEC7 (no model in the decision) are as they were: only the owner's own choice in the app's window makes a request be judged again, and it is judged by the same table.
+
+**What stays as it was.** A level chosen in a chat is for that chat; a new chat starts at its bot's level. A helper a bot starts works at its own level. A mail waiting to be sent asks whatever the level is.
+
+**Tests.** `currentLevel.test.ts` against the real inbox (looser, stricter, a warning sign at every level, the Bots page, a stop), `agentLoop.test.ts` (a plan, and an action of the running step), `toolExecutor.test.ts` (asked anew is still one question), `trustLevels.spec.ts` in the running app. No existing test changed what it expects.

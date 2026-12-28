@@ -29,6 +29,17 @@ export const FINDING_LABELS: Record<ShellFinding, string> = {
 /** Said on the card of a command that leaves the container on the owner's yes (a Git command on Windows). */
 export const OUTSIDE_CONTAINER_LABEL = 'This runs outside the protective container, so it can read and change whatever your account can';
 
+/**
+ * Whether a request asks because of what it does and not because of the level: a command with a warning sign, and
+ * one that leaves the container (main/approvals/rules.ts, `mustAlwaysAsk`, which decides; this only chooses words).
+ * Said on the card, because an owner who has just picked a looser level otherwise only sees that it still asks.
+ */
+export function asksAtEveryLevel(item: Pick<ApprovalItem, 'findings' | 'facts'>): boolean {
+  return (item.findings ?? []).length > 0 || item.facts?.outsideContainer === true;
+}
+
+export const EVERY_LEVEL_NOTE = 'A command like this asks at every level, \u201cFull auto\u201d too.';
+
 /** Whether a request is asked about every single time, with no "for this task" and no "always": the main process honours neither for it. */
 export function askedEveryTime(item: Pick<ApprovalItem, 'kind' | 'facts'> & { action?: ApprovalItem['action'] }): boolean {
   return item.kind === 'engine-run' || item.kind === 'desktop' || item.action === 'home-secure' || item.action === 'sheet-write' || item.facts?.outsideContainer === true;

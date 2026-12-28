@@ -377,6 +377,76 @@ test('Full auto: "I accept this risk for this bot" stops the asking for that bot
   expect(answers(dir, 'network')).toEqual(['asked', 'allowed-once', 'allowed-by-rule', 'asked', 'allowed-once', 'asked', 'allowed-once']);
 });
 
+test('a level chosen while a question waits counts for that question and for the rest of the same reply; what always asks goes on asking', async () => {
+  const { page, dir, workspaceDir, server } = await launch({
+    hostOverrides: { forceRunner: 'restricted-process' },
+    bot: { tools: ['write_file', 'run_command'], memoryScope: 'none' },
+    server: {
+      script: [
+        { toolCalls: ['a.txt', 'b.txt', 'c.txt'].map((path) => ({ name: 'write_file', args: { path, content: path } })) },
+        { text: 'Wrote three.' },
+        { toolCalls: [{ name: 'write_file', args: { path: 'd.txt', content: 'd' } }] },
+        { text: 'Did not write d.' },
+        { toolCalls: [{ name: 'write_file', args: { path: 'e.txt', content: 'e' } }] },
+        { text: 'Wrote e.' },
+      ],
+    },
+  });
+  await waitForPicker(page, 'mock/mock-model');
+  const asking = page.getByTestId('chat-permission-mode');
+  await send(page, 'Write three files');
+  await expect(page.getByTestId('approvals-badge')).toBeVisible({ timeout: 30_000 });
+  expect(readWorkspaceFile(workspaceDir, 'a.txt')).toBeNull();
+
+  // Picked while the question is on screen: it goes away by itself, and so do the other two of that reply.
+  await asking.selectOption('auto');
+  await done(page, 0, 'Wrote three.');
+  expect(['a.txt', 'b.txt', 'c.txt'].map((path) => readWorkspaceFile(workspaceDir, path))).toEqual(['a.txt', 'b.txt', 'c.txt']);
+  await expect(page.getByTestId('approvals-badge')).toHaveCount(0);
+  expect(answers(dir, 'write').filter((status) => status === 'allowed-by-rule')).toHaveLength(3);
+  expect(answers(dir, 'write').some((status) => status.startsWith('allowed-once'))).toBe(false);
+
+  // The other way round: turned down to "Read only" while a question waits, it is refused.
+  await asking.selectOption('ask');
+  await send(page, 'Write d');
+  await expect(page.getByTestId('approvals-badge')).toHaveText('1', { timeout: 30_000 });
+  await asking.selectOption('locked');
+  await done(page, 1, 'Did not write d.');
+  expect(readWorkspaceFile(workspaceDir, 'd.txt')).toBeNull();
+
+  // Saved on the bot's page while a question waits in a chat that has no level of its own.
+  await page.getByTestId('new-chat').click();
+  await expect(asking).toHaveValue('ask');
+  await send(page, 'Write e');
+  await expect(page.getByTestId('approvals-badge')).toHaveText('1', { timeout: 30_000 });
+  await openBot(page, 'assistant');
+  await expect(page.getByTestId('bot-level-unsaved')).toHaveCount(0);
+  await page.getByTestId('bot-preset').selectOption('auto');
+  // Until it is saved nothing has changed, and the page says so.
+  await expect(page.getByTestId('bot-level-unsaved')).toHaveText('Not saved yet: this level counts once you press Save.');
+  await expect(page.getByTestId('approvals-badge')).toHaveText('1');
+  await saveBot(page);
+  await expect(page.getByTestId('bot-level-unsaved')).toHaveCount(0);
+  await openPlace(page, 'chat');
+  await done(page, 0, 'Wrote e.');
+  expect(readWorkspaceFile(workspaceDir, 'e.txt')).toBe('e');
+
+  // A command nothing contains, with a warning sign: no level lets it run, and the card says that no level will.
+  server.setScript([{ toolCalls: [{ name: 'run_command', args: { command: 'rm -rf build' } }] }, { text: 'Not cleared.' }]);
+  await send(page, 'Clear the build folder');
+  await expect(page.getByTestId('approvals-badge')).toHaveText('1', { timeout: 30_000 });
+  await asking.selectOption('full');
+  await expect(page.getByTestId('chat-level-unchanged')).toHaveText('Not changed yet: it stays at "Auto inside its folder" until you answer.');
+  await page.getByTestId('chat-level-yes').click();
+  await expect(asking).toHaveValue('full');
+  await expect.poll(() => answers(dir, 'shell').filter((status) => status === 'asked').length).toBe(2);
+  await expect(page.getByTestId('approvals-badge')).toHaveText('1');
+  await expect(page.getByTestId('approval-every-level').first()).toHaveText('A command like this asks at every level, \u201cFull auto\u201d too.');
+  await answerApproval(page, 'deny');
+  await done(page, 1, 'Not cleared.');
+  expect(answers(dir, 'shell')).not.toContain('allowed-by-rule');
+});
+
 test('a settings file with a level this build does not know still loads, and the bot is asked about everything', async () => {
   const { page, dir, workspaceDir } = await launch({
     bot: { preset: 'everything' },

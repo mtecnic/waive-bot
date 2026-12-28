@@ -3,11 +3,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentTurnRequest, PendingCall, TaskInboxDelivery, ToolRecord, ToolRunContext, TranscriptRecord } from '../../src/agent-host/contracts';
+import { createLevelChanges } from '../../src/agent-host/loop/currentLevel';
 import type { LoopProfile } from '../../src/agent-host/profile';
 import { repairCounts } from '../../src/agent-host/loop/toolCallRepair';
 import { APP_CLOSING_REASON, OWNER_WROTE_REASON } from '../../src/agent-host/runs/runRegistry';
 import { withAttachments } from '../../src/renderer/src/features/onboarding/attachments';
+import type { ApprovalDecision } from '../../src/shared/approvals';
 import type { StreamEvent } from '../../src/shared/events';
+import type { PermissionPreset } from '../../src/shared/sandbox';
 import { createLoopHarness, fakeTool, manualTimers, requestText, TEST_MODEL } from '../fixtures/loopHarness';
 import type { HarnessOptions, LoopHarness, ScriptStep } from '../fixtures/loopHarness';
 import { WAIT, WAIT_MS, quiet } from '../fixtures/waits';
@@ -1506,6 +1509,49 @@ describe('P-237 per-chat controls apply from the next call', () => {
     expect(await levels('full', false)).toEqual({ told: 'full', tools: ['full'], plan: 'full' });
     expect(await levels('full', true)).toEqual({ told: 'ask', tools: ['ask'], plan: undefined });
     expect(await levels('locked', true)).toEqual({ told: 'locked', tools: ['locked'], plan: 'locked' });
+  });
+
+  it('asks again at the level the owner chooses while a request waits: for a plan, and for an action of the step that is running', async () => {
+    const levelChanges = createLevelChanges(() => undefined);
+    const yes = (botId: string): ApprovalDecision => ({ outcome: 'approved', via: 'rule', token: { approvalId: 'a', payloadHash: 'h', scope: 'allow-once', botId, grantedAt: '' } });
+    const h = agent({
+      script: [{ text: '1. Read\n2. Report' }, read('a.md'), { text: 'Shall I write the report now?' }],
+      // Waits at every level but "Full auto", as a person who does not answer; withdrawn when the asker says so.
+      approvals: (input, signal, onWaiting) =>
+        input.chatPreset === 'full' || (input.kind !== 'plan' && input.chatPreset === 'auto')
+          ? Promise.resolve(yes(input.botId))
+          : new Promise((resolve) => {
+              onWaiting?.('ap');
+              signal.addEventListener('abort', () => resolve({ outcome: 'cancelled' }), { once: true });
+            }),
+      handlers: {
+        read_file: async (call, ctx) => {
+          // Prepared at the level the step began with. The owner chooses another while the step runs: that one counts.
+          const prepared = ctx.policy.preset;
+          expect(prepared).toBe('full');
+          choose('auto');
+          const decision = await ctx.services.approvals.request({ runId: ctx.runId, taskId: ctx.taskId, botId: ctx.botId, sessionId: ctx.sessionId, kind: 'tool-call', action: 'write', ruleKey: 'tool:x', summary: 'x', payload: {}, reason: 'x', unattended: false, alwaysAllowOffered: false, chatPreset: prepared }, ctx.signal);
+          return { modelText: `${call.name}: ${decision.outcome}` };
+        },
+      },
+      extras: { levelChanges },
+    });
+    const state = await h.deps.turnState.handle('session-1');
+    const choose = (level: PermissionPreset): void => {
+      state.update((now) => {
+        now.controls = { permissionMode: level };
+      });
+      levelChanges.changed();
+    };
+    const running = h.run({ planFirst: true });
+    await vi.waitFor(() => expect(h.approvalRequests).toHaveLength(1), WAIT);
+    // This stand-in lets a plan go on at "Full auto" only.
+    choose('trusted');
+    await vi.waitFor(() => expect(h.approvalRequests).toHaveLength(2), WAIT);
+    choose('full');
+    await running;
+    expect(h.approvalRequests.map((request) => [request.kind, request.chatPreset])).toEqual([['plan', undefined], ['plan', 'trusted'], ['plan', 'full'], ['tool-call', 'auto']]);
+    expect(JSON.stringify(toolRecords(h)[0])).toContain('read_file: approved');
   });
 
   it('uses the app-wide thinking setting when the chat has no switch set', async () => {

@@ -156,6 +156,14 @@ export const GATE_RISK_COPY = {
     'With this ticked, waivebot stops asking for that reason, for this bot only and only while it is set to Full auto. Text written by a stranger could then talk it into sending your information somewhere without you seeing it. Sending mail or messages and the other things that always ask still ask. It takes effect when you save, and it is written to the activity log.',
 } as const;
 
+/** Said with the question while it is open: the picker still shows the level that counts, which looks like nothing happened. */
+export function levelUnchangedYet(level: PermissionPreset | null): string {
+  return level === null ? 'Not changed yet: it stays as it was until you answer.' : `Not changed yet: it stays at "${PRESET_COPY[level].label}" until you answer.`;
+}
+
+/** Said under a level that was picked on the Bots page and is not saved. */
+export const LEVEL_NOT_SAVED = 'Not saved yet: this level counts once you press Save.';
+
 /** Said in a chat whose level was changed for that chat alone. */
 export function chatLevelNote(botName: string, botLevel: PermissionPreset): string {
   return `For this chat only. ${botName} itself is set to "${PRESET_COPY[botLevel].label}".`;

@@ -104,6 +104,7 @@ import type { RepairStore } from './localProfile/repairStore';
 import { wantsLocalProfile } from './localProfile/select';
 import { runAgentTurn } from './loop/agentLoop';
 import { createCallGuard } from './loop/callGuard';
+import { createLevelChanges } from './loop/currentLevel';
 import { createNudger } from './loop/nudges';
 import type { NoticeRecord } from './loop/notes';
 import { createReadTracker } from './loop/readTracker';
@@ -449,6 +450,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       store === null ? Promise.reject(new Error('transcript store not initialised')) : store.read(sessionId),
   };
 
+  const levelChanges = createLevelChanges(log);
   const requireParts = (): HostParts => {
     if (parts === null) throw notReady();
     return parts;
@@ -650,6 +652,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
           void container.reconcile(currentRules).catch((err: unknown) => log('windows container: old access rights could not be tidied', err));
         }
         discord?.onSettingsChanged(settings);
+        // A bot may have been given another level on its page.
+        levelChanges.changed();
         if (parts !== null && next.background.paused && before?.background.paused !== true) {
           // "Pause all bots" was just switched on. Every model call is refused from now on by the budget meter;
           // a goal is more than one run (its lead waits inside the call that handed out its tasks, and tasks
@@ -1574,6 +1578,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       now,
       log,
       extras: {
+        levelChanges,
         marks: {
           read: (sessionId) => requireStore().readMarks(sessionId),
           write: (sessionId, json) => requireStore().writeMarks(sessionId, json),
@@ -2179,6 +2184,10 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
               if (thinking !== undefined) state.controls.thinking = thinking;
             }),
           )
+          // A request that waits for the owner in this conversation is asked again at the level they just chose.
+          .then(() => {
+            if (permissionMode !== undefined) levelChanges.changed();
+          })
           .catch((err: unknown) => log('could not save chat controls', err));
         return;
       }
