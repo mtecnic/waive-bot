@@ -441,10 +441,44 @@ test('a level chosen while a question waits counts for that question and for the
   await expect(asking).toHaveValue('full');
   await expect.poll(() => answers(dir, 'shell').filter((status) => status === 'asked').length).toBe(2);
   await expect(page.getByTestId('approvals-badge')).toHaveText('1');
-  await expect(page.getByTestId('approval-every-level').first()).toHaveText('A command like this asks at every level, \u201cFull auto\u201d too.');
+  await expect(page.getByTestId('approval-every-level').first()).toHaveText('No level lets a command like this run without asking you, \u201cFull auto\u201d included.');
   await answerApproval(page, 'deny');
   await done(page, 1, 'Not cleared.');
   expect(answers(dir, 'shell')).not.toContain('allowed-by-rule');
+});
+
+test('in a group chat the picker counts for the bots that answer in it', async () => {
+  const { page, dir, workspaceDir } = await launch({
+    moreBots: [{ id: 'clerk', name: 'Clerk', persona: 'You keep the lists.', tools: [] }],
+    settings: { groups: [{ id: 'office', name: 'Office', members: ['assistant', 'clerk'], createdAt: '2026-12-01T09:00:00.000Z' }] },
+    bot: { tools: ['write_file'], memoryScope: 'none' },
+    server: {
+      script: [
+        { toolCalls: [{ name: 'write_file', args: { path: 'a.txt', content: 'a' } }] },
+        { text: 'Wrote a.' },
+        { toolCalls: [{ name: 'write_file', args: { path: 'b.txt', content: 'b' } }] },
+        { text: 'Did not write b.' },
+      ],
+    },
+  });
+  await waitForPicker(page, 'mock/mock-model');
+  await page.getByTestId('nav-fleet').click();
+  await page.getByTestId('fleet-group-open-office').click();
+  await expect(page.getByTestId('chat-group-label')).toContainText('Office');
+  const asking = page.getByTestId('chat-permission-mode');
+  // Nothing chosen yet: each bot at its own level, which is "Ask for everything" here.
+  await send(page, 'Write a');
+  await expect(page.getByTestId('approvals-badge')).toHaveText('1', { timeout: 30_000 });
+  await asking.selectOption('auto');
+  await expect.poll(() => readWorkspaceFile(workspaceDir, 'a.txt'), { timeout: 30_000 }).toBe('a');
+  await expect(page.getByTestId('approvals-badge')).toHaveCount(0);
+  await done(page, 0, 'Wrote a.');
+
+  await asking.selectOption('locked');
+  await send(page, 'Write b');
+  await done(page, 1, 'Did not write b.');
+  expect(readWorkspaceFile(workspaceDir, 'b.txt')).toBeNull();
+  expect(answers(dir, 'write')).toEqual(['asked', 'cancelled', 'allowed-by-rule', 'denied-by-policy']);
 });
 
 test('a settings file with a level this build does not know still loads, and the bot is asked about everything', async () => {

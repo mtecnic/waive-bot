@@ -30,15 +30,16 @@ export const FINDING_LABELS: Record<ShellFinding, string> = {
 export const OUTSIDE_CONTAINER_LABEL = 'This runs outside the protective container, so it can read and change whatever your account can';
 
 /**
- * Whether a request asks because of what it does and not because of the level: a command with a warning sign, and
- * one that leaves the container (main/approvals/rules.ts, `mustAlwaysAsk`, which decides; this only chooses words).
- * Said on the card, because an owner who has just picked a looser level otherwise only sees that it still asks.
+ * Whether a request asks because of what it does and not because of the level: a command with a warning sign
+ * (main/approvals/rules.ts, `mustAlwaysAsk`, which decides; this only chooses words). Said on the card, because an
+ * owner who has just picked a looser level otherwise only sees that it still asks. Not said of a Git command that
+ * leaves the container: that asks at every level too, but the owner can teach the app to stop asking for one.
  */
 export function asksAtEveryLevel(item: Pick<ApprovalItem, 'findings' | 'facts'>): boolean {
-  return (item.findings ?? []).length > 0 || item.facts?.outsideContainer === true;
+  return (item.findings ?? []).length > 0 && item.facts?.outsideContainer !== true;
 }
 
-export const EVERY_LEVEL_NOTE = 'A command like this asks at every level, \u201cFull auto\u201d too.';
+export const EVERY_LEVEL_NOTE = 'No level lets a command like this run without asking you, \u201cFull auto\u201d included.';
 
 /** Whether a request is asked about every single time, with no "for this task" and no "always": the main process honours neither for it. */
 export function askedEveryTime(item: Pick<ApprovalItem, 'kind' | 'facts'> & { action?: ApprovalItem['action'] }): boolean {

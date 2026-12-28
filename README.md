@@ -258,7 +258,7 @@ An action is shown as waiting only when you are really being asked: one that a r
 
 #### Five levels, per bot
 
-How much a bot does without asking is yours to set on the Bots page, and for one conversation in the chat's "Asking" picker, which shows the bot's level until you choose another. A level counts from the moment you choose it, also for a question that is waiting on the screen: it goes away by itself if the new level allows it. On the Bots page a level counts once it is saved. A looser level chosen in a chat counts while you are there; what runs there without you is held to the stricter of the two:
+How much a bot does without asking is yours to set on the Bots page, and for one conversation in the chat's "Asking" picker, which shows the bot's level until you choose another. A level counts from the moment you choose it, also for a question that is waiting on the screen: it goes away by itself if the new level allows it. In a group chat it counts for every bot that answers there. On the Bots page a level counts once it is saved, and a bot set to "Read only" there stays that way in every chat. A looser level chosen in a chat counts while you are there; what runs there without you is held to the stricter of the two:
 
 | Level | Runs without asking | Still asks |
 |---|---|---|

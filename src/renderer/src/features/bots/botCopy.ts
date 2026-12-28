@@ -164,6 +164,11 @@ export function levelUnchangedYet(level: PermissionPreset | null): string {
 /** Said under a level that was picked on the Bots page and is not saved. */
 export const LEVEL_NOT_SAVED = 'Not saved yet: this level counts once you press Save.';
 
+/** Said beside the picker of a chat with a read-only bot, which offers nothing: why it is grey, and where it is changed. */
+export function readOnlyBotNote(botName: string): string {
+  return `${botName} is set to "${PRESET_COPY.locked.label}" on the Bots page, and a chat cannot loosen that. Change it there.`;
+}
+
 /** Said in a chat whose level was changed for that chat alone. */
 export function chatLevelNote(botName: string, botLevel: PermissionPreset): string {
   return `For this chat only. ${botName} itself is set to "${PRESET_COPY[botLevel].label}".`;

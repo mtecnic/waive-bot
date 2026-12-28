@@ -980,8 +980,12 @@ export interface HostServices {
      * request had to be made anew (loop/currentLevel.ts). A request answered at once (by a rule, a standing permission, a
      * refusal, or by being queued for later) never calls it. It is for what the conversation shows; the answer
      * is only ever what the promise resolves to.
+     *
+     * Aborting `signal` ends the wait at once, as a stop does. Aborting `recall` asks the main process to take the
+     * request back and waits for its word: `cancelled`, or the answer it had already taken. An answer the owner
+     * gave a moment before is then never lost.
      */
-    request(input: ApprovalRequestInput, signal: AbortSignal, onWaiting?: (approvalId: string) => void): Promise<ApprovalDecision>;
+    request(input: ApprovalRequestInput, signal: AbortSignal, onWaiting?: (approvalId: string) => void, recall?: AbortSignal): Promise<ApprovalDecision>;
     /**
      * Hands an approval back to the main process with the payload about to run. True once per approval and
      * only for the payload it was given for; the executor calls this immediately before the tool runs.
@@ -1299,6 +1303,11 @@ export interface AgentTurnRequest {
   surfaceRules?: string;
   /** In a group chat: recorded with what the bot says in this turn, so the conversation shows who said what. */
   speaker?: { botId: string; name: string };
+  /**
+   * The conversation whose pickers (how much it asks, how carefully it thinks) this turn goes by, where that is
+   * not its own: a member of a group has a conversation of its own, and the owner sets them for the group.
+   */
+  controlsSessionId?: string;
   /**
    * One loop detector across several turns (a goal loop, a workflow step that is tried again). `saved` is
    * what the turn before handed to `save`; the turn's own detector starts from it instead of from nothing,

@@ -149,6 +149,8 @@ interface Turn {
   signal: AbortSignal;
   send(event: StreamEvent): void;
   state: TurnStateHandle;
+  /** Holds the pickers of the chat this turn answers in: the same as `state`, or the group's. */
+  chat: TurnStateHandle;
   /** Pictures that tool results point at, loaded for the request being built. Keyed by `toolImageKey`. Never stored. */
   toolImages: Map<string, { mediaType: ImageMediaType; data: string }>;
   /** The caller owns the history (a gateway reply): nothing is read from disk and nothing is compacted. */
@@ -419,7 +421,7 @@ function thinkingFor(t: Turn, messages?: readonly ChatMessage[]): 'off' | 'on' |
   // whole reply thinking and returns nothing.
   if (t.hasImages || t.toolImages.size > 0 || (messages !== undefined && carriesImage(messages))) return 'off';
   if (t.thinkingLowered || t.oneShot.thinkingOff === true) return 'off';
-  const level = t.state.get().controls.thinking ?? t.deps.settings().agent.thinking;
+  const level = t.chat.get().controls.thinking ?? t.deps.settings().agent.thinking;
   // How often to think is the profile's dial; the chat's own switch, when set either way, overrides it.
   return thinkingForStep({
     control: level,
@@ -1655,7 +1657,15 @@ async function runTools(
 
   if (ctx !== null && toRun.length > 0) {
     // The user's switch for this chat applies from this step on; with nobody present only a stricter one does.
-    if (t.policy !== null) ctx.policy = { ...t.policy, preset: levelNow(t).level };
+    // Read when it is needed, not once per step: a tool that says what it is about to do goes by the level then.
+    if (t.policy !== null) {
+      ctx.policy = {
+        ...t.policy,
+        get preset() {
+          return levelNow(t).level;
+        },
+      };
+    }
 
     const byId = new Map(toRun.map((call) => [call.id, call]));
     const settled = await runInLanes(
@@ -1934,11 +1944,14 @@ function planDecision(decision: ApprovalDecision): 'approved' | 'rejected' | 'qu
  * The level the turn runs at right now: what the owner chose for the conversation, else what the bot's page says
  * at this moment, never looser than the rules this turn was given (a task of a goal). As the main process reads it.
  */
-function levelNow(t: Pick<Turn, 'deps' | 'bot' | 'policy' | 'state' | 'req'>): LevelNow {
+function levelNow(t: Pick<Turn, 'deps' | 'bot' | 'policy' | 'chat' | 'req'>): LevelNow {
   const own = t.deps.roster.get(t.bot.id)?.preset ?? t.bot.preset;
-  const base = t.policy === null || t.policy.preset === t.bot.preset ? own : stricterLevel(own, t.policy.preset);
-  const level = levelInForce(base, t.state.get().controls.permissionMode, t.req.unattended === true);
-  return { level, ...(level !== own ? { chatPreset: level } : {}) };
+  // A task of a goal is held to its lead's level as well; without one the rules are this bot's own, and follow it.
+  const base = t.policy === null || t.req.restrictPolicy === undefined ? own : stricterLevel(own, t.policy.preset);
+  const chosen = t.chat.get().controls.permissionMode;
+  const level = levelInForce(base, chosen, t.req.unattended === true);
+  // Said also where it is the bot's own by now: main may know of a change on the bot's page before this process does.
+  return { level, ...(level !== own || level === chosen ? { chatPreset: level } : {}) };
 }
 
 async function askForPlanApproval(t: Turn, steps: PlanStep[]): Promise<Next> {
@@ -2278,6 +2291,8 @@ export async function runAgentTurn(
     const untitled = carryOn !== undefined ? CARRY_ON_TITLE : resume ? 'Continuing a task' : 'Task';
 
     const state = ownHistory ? memoryTurnStateHandle() : await deps.turnState.handle(req.sessionId);
+    // Where the pickers of the chat are kept: with the conversation, or with the group it is part of.
+    const chat = req.controlsSessionId === undefined || ownHistory ? state : await deps.turnState.handle(req.controlsSessionId);
     const inputText = 'text' in req.input ? req.input.text : '';
     try {
       run = deps.services.runs.start({
@@ -2349,7 +2364,7 @@ export async function runAgentTurn(
     }
 
     // The window first: which way of working the turn uses depends on it, and everything below depends on that.
-    const budget = await deps.context.budgetFor(plan, { thinking: (state.get().controls.thinking ?? settings.agent.thinking) !== 'off' && images.length === 0 }, live.signal);
+    const budget = await deps.context.budgetFor(plan, { thinking: (chat.get().controls.thinking ?? settings.agent.thinking) !== 'off' && images.length === 0 }, live.signal);
     // Decided once, here, from the owner's setting and what is known about the server and its window; never from a model's name.
     let local = false;
     try {
@@ -2481,7 +2496,7 @@ export async function runAgentTurn(
                 ...(budget.window !== undefined ? { windowTokens: budget.window } : {}),
                 profile: profile.kind,
                 // As the main process reads it, by the same function.
-                level: levelInForce(policy?.preset ?? bot.preset, state.get().controls.permissionMode, req.unattended === true),
+                level: levelInForce(policy?.preset ?? bot.preset, chat.get().controls.permissionMode, req.unattended === true),
                 ...(req.goal !== undefined ? { goalTools: specs.map((spec) => spec.name) } : {}),
               }) ?? Promise.resolve({}),
             live.signal,
@@ -2566,6 +2581,7 @@ export async function runAgentTurn(
       signal: live.signal,
       send,
       state,
+      chat,
       ownHistory,
       prior: own.messages,
       records,

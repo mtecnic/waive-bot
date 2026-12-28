@@ -1,6 +1,6 @@
 import type { BotDefinition } from '../../../../shared/bots';
 import type { PermissionPreset } from '../../../../shared/sandbox';
-import { chatLevelNote } from '../bots/botCopy';
+import { chatLevelNote, readOnlyBotNote } from '../bots/botCopy';
 
 export interface ChatLevelInput {
   /** The conversation has a level of its own (see the chat store's `modeChosen`). */
@@ -23,7 +23,7 @@ export interface ChatLevel {
   botLevel: PermissionPreset | null;
   /** The bot is set to "Read only": a conversation cannot loosen that, so the picker offers nothing. */
   fixed: boolean;
-  /** Said beside the picker when the conversation runs at another level than its bot. */
+  /** Said beside the picker when the conversation runs at another level than its bot, and when it cannot be changed here. */
   note: string | null;
 }
 
@@ -35,7 +35,7 @@ export interface ChatLevel {
 export function chatLevel(input: ChatLevelInput): ChatLevel {
   const bot = input.group ? undefined : input.bot;
   const botLevel = bot?.preset ?? null;
-  if (botLevel === 'locked') return { shown: 'locked', botLevel, fixed: true, note: null };
+  if (bot?.preset === 'locked') return { shown: 'locked', botLevel, fixed: true, note: readOnlyBotNote(bot.name) };
   const shown = input.modeChosen ? input.mode : botLevel;
   const note = bot !== undefined && shown !== null && shown !== bot.preset ? chatLevelNote(bot.name, bot.preset) : null;
   return { shown, botLevel, fixed: false, note };

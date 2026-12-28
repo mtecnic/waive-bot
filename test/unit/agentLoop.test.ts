@@ -1517,12 +1517,12 @@ describe('P-237 per-chat controls apply from the next call', () => {
     const h = agent({
       script: [{ text: '1. Read\n2. Report' }, read('a.md'), { text: 'Shall I write the report now?' }],
       // Waits at every level but "Full auto", as a person who does not answer; withdrawn when the asker says so.
-      approvals: (input, signal, onWaiting) =>
+      approvals: (input, _signal, onWaiting, recall) =>
         input.chatPreset === 'full' || (input.kind !== 'plan' && input.chatPreset === 'auto')
           ? Promise.resolve(yes(input.botId))
           : new Promise((resolve) => {
               onWaiting?.('ap');
-              signal.addEventListener('abort', () => resolve({ outcome: 'cancelled' }), { once: true });
+              recall?.addEventListener('abort', () => resolve({ outcome: 'cancelled' }), { once: true });
             }),
       handlers: {
         read_file: async (call, ctx) => {
@@ -1530,6 +1530,7 @@ describe('P-237 per-chat controls apply from the next call', () => {
           const prepared = ctx.policy.preset;
           expect(prepared).toBe('full');
           choose('auto');
+          expect(ctx.policy.preset).toBe('auto');
           const decision = await ctx.services.approvals.request({ runId: ctx.runId, taskId: ctx.taskId, botId: ctx.botId, sessionId: ctx.sessionId, kind: 'tool-call', action: 'write', ruleKey: 'tool:x', summary: 'x', payload: {}, reason: 'x', unattended: false, alwaysAllowOffered: false, chatPreset: prepared }, ctx.signal);
           return { modelText: `${call.name}: ${decision.outcome}` };
         },
@@ -1552,6 +1553,34 @@ describe('P-237 per-chat controls apply from the next call', () => {
     await running;
     expect(h.approvalRequests.map((request) => [request.kind, request.chatPreset])).toEqual([['plan', undefined], ['plan', 'trusted'], ['plan', 'full'], ['tool-call', 'auto']]);
     expect(JSON.stringify(toolRecords(h)[0])).toContain('read_file: approved');
+  });
+
+  it('a task of a goal stays at its lead\'s level when its own bot is loosened meanwhile; a level the chat has is always named', async () => {
+    const levelIn = async (over: Partial<AgentTurnRequest>, chosen?: PermissionPreset): Promise<[string, unknown]> => {
+      let seen = '';
+      const h: LoopHarness = agent({
+        script: [read('a.md'), { text: 'Shall I go on?' }],
+        handlers: {
+          read_file: async (_call, ctx) => {
+            // The owner sets the bot to "Full auto" on its page while this step runs.
+            for (const bot of h.deps.settings().bots) bot.preset = 'full';
+            seen = ctx.policy.preset;
+            await ctx.services.approvals.request({ runId: ctx.runId, taskId: ctx.taskId, botId: ctx.botId, sessionId: ctx.sessionId, kind: 'tool-call', action: 'write', ruleKey: 'tool:x', summary: 'x', payload: {}, reason: 'x', unattended: false, alwaysAllowOffered: false }, ctx.signal);
+            return {};
+          },
+        },
+      });
+      if (chosen !== undefined) {
+        (await h.deps.turnState.handle('session-1')).update((state) => {
+          state.controls = { permissionMode: chosen };
+        });
+      }
+      await h.run(over);
+      return [seen, h.approvalRequests[0]?.chatPreset];
+    };
+    expect(await levelIn({})).toEqual(['full', undefined]);
+    expect(await levelIn({ restrictPolicy: (policy) => ({ ...policy, preset: 'ask' }) })).toEqual(['ask', 'ask']);
+    expect(await levelIn({}, 'full')).toEqual(['full', 'full']);
   });
 
   it('uses the app-wide thinking setting when the chat has no switch set', async () => {
