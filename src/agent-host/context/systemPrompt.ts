@@ -92,7 +92,7 @@ export const NUL_CLOSED_LINE =
 
 /** Three things that fail inside the Windows container although nothing is wrong, and what works in their place. */
 export const CONTAINER_HABITS =
-  'Three things to know there. PowerShell may show your workspace as a drive called "Work:", which no other program knows: give programs relative paths, or (Get-Location).ProviderPath for the whole one. Delete files with Remove-Item, not with "cmd /c del", which is refused. In Python, tempfile.mkdtemp and TemporaryDirectory fail with "Access is denied"; make a folder in your workspace with os.mkdir instead.';
+  'Some things to know there. PowerShell may show your workspace as a drive called "Work:", which no other program knows: give programs relative paths, or (Get-Location).ProviderPath for the whole one. Delete files with Remove-Item, not with "cmd /c del", which is refused; a folder cannot be deleted, moved or renamed while you stand in it. In Python, tempfile.mkdtemp and TemporaryDirectory fail with "Access is denied"; make a folder in your workspace with os.mkdir instead.';
 
 const GIT_ALONE_OFF = 'Git cannot be used at all in scheduled or unattended work here: such a command is refused, so plan that work without git.';
 const GIT_ALONE_ON =

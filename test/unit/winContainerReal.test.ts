@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { CommandRunner } from '../../src/agent-host/contracts';
 import { buildChildEnv } from '../../src/agent-host/sandbox/env';
 import { runHostProgram } from '../../src/agent-host/sandbox/hostProgram';
-import { containedDiagnosticLines, containedPowershellDiagnostics } from '../../src/agent-host/sandbox/interpreters';
+import { containedDiagnosticLines, containedPowershellDiagnostics, namesPython } from '../../src/agent-host/sandbox/interpreters';
 import { spawnBounded } from '../../src/agent-host/sandbox/proc';
 import { closedToolNote, commandGrants, createCommandRunner, createHostProbe, createHostWindowsContainer, restrictedProcessRunner, windowsSandboxRunner } from '../../src/agent-host/sandbox/runner';
 import type { CurrentRules, GrantInput, WindowsContainer } from '../../src/agent-host/sandbox/winContainer';
@@ -193,6 +193,32 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
   const icaclsDo = async (args: string[]): Promise<string> => {
     const result = await runHostProgram({ file: icaclsExe, args, cwd: base, env: hostEnvForTools, timeoutMs: 60_000 });
     return `exit ${String(result.exitCode)}\n${result.stdout}${result.stderr}`;
+  };
+  /** Does something while another program holds the turn, as a helper does that is opening a folder with very many files. */
+  const whileTurnIsHeld = async (work: (letGo: () => void) => Promise<void>): Promise<void> => {
+    const dir = makeTempDir('wb-turn-');
+    const [holding, free] = [join(dir, 'holding.txt'), join(dir, 'let-go.txt')];
+    const letGo = (): void => writeFileSync(free, 'x');
+    // Only .NET, no command. This shell gets next to no environment, so for the first command it is given, New-Object
+    // too, it goes through every module on the computer: on the CI machine that alone could take a minute.
+    const hold = [
+      "$zero = [DateTime]::new(1970, 1, 1, 0, 0, 0, [DateTimeKind]::Utc); $running = [int64]([DateTime]::UtcNow - $zero).TotalMilliseconds;",
+      "$m = [System.Threading.Mutex]::new($false, 'waivebot-run-rights'); try { $null = $m.WaitOne() } catch [System.Threading.AbandonedMutexException] { };",
+      "[Console]::Out.WriteLine('running=' + [string]$running + ' turn=' + [string][int64]([DateTime]::UtcNow - $zero).TotalMilliseconds);",
+      `[System.IO.File]::WriteAllText('${holding}', 'x'); while (-not [System.IO.File]::Exists('${free}')) { [System.Threading.Thread]::Sleep(100) }; $m.ReleaseMutex()`,
+    ].join(' ');
+    const asked = Date.now();
+    const holder = runHostProgram({ file: join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), args: ['-NoProfile', '-NonInteractive', '-Command', hold], cwd: base, env: hostEnvForTools, timeoutMs: 100_000 });
+    try {
+      await expect.poll(() => existsSync(holding), { timeout: 60_000 }).toBe(true);
+      await work(letGo);
+    } finally {
+      letGo();
+      const { stdout, stderr, exitCode } = await holder;
+      const [running, turn] = [/running=(\d+)/, /turn=(\d+)/].map((part) => Number(part.exec(stdout)?.[1]) - asked);
+      console.log(`[winContainerReal.test] the program that holds the turn: running after ${String(running)} ms, had the turn after ${String(turn)} ms, exit ${String(exitCode)}, error output: ${stderr.trim() || '(none)'}`);
+      removeTempDir(dir);
+    }
   };
   /**
    * The access list of a place in the system's own text form (SDDL), which says what icacls does not: "P" after
@@ -917,7 +943,8 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
 
   it('a protected place inside the folder of a program is closed, and stays closed when the next command does not use that program', { timeout: 180_000 }, async (ctx) => {
     if (!available()) return ctx.skip();
-    const home = join(base, 'Python Shared');
+    // Not called after Python: a command that names a file in it would then name Python too, and show nothing.
+    const home = join(base, 'Shared Tools');
     const secret = join(home, 'work', 'other-bot');
     mkdirSync(secret, { recursive: true });
     mkdirSync(join(home, 'Lib'), { recursive: true });
@@ -926,7 +953,8 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     const policy = policyIn('py-secret', { deniedPaths: [dataDir, secret] });
     const at = windowsSandboxRunner(log, container, { files: () => Promise.resolve([]), pythonHomes: () => Promise.resolve([home]) });
     const look = `foreach ($f in '${join(home, 'Lib', 'hello.txt')}', '${join(secret, 'secret.txt')}') { try { 'read: ' + (Get-Content -LiteralPath $f -ErrorAction Stop) } catch { 'closed' } }`;
-    // The first opens the folder; the others find it open, one of them without a word about Python.
+    expect([namesPython({ command: look }), namesPython({ command: `$null = 'python'; ${look}` })]).toEqual([false, true]);
+    // The first opens the folder; the others find it open, two of them without a word about Python.
     for (const command of [`$null = 'python'; ${look}`, look, `$null = 'python'; ${look}`, look]) {
       const result = await at.run({ shell: 'powershell', command, timeoutMs: 90_000 }, policy, never());
       expect(result.stdout.trim().split(/\r?\n/), `${command}${told(result)}`).toEqual(['read: hello', 'closed']);
@@ -969,6 +997,11 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
       expect(closed, told(closed)).toMatchObject({ exitCode: 0, note: closedToolNote('Python', shut) });
       expect(closed.note?.line, told(closed)).toContain(`icacls "${shut}"`);
       expect(closed.stdout.trim(), told(closed)).toBe('closed');
+      // Nor does that folder cost any later command a wait: there is nothing to change, whoever has the turn.
+      await whileTurnIsHeld(async () => {
+        const again = await at(shut).run({ shell: 'powershell', command: read(shut), timeoutMs: 45_000 }, policyIn('py-shut'), never());
+        expect(again, told(again)).toMatchObject({ exitCode: 0, timedOut: false, note: closedToolNote('Python', shut) });
+      });
       const opened = await at(open).run({ shell: 'powershell', command: read(open), timeoutMs: 90_000 }, policyIn('py-open'), never());
       expect(opened.stdout.trim(), told(opened)).toBe('read: hello');
       expect(opened.note, told(opened)).toBeUndefined();
@@ -1094,21 +1127,7 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     const closed = { ...known, deniedPaths: [...known.deniedPaths, hidden] };
     const first = await ps("Write-Output 'first'", closed);
     expect(first.stdout, told(first)).toContain('first');
-    // Another program holds the turn, as a helper does that is opening a folder with very many files.
-    const holding = join(base, 'holding.txt');
-    const letGo = join(base, 'let-go.txt');
-    // Only .NET, no command. This shell gets next to no environment, so for the first command it is given, New-Object
-    // too, it goes through every module on the computer: on the CI machine that alone could take a minute.
-    const hold = [
-      "$zero = [DateTime]::new(1970, 1, 1, 0, 0, 0, [DateTimeKind]::Utc); $running = [int64]([DateTime]::UtcNow - $zero).TotalMilliseconds;",
-      "$m = [System.Threading.Mutex]::new($false, 'waivebot-run-rights'); try { $null = $m.WaitOne() } catch [System.Threading.AbandonedMutexException] { };",
-      "[Console]::Out.WriteLine('running=' + [string]$running + ' turn=' + [string][int64]([DateTime]::UtcNow - $zero).TotalMilliseconds);",
-      `[System.IO.File]::WriteAllText('${holding}', 'x'); while (-not [System.IO.File]::Exists('${letGo}')) { [System.Threading.Thread]::Sleep(100) }; $m.ReleaseMutex()`,
-    ].join(' ');
-    const asked = Date.now();
-    const holder = runHostProgram({ file: join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), args: ['-NoProfile', '-NonInteractive', '-Command', hold], cwd: base, env: hostEnvForTools, timeoutMs: 100_000 });
-    try {
-      await expect.poll(() => existsSync(holding), { timeout: 60_000 }).toBe(true);
+    await whileTurnIsHeld(async (letGo) => {
       const again = await ps("Write-Output 'again'", closed);
       expect(again.stdout, told(again)).toContain('again');
       let ended = false;
@@ -1119,15 +1138,10 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
       // Long enough for a start that does not wait (the one above has just shown how long that takes).
       await new Promise((done) => setTimeout(done, again.durationMs * 3 + 1000));
       expect(ended).toBe(false);
-      writeFileSync(letGo, 'x');
+      letGo();
       const result = await waiting;
       expect(result.stdout, told(result)).toContain('my turn');
-    } finally {
-      writeFileSync(letGo, 'x');
-      const { stdout, stderr, exitCode } = await holder;
-      const [running, turn] = [/running=(\d+)/, /turn=(\d+)/].map((part) => Number(part.exec(stdout)?.[1]) - asked);
-      console.log(`[winContainerReal.test] the program that holds the turn: running after ${String(running)} ms, had the turn after ${String(turn)} ms, exit ${String(exitCode)}, error output: ${stderr.trim() || '(none)'}`);
-    }
+    });
     for (const policy of [known, fresh]) await container.revokeOwner(policy.botId);
   });
 

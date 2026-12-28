@@ -14,9 +14,11 @@ jobs:
         include:
           - part: none
             args: test/unit/winContainerReal.test.ts
-          - part: root
+          - part: brackets
             args: test/unit/winContainerReal.test.ts -t "deleting, moving"
           - part: open
+            args: test/unit/winContainerReal.test.ts -t "protected place inside the folder of a program"
+          - part: everybody
             args: test/unit/winContainerReal.test.ts -t "protected place inside the folder of a program"
           - part: rights
             args: test/unit/winContainerReal.test.ts -t "may not open to a container"

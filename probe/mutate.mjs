@@ -6,6 +6,8 @@ if (process.argv[2] === 'none') process.exit(0);
 const all = {
   root: [I, 'if ($wbIn) { return $wbV }', ''],
   open: [W, 'closedInOpenFolders(planned, start.grants.deniedPaths,', 'closedInOpenFolders(planned, [],'],
+  everybody: [W, ', ...(start.open ?? [])]', ']'],
+  brackets: [I, '$wbT.Add([System.Management.Automation.WildcardPattern]::Escape($wbS))', '$wbT.Add($wbS)'],
   rights: [H, 'if (!MayChangeRights(path))', 'if (false)'],
 };
 const [file, from, to] = all[process.argv[2]];
