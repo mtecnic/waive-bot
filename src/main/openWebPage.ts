@@ -4,18 +4,18 @@ import { withoutBotFolders } from '../agent-host/sandbox/hostProbe';
 
 /** How long the look at the folders may take. One on a network drive that is gone may never answer. */
 export const LOOK_MS = 3000;
-/** Looks that took longer and are still waiting. Until they have ended nobody waits again: each holds one of the few threads that read files. */
-let stuck = 0;
+/** A look took longer and is still waiting. Until it has ended nobody waits again: each holds one of the few threads that read files. */
+let stuck = false;
+/** The look of the page before this one. One at a time, so that pages open in the order they were asked for. */
+let turn: Promise<unknown> = Promise.resolve();
 
 /** The owner's PATH without the folders of the bots. While these are not known, or not in time, nothing is left of it, and the system looks in its own places only. */
 async function cleanPath(platform: NodeJS.Platform): Promise<string | undefined> {
-  if (stuck > 0) return undefined;
+  if (stuck) return undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let counted = 0;
   const late = new Promise<undefined>((resolve) => {
     timer = setTimeout(() => {
-      counted = 1;
-      stuck += 1;
+      stuck = true;
       resolve(undefined);
     }, LOOK_MS);
   });
@@ -26,7 +26,7 @@ async function cleanPath(platform: NodeJS.Platform): Promise<string | undefined>
     )
     .finally(() => {
       clearTimeout(timer);
-      stuck -= counted;
+      stuck = false;
     });
   return Promise.race([look, late]);
 }
@@ -41,7 +41,9 @@ async function cleanPath(platform: NodeJS.Platform): Promise<string | undefined>
  */
 export async function openWebPage(url: string, platform: NodeJS.Platform = process.platform): Promise<void> {
   if (platform !== 'linux') return shell.openExternal(url);
-  const clean = await cleanPath(platform);
+  const look = turn.then(() => cleanPath(platform));
+  turn = look;
+  const clean = await look;
   const own = process.env['PATH'];
   setPath(clean);
   try {

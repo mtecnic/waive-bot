@@ -92,18 +92,12 @@ describe.skipIf(WINDOWS)('opening a web page on Linux', () => {
       await Promise.all(opened);
       await openWebPage(PAGE, 'linux');
       expect(paths).toEqual([undefined, undefined, undefined]);
-      expect(answers).toHaveLength(2);
+      expect(answers).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }
-    // One of the two looks ends, without a wait for any file, and the other still hangs.
-    answers[0]?.([]);
-    await drained();
-    await openWebPage(PAGE, 'linux');
-    expect(paths.at(-1)).toBeUndefined();
-    expect(answers).toHaveLength(2);
     // The drive is back. A look that is made now is waited for again.
-    answers[1]?.([bot]);
+    answers[0]?.([bot]);
     setBotFolders(() => Promise.resolve([bot]));
     planted.plant(tools, 'xdg-open');
     await until(async () => {
@@ -111,6 +105,25 @@ describe.skipIf(WINDOWS)('opening a web page on Linux', () => {
       return paths.at(-1) === tools;
     }, 'a page that is opened with the owner’s PATH');
     expect(process.env['PATH']).toBe(tools);
+  });
+
+  it('pages open in the order they were asked for, also when the look for the first takes longer', async () => {
+    const opened: string[] = [];
+    world.open = (url) => {
+      opened.push(url);
+      return Promise.resolve();
+    };
+    let answer: (dirs: string[]) => void = () => undefined;
+    let asked = 0;
+    setBotFolders(() => ((asked += 1) === 1 ? new Promise((resolve) => (answer = resolve)) : Promise.resolve([])));
+    const pages = ['https://one.example/', 'https://two.example/', 'https://three.example/'];
+    const all = Promise.all(pages.map((page) => openWebPage(page, 'linux')));
+    await until(() => asked > 0, 'the first look');
+    await drained();
+    expect(opened).toEqual([]);
+    answer([bot]);
+    await all;
+    expect(opened).toEqual(pages);
   });
 
   it('two pages at once, and a page that cannot be opened all leave PATH as it was', async () => {
