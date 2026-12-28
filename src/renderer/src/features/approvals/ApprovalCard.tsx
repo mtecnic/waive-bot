@@ -5,7 +5,7 @@ import type { RunnerCapabilities } from '../../../../shared/sandbox';
 import { useAppStore } from '../../state/appStore';
 import { watchRunnerStatus } from '../../state/runnerStatus';
 import { goalChainLine, goalLabelLine } from '../goals/goalsModel';
-import { actionFields, askedEveryTime, asksAtEveryLevel, describeApproval, describeAsker, describeContainment, describeExpiry, doneAtOnce, EVERY_LEVEL_NOTE, fromBackgroundTask, fromCarryingOn, learnWords, offersAlways, payloadFields, warningLabels } from './describe';
+import { actionFields, askedEveryTime, describeApproval, describeAsker, describeContainment, describeExpiry, doneAtOnce, fromBackgroundTask, fromCarryingOn, learnWords, levelNote, offersAlways, payloadFields, warningLabels } from './describe';
 import type { DescribeContext } from './describers';
 import { KindIcon } from './KindIcon';
 import './approvals.css';
@@ -69,6 +69,7 @@ export function ApprovalDetails({ item, titles, showSource, afterWhy }: DetailsP
   const background = queued && fromBackgroundTask(item);
   const carryingOn = fromCarryingOn(item);
   const warnings = warningLabels(item);
+  const aboutLevels = levelNote(item);
   const mailboxes = useAppStore((state) => state.settings?.mail.mailboxes);
   const context = useMemo<DescribeContext>(() => ({ mailboxAddress: (id) => mailboxes?.find((mailbox) => mailbox.id === id)?.address }), [mailboxes]);
   const plain = actionFields(item, context);
@@ -124,9 +125,9 @@ export function ApprovalDetails({ item, titles, showSource, afterWhy }: DetailsP
             </ul>
           )}
           {item.reason !== '' && <p className="approval-reason">{item.reason}</p>}
-          {asksAtEveryLevel(item) && (
+          {aboutLevels !== null && (
             <p className="muted approval-every-level" data-testid="approval-every-level">
-              {EVERY_LEVEL_NOTE}
+              {aboutLevels}
             </p>
           )}
         </div>

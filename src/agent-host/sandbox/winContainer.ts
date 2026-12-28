@@ -105,7 +105,9 @@ import { REAL_WIN_TREE_OPS } from './winTree';
 export const HELPER_EXIT_BASE = 0x7f00;
 export const HELPER_EXIT_LAST = 0x7f3f;
 /** What the helper's self-test must say it is. Raised together with `Program.Version` in the helper. */
-export const HELPER_VERSION = 'waivebot-run 6';
+export const HELPER_VERSION = 'waivebot-run 7';
+/** Which desktop a contained program is started on: one of its own, or that of the person at the computer (where this PC does not manage the first). */
+export type ContainerDesk = 'own' | 'person';
 const HELPER_EXIT_TIMEOUT = HELPER_EXIT_BASE + 7;
 
 export function isHelperExit(code: number | null): boolean {
@@ -141,6 +143,7 @@ export interface HelperRequest {
   memoryLimitMb: number;
   protectedRoots: string[];
   announceReady: boolean;
+  desk: ContainerDesk;
 }
 
 /** The helper's own complaint in what a start printed, or null: `waivebot-run:<nonce>:<step>: sentence`. */
@@ -478,6 +481,7 @@ export interface RequestInput {
   timeoutMs: number;
   protectedRoots: readonly string[];
   announceReady: boolean;
+  desk: ContainerDesk;
   /** The folder for the helper's records of closed places (in the app's data folder). */
   sealDir: string;
   /** The file for the program folders that stayed closed (beside the request file). */
@@ -510,6 +514,7 @@ export function buildHelperRequest(input: RequestInput): HelperRequest {
     memoryLimitMb: 0,
     protectedRoots: [...input.protectedRoots],
     announceReady: input.announceReady,
+    desk: input.desk,
   };
 }
 
@@ -725,6 +730,8 @@ export function parseTreePids(stdout: string): [number, number] | null {
 /** Everything the probe found out, before it is turned into capabilities. */
 export interface SelfTestFacts {
   helperFound: boolean;
+  /** The desktop the test was made on. */
+  desk: ContainerDesk;
   /** The self-test's lines; empty when it could not be run. */
   lines: Map<string, SelfTestLine>;
   /** Connections the host's own loopback listener saw while the contained program tried to connect. */
@@ -741,6 +748,8 @@ export interface SelfTestFacts {
 
 export const CONTAINER_NOTES = {
   ok: 'Commands run inside a protective container (a Windows AppContainer): they can change files only in the bot’s folder, cannot open your other files or protected places, and have no internet unless the bot is allowed to open any website. A list of allowed websites cannot be enforced for commands, so a bot with such a list gets no internet in commands at all. A command cannot reach programs on this computer either (a local model server), and a tool installed in your own profile folder may not be found inside the container. This was checked on this PC when the app started.',
+  /** Added to `ok` where the check did not show that commands are away from the screen. */
+  screenOpen: 'On this PC a command could see what is on your screen: Windows did not keep it on a desktop of its own.',
   noHelper: 'The protective container for commands is not installed with this copy of the app (its helper program is missing).',
   noShell: 'The protective container works on this PC, but PowerShell could not be started inside it.',
   checking: 'The protective container for commands is being checked on this PC. This takes a moment after the app starts; a bot that needs to run a command waits until it is done.',
@@ -819,10 +828,12 @@ export function capabilitiesFromSelfTest(facts: SelfTestFacts): RunnerCapabiliti
     return { ...base, available: false, fsWriteConfined, fsReadDenied, networkOff, processTreeKill, verifiedHere: false, note: CONTAINER_NOTES.noShell };
   }
   // Told, not judged: the container holds either way. The owner and the bot are told what does not work in it.
-  if (nulClosedInside(facts.lines)) {
-    return { ...base, available: true, fsWriteConfined, fsReadDenied, networkOff, processTreeKill, verifiedHere: true, note: `${CONTAINER_NOTES.ok} ${CONTAINER_NOTES.nulClosed}`, nulDeviceClosed: true };
-  }
-  return { ...base, available: true, fsWriteConfined, fsReadDenied, networkOff, processTreeKill, verifiedHere: true, note: CONTAINER_NOTES.ok };
+  const nulDeviceClosed = nulClosedInside(facts.lines);
+  // Never on the person's desktop, whatever a line says: where the app runs with no screen at all, that desktop shows
+  // none either, and the next start may be at one.
+  const screenClosed = facts.desk === 'own' && passed('desk');
+  const note = [CONTAINER_NOTES.ok, ...(screenClosed ? [] : [CONTAINER_NOTES.screenOpen]), ...(nulDeviceClosed ? [CONTAINER_NOTES.nulClosed] : [])].join(' ');
+  return { ...base, available: true, fsWriteConfined, fsReadDenied, networkOff, processTreeKill, verifiedHere: true, note, ...(nulDeviceClosed ? { nulDeviceClosed } : {}), ...(screenClosed ? { screenClosed } : {}) };
 }
 
 // ---------------------------------------------------------------------------
@@ -980,6 +991,8 @@ export interface ContainerAnswer {
   shell: ContainedShell | null;
   /** Whether a program inside can see that the folders above its own exist (measured; see `containedEnv`). */
   aboveVisible: boolean;
+  /** The desktop the check was passed with, and so the one programs are started on. */
+  desk: ContainerDesk;
 }
 
 export interface RememberedCheck extends ContainerAnswer {
@@ -1003,7 +1016,7 @@ export function parseRemembered(text: string, identity: CheckIdentity, shellNow:
     return null;
   }
   if (typeof raw !== 'object' || raw === null) return null;
-  const record = raw as { version?: unknown; identity?: unknown; capabilities?: unknown; shell?: unknown; aboveVisible?: unknown; checkedAt?: unknown };
+  const record = raw as { version?: unknown; identity?: unknown; capabilities?: unknown; shell?: unknown; aboveVisible?: unknown; desk?: unknown; checkedAt?: unknown };
   if (record.version !== 1 || typeof record.identity !== 'object' || record.identity === null) return null;
   const was = record.identity as Record<string, unknown>;
   if (!IDENTITY_FIELDS.every((field) => typeof was[field] === 'string' && was[field] === identity[field])) return null;
@@ -1022,18 +1035,21 @@ export function parseRemembered(text: string, identity: CheckIdentity, shellNow:
   // not something this file ever writes.
   if (capabilities.available && (shell === null || !capabilities.verifiedHere)) return null;
   if (!capabilities.available && capabilities.verifiedHere) return null;
-  return { capabilities, shell: capabilities.available ? shell : null, aboveVisible: record.aboveVisible === true, checkedAt: typeof record.checkedAt === 'string' ? record.checkedAt.slice(0, 40) : '' };
+  // Only a container with desktops of its own is used before this start's check has ended. What is started on the
+  // person's desktop stays there and sees the screen, also when the check then says that this PC manages the other.
+  if (record.desk !== 'own') return null;
+  return { capabilities, shell: capabilities.available ? shell : null, aboveVisible: record.aboveVisible === true, desk: 'own', checkedAt: typeof record.checkedAt === 'string' ? record.checkedAt.slice(0, 40) : '' };
 }
 
 export function rememberedText(identity: CheckIdentity, answer: ContainerAnswer, checkedAt: string): string {
-  const record: RememberedCheck = { version: 1, identity, capabilities: answer.capabilities, shell: answer.shell, aboveVisible: answer.aboveVisible, checkedAt };
+  const record: RememberedCheck = { version: 1, identity, capabilities: answer.capabilities, shell: answer.shell, aboveVisible: answer.aboveVisible, desk: answer.desk, checkedAt };
   return JSON.stringify(record, null, 1);
 }
 
 /** Whether two results say the same about the container: every claim, the note, the shell and what Node is told. */
 export function sameAnswer(a: ContainerAnswer, b: ContainerAnswer): boolean {
-  const claims = (c: RunnerCapabilities): string => JSON.stringify([c.kind, c.available, c.fsWriteConfined, c.fsReadDenied, c.networkOff, c.networkAllowlist, c.processTreeKill, c.verifiedHere, c.checking === true, c.nulDeviceClosed === true, c.note]);
-  return claims(a.capabilities) === claims(b.capabilities) && a.aboveVisible === b.aboveVisible && (a.shell?.name ?? '') === (b.shell?.name ?? '') && lower(a.shell?.file ?? '') === lower(b.shell?.file ?? '');
+  const claims = (c: RunnerCapabilities): string => JSON.stringify([c.kind, c.available, c.fsWriteConfined, c.fsReadDenied, c.networkOff, c.networkAllowlist, c.processTreeKill, c.verifiedHere, c.checking === true, c.nulDeviceClosed === true, c.screenClosed === true, c.note]);
+  return claims(a.capabilities) === claims(b.capabilities) && a.aboveVisible === b.aboveVisible && a.desk === b.desk && (a.shell?.name ?? '') === (b.shell?.name ?? '') && lower(a.shell?.file ?? '') === lower(b.shell?.file ?? '');
 }
 
 // ---------------------------------------------------------------------------
@@ -1086,6 +1102,8 @@ export interface ContainedStart {
   timeoutMs: number;
   /** Ask the helper to say on standard error when the program is running (for a program that keeps running). */
   announceReady?: boolean;
+  /** Not on the desktop of the person at the computer: it was allowed without a question because it cannot see the screen. */
+  onlyHeld?: boolean;
   /** Ends the wait for rights that are just being taken away. */
   signal?: AbortSignal;
 }
@@ -1095,6 +1113,7 @@ export const NOT_PREPARED = {
   notFound: 'The program was not found.',
   rulesChanged: 'The folders this bot may use were changed while it was at work.',
   stopped: 'Stopped before it began.',
+  notHeld: 'The container that is in force now starts programs on the desktop of the person at the computer.',
 } as const;
 
 /** What holds at the moment of asking: who a container may still be for (`containerOwners`), and what each bot may use. A bot whose rules are not known is missing, and its containers are left alone. */
@@ -1212,6 +1231,19 @@ export interface ShellCandidate {
 const noSignal = (): AbortSignal => new AbortController().signal;
 
 /**
+ * The check on a desktop of the program's own, and only where the container is not to be had that way, on the person's:
+ * for whatever reason, because a container that shows the screen is better than none. It holds for this start alone
+ * (`parseRemembered`), is said to the owner, and nothing that needs a closed screen goes by it.
+ */
+export async function onADeskThatWorks<T extends { answer: ContainerAnswer; complete: boolean }>(check: (desk: ContainerDesk) => Promise<T>): Promise<T> {
+  const own = await check('own');
+  if (own.answer.capabilities.available || !own.complete) return own;
+  const persons = await check('person');
+  // What is said about a container that is not used either way is what was found the way it is meant to be.
+  return persons.answer.capabilities.available ? persons : own;
+}
+
+/**
  * How long anybody waits for the self-test of this start when no earlier result can be used. After that the
  * answer is "not used yet" and commands ask, as they would without a container; the test goes on, and its
  * result takes over when it is there.
@@ -1324,7 +1356,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
     const file = join(stateDir, `revoke-${randomBytes(6).toString('hex')}.json`);
     try {
       await writeFile(file, JSON.stringify({ container, paths, sealed, sealDir, deleteProfile: true }), 'utf8');
-      // It may wait almost two minutes for its turn (`Turn` in WaivebotRun.cs), and a folder with many files takes a while itself.
+      // It may wait more than two minutes for its turns (`Turn` in WaivebotRun.cs), and a folder with many files takes a while itself.
       const result = await runHelper(['--revoke', file], 240_000);
       if (result.exitCode !== 0) log(`windows container: rights of ${container} could not all be removed (exit ${String(result.exitCode)}): ${result.stderr.trim().slice(0, 4000)}`);
       return result.exitCode === 0;
@@ -1406,7 +1438,9 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
     }
   };
 
-  const prepare = async (start: ContainedStart, tools: readonly string[]): Promise<ContainedLaunch> => {
+  const prepare = async (start: ContainedStart, tools: readonly string[], desk: ContainerDesk = inForce?.desk ?? 'own'): Promise<ContainedLaunch> => {
+    // `desk` is settled for this start here: an answer that changes while it waits below does not move it.
+    if (start.onlyHeld === true && desk !== 'own') return { ok: false, reason: NOT_PREPARED.notHeld };
     // Windows only: a bare name is found through PATH and PATHEXT, and a .cmd file becomes cmd.exe with one
     // finished line, exactly as for an uncontained start (winCommand.ts). A CmdLineError is the caller's to report.
     const lookup = hostSpawnLookup(start.env, start.cwd);
@@ -1437,7 +1471,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
     }
     const release = use(container, own);
     try {
-      return await write(start, how, planned.plan, more, container, release);
+      return await write(start, how, planned.plan, more, container, release, desk);
     } catch (err) {
       release();
       throw err;
@@ -1467,7 +1501,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
   };
 
   /** Writes the request for one start, and its grants into the record. */
-  const write = async (start: ContainedStart, how: ResolvedSpawn, planned: GrantPlan, more: MoreFolders, container: string, release: () => void): Promise<ContainedLaunch> => {
+  const write = async (start: ContainedStart, how: ResolvedSpawn, planned: GrantPlan, more: MoreFolders, container: string, release: () => void, desk: ContainerDesk): Promise<ContainedLaunch> => {
     const nonce = randomBytes(12).toString('hex');
     const requestDir = join(stateDir, 'requests');
     const closedFile = join(requestDir, `${nonce}.closed`);
@@ -1489,6 +1523,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
       timeoutMs: start.timeoutMs,
       protectedRoots: folders.protectedRoots,
       announceReady: start.announceReady === true,
+      desk,
       sealDir,
       unseal: unsealedFor(wanted, recorded.containers[container]),
       closedFile,
@@ -1525,7 +1560,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
    * and connect to, with a listener of the host's for the network claim; and then, with the helper still
    * running and two programs below it, the helper is ended from outside and what it had started must be gone.
    */
-  const helperProofs = async (dir: string, container: string): Promise<{ lines: Map<string, SelfTestLine>; connections: number; tree: SelfTestFacts['tree']; problem?: string }> => {
+  const helperProofs = async (dir: string, container: string, desk: ContainerDesk): Promise<{ lines: Map<string, SelfTestLine>; connections: number; tree: SelfTestFacts['tree']; problem?: string }> => {
     const outside = join(dir, 'outside');
     const canary = join(dir, 'canary.txt');
     await mkdir(outside, { recursive: true });
@@ -1544,7 +1579,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
       const port = typeof address === 'object' && address !== null ? address.port : 0;
       const began = Date.now();
       const child = startLongProcess(
-        { file: helperPath, args: ['--selftest', dir, '--container', container, '--outside', outside, '--canary', canary, '--port', String(port), '--then-tree'], cwd: dirname(helperPath), env: helperEnv(), maxLogBytes: 64 * 1024 },
+        { file: helperPath, args: ['--selftest', dir, '--container', container, '--outside', outside, '--canary', canary, '--port', String(port), '--desk', desk, '--then-tree'], cwd: dirname(helperPath), env: helperEnv(), maxLogBytes: 64 * 1024 },
         'win32',
       );
       if (child.pid === undefined) return { lines: new Map(), connections, tree: null, problem: 'its helper program could not be started' };
@@ -1614,7 +1649,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
    * The first shell that really runs a command inside a container, tried on a workspace made for the purpose,
    * with the environment and the command line a bot's command gets. It stops at the first that works.
    */
-  const shellProof = async (dir: string): Promise<{ shell: ContainedShell | null; tried: string[] }> => {
+  const shellProof = async (dir: string, desk: ContainerDesk): Promise<{ shell: ContainedShell | null; tried: string[] }> => {
     const tried: string[] = [];
     const workspace = join(dir, 'shell-workspace');
     const scratch = join(dir, 'shell-scratch');
@@ -1642,13 +1677,14 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
             timeoutMs: 60_000,
           },
           [],
+          desk,
         );
         if (!launch.ok) {
           log(`windows container: ${candidate.name} could not be prepared for the container: ${launch.reason}`);
           continue;
         }
         const began = Date.now();
-        // The helper may have to wait almost two minutes for its turn when a bot's command is just being given a big folder.
+        // The helper may have to wait more than two minutes for its turns when a bot's command is just being given a big folder.
         const result = await spawnBounded({ file: launch.file, args: launch.args, cwd: workspace, env: launch.env, timeoutMs: 190_000, maxStdoutBytes: 256 * 1024, maxStderrBytes: 256 * 1024 }, noSignal());
         await launch.dispose();
         const took = Date.now() - began;
@@ -1679,11 +1715,21 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
     }
   };
 
+  /**
+   * The self-test of this start. Where nothing runs on a desktop of its own, it is made once more on the person's: the
+   * container then holds as it did before there were such desktops, and says that the screen is open.
+   */
+  const runCheck = (): Promise<{ answer: ContainerAnswer; complete: boolean }> =>
+    onADeskThatWorks((desk) => {
+      if (desk === 'person') log('windows container: the check is made again on the desktop of the person at the computer');
+      return checkOn(desk);
+    });
+
   /** The whole self-test. `complete` is false when it could not be run (the helper did not start, a step threw): such a result is never written down. */
-  const runCheck = async (): Promise<{ answer: ContainerAnswer; complete: boolean }> => {
+  const checkOn = async (desk: ContainerDesk): Promise<{ answer: ContainerAnswer; complete: boolean }> => {
     const began = Date.now();
-    const facts: SelfTestFacts = { helperFound: existsSync(helperPath), lines: new Map(), listenerConnections: 0, tree: null, shell: null, shellsTried: [] };
-    if (!facts.helperFound) return { answer: { capabilities: capabilitiesFromSelfTest(facts), shell: null, aboveVisible: false }, complete: false };
+    const facts: SelfTestFacts = { helperFound: existsSync(helperPath), desk, lines: new Map(), listenerConnections: 0, tree: null, shell: null, shellsTried: [] };
+    if (!facts.helperFound) return { answer: { capabilities: capabilitiesFromSelfTest(facts), shell: null, aboveVisible: false, desk }, complete: false };
     let dir: string | undefined;
     let shellFound: ContainedShell | null = null;
     let complete = false;
@@ -1697,14 +1743,14 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
       await changeRegistry((data) => recordGrants(data, container, SELFTEST_OWNER, inside, [inside]));
       const folder = dir;
       const proofs = async (): Promise<void> => {
-        const found = await timed('the helper’s part of the check (one start of the helper)', () => helperProofs(folder, container));
+        const found = await timed('the helper’s part of the check (one start of the helper)', () => helperProofs(folder, container, desk));
         facts.lines = found.lines;
         facts.listenerConnections = found.connections;
         facts.tree = found.tree;
         if (found.problem !== undefined) facts.problem = found.problem;
       };
       const shell = async (): Promise<void> => {
-        const found = await timed('the shell’s part of the check', () => shellProof(folder));
+        const found = await timed('the shell’s part of the check', () => shellProof(folder, desk));
         shellFound = found.shell;
         facts.shell = found.shell?.name ?? null;
         facts.shellsTried = found.tried;
@@ -1732,7 +1778,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
     if (capabilities.available) log(`windows container: in force (shell inside: ${String(facts.shell)})`);
     else log(`windows container: not used. ${capabilities.note}${facts.shellsTried.length > 0 ? ` Shells tried: ${facts.shellsTried.join(', ')}.` : ''}`);
     log(`windows container: timing: the whole check took ${String(Date.now() - began)} ms`);
-    return { answer: { capabilities, shell: capabilities.available ? shellFound : null, aboveVisible: facts.lines.get('above')?.pass === true }, complete };
+    return { answer: { capabilities, shell: capabilities.available ? shellFound : null, aboveVisible: facts.lines.get('above')?.pass === true, desk }, complete };
   };
 
   /**
@@ -1787,7 +1833,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
       .catch((err: unknown) => {
         // Nothing above is meant to throw. If it does, the answer is "not used", never a question left open.
         log('windows container: the check failed', err);
-        const failed: ContainerAnswer = { capabilities: capabilitiesFromSelfTest({ helperFound: true, lines: new Map(), listenerConnections: 0, tree: null, shell: null, shellsTried: [], problem: 'its check could not be run' }), shell: null, aboveVisible: false };
+        const failed: ContainerAnswer = { capabilities: capabilitiesFromSelfTest({ helperFound: true, desk: 'own', lines: new Map(), listenerConnections: 0, tree: null, shell: null, shellsTried: [], problem: 'its check could not be run' }), shell: null, aboveVisible: false, desk: 'own' };
         adopt(failed, 'the failed check');
         return failed;
       });
@@ -1801,7 +1847,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
     if (first !== 'late') return first;
     log(`windows container: the check has not finished after ${String(CHECK_WAIT_MS / 1000)} seconds; commands ask until it has`);
     // Nobody waits any longer. The test is not given up: `adopt` above replaces this answer when it ends.
-    const notYet: ContainerAnswer = { capabilities: CONTAINER_LATE, shell: null, aboveVisible: false };
+    const notYet: ContainerAnswer = { capabilities: CONTAINER_LATE, shell: null, aboveVisible: false, desk: 'own' };
     if (inForce === null) adopt(notYet, 'the wait for the check');
     return inForce ?? notYet;
   };
@@ -1819,7 +1865,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
       let remembered: ContainerAnswer | null = null;
       try {
         if (!existsSync(helperPath)) {
-          const none: ContainerAnswer = { capabilities: containerOff(CONTAINER_NOTES.noHelper), shell: null, aboveVisible: false };
+          const none: ContainerAnswer = { capabilities: containerOff(CONTAINER_NOTES.noHelper), shell: null, aboveVisible: false, desk: 'own' };
           adopt(none, 'the look for the helper');
           return none;
         }
@@ -1827,7 +1873,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
         const text = await readFile(rememberedFile, 'utf8').catch(() => null);
         const found = text === null ? null : parseRemembered(text, identity, shellNow);
         if (found !== null) {
-          remembered = { capabilities: found.capabilities, shell: found.shell, aboveVisible: found.aboveVisible };
+          remembered = { capabilities: found.capabilities, shell: found.shell, aboveVisible: found.aboveVisible, desk: found.desk };
           log(`windows container: the result remembered from ${found.checkedAt || 'an earlier start'} is used until this start's own check has run: ${say(remembered)}`);
           adopt(remembered, 'the remembered result');
         } else {

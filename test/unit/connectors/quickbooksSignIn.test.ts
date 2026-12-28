@@ -443,6 +443,151 @@ describe('QuickBooks: ending one sign-in at Intuit never ends another that is ke
 });
 
 describe('QuickBooks: no sign-in that is given up here stays behind at Intuit', () => {
+  /** Cancelled while its code is exchanged: nobody knows for sure which company it is for. */
+  const cancelledUnknown = async (): Promise<void> => {
+    const real = r.deps.fetch;
+    r.deps.fetch = (async (input: string, init?: RequestInit) => {
+      if (String(init?.body ?? '').includes('authorization_code')) service.cancel('quickbooks');
+      return real(input, init);
+    }) as typeof fetch;
+    expect(await signIn()).toMatchObject({ ok: false });
+    r.deps.fetch = real;
+  };
+
+  it.each(['signed out', 'deleted', 'deleted, with nobody signed in to it any more'])('a cancelled one that was left there because another connection may have needed it is ended when that one is %s', async (how) => {
+    r.settings = withSecond();
+    const listeners: ((next: Settings) => void)[] = [];
+    secrets.attach({ get: () => r.settings, onChange: (cb) => (listeners.push(cb), () => undefined) });
+    await saveSecondSecret();
+    intuit.chosen = OTHER;
+    expect(await signIn(service, (landed) => landed, 'second')).toEqual({ ok: true });
+    intuit.chosen = COMPANY;
+    await cancelledUnknown();
+    // Two companies: ending the one at Intuit does not take the other with it.
+    expect(intuit.liveRefreshTokens()).toHaveLength(2);
+    if (how === 'signed out') expect(await service.signOut('second')).toMatchObject({ ok: true, atIntuit: 'ended' });
+    else {
+      if (how !== 'deleted') await r.vault.deleteScopedSecret('connector', 'second:quickbooks');
+      r.settings = { ...r.settings, connectors: r.settings.connectors.filter((entry) => entry.id !== 'second') };
+      listeners.forEach((listener) => listener(r.settings));
+    }
+    await expect.poll(() => r.audit.filter((row) => row.resource === 'connector quickbooks' && row.detail === 'old sign-in ended at Intuit')).toHaveLength(1);
+    // The one that was taken out of the vault behind the app's back is known to nobody.
+    expect(intuit.liveRefreshTokens()).toHaveLength(how.includes('nobody') ? 1 : 0);
+  });
+
+  it('and as long as the other one is signed in, it is left alone, however often something else ends', async () => {
+    r.settings = withSecond();
+    await saveSecondSecret();
+    expect(await signIn(service, (landed) => landed, 'second')).toEqual({ ok: true });
+    await cancelledUnknown();
+    await cancelledUnknown();
+    await service.signOut('quickbooks');
+    expect(intuit.liveRefreshTokens()).toHaveLength(3);
+    clock += HOUR;
+    expect((await secrets.resolve('second', 'reader', { ...r.settings, bots: r.settings.bots.map((bot) => ({ ...bot, tools: ['second__open'] })) })).value).not.toBeNull();
+  });
+
+  const aboutTheOld = (): string[] => r.audit.flatMap((row) => (row.detail?.startsWith('old sign-in') === true ? [row.detail] : []));
+  /** What Intuit is asked to end, one entry per request. `fails` says which of them get no answer. */
+  const watchEnds = (fails: (nth: number) => boolean): string[] => {
+    const asked: string[] = [];
+    const real = r.deps.fetch;
+    r.deps.fetch = (async (input: string, init?: RequestInit) => {
+      if (input !== intuit.endpoints.revokeUrl) return real(input, init);
+      asked.push(String(init?.body));
+      if (fails(asked.length)) throw new Error('unreachable');
+      return real(input, init);
+    }) as typeof fetch;
+    return asked;
+  };
+  /** Signed in to OTHER on "second"; and one for COMPANY, cancelled on "quickbooks", that was left at Intuit for it. */
+  const oneLeft = async (): Promise<void> => {
+    r.settings = withSecond();
+    await saveSecondSecret();
+    intuit.chosen = OTHER;
+    expect(await signIn(service, (landed) => landed, 'second')).toEqual({ ok: true });
+    intuit.chosen = COMPANY;
+    await cancelledUnknown();
+    intuit.chosen = OTHER;
+  };
+
+  it('Intuit did not confirm the end of the one left there: the page says so, and it is tried again with the next one that ends', async () => {
+    await oneLeft();
+    watchEnds((nth) => nth === 2);
+    expect(await service.signOut('second')).toEqual({ ok: true, atIntuit: 'not-confirmed', message: QUICKBOOKS_COPY.signedOutHereOnly });
+    // Its own sign-in did end, and the log is about that one.
+    expect(r.audit.find((row) => row.action === 'quickbooks-sign-out')).toMatchObject({ detail: 'ended at Intuit' });
+    expect(intuit.liveRefreshTokens()).toHaveLength(1);
+    expect(await signIn(service, (landed) => landed, 'second')).toEqual({ ok: true });
+    expect(await service.signOut('second')).toMatchObject({ ok: true, atIntuit: 'ended' });
+    expect(intuit.liveRefreshTokens()).toHaveLength(0);
+    expect(aboutTheOld()).toEqual(['old sign-in: Intuit did not confirm its end', 'old sign-in ended at Intuit']);
+  });
+
+  it('it is asked for three times, and then no more', async () => {
+    await oneLeft();
+    const asked = watchEnds((nth) => nth % 2 === 0);
+    for (let i = 0; i < 4; i += 1) {
+      if (i > 0) expect(await signIn(service, (landed) => landed, 'second')).toEqual({ ok: true });
+      expect(await service.signOut('second')).toMatchObject({ atIntuit: i < 3 ? 'not-confirmed' : 'ended' });
+    }
+    expect(asked).toHaveLength(7);
+    expect(aboutTheOld()).toEqual(Array(3).fill('old sign-in: Intuit did not confirm its end'));
+  });
+
+  it('with Intuit out of reach nobody waits a second time for the one left there, and it is not forgotten', async () => {
+    await oneLeft();
+    let away = true;
+    const asked = watchEnds(() => away);
+    expect(await service.signOut('second')).toMatchObject({ ok: true, atIntuit: 'not-confirmed' });
+    expect(asked).toHaveLength(1);
+    away = false;
+    expect(await signIn(service, (landed) => landed, 'second')).toEqual({ ok: true });
+    expect(await service.signOut('second')).toMatchObject({ ok: true });
+    expect(intuit.liveRefreshTokens()).toHaveLength(0);
+    expect(aboutTheOld()).toEqual(['old sign-in ended at Intuit']);
+  });
+
+  it('a sign-in that cannot be looked at may need the one left there: Intuit is not asked, and that is not a try', async () => {
+    await oneLeft();
+    const read = r.vault.getScopedSecret.bind(r.vault);
+    const asked = watchEnds(() => false);
+    for (let i = 0; i < 4; i += 1) {
+      r.vault.getScopedSecret = ((...args: Parameters<typeof read>) => (args[1].startsWith('quickbooks:') ? Promise.reject(new Error('unreadable')) : read(...args))) as typeof read;
+      expect(await service.signOut('second')).toMatchObject({ atIntuit: 'not-confirmed' });
+      expect(asked).toHaveLength(0);
+      r.vault.getScopedSecret = read;
+      expect(await signIn(service, (landed) => landed, 'second')).toEqual({ ok: true });
+    }
+    expect(await service.signOut('second')).toMatchObject({ atIntuit: 'ended' });
+    expect(intuit.liveRefreshTokens()).toHaveLength(0);
+  });
+
+  it('signed in again to the same company, cancelled, then signed out: both ended with one request, and nothing says otherwise', async () => {
+    await signIn();
+    await cancelledUnknown();
+    expect(intuit.liveRefreshTokens()).toHaveLength(2);
+    expect(await service.signOut('quickbooks')).toEqual({ ok: true, atIntuit: 'ended', message: QUICKBOOKS_COPY.signedOut });
+    expect(intuit.liveRefreshTokens()).toHaveLength(0);
+    expect(aboutTheOld()).toEqual(['old sign-in: Intuit no longer knows it']);
+  });
+
+  it('the client secret was changed in between: the one left there is ended with the new one', async () => {
+    await oneLeft();
+    intuit.clientSecret = 'another-made-up-secret';
+    await saveSecret(intuit.clientSecret);
+    await r.vault.setScopedSecret('connectoroauth', 'second', intuit.clientSecret, connectorOAuthClientBinding(r.settings, 'second') ?? '');
+    expect(await service.signOut('second')).toMatchObject({ ok: true, atIntuit: 'ended' });
+    expect(intuit.liveRefreshTokens()).toHaveLength(0);
+  });
+
+  it('more than twenty left there: the oldest is given up, and the log says so', async () => {
+    await oneLeft();
+    for (let i = 0; i < 20; i += 1) await cancelledUnknown();
+    expect(aboutTheOld()).toEqual(['old sign-in: Intuit did not confirm its end']);
+  });
+
   it('signing in to another company in its place ends the one before; to the same company again, it does not end the new one', async () => {
     await signIn();
     const [first] = intuit.liveRefreshTokens();

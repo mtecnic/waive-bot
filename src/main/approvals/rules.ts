@@ -117,7 +117,8 @@ export const PRESET_RULES: Record<PermissionPreset, Record<ActionClass, RuleOutc
     // back, and the very large ones, are named in mustAlwaysAsk and ask at every level.
     delete: 'allow',
     // Only a command held inside the protective container, and only one the classifier attached no warning sign
-    // to: an uncontained command asks (resolveRule), and one with any finding asks (mustAlwaysAsk).
+    // to: an uncontained command asks (resolveRule), and one with any finding asks (mustAlwaysAsk). "Full auto"
+    // also runs a script and a delete by command there, in the bot's own folder (isFolderWork).
     shell: 'allow',
     network: 'ask',
     // A folder outside the workspace is opened by adding it to the bot, never by a level.
@@ -330,6 +331,32 @@ export interface RuleInput {
    * means the same answer as `commandsContained`.
    */
   commandsFullyContained?: boolean;
+  /**
+   * Whether the container also keeps in a program nobody has looked at (`holdsAnyProgram` in shared/sandbox.ts).
+   * "Full auto" lets a script run by itself only then. Absent means it does not.
+   */
+  programsHeld?: boolean;
+}
+
+/** The warning signs "Full auto" passes over, and only where `isFolderWork` holds: a script nobody can look into, and a delete by command. */
+const FOLDER_WORK_FINDINGS: ReadonlySet<string> = new Set(['opaque-shell', 'destructive']);
+
+/**
+ * Whether a request is one of the two kinds of command that "Full auto" runs although they carry a warning sign
+ * (the owner's decision of 2026-12-28): a Python or Node script, and a delete by command, both in the bot's own
+ * folder and in a container that is in force and keeps in whatever a script tries. The command tool says that the
+ * command is of this kind and has neither the internet nor another folder to change (`facts.folderWork`); that the
+ * container holds is what the main process knows by itself (`held`). Any other warning sign beside it, and a
+ * command outside the container, and it is not.
+ */
+export function isFolderWork(request: ApprovalRequestInput, held: boolean): boolean {
+  if (!held || request.action !== 'shell' || request.facts?.folderWork !== 'held' || runsOutsideContainer(request)) return false;
+  return request.findings !== undefined && request.findings.length > 0 && request.findings.every((finding) => FOLDER_WORK_FINDINGS.has(finding));
+}
+
+/** `isFolderWork` with the container as this request's judge knows it: nothing is held where commands are not contained. */
+function folderWorkHeld(input: Pick<RuleInput, 'request' | 'commandsContained' | 'commandsFullyContained' | 'programsHeld'>): boolean {
+  return isFolderWork(input.request, input.programsHeld === true && input.commandsContained && (input.commandsFullyContained ?? input.commandsContained));
 }
 
 /**
@@ -340,7 +367,7 @@ export function resolveRule(input: RuleInput): RuleOutcome {
   const level = input.messaging === true ? levelForMessaging(input.preset) : input.preset;
   const outcome = ruleFor(input.preset, input.request.action, input.messaging === true);
   if (outcome === 'deny') return 'deny';
-  if (mustAlwaysAsk(input.request, level) !== null) return 'ask';
+  if (mustAlwaysAsk(input.request, level, folderWorkHeld(input)) !== null) return 'ask';
   // Nothing stops an uncontained command from reaching the rest of the PC, so no level waves one through.
   if (input.request.action === 'shell' && !input.commandsContained) return 'ask';
   if (outcome === 'allow' && !measured(input)) return 'ask';
@@ -383,7 +410,9 @@ export const LEARNED_TRUST_REASONS: readonly string[] = ['send-needs-approval', 
  * - a delete of a workspace root, of the trash itself (which cannot be
  *   undone), of more than 200 files or 500 MB, or one whose move to the
  *   trash failed (approving it deletes for good);
- * - a command the classifier attached any finding to;
+ * - a command the classifier attached any finding to. "Full auto" passes over two of them, and only for a
+ *   script or a delete that stays in the bot's own folder in a container that holds it (`isFolderWork`; the
+ *   caller says so with `folderWork`);
  * - a command that would run outside the protective container (Git on
  *   Windows). For it not even a yes saved for the next run counts, and the
  *   inbox refuses one that is asked with nobody present;
@@ -408,7 +437,7 @@ export const LEARNED_TRUST_REASONS: readonly string[] = ['send-needs-approval', 
  * can exist at all: for none of the actions named here, at any level. "Full
  * auto" lets the second group run by its rule, never by a remembered yes.
  */
-export function mustAlwaysAsk(request: ApprovalRequestInput, level?: PermissionPreset): string | null {
+export function mustAlwaysAsk(request: ApprovalRequestInput, level?: PermissionPreset, folderWork = false): string | null {
   const facts = request.facts;
   if (request.action === 'delete' || request.kind === 'delete') {
     if (facts?.isWorkspaceRoot === true) return 'delete-workspace-root';
@@ -419,7 +448,7 @@ export function mustAlwaysAsk(request: ApprovalRequestInput, level?: PermissionP
   }
   // A command that leaves the container on the owner's yes: that yes is for this one command, this one time.
   if (runsOutsideContainer(request)) return 'outside-container';
-  if (request.findings !== undefined && request.findings.length > 0) return 'command-finding';
+  if (request.findings !== undefined && request.findings.length > 0 && !(folderWork && level === 'full')) return 'command-finding';
   if (request.action === 'send' || request.kind === 'mail-send') return 'send-needs-approval';
   // A lock, a door, a garage, the alarm, a script: no earlier yes is a yes to opening it now.
   if (request.action === 'home-secure') return 'home-secure';
@@ -543,7 +572,7 @@ export function resolveRequest(input: ResolveInput): Resolution {
   const nextRun = runsOutsideContainer(request) || request.action === 'home-secure' ? undefined : grants.find((grant) => grant.scope === 'next-run' && grantCovers(grant, request, nowMs));
   if (nextRun !== undefined) return { outcome: 'allow', via: 'grant', grant: nextRun };
 
-  const mustAsk = mustAlwaysAsk(request, level);
+  const mustAsk = mustAlwaysAsk(request, level, folderWorkHeld(input));
   if (mustAsk !== null) return { outcome: 'ask', mustAsk };
 
   const forTask = grants.find((grant) => grant.scope === 'allow-for-task' && grantCovers(grant, request, nowMs));

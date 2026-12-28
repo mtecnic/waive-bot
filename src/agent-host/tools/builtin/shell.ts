@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { classifyGitArgs } from '../../../shared/gitTrust';
-import type { CommandRequest, NetworkPolicy, RunnerCapabilities } from '../../../shared/sandbox';
+import type { ApprovalRequestInput } from '../../../shared/approvals';
+import { holdsAnyProgram } from '../../../shared/sandbox';
+import type { CommandRequest, NetworkPolicy, RunnerCapabilities, SandboxPolicy } from '../../../shared/sandbox';
 import type { ShellFinding } from '../../../shared/tools';
 import type { ApprovalDescriptor, ToolOutput, ToolRunContext, ToolSpec } from '../../contracts';
 import { HARD_MAX_TIMEOUT_MS } from '../../sandbox/proc';
@@ -166,6 +168,24 @@ function ruleCouldAnswer(classification: CommandClassification): boolean {
   return only?.args !== undefined && more === undefined && classifyGitArgs(only.args).learnable;
 }
 
+/**
+ * What `facts.folderWork` says of a command that runs inside the container (shared/approvals.ts). The main
+ * process decides by it, at "Full auto" only, and only while it knows the container to be in force itself.
+ *
+ * What a script does cannot be seen here, so what it could reach decides. With the internet it could download,
+ * install and send, which are to be asked about at every level; with another folder open to be changed, it
+ * would not be only the bot's own folder it works in. A delete names its places, but a link in the bot's folder
+ * may lead to that other folder, so the second goes for it as well.
+ */
+export function folderWorkFact(classification: CommandClassification, capabilities: RunnerCapabilities, policy: Pick<SandboxPolicy, 'network' | 'writablePaths'>): NonNullable<ApprovalRequestInput['facts']>['folderWork'] {
+  if (!holdsAnyProgram(capabilities)) return undefined;
+  const flagged = classification.parts.filter((part) => part.findings.length > 0);
+  if (flagged.length === 0 || flagged.some((part) => part.folderWork === undefined)) return undefined;
+  if (policy.writablePaths.length > 0) return 'folders';
+  if (policy.network.mode === 'unrestricted' && flagged.some((part) => part.folderWork === 'script')) return 'internet';
+  return 'held';
+}
+
 function firstLine(command: string, max: number): string {
   const line = command.trim().split(/\r?\n/, 1)[0] ?? '';
   const more = command.trim().includes('\n');
@@ -284,6 +304,7 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
     };
     const single = classification.parts.length === 1;
     const detail = refusalParts(classification);
+    const folderWork = outside ? undefined : folderWorkFact(classification, capabilities, ctx.policy);
     const descriptor: ApprovalDescriptor = {
       kind: 'command',
       action: 'shell',
@@ -301,7 +322,7 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
       // keeps a command in. A yes to anything else (an unknown program, awk, git, a command with a warning
       // sign) is bound to this exact command: one benign `awk` must never become leave to run any awk script.
       alwaysAllowOffered: !outside && capabilities.fsWriteConfined && classification.findings.length === 0 && single && (classification.parts[0] as CommandPart).grantable,
-      ...(outside ? { facts: { outsideContainer: true, ...(ruleCouldAnswer(classification) ? {} : { folderQuiet: false }) } } : {}),
+      ...(outside ? { facts: { outsideContainer: true, ...(ruleCouldAnswer(classification) ? {} : { folderQuiet: false }) } } : folderWork !== undefined ? { facts: { folderWork } } : {}),
     };
     return { kind: 'ready', descriptor, payload, capabilities, timing, outside };
   };
@@ -313,8 +334,8 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
     name: 'run_command',
     description:
       platform === 'win32'
-        ? 'Runs one command in PowerShell, starting in the workspace folder, and returns its exit code and output. Write PowerShell syntax (pipelines, `;`, `$env:NAME`). The user may be asked before it runs. A non-zero exit code is a result to read, not a failure of this tool. Use the file tools for reading, writing and searching files; use this for programs.'
-        : 'Runs one command in sh, starting in the workspace folder, and returns its exit code and output. The user may be asked before it runs. A non-zero exit code is a result to read, not a failure of this tool. Use the file tools for reading, writing and searching files; use this for programs.',
+        ? 'Runs one command in PowerShell, starting in the workspace folder, and returns its exit code and output. Write PowerShell syntax (pipelines, `;`, `$env:NAME`). The user may be asked before it runs. A non-zero exit code is a result to read, not a failure of this tool. Use the file tools for reading, writing, searching and deleting files (what a command deletes cannot be put back); use this for programs.'
+        : 'Runs one command in sh, starting in the workspace folder, and returns its exit code and output. The user may be asked before it runs. A non-zero exit code is a result to read, not a failure of this tool. Use the file tools for reading, writing, searching and deleting files (what a command deletes cannot be put back); use this for programs.',
     category: 'shell',
     effect: 'write',
     schema: Args,
@@ -363,7 +384,7 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
         }
       } else if (prepared.capabilities.fsWriteConfined) {
         const now = await ctx.services.runner.capabilities().catch(() => null);
-        if (now === null || !now.fsWriteConfined) return { ok: false, status: 'policy_refused', modelText: SHELL_REFUSALS.containerChanged, summary: 'Not run: the protective container is no longer in force' };
+        if (now === null || !now.fsWriteConfined || (prepared.descriptor.facts?.folderWork !== undefined && !holdsAnyProgram(now))) return { ok: false, status: 'policy_refused', modelText: SHELL_REFUSALS.containerChanged, summary: 'Not run: the protective container is no longer in force' };
       }
       const { payload } = prepared;
       const request: CommandRequest = {
@@ -371,6 +392,7 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
         command: payload.command,
         cwd: payload.cwd,
         ...(payload.stdin !== null ? { stdin: payload.stdin } : {}),
+        ...(prepared.descriptor.facts?.folderWork !== undefined ? { onlyHeld: true } : {}),
         // Everything else that writes in this folder waits for such a command, and an approval lasts five minutes.
         timeoutMs: ctx.allowed?.repository !== undefined ? Math.min(payload.timeoutMs, RULE_GIT_TIMEOUT_MS) : payload.timeoutMs,
       };

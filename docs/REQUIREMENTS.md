@@ -1679,6 +1679,84 @@ The owner reported that the levels did not change from the drop-down. In a chat 
 
 **Tests.** `currentLevel.test.ts` over the real link and the real inbox (looser, stricter, a warning sign at every level, the Bots page, a stop, and answers that cross with a change), `agentLoop.test.ts` (a plan, an action of the running step, a task of a goal), `fleet/group.test.ts`, `toolExecutor.test.ts` (asked anew is still one question), `telegramApprovals.test.ts` (and one wait), `trustLevels.spec.ts` in the running app, with a group chat. One expectation changed on purpose: `trustLevels.test.ts` had the picker of a read-only bot without a word beside it.
 
+## A cancelled QuickBooks sign-in does not outlive the last one (2026-12-28)
+
+**What was wrong.** A sign-in that was cancelled before Intuit had named its company was left alone at Intuit while another connection was signed in with the same keys, because ending it might have ended that one too. When that other one was signed out later, nobody thought of the one left behind: it stayed valid at Intuit although nobody was signed in here. No bot could use it, and nothing here still held its token. The random-order test found it (`quickbooksOrders.test.ts`, "nobody is signed in here, and Intuit still has a sign-in"), in one order out of many and only on a busy machine.
+
+**What it does now.** `connectorSecrets.ts` remembers such a sign-in, at most twenty and in memory only, and tries again each time one ends, in the same turn. What becomes of it is in the activity log. While another sign-in may still need it, it is left alone as before.
+
+**After an independent review.** The first version tried once and then forgot, and the page said "Intuit has ended it" although the one left behind had not been. Now Intuit is asked up to three times, each time a sign-in ends, with the client secret of that moment; the page says when it was not confirmed; with Intuit out of reach a sign-out takes one time limit and not two; giving up the oldest of more than twenty is in the log; and the most ordinary case (signed in again to the same company, cancelled, then signed out) no longer logs that Intuit did not confirm.
+
+**Requirement whose status changed:** none.
+
+**Tests.** `quickbooksSignIn.test.ts`: the other connection signed out, deleted, and deleted with nobody signed in to it any more; and left alone as long as the other one is signed in; and one test for each point of the review. The order that failed was repeated under load: 281 failures in 2,272 rounds before, none in 7,712 rounds over many orders after.
+
+## Commands that start at the same moment (2026-12-28)
+
+**What was wrong.** On Windows a command could be refused with "The command was not run: the protective container around it could not be set up" when others of the same bot started at the same moment, as they do when a bot works with copies of itself. Nothing ran without its container; work was not done. The helper asked Windows for the container on every start, and Windows' own function for that is not safe against itself: of 176 commands started eight at a time on the CI machine two failed, with 0x8000FFFF and 0x80070003, and in another run three of four.
+
+**What it does now.** The helper (`native/waivebot-run`) looks whether the container is there and asks Windows to make it only when it is not. Making and removing one container is done by one helper at a time. Each container has a turn of its own for that, so nobody waits for another's; the turn for access rights is a separate one, as before.
+
+**Requirement whose status changed:** none. A failed set-up still ends the start; nothing runs without the container.
+
+**Tests.** `winContainerReal.test.ts`, on the Windows CI machine only: eight commands at once, in ten containers one after the other that are new, in one that is there (in a row and after a pause), and in eight new ones side by side. The first form of it, with five new containers, failed before the change. So many programs at once keep the CI machine busy, and that made a test of finding by meaning fail that measured real time (`memoryMeaning/search.test.ts`, "a question waits no longer than its time"); it now moves its own clock, as its neighbours do, and checks the limit to ten milliseconds instead of to a second.
+
+**An independent review** found no way for the change to run a command without its container or in the wrong one. It found that one turn for all containers would have let the slow removal of one hold up the commands of every bot, and the container's check when the app starts. Hence a turn for each container.
+
+## Commands do not see the screen (2026-12-28)
+
+**What was wrong.** A security review of another change asked whether a command could look at the screen. It could: a script in the Windows container read a window of the test, point by point. Nothing that left the container before leaves it now, and a script with no internet had no way to send what it saw, but it could write it into the bot's folder, for the bot to read. SECURITY.md had not claimed otherwise, and had not said it either.
+
+**What it does now.** Every contained program is started on a desktop of its own and cannot get to yours: not by opening it, and not by starting a second program there. The check at the start of the app tries both. Where a PC does not manage that, the container goes on as before and the app says that the screen is open to commands. That holds for one start of the app; at the next it waits for its check again.
+
+**What is different for the owner.** A window that a command opens (a chart from Python, a program started with `Start-Process`) is no longer seen by anybody. Bots are told, and save a picture instead. Contained add-ons and coding programs are started the same way.
+
+**Requirement whose status changed:** none. SEC1 (a sandbox by default) is held in one more way.
+
+**Tests.** `winContainerReal.test.ts`, on the Windows CI machine only: a program that looks for the screen in many ways (SECURITY.md lists them, and those that were not tried), run outside, in the container, and in the container as it is on a PC that can make no desktop, where the app has to find that out by itself; outside and there it has to see the screen. The two ways of recording a screen, outside and inside. Two commands at once: one of another bot cannot open the desktop of the first, one of the same bot can. The whole check, and a command, for somebody who is no administrator. `winContainer.test.ts`: what is claimed when the check did not show it, which desktop is tried when, that only a container with desktops of its own is used before the check has ended, and that the app and the helper agree on the helper's version. `systemPrompt.test.ts`: what the bot is told. Changed on purpose: the helper is version 7, its request and its self-test name the desktop, and a remembered result without one counts no longer.
+
+**An independent security review** found no way for a contained program to reach the screen, and weak points in how the app came to say so. A PC where the app once ran with nobody at the screen could have remembered "closed" for programs on the person's desktop. A second program that did not run at all counted as turned away. What was started on the person's desktop from a remembered result kept it, also when the new check then said "closed". And two ways of recording a screen had not been tried. All four are settled above, each with a test. Its concern that a desktop has room for few programs did not hold: 230 ran at once.
+
+## "Full auto" runs scripts and deletes by command (2026-12-28)
+
+Until now a command with a warning sign asked at every level. The owner was asked whether "Full auto" should run scripts and deletes in the bot's own folder without asking, was told what that gives up, and said yes, for that level only.
+
+**What runs without asking at "Full auto".** A Python or Node script (`python`, `py`, `node`, and `npm`, `pnpm` or `yarn` with `run`, `test`, `start`, `stop` or `restart`), and a delete of files or folders that are written in the command and lie in the bot's own folder. Both only inside the protective container of Windows.
+
+**What goes on asking there.**
+
+- What the app recognises as installing or downloading (`pip`, `python -m pip`, `npm install`, `npx` and the like), and Git. That was part of the question.
+- A delete of the whole folder, by a pattern that could take all of it or `.git`, by more than one pattern or a filter, through a pipe, at a place held in a variable, or in a line that goes to another folder, renames or moves something, or makes a link. In all of these the command does not say for certain what goes.
+- PowerShell script files, a Python or Node named by its place (the one of a virtual environment, for example), other languages the app knows, and every line that is not known for certain.
+- A script while the bot may open any website. Its commands then have the internet, so a script could download or send without anybody seeing it, and that was to go on asking. With the internet off, or limited to listed sites, commands have none. The card says so.
+- Both, while the bot may also change files in another folder than its own.
+- Both, on a PC where the check did not show that commands are kept away from the screen (see "Commands do not see the screen").
+- Both on Linux. A try on Linux showed that a script in the container there can talk to a program outside through that program's socket, a file it may read. The Windows container closes this.
+
+**An independent security review** of the first version found no way out of the container and no change at another level, but a list that was less closed than this text said. Deletes of `.git` (`.git*`, `GIT~1`, `-Include .git`), of the whole folder (`".\ "`, or several patterns that take everything between them), installs that looked like a script (`npm --prefix run install x`, `python -IW ignore -m pip install x`) and a Python from any written-out place ran without asking. All of them ask now, and each is a line in the tests. It also found that the test of the ways out could pass without a way having been tried, and the first run on the CI machine showed just that: three of them (the clipboard, the screen, signing off) had not run at all, because their container could not be set up at that moment. Each way must now print its own answer inside, the ones about the desktop run one after the other, and three more were added (swapping what was copied, a setting of the desktop, typing into another window). What it found that is older than this change is not part of it: programs the app has no name for (`pythonw`, `bun`, `yarn` without a word, `msiexec`) carry no label and run in the container from "Auto inside its folder" up, and a coding program that is allowed to run outside the container reads settings from the bot's folder.
+
+**A second independent review** of the corrected version found again no way out through the files, the network or Windows' services, and no way for a model or a file to claim that a command is held. Its most serious finding was that a script could read the screen; that is closed in a change of its own. The list had more gaps, all closed, each a line in the tests: a backtick left in the place (``.g`i*``), `$'.git'`, a pattern that some shells take for the folder above, a variable in front of a dash; renaming `.git` and deleting it under its new name in the same line; several patterns spread over several commands; `python -m cProfile -m pip install x`, `python pip.pyz`, `py install`, `node …/npm-cli.js install`, and an option between `npm run` and the script's name. `python -v` counted as asking for the version, although it runs what it is handed; that was older. And the runner now looks once more, when it starts the command, whether the container it was allowed for is in force, and the container starts no such command on the desktop of the person at the computer. The test of the ways out also tries to see what the person types, and to read the passwords Windows keeps.
+
+**Why no other level and no remembered yes.** The rest of the table is as it was. The two kinds are decided anew each time from the command and the container; no "always" and no "for this task" exists for them, and people on a messaging platform get none of it.
+
+**Why the rule on risky combinations does not take it back.** That rule holds back what leaves the PC. A script that may run here has no way out.
+
+**What is left as a risk.** A faulty script, or one a bot writes because of a text it read, can change or delete anything in the bot's folder, for good: what a command deletes or overwrites is not in "Recently deleted" and has no earlier version. It counts in scheduled tasks too. The confirmation of the level, the level's sentence and the card say it. The bot is told to delete with its file tool, which can be undone.
+
+**Requirement whose status changed:** SEC7 is as it was (rules in code, no model in the decision). The sentence "any command with a label asks at every level" has this one exception.
+
+**Tests.** `folderWork.test.ts` (which commands count, which container, the decision at every level, and the way from the command tool through the real inbox), `runnerFacts.test.ts` (what the main process believes about the container, and when it stops believing it), `winContainerReal.test.ts` (what a script could try to get out of the real container through Windows itself; each way is also run outside to show that it works there), `trustLevels.spec.ts` in the running app. Changed on purpose: `currentLevel.test.ts` and `trustLevels.test.ts` name the sentences of the card and of the level.
+
+## Node scripts that start another program (2026-12-28)
+
+**What was wrong.** In the Windows container a Node script that reads what another program prints never comes back: `execSync`, `spawn` and `fork` as they are by default. The bot sees a command that ran out of time, with no reason, and tries it again. It was found while measuring something else, and is as old as the container. Node makes a named pipe for this; Windows lets no contained program make one with the name Node chooses, and Node then tries the next name without end. The app cannot change either of them.
+
+**What it does now.** The bot is told, with what works in its place: letting the other program print directly (`stdio: "inherit"`), or into a file that the script reads afterwards. Worker threads and `npm run` work. README and SECURITY.md name the limit.
+
+**Requirement whose status changed:** none.
+
+**Tests.** `winContainerReal.test.ts`, on the Windows CI machine only: each of these ways in the real container, those that work and those that do not. `systemPrompt.test.ts`: that the bot is told.
+
 ## Nothing a bot left on your PATH is started outside the container (2026-12-28)
 
 Before the app believes that Git, Node, Python, a shell or a coding program works, it starts it once, under the owner's account and outside every container. It took the first one on PATH. Where PATH names a folder a bot can change, such as a project's `node_modules\.bin` or `.venv\Scripts`, that could be a file the bot had put there. The look for Python had been corrected before; now every look has the same check, on every system.
@@ -1704,4 +1782,4 @@ One older thing was found and left as it is, because it has nothing to do with P
 
 **Tests.** `hostProbe.test.ts` with real programs on a real PATH that write down when they are started, `hostProbeHost.test.ts` through the whole agent host (the list of tools, the first look, Git, Docker, the coding programs), `hostProbeWindows.test.ts` for what only Windows does, on a made-up disk so that it runs everywhere, and additions to `engines/service.test.ts`, `engines/contained.test.ts`, `runtime/supervisor.test.ts` and `winContainer.test.ts`. For each of 37 single parts of the change a test was seen to fail with the part taken out.
 
-**Runs on 2026-12-28,** on one Linux machine, on the finished code: both type checks, lint and `npm run build` clean; 11,246 unit tests passed, 95 skipped, 2 marked to do; 11 of 11 evals; the whole end-to-end suite, 320 passed, 14 skipped (12 that only make screenshots, 2 for Windows only). Not tried by hand: a real Windows PC, macOS, a real network share, and that `cmd.exe` obeys `NoDefaultCurrentDirectoryInExePath`, which is taken from Microsoft's documentation.
+**Runs on 2026-12-28,** on one Linux machine, after main was merged in (with the changes of the same day above): both type checks, lint and `npm run build` clean; 11,293 unit tests passed, 101 skipped, 2 marked to do; 11 of 11 evals; the whole end-to-end suite, 321 passed, 14 skipped (12 that only make screenshots, 2 for Windows only). Before that merge the Windows job of the CI machine had passed with the new tests, and its Linux job had found a mistake: on a computer that does not allow the Linux container, the runner's answer was a new object at every question. That is corrected, and the related tests were run once more with an `unshare` that is not allowed to do anything. Not tried by hand: a real Windows PC, macOS, a real network share, and that `cmd.exe` obeys `NoDefaultCurrentDirectoryInExePath`, which is taken from Microsoft's documentation.

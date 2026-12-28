@@ -104,6 +104,8 @@ export interface CommandRequest {
   cwd?: string;
   stdin?: string;
   timeoutMs?: number;
+  /** It was allowed without a question because the container holds any program (`holdsAnyProgram`). A runner of which that is not true refuses it. */
+  onlyHeld?: boolean;
 }
 
 /** What the app says about a run: to the bot, and to the owner on the card of the command. What only the owner should act on is not in the bot's part. */
@@ -166,6 +168,11 @@ export const RunnerCapabilities = z.object({
    * other command stays inside. It is also said to the owner and to the bot.
    */
   nulDeviceClosed: z.boolean().optional(),
+  /**
+   * Windows, measured on this PC: a program in the container is on a desktop of its own, does not see the screen of
+   * the person at the computer and does not get back to it. Left out where that was not shown.
+   */
+  screenClosed: z.boolean().optional(),
 });
 export type RunnerCapabilities = z.infer<typeof RunnerCapabilities>;
 
@@ -200,6 +207,20 @@ export function commandsAreContained(capabilities: RunnerCapabilities | null | u
  */
 export function commandsFullyContained(capabilities: RunnerCapabilities | null | undefined): boolean {
   return commandsAreContained(capabilities) && capabilities?.fsReadDenied === true;
+}
+
+/**
+ * Whether the container keeps in a program nobody has looked at, a script above all: what it can change, what it
+ * can read, the network, and what it could ask another program outside to do for it. "Full auto" runs a script
+ * without asking only then. The Windows AppContainer closes everything that was not opened for it by name, other
+ * programs' pipes and Windows' own services included, and was tried against these ways out. It does not close the
+ * screen; a desktop of the program's own does, and where this PC did not show that it holds, it does not count
+ * (`screenClosed`): a script would see what stands on the screen. The Linux container
+ * leaves other files readable, and with them the sockets through which programs outside take orders (a desktop's
+ * message bus, Docker), so it does not count here.
+ */
+export function holdsAnyProgram(capabilities: RunnerCapabilities | null | undefined): boolean {
+  return commandsFullyContained(capabilities) && programsHeldOffline(capabilities) && capabilities?.kind === 'windows-sandbox' && capabilities.screenClosed === true;
 }
 
 /** What every child process may see of the host's environment, before a policy adds to it. */
