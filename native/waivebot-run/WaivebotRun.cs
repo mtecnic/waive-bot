@@ -544,6 +544,14 @@ namespace Waivebot
         }
 
         [StructLayout(LayoutKind.Sequential)]
+        public struct SECURITY_ATTRIBUTES
+        {
+            public int nLength;
+            public IntPtr lpSecurityDescriptor;
+            public int bInheritHandle;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
         public struct SECURITY_CAPABILITIES
         {
             public IntPtr AppContainerSid;
@@ -599,6 +607,55 @@ namespace Waivebot
         [DllImport("userenv.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
         public static extern int DeleteAppContainerProfile(string pszAppContainerName);
 
+        // Window stations, desktops and the token a program is started with (see "Desk").
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        public static extern IntPtr CreateWindowStationW(string lpwinsta, uint dwFlags, uint dwDesiredAccess, ref SECURITY_ATTRIBUTES lpsa);
+
+        [DllImport("user32.dll", SetLastError = true, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool CloseWindowStation(IntPtr hWinSta);
+
+        [DllImport("user32.dll", SetLastError = true, ExactSpelling = true)]
+        public static extern IntPtr GetProcessWindowStation();
+
+        [DllImport("user32.dll", SetLastError = true, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetProcessWindowStation(IntPtr hWinSta);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        public static extern IntPtr CreateDesktopW(string lpszDesktop, IntPtr lpszDevice, IntPtr pDevmode, uint dwFlags, uint dwDesiredAccess, ref SECURITY_ATTRIBUTES lpsa);
+
+        [DllImport("user32.dll", SetLastError = true, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool CloseDesktop(IntPtr hDesktop);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool GetUserObjectInformationW(IntPtr hObj, int nIndex, StringBuilder pvInfo, int nLength, out int lpnLengthNeeded);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string StringSecurityDescriptor, uint StringSDRevision, out IntPtr SecurityDescriptor, IntPtr SecurityDescriptorSize);
+
+        [DllImport("kernel32.dll", ExactSpelling = true)]
+        public static extern IntPtr GetCurrentProcess();
+
+        [DllImport("advapi32.dll", SetLastError = true, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
+
+        [DllImport("advapi32.dll", SetLastError = true, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool GetTokenInformation(IntPtr TokenHandle, int TokenInformationClass, IntPtr TokenInformation, int TokenInformationLength, out int ReturnLength);
+
+        [DllImport("advapi32.dll", SetLastError = true, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool CreateRestrictedToken(IntPtr ExistingTokenHandle, uint Flags, int DisableSidCount, IntPtr SidsToDisable, int DeletePrivilegeCount, IntPtr PrivilegesToDelete, int RestrictedSidCount, IntPtr SidsToRestrict, out IntPtr NewTokenHandle);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool CreateProcessAsUserW(IntPtr hToken, string lpApplicationName, IntPtr lpCommandLine, IntPtr lpProcessAttributes, IntPtr lpThreadAttributes, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandles, uint dwCreationFlags, IntPtr lpEnvironment, string lpCurrentDirectory, ref STARTUPINFOEX lpStartupInfo, out PROCESS_INFORMATION lpProcessInformation);
+
         // Where the container's own folder is. An error when no profile was made for this SID. The path is freed with CoTaskMemFree.
         [DllImport("userenv.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
         public static extern int GetAppContainerFolderPath(string pszAppContainerSid, out IntPtr ppszPath);
@@ -630,10 +687,6 @@ namespace Waivebot
 
         [DllImport("kernel32.dll", ExactSpelling = true)]
         public static extern void DeleteProcThreadAttributeList(IntPtr lpAttributeList);
-
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool CreateProcessW(string lpApplicationName, IntPtr lpCommandLine, IntPtr lpProcessAttributes, IntPtr lpThreadAttributes, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandles, uint dwCreationFlags, IntPtr lpEnvironment, string lpCurrentDirectory, ref STARTUPINFOEX lpStartupInfo, out PROCESS_INFORMATION lpProcessInformation);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
         public static extern IntPtr CreateJobObjectW(IntPtr lpJobAttributes, string lpName);
@@ -1751,6 +1804,136 @@ namespace Waivebot
     }
 
     // -----------------------------------------------------------------------------------------------------------
+    // The program's own desktop
+    //
+    // An AppContainer keeps a program from files, the network and other programs' windows, but not from looking:
+    // started on the person's desktop it can read every point of the screen, as a real run showed. So the program
+    // gets a window station and a desktop of its own, with nothing on it, and nobody sees a window it opens there.
+    //
+    // That alone would not hold. A program may ask to be let onto another desktop, and the person's is open to
+    // programs in app containers (store apps live there). Windows lets a contained program in only where BOTH the
+    // person and the container are allowed. The person's desktop allows the person by the mark of this sign-in to
+    // Windows (the "logon SID") and by the group of administrators. The program is started with a token in which
+    // these two count for nothing except to refuse, so the first half of the check fails.
+    // -----------------------------------------------------------------------------------------------------------
+    internal sealed class Desk
+    {
+        private const uint GenericAll = 0x10000000;
+        // Listing, reading its attributes, its table of names. Neither its clipboard, which every container of this
+        // sign-in would share, nor making desktops in it.
+        private const string StationRights = "0x20323";
+        // Everything but switching to it.
+        private const string DesktopRights = "0x200ff";
+
+        private IntPtr station;
+        private IntPtr desktop;
+        /// <summary>"station\desktop", as a start wants it.</summary>
+        public IntPtr Name = IntPtr.Zero;
+
+        private static string LastError()
+        {
+            int code = Marshal.GetLastWin32Error();
+            return new Win32Exception(code).Message + " (" + code.ToString(CultureInfo.InvariantCulture) + ")";
+        }
+
+        private static Native.SECURITY_ATTRIBUTES Allowing(string container, string rights)
+        {
+            string me = WindowsIdentity.GetCurrent().User.Value;
+            IntPtr descriptor;
+            // The label: a contained program runs at the low level, and a thing without a label counts as medium.
+            string text = "D:P(A;;GA;;;" + me + ")(A;;GA;;;SY)(A;;" + rights + ";;;" + container + ")S:(ML;;NW;;;LW)";
+            if (!Native.ConvertStringSecurityDescriptorToSecurityDescriptorW(text, 1, out descriptor, IntPtr.Zero)) throw new HelperException(ExitCodes.Start, "desk", "who may use the program's own desktop could not be written down: " + LastError());
+            Native.SECURITY_ATTRIBUTES attributes = new Native.SECURITY_ATTRIBUTES();
+            attributes.nLength = Marshal.SizeOf(typeof(Native.SECURITY_ATTRIBUTES));
+            attributes.lpSecurityDescriptor = descriptor;
+            return attributes;
+        }
+
+        public static Desk Make(SecurityIdentifier container)
+        {
+            Desk desk = new Desk();
+            IntPtr before = Native.GetProcessWindowStation();
+            Native.SECURITY_ATTRIBUTES station = Allowing("AC", StationRights);
+            Native.SECURITY_ATTRIBUTES desktop = new Native.SECURITY_ATTRIBUTES();
+            try
+            {
+                desktop = Allowing(container.Value, DesktopRights);
+                // Without a name: only an administrator may give one. Windows names it after this sign-in, so all
+                // starts of one person share the station, and each has its desktop in it.
+                desk.station = Native.CreateWindowStationW(null, 0, GenericAll, ref station);
+                if (desk.station == IntPtr.Zero) throw new HelperException(ExitCodes.Start, "desk", "the program's own window station could not be made: " + LastError());
+                if (!Native.SetProcessWindowStation(desk.station)) throw new HelperException(ExitCodes.Start, "desk", "the program's own window station could not be used: " + LastError());
+                string name = "waivebot-" + Guid.NewGuid().ToString("N");
+                desk.desktop = Native.CreateDesktopW(name, IntPtr.Zero, IntPtr.Zero, 0, GenericAll, ref desktop);
+                if (desk.desktop == IntPtr.Zero) throw new HelperException(ExitCodes.Start, "desk", "the program's own desktop could not be made: " + LastError());
+                StringBuilder called = new StringBuilder(256);
+                int needed;
+                if (!Native.GetUserObjectInformationW(desk.station, 2, called, 512, out needed)) throw new HelperException(ExitCodes.Start, "desk", "the program's own window station has no name: " + LastError());
+                desk.Name = Marshal.StringToHGlobalUni(called + "\\" + name);
+                return desk;
+            }
+            catch (Exception)
+            {
+                desk.Close();
+                throw;
+            }
+            finally
+            {
+                if (before != IntPtr.Zero) Native.SetProcessWindowStation(before);
+                if (station.lpSecurityDescriptor != IntPtr.Zero) Native.LocalFree(station.lpSecurityDescriptor);
+                if (desktop.lpSecurityDescriptor != IntPtr.Zero) Native.LocalFree(desktop.lpSecurityDescriptor);
+            }
+        }
+
+        public void Close()
+        {
+            if (desktop != IntPtr.Zero) Native.CloseDesktop(desktop);
+            if (station != IntPtr.Zero) Native.CloseWindowStation(station);
+            if (Name != IntPtr.Zero) Marshal.FreeHGlobal(Name);
+            desktop = station = Name = IntPtr.Zero;
+        }
+
+        /// <summary>This process's token, with the mark of the sign-in and the group of administrators good only for refusing. The caller closes it.</summary>
+        public static IntPtr Token()
+        {
+            IntPtr own, groups = IntPtr.Zero, disable = IntPtr.Zero, token;
+            // Assign it to a process, copy it, ask it, and what a start needs to set in it.
+            if (!Native.OpenProcessToken(Native.GetCurrentProcess(), 0x0001 | 0x0002 | 0x0008 | 0x0080 | 0x0100, out own)) throw new HelperException(ExitCodes.Start, "desk", "the token could not be opened: " + LastError());
+            try
+            {
+                int size;
+                Native.GetTokenInformation(own, 2, IntPtr.Zero, 0, out size);
+                groups = Marshal.AllocHGlobal(size);
+                if (!Native.GetTokenInformation(own, 2, groups, size, out size)) throw new HelperException(ExitCodes.Start, "desk", "the token's groups could not be read: " + LastError());
+                int count = Marshal.ReadInt32(groups);
+                int entry = Marshal.SizeOf(typeof(Native.SID_AND_ATTRIBUTES));
+                disable = Marshal.AllocHGlobal(entry * (count + 1));
+                int found = 0;
+                bool signIn = false;
+                for (int i = 0; i < count; i++)
+                {
+                    Native.SID_AND_ATTRIBUTES group = (Native.SID_AND_ATTRIBUTES)Marshal.PtrToStructure(new IntPtr(groups.ToInt64() + IntPtr.Size + (long)i * entry), typeof(Native.SID_AND_ATTRIBUTES));
+                    bool logon = (group.Attributes & unchecked((int)0xC0000000)) == unchecked((int)0xC0000000);
+                    if (!logon && !new SecurityIdentifier(group.Sid).IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid)) continue;
+                    signIn = signIn || logon;
+                    group.Attributes = 0;
+                    Marshal.StructureToPtr(group, new IntPtr(disable.ToInt64() + (long)found * entry), false);
+                    found++;
+                }
+                if (!signIn) throw new HelperException(ExitCodes.Start, "desk", "the token carries no mark of the sign-in to Windows");
+                if (!Native.CreateRestrictedToken(own, 0, found, disable, 0, IntPtr.Zero, 0, IntPtr.Zero, out token)) throw new HelperException(ExitCodes.Start, "desk", "a lesser token could not be made: " + LastError());
+                return token;
+            }
+            finally
+            {
+                if (disable != IntPtr.Zero) Marshal.FreeHGlobal(disable);
+                if (groups != IntPtr.Zero) Marshal.FreeHGlobal(groups);
+                Native.CloseHandle(own);
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------------------------
     // Starting the program
     // -----------------------------------------------------------------------------------------------------------
     internal static class Launcher
@@ -1801,6 +1984,8 @@ namespace Waivebot
             IntPtr environment = IntPtr.Zero;
             List<IntPtr> capabilitySids = new List<IntPtr>();
             IntPtr nullInput = IntPtr.Zero;
+            IntPtr token = IntPtr.Zero;
+            Desk desk = null;
             Native.PROCESS_INFORMATION process = new Native.PROCESS_INFORMATION();
             try
             {
@@ -1906,14 +2091,17 @@ namespace Waivebot
                 startup.StartupInfo.hStdOutput = stdOut;
                 startup.StartupInfo.hStdError = stdErr;
                 startup.lpAttributeList = attributes;
+                desk = Desk.Make(new SecurityIdentifier(sid));
+                startup.StartupInfo.lpDesktop = desk.Name;
+                token = Desk.Token();
 
-                // CreateProcessW may write into the command line, so it gets memory of its own.
+                // The start may write into the command line, so it gets memory of its own.
                 commandLine = Marshal.StringToHGlobalUni(request.CommandLine);
                 environment = EnvironmentBlock(request.Env);
 
                 // Suspended: the program must not run one instruction before it is in the job.
                 uint flags = Native.EXTENDED_STARTUPINFO_PRESENT | Native.CREATE_SUSPENDED | Native.CREATE_UNICODE_ENVIRONMENT | Native.CREATE_NO_WINDOW;
-                if (!Native.CreateProcessW(request.Program, commandLine, IntPtr.Zero, IntPtr.Zero, inherited.Count > 0, flags, environment, request.Cwd, ref startup, out process))
+                if (!Native.CreateProcessAsUserW(token, request.Program, commandLine, IntPtr.Zero, IntPtr.Zero, inherited.Count > 0, flags, environment, request.Cwd, ref startup, out process))
                 {
                     throw new HelperException(ExitCodes.Start, "start", "the program could not be started inside the container: " + LastError());
                 }
@@ -1953,6 +2141,8 @@ namespace Waivebot
             {
                 // Closing the job ends whatever the program left running: a command is over when it returns.
                 if (job != IntPtr.Zero) Native.CloseHandle(job);
+                if (desk != null) desk.Close();
+                if (token != IntPtr.Zero) Native.CloseHandle(token);
                 if (Usable(nullInput)) Native.CloseHandle(nullInput);
                 if (process.hThread != IntPtr.Zero) Native.CloseHandle(process.hThread);
                 if (process.hProcess != IntPtr.Zero) Native.CloseHandle(process.hProcess);

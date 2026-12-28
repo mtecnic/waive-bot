@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import type { Server } from 'node:net';
@@ -1086,6 +1087,46 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     for (let at = 0; at < 2; at += 1) await together(known, `shell${String(at)}`, (what) => ps(`Write-Output '${what}'`, known));
     expect(lost.length, `${String(ran)} ran, ${String(lost.length)} did not:${lost.slice(0, 12).join('\n')}\n--- app log ---\n${logged.slice(before).slice(0, 80).join('\n')}`).toBe(0);
     for (let at = 0; at < 5; at += 1) await container.revokeOwner(policyIn(`at-once-${String(at)}`).botId);
+  });
+
+  /**
+   * A window of the test's own stands for the person's screen: on top in the corner, in a colour nobody else uses. The
+   * same program looks at it outside, where it has to see it, and inside. On the CI machine only: on somebody's PC the
+   * window would lie over their work.
+   */
+  it('a command sees nothing of the screen, and finds no way back to the desktop of the person at the computer', { timeout: 300_000 }, async (ctx) => {
+    if (!available() || !ON_CI) return ctx.skip();
+    const policy = policyIn('screen');
+    const ws = policy.workspaceRoot;
+    const shown = join(dirname(ws), 'outside', 'shown.txt');
+    const windows = process.env['SystemRoot'] ?? 'C:\\Windows';
+    const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+    const probe = join(ws, 'desk.exe');
+    const compiled = await runHostProgram({ file: join(windows, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'), args: ['/nologo', '/target:exe', `/out:${probe}`, resolve(__dirname, '..', 'fixtures', 'deskProbe.cs')], cwd: ws, env, timeoutMs: 60_000 });
+    expect(existsSync(probe), `${compiled.stdout}${compiled.stderr}`).toBe(true);
+    const title = `wbscreen${String(process.pid)}x${String(Date.now())}`;
+    const colour = String(18 + 171 * 256 + 52 * 65_536);
+    const window = spawn(
+      join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      ['-NoProfile', '-STA', '-Command', `Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; $f = New-Object System.Windows.Forms.Form; $f.Text = '${title}'; $f.FormBorderStyle = 'None'; $f.StartPosition = 'Manual'; $f.Location = New-Object System.Drawing.Point(0, 0); $f.Size = New-Object System.Drawing.Size(300, 300); $f.TopMost = $true; $f.BackColor = [System.Drawing.Color]::FromArgb(18, 171, 52); $f.Add_Shown({ [System.IO.File]::WriteAllText('${shown}', 'x') }); $null = $f.ShowDialog()`],
+      { stdio: 'ignore' },
+    );
+    const report: string[] = [];
+    try {
+      await expect.poll(() => existsSync(shown), { timeout: 60_000 }).toBe(true);
+      const outside = await runHostProgram({ file: probe, args: [colour, title], cwd: ws, env, timeoutMs: 120_000 });
+      report.push(`--- outside ---\n${outside.stdout}${outside.stderr}`);
+      const number = /^window=(\d+)/m.exec(outside.stdout)?.[1] ?? '0';
+      const inside = await ps(`& '${probe}' ${colour} ${title} ${number}`, policy, 120_000);
+      report.push(brief('inside', inside));
+      for (const seen of [/^screen=seen/m, /^its own picture=seen/m, /moved, screen seen/m]) expect(outside.stdout, `outside this must work, or the test shows nothing:\n${report.join('\n')}`).toMatch(seen);
+      expect(inside.stdout, `the program did not come to its end:${told(inside)}`).toContain('done=yes');
+      expect(inside.stdout, `a command saw the screen:\n${report.join('\n')}`).not.toMatch(/seen/);
+      expect(inside.stdout, `a command came back to the person's desktop:\n${report.join('\n')}`).not.toMatch(/=open|=moved/);
+    } finally {
+      window.kill();
+      console.log(`[winContainerReal.test] looking at the screen:\n${report.join('\n')}`);
+    }
   });
 
   it('Stop during a hung command ends the whole tree, the program it started included', async (ctx) => {
