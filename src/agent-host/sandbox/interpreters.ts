@@ -334,6 +334,8 @@ export interface PythonSearch {
   env: Record<string, string | undefined>;
   ask: Ask;
   isFile(path: string): Promise<boolean>;
+  /** Remembers the answer for a key, when there is more than one search. Without it every question is asked. */
+  once?: (key: string, ask: () => ReturnType<Ask>) => ReturnType<Ask>;
 }
 
 /**
@@ -346,28 +348,32 @@ export interface PythonSearch {
  *
  * `trusted` says whether a place is one no bot can change. A program is asked OUTSIDE the container, as the owner's
  * own account, and the owner's PATH may well name a folder that a bot works in (a project with an environment of
- * its own). So nothing is started before its place was looked at, not even to see whether it starts; for `py` that
- * includes the Python it would start, which it lists without starting one. The folder that is answered must be
- * such a place too.
+ * its own). So nothing is started before its place was looked at, not even to see whether it starts. `py` is asked
+ * for its list, which starts no Python, and the one it names is then asked itself. The folder that is answered must
+ * be such a place too. (What a program in a good place starts in turn is not looked at.)
  */
 export async function findPythonHomes(search: PythonSearch & { trusted: (path: string) => Promise<boolean> }): Promise<string[]> {
   const { ask, isFile, trusted } = search;
-  const homeOf = async (file: string): Promise<string | null> => {
-    if (/[\\/]py\.[a-z]+$/i.test(file)) {
-      const listed = await ask(file, ['-0p']);
-      const starts = listed.exitCode === 0 ? launcherStarts(listed.stdout) : [];
-      if (starts.length === 0 || !(await Promise.all(starts.map(trusted))).every(Boolean)) return null;
-    }
-    const { exitCode, stdout } = await ask(file, PYTHON_HOME_ARGS);
+  const once = search.once ?? ((_key, askNow) => askNow());
+  const homeOf = async (file: string, key = file): Promise<string | null> => {
+    const { exitCode, stdout } = await once(key, () => ask(file, PYTHON_HOME_ARGS));
     const home = stdout.trim();
     if (exitCode !== 0 || !/^[A-Za-z]:[\\/][^\r\n]+$/.test(home)) return null;
     const full = win32.resolve(home).replace(/\\+$/, '');
     return (await isFile(win32.join(full, 'Lib', 'os.py'))) && (await trusted(full)) ? full : null;
   };
+  const throughLauncher = async (py: string): Promise<string | null> => {
+    // Asked anew in every search: what is installed, and which one is meant, changes while the app runs.
+    const { exitCode, stdout } = await ask(py, ['-0p']);
+    const { files, sure } = launcherStarts(exitCode === 0 ? stdout : '');
+    const [first] = files;
+    if (first === undefined || !(await Promise.all(files.map(trusted))).every(Boolean)) return null;
+    return sure ? homeOf(first) : homeOf(py, [py, stdout].join('\n'));
+  };
   const answers = new Map<string, string | null>();
   // The look along PATH is the ordinary one; a program counts as working when its answer does.
   const run = async (file: string): Promise<{ exitCode: number }> => {
-    const home = await homeOf(file);
+    const home = await (/[\\/]py\.[a-z]+$/i.test(file) ? throughLauncher(file) : homeOf(file));
     answers.set(file, home);
     return { exitCode: home === null ? 1 : 0 };
   };
@@ -381,14 +387,18 @@ export async function findPythonHomes(search: PythonSearch & { trusted: (path: s
 }
 
 /**
- * The Python the launcher starts when it is asked for none in particular, from the list it prints (`py -0p`, for
- * example " -V:3.13 *        C:\Python313\python.exe"; older ones write the star at the end). It marks that one;
- * when it marks none, any of them may be it.
+ * What the launcher starts when it is asked for no Python in particular, from the list it prints (`py -0p`, for
+ * example " -V:3.13 *        C:\Python313\python.exe"). `sure`: it marked one, and that is the only file here. The
+ * launcher of Python 3.10 and older marks none in this list; then any of them may be it. Nothing is said when the
+ * file it means cannot be read from the list (it lies on a share, say): another row must not stand in for it.
  */
-export function launcherStarts(listing: string): string[] {
-  const rows = [...listing.matchAll(/^[ \t]*-([^\r\n]*?)"?([A-Za-z]:\\[^"\r\n]*?\.exe)"?([^\r\n]*)$/gim)].map(([, before = '', file = '', after = '']) => ({ file, marked: (before + after).includes('*') }));
-  const marked = rows.filter((row) => row.marked);
-  return (marked.length > 0 ? marked : rows).map((row) => row.file);
+export function launcherStarts(listing: string): { files: string[]; sure: boolean } {
+  const rows = listing.split(/\r?\n/).filter((line) => /^\s*-/.test(line));
+  const marked = rows.filter((row) => row.includes('*'));
+  const files = (marked.length > 0 ? marked : rows).map((row) => /[\s"]([A-Za-z]:\\[^"]*?\.exe)"?\s*\*?\s*$/i.exec(row)?.[1]);
+  const read = files.filter((file) => file !== undefined);
+  if (read.length < files.length || marked.length > 1) return { files: [], sure: false };
+  return { files: read, sure: marked.length === 1 };
 }
 
 /** How long something that did not work, or that may have changed, is believed before it is looked at again. */
@@ -425,11 +435,10 @@ export function createPythonFinder(search: PythonSearch & { outside: (path: stri
   const now = search.now ?? Date.now;
   const answers = remembering<Awaited<ReturnType<Ask>>>((answer) => answer.exitCode === 0, now);
   const lookups = remembering<string[]>(() => false, now);
-  const ask: Ask = (file, args) => answers([file, ...args].join('\n'), () => search.ask(file, args));
   return async (changeable) => {
     const trusted = (path: string): Promise<boolean> => search.outside(path, changeable);
     const key = [search.env['PATH'] ?? search.env['Path'] ?? '', ...changeable.map((dir) => dir.toLowerCase()).sort()].join('\n');
-    const homes = await lookups(key, () => findPythonHomes({ ...search, ask, trusted }));
+    const homes = await lookups(key, () => findPythonHomes({ ...search, once: answers, trusted }));
     const still = await Promise.all(homes.map(trusted));
     return homes.filter((_, at) => still[at] === true);
   };

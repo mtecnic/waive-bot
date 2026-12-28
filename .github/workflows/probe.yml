@@ -13,11 +13,7 @@ jobs:
       matrix:
         include:
           - part: none
-            args: test/unit/winContainerReal.test.ts
-          - part: launcher
-            args: test/unit/winContainerReal.test.ts -t "found through the launcher alone"
-          - part: trusts
-            args: test/unit/winContainerReal.test.ts -t "found through the launcher alone"
+            args: test/unit/winContainerReal.test.ts test/unit/interpreters.test.ts test/unit/winContainer.test.ts test/unit/appNote.test.ts
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

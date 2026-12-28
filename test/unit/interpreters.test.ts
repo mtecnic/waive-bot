@@ -141,27 +141,39 @@ describe('Python on Windows', () => {
   const LISTED = ' -V:3.13 *        C:\\Python313\\python.exe\r\n -V:3.9          C:\\Work\\project\\py39\\python.exe\r\n';
 
   it('finds the folder behind the launcher, which lies in the Windows folder and says nothing of it', async () => {
-    const r = rig([PY], { [PY]: 'C:\\Python313\r\n' }, ['C:\\Python313\\Lib\\os.py'], { listed: LISTED });
-    expect(await r.homes()).toEqual(['C:\\Python313']);
-    // Which Python it starts is known before one is started. Nothing of the owner's or the PC's own settings for
-    // Python takes part, and nothing of the site's.
+    const [python, home] = ['C:\\Python313\\python.exe', 'C:\\Python313'];
+    const r = rig([PY], { [python]: `${home}\r\n` }, [`${home}\\Lib\\os.py`], { listed: LISTED });
+    expect(await r.homes()).toEqual([home]);
+    // The launcher is asked for its list only, which starts no Python; then the one it means is asked, and no other.
+    // Nothing of the owner's or the PC's own settings for Python takes part, and nothing of the site's.
     expect(r.asked).toEqual([
       [PY, '-0p'],
-      [PY, ...HOME],
+      [python, ...HOME],
     ]);
+    // An older one marks none. It is asked itself, when every one it may mean lies in a good place.
+    const old = rig([PY], { [PY]: home }, [`${home}\\Lib\\os.py`], { listed: LISTED.replace('*', '') });
+    expect(await old.homes()).toEqual([home]);
+    expect(old.asked.at(-1)).toEqual([PY, ...HOME]);
   });
 
-  it('reads the launcher’s list in both forms: the one marked is the one it starts, and without a mark it may be any', () => {
-    expect(launcherStarts(LISTED)).toEqual(['C:\\Python313\\python.exe']);
-    expect(launcherStarts('Installed Pythons found by C:\\Windows\\py.exe Launcher for Windows\r\n -3.9-64 "C:\\Program Files\\Python39\\python.exe" *\r\n -3.8-32\tC:\\Py thon38\\python.exe\r\n')).toEqual(['C:\\Program Files\\Python39\\python.exe']);
-    expect(launcherStarts(' -V:Org/X-1   D:\\x\\python.exe\n -V:3.8   C:\\Py thon38\\python.exe\n')).toEqual(['D:\\x\\python.exe', 'C:\\Py thon38\\python.exe']);
-    expect(launcherStarts('No installed Pythons found!')).toEqual([]);
+  it('reads the launcher’s list: the one marked is meant, without a mark it may be any, and one that cannot be read is replaced by no other', () => {
+    expect(launcherStarts(LISTED)).toEqual({ files: ['C:\\Python313\\python.exe'], sure: true });
+    expect(launcherStarts(' -3.9-64 "C:\\Program Files\\Python39\\python.exe" *\r\n -3.8-32\tC:\\Py thon38\\python.exe\r\n')).toEqual({ files: ['C:\\Program Files\\Python39\\python.exe'], sure: true });
+    expect(launcherStarts('Installed Pythons found by C:\\Windows\\py.exe\n -V:Org/X-1   D:\\x\\python.exe\n -V:3.8   C:\\Py thon38\\python.exe\n')).toEqual({ files: ['D:\\x\\python.exe', 'C:\\Py thon38\\python.exe'], sure: false });
+    const nothing = { files: [], sure: false };
+    expect(launcherStarts('No installed Pythons found!')).toEqual(nothing);
+    const other = '\n -V:3.9          C:\\Python39\\python.exe\n';
+    for (const meant of ['\\\\nas\\bots\\python.exe', 'C:/x/python.exe', 'C:\\x\\python', 'python.exe']) {
+      expect(launcherStarts(` -V:3.14 *        ${meant}${other}`), meant).toEqual(nothing);
+      expect(launcherStarts(` -V:3.14          ${meant}${other}`), meant).toEqual(nothing);
+    }
+    expect(launcherStarts(` -V:3.14 * C:\\a\\python.exe\n -V:3.13 * C:\\b\\python.exe${other}`)).toEqual(nothing);
   });
 
   it('names both when two names start two Pythons, and one once', async () => {
     const programs = ['C:\\A\\python3.exe', 'C:\\A\\python.exe', PY];
     const files = ['C:\\A\\Lib\\os.py', 'C:\\B\\Lib\\os.py'];
-    const says = { 'C:\\A\\python3.exe': 'C:\\A', 'C:\\A\\python.exe': 'c:\\a\\', [PY]: 'C:/B' };
+    const says = { 'C:\\A\\python3.exe': 'C:\\A', 'C:\\A\\python.exe': 'c:\\a\\', 'C:\\B\\python.exe': 'C:/B' };
     expect(await rig(programs, says, files, { listed: ' -V:3.13 * C:\\B\\python.exe' }).homes()).toEqual(['C:\\A', 'C:\\B']);
   });
 
@@ -218,6 +230,35 @@ describe('Python on Windows', () => {
     r.search.env.PATH = 'C:\\Windows';
     expect(await find(['D:\\Bots\\b'])).toEqual([]);
     r.search.env.PATH = 'C:\\Python313';
+    // The launcher's list is asked for anew each time: a Python that was installed again elsewhere is found, and one
+    // that is meant now and lies in a bot's folder is not started for what another had answered.
+    const over = { listed: ' -V:3.13 * C:\\Python313\\python.exe' };
+    const [again, bots] = ['C:\\Program Files\\Python313', 'D:\\Bots\\a\\py'];
+    const l = rig([PY], { [`${again}\\python.exe`]: again, [`${bots}\\python.exe`]: bots, [PY]: bots }, [`${again}\\Lib\\os.py`, `${bots}\\Lib\\os.py`], over);
+    const through = createPythonFinder({ ...l.search, outside: l.outside, now: () => time });
+    expect(await through(['D:\\Bots\\a'])).toEqual([]);
+    over.listed = ` -V:3.13 * ${again}\\python.exe`;
+    time += LOOK_AGAIN_MS;
+    expect(await through(['D:\\Bots\\a'])).toEqual([again]);
+    over.listed = ` -V:3.13 * ${bots}\\python.exe`;
+    time += LOOK_AGAIN_MS;
+    expect(await through(['D:\\Bots\\a'])).toEqual([]);
+    expect(l.asked.filter(([file]) => file !== PY)).toEqual([
+      [real, ...HOME],
+      [`${again}\\python.exe`, ...HOME],
+    ]);
+    // An older launcher, which marks none: what it answered belongs to the list it had then.
+    const older = rig([PY], { [PY]: again }, [`${again}\\Lib\\os.py`], over);
+    const throughOlder = createPythonFinder({ ...older.search, outside: older.outside, now: () => time });
+    over.listed = ` -V:3.13 ${again}\\python.exe`;
+    for (const _ of [1, 2]) {
+      expect(await throughOlder([])).toEqual([again]);
+      time += LOOK_AGAIN_MS;
+    }
+    expect(older.asked.filter(([, first]) => first === '-X')).toHaveLength(1);
+    over.listed = ` -V:3.12 ${again}\\python.exe`;
+    expect(await throughOlder([])).toEqual([again]);
+    expect(older.asked.filter(([, first]) => first === '-X')).toHaveLength(2);
     // The answer of a moment ago is not enough by itself.
     let open = true;
     const moving = createPythonFinder({ ...r.search, outside: () => Promise.resolve(open), now: () => time });
