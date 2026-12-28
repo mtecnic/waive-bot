@@ -959,7 +959,9 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
       const result = await at.run({ shell: 'powershell', command, timeoutMs: 90_000 }, policy, never());
       expect(result.stdout.trim().split(/\r?\n/), `${command}${told(result)}`).toEqual(['read: hello', 'closed']);
     }
-    // One of a bot that never used it closes the place as well: every container may be able to read the folder.
+    // One of a bot that never used it closes the place as well: every container may be able to read the folder. The
+    // first bot goes before that, and with it what it had closed: otherwise that would be what is seen here.
+    await container.revokeOwner(policy.botId);
     await icaclsDo([home, '/grant', '*S-1-15-2-1:(OI)(CI)RX']);
     const other = await at.run({ shell: 'powershell', command: look, timeoutMs: 90_000 }, policyIn('py-secret-2', { deniedPaths: [dataDir, secret] }), never());
     expect(other.stdout.trim().split(/\r?\n/), told(other)).toEqual(['read: hello', 'closed']);
