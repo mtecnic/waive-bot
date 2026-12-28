@@ -8,6 +8,8 @@ const all = {
   open: [W, 'closedInOpenFolders(planned, start.grants.deniedPaths,', 'closedInOpenFolders(planned, [],'],
   everybody: [W, ', ...(start.open ?? [])]', ']'],
   brackets: [I, '$wbT.Add([System.Management.Automation.WildcardPattern]::Escape($wbS))', '$wbT.Add($wbS)'],
+  trusts: ['src/agent-host/sandbox/runner.ts', '    outside: liesOutside,', '    outside: () => Promise.resolve(true),'],
+  launcher: [I, 'if (starts.length === 0 || !(await Promise.all(starts.map(trusted))).every(Boolean)) return null;', ''],
   rights: [H, 'if (!MayChangeRights(path))', 'if (false)'],
 };
 const [file, from, to] = all[process.argv[2]];

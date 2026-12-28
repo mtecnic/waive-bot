@@ -328,32 +328,111 @@ const PYTHON_HOME_ARGS: readonly string[] = ['-X', 'utf8', '-I', '-S', '-c', 'im
 /** Runs a program outside any container, with a scrubbed environment, and says what it printed. */
 export type Ask = (file: string, args: readonly string[]) => Promise<{ exitCode: number | null; stdout: string }>;
 
+/** What finding Python needs of this computer. */
+export interface PythonSearch {
+  /** Only PATH and PATHEXT are read. */
+  env: Record<string, string | undefined>;
+  ask: Ask;
+  isFile(path: string): Promise<boolean>;
+}
+
 /**
  * Windows: the installation folder of every Python a command can reach by name. There can be two: what `python`
  * starts and what the launcher `py` starts need not be the same, and `py.exe` lies in the Windows folder and says
  * nothing about where that Python is. So each is asked. An answer counts only when Python's own library is in that
  * folder (`Lib\os.py`): the folder is opened to the container for reading, and a loose `python.exe` in a folder
- * full of other things (a download, say) must not open that one.
+ * full of other things (a download, say) must not open that one. After an answer that does not count, the next
+ * program of that name on PATH is asked.
  *
- * `trusted` says whether a place is one no bot can change. It is asked before a program is started and before an
- * answer is believed: a program is asked OUTSIDE the container, as the owner's own account, and the owner's PATH
- * may well name a folder that a bot works in (a project with an environment of its own).
+ * `trusted` says whether a place is one no bot can change. A program is asked OUTSIDE the container, as the owner's
+ * own account, and the owner's PATH may well name a folder that a bot works in (a project with an environment of
+ * its own). So nothing is started before its place was looked at, not even to see whether it starts; for `py` that
+ * includes the Python it would start, which it lists without starting one. The folder that is answered must be
+ * such a place too.
  */
-export async function findPythonHomes(probe: Probe, ask: Ask, isFile: (path: string) => Promise<boolean>, trusted: (path: string) => Promise<boolean>): Promise<string[]> {
-  const each = await Promise.all(
-    (TOOL_CANDIDATES['python'] ?? []).map(async (name): Promise<string | null> => {
-      const file = await probe(name);
-      if (file === null || !(await trusted(file))) return null;
-      const { exitCode, stdout } = await ask(file, PYTHON_HOME_ARGS);
-      const home = stdout.trim();
-      if (exitCode !== 0 || !/^[A-Za-z]:[\\/][^\r\n]+$/.test(home)) return null;
-      const full = win32.resolve(home).replace(/\\+$/, '');
-      return (await isFile(win32.join(full, 'Lib', 'os.py'))) && (await trusted(full)) ? full : null;
-    }),
-  );
+export async function findPythonHomes(search: PythonSearch & { trusted: (path: string) => Promise<boolean> }): Promise<string[]> {
+  const { ask, isFile, trusted } = search;
+  const homeOf = async (file: string): Promise<string | null> => {
+    if (/[\\/]py\.[a-z]+$/i.test(file)) {
+      const listed = await ask(file, ['-0p']);
+      const starts = listed.exitCode === 0 ? launcherStarts(listed.stdout) : [];
+      if (starts.length === 0 || !(await Promise.all(starts.map(trusted))).every(Boolean)) return null;
+    }
+    const { exitCode, stdout } = await ask(file, PYTHON_HOME_ARGS);
+    const home = stdout.trim();
+    if (exitCode !== 0 || !/^[A-Za-z]:[\\/][^\r\n]+$/.test(home)) return null;
+    const full = win32.resolve(home).replace(/\\+$/, '');
+    return (await isFile(win32.join(full, 'Lib', 'os.py'))) && (await trusted(full)) ? full : null;
+  };
+  const answers = new Map<string, string | null>();
+  // The look along PATH is the ordinary one; a program counts as working when its answer does.
+  const run = async (file: string): Promise<{ exitCode: number }> => {
+    const home = await homeOf(file);
+    answers.set(file, home);
+    return { exitCode: home === null ? 1 : 0 };
+  };
+  const probe = createProbe({ platform: 'win32', env: search.env, isFile, trusted, run });
   const homes: string[] = [];
-  for (const home of each) if (home !== null && !homes.some((seen) => seen.toLowerCase() === home.toLowerCase())) homes.push(home);
+  for (const file of await Promise.all((TOOL_CANDIDATES['python'] ?? []).map(probe))) {
+    const home = file === null ? null : (answers.get(file) ?? null);
+    if (home !== null && !homes.some((seen) => seen.toLowerCase() === home.toLowerCase())) homes.push(home);
+  }
   return homes;
+}
+
+/**
+ * The Python the launcher starts when it is asked for none in particular, from the list it prints (`py -0p`, for
+ * example " -V:3.13 *        C:\Python313\python.exe"; older ones write the star at the end). It marks that one;
+ * when it marks none, any of them may be it.
+ */
+export function launcherStarts(listing: string): string[] {
+  const rows = [...listing.matchAll(/^[ \t]*-([^\r\n]*?)"?([A-Za-z]:\\[^"\r\n]*?\.exe)"?([^\r\n]*)$/gim)].map(([, before = '', file = '', after = '']) => ({ file, marked: (before + after).includes('*') }));
+  const marked = rows.filter((row) => row.marked);
+  return (marked.length > 0 ? marked : rows).map((row) => row.file);
+}
+
+/** How long something that did not work, or that may have changed, is believed before it is looked at again. */
+export const LOOK_AGAIN_MS = 5 * 60_000;
+
+/**
+ * Asks once for each key. A good answer holds as long as the app runs, any other for a few minutes: one slow first
+ * start must not mean "no Python" until the app is started again, and a broken one must not cost every command a wait.
+ */
+export function remembering<T>(good: (answer: T) => boolean, now: () => number): (key: string, ask: () => Promise<T>) => Promise<T> {
+  const kept = new Map<string, { answer: Promise<T>; until: number }>();
+  return (key, ask) => {
+    for (const [old, { until }] of kept) if (until <= now()) kept.delete(old);
+    const known = kept.get(key);
+    if (known !== undefined) return known.answer;
+    const entry = { answer: ask(), until: Infinity };
+    kept.set(key, entry);
+    const again = (): void => {
+      entry.until = now() + LOOK_AGAIN_MS;
+    };
+    entry.answer.then((answer) => {
+      if (!good(answer)) again();
+    }, again);
+    return entry.answer;
+  };
+}
+
+/**
+ * `findPythonHomes` for command after command. `changeable`: the folders a bot can change, as they are now;
+ * `outside` says whether a place lies in none of them. What was found is looked at with every command, since a
+ * place can become a bot's in between; looking along PATH is done again every few minutes.
+ */
+export function createPythonFinder(search: PythonSearch & { outside: (path: string, dirs: readonly string[]) => Promise<boolean>; now?: () => number }): (changeable: readonly string[]) => Promise<string[]> {
+  const now = search.now ?? Date.now;
+  const answers = remembering<Awaited<ReturnType<Ask>>>((answer) => answer.exitCode === 0, now);
+  const lookups = remembering<string[]>(() => false, now);
+  const ask: Ask = (file, args) => answers([file, ...args].join('\n'), () => search.ask(file, args));
+  return async (changeable) => {
+    const trusted = (path: string): Promise<boolean> => search.outside(path, changeable);
+    const key = changeable.map((dir) => dir.toLowerCase()).sort().join('\n');
+    const homes = await lookups(key, () => findPythonHomes({ ...search, ask, trusted }));
+    const still = await Promise.all(homes.map(trusted));
+    return homes.filter((_, at) => still[at] === true);
+  };
 }
 
 /**
@@ -380,6 +459,8 @@ export interface ProbeOptions {
   /** Runs a candidate with harmless arguments and reports how it ended. Injected so the Windows rules can be tested anywhere. */
   run?: (file: string, args: string[]) => Promise<{ exitCode: number | null }>;
   isFile?: (file: string) => Promise<boolean>;
+  /** Asked before a candidate is started. One it says no to is passed over for the next on PATH. */
+  trusted?: (file: string) => Promise<boolean>;
 }
 
 /** What to run to find out whether a program really works. It must do nothing and end at once. */
@@ -457,6 +538,7 @@ export function createProbe(options: ProbeOptions): Probe {
         const candidate = paths.join(dir, name.toLowerCase().endsWith(ext.toLowerCase()) ? name : `${name}${ext}`);
         if (isWslLauncher(candidate) || isStorePlaceholder(candidate)) continue;
         if (!(await isFile(candidate))) continue;
+        if (options.trusted !== undefined && !(await options.trusted(candidate))) continue;
         const { exitCode } = await run(candidate, noopArgs(name));
         if (exitCode === 0) return candidate;
         // 9009 and every other failure: the file is there, the program is not.

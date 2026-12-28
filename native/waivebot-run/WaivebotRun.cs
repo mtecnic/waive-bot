@@ -27,7 +27,7 @@
 //   - Files: the process CAN read the Windows folder and Program Files (those carry an entry for
 //     "ALL APPLICATION PACKAGES"). It CANNOT read the user's profile, other apps' data or other drives' folders
 //     unless this helper granted them. So a tool installed anywhere else (a per-user Node, Git or Python, the
-//     npm shims in %APPDATA%\npm, a Python in C:\Python315) does not start in here unless the app passes its
+//     npm shims in %APPDATA%\npm, a Python in C:\Python313) does not start in here unless the app passes its
 //     folder. The app passes the folders of the tools it found; it cannot know every tool.
 //   - Profile folders: the app points USERPROFILE, APPDATA, LOCALAPPDATA, TEMP and TMP at a scratch folder of
 //     its own and lists that folder as read-write. Without a writable TEMP most programs fail early.

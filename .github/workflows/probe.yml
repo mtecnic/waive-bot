@@ -13,11 +13,11 @@ jobs:
       matrix:
         include:
           - part: none
-            args: test/unit/winContainerReal.test.ts -t "protected place inside the folder of a program"
-          - part: everybody
-            args: test/unit/winContainerReal.test.ts -t "protected place inside the folder of a program"
-          - part: open
-            args: test/unit/winContainerReal.test.ts -t "protected place inside the folder of a program"
+            args: test/unit/winContainerReal.test.ts
+          - part: launcher
+            args: test/unit/winContainerReal.test.ts -t "found through the launcher alone"
+          - part: trusts
+            args: test/unit/winContainerReal.test.ts -t "found through the launcher alone"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
