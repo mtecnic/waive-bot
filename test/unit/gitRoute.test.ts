@@ -6,6 +6,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import type { CommandRunner, ToolOutput, ToolRunContext, WorkspaceAccess } from '../../src/agent-host/contracts';
 import { buildSystemPrompt, NUL_CLOSED_LINE } from '../../src/agent-host/context/systemPrompt';
 import type { SystemPromptInput } from '../../src/agent-host/context/systemPrompt';
+import { setBotFolders } from '../../src/agent-host/sandbox/botFolders';
 import { findProgram, gitHardeningConfigEnv } from '../../src/agent-host/sandbox/hostProgram';
 import { createCommandRunner, restrictedProcessRunner, RUNNER_TEXTS } from '../../src/agent-host/sandbox/runner';
 import type { WindowsContainer } from '../../src/agent-host/sandbox/winContainer';
@@ -27,7 +28,7 @@ import type { AuditInput } from '../../src/shared/audit';
 import { commandsAreContained } from '../../src/shared/sandbox';
 import type { CommandRequest, CommandResult, RunnerCapabilities, SandboxPolicy } from '../../src/shared/sandbox';
 import { Settings } from '../../src/shared/settings';
-import { removeTempDir, removeTempDirAsync, WINDOWS as ON_WINDOWS } from '../fixtures/platform';
+import { NO_SYMLINKS, removeTempDir, removeTempDirAsync, WINDOWS as ON_WINDOWS } from '../fixtures/platform';
 import { WAIT_MS } from '../fixtures/waits';
 
 /**
@@ -129,6 +130,48 @@ describe('what counts as a Git command', () => {
     expect(await isGitPart({ program: 'git' }, ROOTS)).toBe(true);
     expect(await isGitPart({ program: 'gitk' }, ROOTS)).toBe(false);
     expect(await isGitPart({ program: 'node', programPath: 'C:\\x\\git.exe' }, ROOTS)).toBe(false);
+  });
+
+  it('a git.exe in the folder of any other bot is that bot’s file too, and none counts while those folders are not known', async () => {
+    const OTHER = 'C:\\Users\\tester\\Documents\\other';
+    const program = 'C:\\Program Files\\Git\\cmd\\git.exe';
+    const at = (programPath: string, realpath = ROOTS.realpath): Promise<boolean> => isGitPart({ program: 'git', programPath }, { ...ROOTS, realpath });
+    try {
+      expect(await at(`${OTHER}\\tools\\git.exe`)).toBe(true);
+      setBotFolders(() => Promise.resolve([OTHER]));
+      expect(await at(`${OTHER}\\tools\\git.exe`)).toBe(false);
+      expect(await at('D:\\link\\git.exe', (path) => Promise.resolve(path.replace('D:\\link', OTHER)))).toBe(false);
+      expect(await usesGit(`& "${OTHER}\\git.exe" status`)).toBe(false);
+      expect(await commandLineUsesGit(`& "${OTHER}\\git.exe" status`, 'powershell', { workspaceRoot: WS, writablePaths: [], scratchDir: SCRATCH, deniedPaths: [] })).toBe(false);
+      expect(await at(program)).toBe(true);
+      setBotFolders(null);
+      expect(await at(program)).toBe(false);
+      // The bare name is found by the shell, and stays what it was.
+      expect(await usesGit('git status')).toBe(true);
+    } finally {
+      setBotFolders(() => Promise.resolve([]));
+    }
+  });
+
+  it('a folder whose name begins with two dots lies in the bot’s folder like any other', async () => {
+    expect(await usesGit(`& "${WS}\\..x\\git.exe" status`)).toBe(false);
+  });
+
+  // On Windows "/tools/git.exe" is on whichever drive the command stands on.
+  it.runIf(ON_WINDOWS)('a path without its drive is no full path', async () => {
+    expect(await isGitPart({ program: 'git', programPath: '/tools/git.exe' }, ROOTS)).toBe(false);
+  });
+
+  // The links on the way are read from the disk itself.
+  it.skipIf(NO_SYMLINKS || ON_WINDOWS)('a way to Git that leads through a bot’s folder and out again is the bot’s to turn', async () => {
+    const at = join(base, 'through');
+    for (const name of ['bot', 'real', 'mine']) mkdirSync(join(at, name), { recursive: true });
+    writeFileSync(join(at, 'real', 'git'), '');
+    symlinkSync(join(at, 'real'), join(at, 'bot', 'turn'));
+    symlinkSync(join(at, 'bot', 'turn'), join(at, 'mine', 'tools'));
+    const git = (path: string): Promise<boolean> => isGitPart({ program: 'git', programPath: path }, { botWritable: [join(at, 'bot')] });
+    expect(await git(join(at, 'real', 'git'))).toBe(true);
+    expect(await git(join(at, 'mine', 'tools', 'git'))).toBe(false);
   });
 
   it('a program started without a shell is judged the same way', async () => {
@@ -669,6 +712,7 @@ function fakeContainer(capabilities: RunnerCapabilities): WindowsContainer {
   return {
     helperPath: 'C:\\app\\resources\\win\\waivebot-run.exe',
     probe: () => Promise.resolve(capabilities),
+    decided: () => Promise.resolve(capabilities),
     peek: () => Promise.resolve(capabilities),
     checked: () => Promise.resolve(capabilities),
     shell: () => Promise.resolve(null),

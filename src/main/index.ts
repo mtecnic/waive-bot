@@ -1,4 +1,4 @@
-import { app, dialog, powerMonitor, shell, utilityProcess } from 'electron';
+import { app, dialog, powerMonitor, utilityProcess } from 'electron';
 import type { BrowserWindow, OpenDialogOptions, SaveDialogOptions } from 'electron';
 import { readFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -73,6 +73,8 @@ import { MailboxSecrets } from './mailboxSecrets';
 import { createOAuthService } from './oauth/oauthService';
 import { ParserSupervisor } from './parser/parserSupervisor';
 import { registerIpc } from './ipc';
+import { openWebPage } from './openWebPage';
+import { createBotFolders, setBotFolders } from '../agent-host/sandbox/botFolders';
 import { configureUserDataDir, documentsDir, testOverrides, userDataDir } from './paths';
 import { relayTestSwitches } from './testOverrides';
 import { bindingForKey, INTEGRATION_ORIGINS, NO_DESTINATION, webhookBinding } from './secretBinding';
@@ -192,6 +194,17 @@ async function main(): Promise<void> {
     env: process.env,
     trifectaFacts,
   };
+  // What lies in a bot's folder is no program of the owner's for this process either: neither what opens a web page
+  // (openWebPage.ts) nor a Git a rule may answer for (approvals/gitCheck.ts). The agent host keeps a list of its own.
+  setBotFolders(
+    createBotFolders({
+      settings: () => store.get(),
+      policy: (botId) => Promise.resolve(resolveSandboxPolicy(store.get(), botId, policyEnv)),
+      dataDir: dir,
+      homeDir: homedir(),
+      recorded: () => Promise.resolve([]),
+    }),
+  );
   const sendRules = createSendRules({ settings: () => store.get(), dir: join(dir, 'approvals'), now: () => new Date(), trifectaFacts });
   // Learned trust: counts of the owner's own answers and the rules made of them, kept beside the standing
   // permissions. Only the approvals inbox adds to it, and only from an answer given in the app's window.
@@ -363,7 +376,7 @@ async function main(): Promise<void> {
     settings: () => store.get(),
     vault,
     // The same list the page's links go through: a sign-in address that is not a known sign-in site is never opened.
-    openExternal: (url) => (isAllowedExternalUrl(url) ? shell.openExternal(url) : Promise.reject(new Error('sign-in address not allowed'))),
+    openExternal: (url) => (isAllowedExternalUrl(url) ? openWebPage(url) : Promise.reject(new Error('sign-in address not allowed'))),
     fetch: (input, init) => fetch(input, init),
     strangerFetch,
     now: () => new Date(),
@@ -613,7 +626,7 @@ async function main(): Promise<void> {
     // Not app.getVersion(): started from its built file, as from source, that names Electron's version.
     current: OWN_VERSION,
     fetch: (url, init) => fetch(url, init),
-    openExternal: (url) => shell.openExternal(url),
+    openExternal: (url) => openWebPage(url),
     onChanged: (status) => tellWindow(IPC.updatesChanged, status),
     now: () => Date.now(),
     ...(overrides.releasesOrigin !== undefined ? { origin: overrides.releasesOrigin } : {}),

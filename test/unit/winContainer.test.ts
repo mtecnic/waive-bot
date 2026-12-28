@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -619,6 +620,7 @@ function fakeContainer(capabilities: RunnerCapabilities, launch?: (start: Contai
     starts,
     helperPath: 'C:\\app\\resources\\win\\waivebot-run.exe',
     probe: () => Promise.resolve(capabilities),
+    decided: () => Promise.resolve(capabilities),
     peek: () => Promise.resolve(capabilities),
     checked: () => Promise.resolve(capabilities),
     shell: () => Promise.resolve(capabilities.available ? { name: 'pwsh', file: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' } : null),
@@ -1383,15 +1385,59 @@ describe('the check that is remembered between starts', () => {
     });
   });
 
+  it('a remembered "no container" lets nothing start without one before this start’s own check has said so too; commands, which ask, use it at once', { timeout: 60_000 }, async () => {
+    const rig = containerIn('remembered-no');
+    mkdirSync(join(rig.dir, 'shared'), { recursive: true });
+    writeFileSync(rig.rememberedFile, rememberedText(identityOf(rig), FAILED, '2026-12-07T08:00:00.000Z'));
+    // The check of this start waits for its look for a shell, until the test lets it go on.
+    let goOn: () => void = () => undefined;
+    const held = new Promise<null>((resolve) => (goOn = () => resolve(null)));
+    const make = (trustRemembered?: true) =>
+      createWindowsContainer({ helperPath: rig.helperPath, dataDir: join(rig.dir, 'data'), homeDir: join(rig.dir, 'home'), env: { SystemRoot: 'C:\\Windows' }, appVersion: '0.1.0', windowsBuild: '10.0.26100', rememberedFile: rig.rememberedFile, ...(trustRemembered ? { trustRemembered } : {}), log: (message) => void rig.logged.push(message) }, [() => held]);
+    const container = make();
+    const addOn = () => prepareServiceLaunch({ command: 'node', args: [] }, policyIn('remembered-no-add-on'), { platform: 'win32', log, windowsContainer: container });
+    const coding = () => containProgram({ owner: 'engine-codex', file: 'codex', args: [], folder: rig.dir, scratchDir: join(rig.dir, 'work'), env: {}, network: true, timeoutMs: 1000 }, { log, windowsContainer: container });
+    expect(await container.probe()).toEqual(FAILED.capabilities);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const answers: unknown[] = [];
+      for (const start of [addOn, coding]) void start().then((answer) => answers.push(answer));
+      while (answers.length < 2) {
+        await vi.advanceTimersByTimeAsync(CHECK_WAIT_MS);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      expect(answers).toContainEqual({ ok: false, message: SERVICE_TEXTS.notYet });
+      expect(answers).toContainEqual(expect.objectContaining({ ok: false, later: true }));
+    } finally {
+      vi.useRealTimers();
+    }
+    // Commands did not wait for any of that.
+    expect(await container.probe()).toEqual(FAILED.capabilities);
+    // The check ends, and there really is no container here: both start as they always did on such a computer.
+    goOn();
+    expect(await container.checked()).toMatchObject({ available: false });
+    expect(await addOn()).toMatchObject({ ok: true, launch: { file: 'node', contained: false } });
+    expect(await coding()).toBeNull();
+    // The tests' shared result is believed as it stands, and so is a missing helper: there is nothing left to wait for.
+    expect(await make(true).decided()).toEqual(FAILED.capabilities);
+    rmSync(rig.helperPath);
+    expect(await make().decided()).toMatchObject({ available: false, note: CONTAINER_NOTES.noHelper });
+  });
+
+  it('a start that waits for this start’s check gets the container when the check finds that there is one now', async () => {
+    const container = { ...fakeContainer(WINDOWS_OK), probe: () => Promise.resolve(WINDOWS_FAILED) };
+    await prepareServiceLaunch({ command: 'node', args: [] }, policyIn('there-is-one-now'), { platform: 'win32', log, windowsContainer: container });
+    expect(container.starts).toHaveLength(1);
+  });
+
+  const identityOf = (rig: ReturnType<typeof containerIn>): CheckIdentity => ({ helper: createHash('sha256').update(readFileSync(rig.helperPath)).digest('hex'), helperVersion: HELPER_VERSION, windows: '10.0.26100', arch: process.arch, appVersion: '0.1.0' });
   /** A remembered "in force" for the helper file of `rig`, as an earlier start would have written it. */
   const rememberOk = async (rig: ReturnType<typeof containerIn>, desk: ContainerAnswer['desk'] = 'own'): Promise<ContainerAnswer> => {
-    const { createHash } = await import('node:crypto');
     const shellFile = rig.helperPath;
     const info = statSync(shellFile);
     const answer: ContainerAnswer = { capabilities: OK.capabilities, shell: { name: 'pwsh', file: shellFile, size: info.size, modifiedMs: Math.round(info.mtimeMs) }, aboveVisible: false, desk };
-    const identity: CheckIdentity = { helper: createHash('sha256').update(readFileSync(rig.helperPath)).digest('hex'), helperVersion: HELPER_VERSION, windows: '10.0.26100', arch: process.arch, appVersion: '0.1.0' };
     mkdirSync(join(rig.dir, 'shared'), { recursive: true });
-    writeFileSync(rig.rememberedFile, rememberedText(identity, answer, '2026-12-07T08:00:00.000Z'));
+    writeFileSync(rig.rememberedFile, rememberedText(identityOf(rig), answer, '2026-12-07T08:00:00.000Z'));
     return answer;
   };
 
@@ -1651,6 +1697,7 @@ describe('a runner whose container changes its answer', { timeout: 90_000 }, () 
     return {
       ...fake,
       probe: () => Promise.resolve(now),
+      decided: () => Promise.resolve(now),
       peek: () => Promise.resolve(now),
       checked: () => Promise.resolve(now),
       shell: () => Promise.resolve(now.available ? { name: 'pwsh', file: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' } : null),

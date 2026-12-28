@@ -1153,7 +1153,13 @@ export interface WindowsContainer {
    * this start's own test disagrees with what was remembered.
    */
   probe(): Promise<RunnerCapabilities>;
-  /** The same without waiting for a running test: null while nothing is known yet. */
+  /**
+   * The same for what is started without the container when the answer is "no", and nobody is asked about (an add-on,
+   * a coding program). A "no" remembered from an earlier start does not count here before this start's own test has
+   * said it too: this waits for that one, and answers `CONTAINER_LATE` when it takes too long.
+   */
+  decided(): Promise<RunnerCapabilities>;
+  /** The same as `probe` without waiting for a running test: null while nothing is known yet. */
   peek(): Promise<RunnerCapabilities | null>;
   /** Resolves when this start's own self-test has ended, with what it found. */
   checked(): Promise<RunnerCapabilities>;
@@ -1821,11 +1827,14 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
 
   /** The self-test of this start, to its real end (however long `check` made anybody wait). */
   let wholeCheck: Promise<ContainerAnswer> | undefined;
+  /** Whether what is in force was found out at this start, or never will be. */
+  let own = false;
 
   /** Runs this start's self-test; resolves with its answer, or after CHECK_WAIT_MS with "not used yet" while the test goes on. */
   const check = async (identity: CheckIdentity | null): Promise<ContainerAnswer> => {
     const finished = exclusive(runCheck)
       .then(async ({ answer, complete }) => {
+        own = true;
         adopt(answer, 'the check made at this start');
         if (complete && identity !== null) await remember(identity, answer);
         return answer;
@@ -1834,6 +1843,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
         // Nothing above is meant to throw. If it does, the answer is "not used", never a question left open.
         log('windows container: the check failed', err);
         const failed: ContainerAnswer = { capabilities: capabilitiesFromSelfTest({ helperFound: true, desk: 'own', lines: new Map(), listenerConnections: 0, tree: null, shell: null, shellsTried: [], problem: 'its check could not be run' }), shell: null, aboveVisible: false, desk: 'own' };
+        own = true;
         adopt(failed, 'the failed check');
         return failed;
       });
@@ -1866,6 +1876,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
       try {
         if (!existsSync(helperPath)) {
           const none: ContainerAnswer = { capabilities: containerOff(CONTAINER_NOTES.noHelper), shell: null, aboveVisible: false, desk: 'own' };
+          own = true;
           adopt(none, 'the look for the helper');
           return none;
         }
@@ -1884,7 +1895,10 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
       } finally {
         lookedDone();
       }
-      if (remembered !== null && options.trustRemembered === true) return remembered;
+      if (remembered !== null && options.trustRemembered === true) {
+        own = true;
+        return remembered;
+      }
       return check(identity);
     })();
     // Nobody may be waiting for it; a failure is logged where it happens.
@@ -1902,6 +1916,12 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
   return {
     helperPath,
     probe: async () => (await answer()).capabilities,
+    async decided() {
+      const now = (await answer()).capabilities;
+      if (now.available) return now;
+      await begin().checked;
+      return own ? (await answer()).capabilities : CONTAINER_LATE;
+    },
     async peek() {
       await begin().looked;
       return inForce?.capabilities ?? null;

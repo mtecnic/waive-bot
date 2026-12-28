@@ -64,6 +64,14 @@ const NO_RAW_CONTENT = [
   },
 ];
 
+/** On Linux each of these starts `xdg-open` from the owner's PATH, which may name a folder a bot can change. */
+const NO_RAW_OPEN = [
+  {
+    selector: "MemberExpression[object.name='shell'][property.name=/^(openExternal|openPath|showItemInFolder)$/]",
+    message: 'Open a web page with openWebPage() from main/openWebPage.ts: it keeps the folders of the bots off PATH.',
+  },
+];
+
 const restrict = (files, patterns, extra = {}) => ({
   files,
   ...(extra.ignores ? { ignores: extra.ignores } : {}),
@@ -253,5 +261,6 @@ export default tseslint.config(
   restrict(
     ['src/main/**'],
     [folder('renderer', 'Main must not import renderer code; talk over IPC.')],
+    { syntax: NO_RAW_OPEN },
   ),
 );

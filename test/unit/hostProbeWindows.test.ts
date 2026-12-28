@@ -86,6 +86,7 @@ function container(shell = `${TOOLS}\\pwsh.exe`): WindowsContainer & { told: str
     starts,
     helperPath: 'C:\\app\\waivebot-run.exe',
     probe: () => Promise.resolve(IN_FORCE),
+    decided: () => Promise.resolve(IN_FORCE),
     peek: () => Promise.resolve(IN_FORCE),
     checked: () => Promise.resolve(IN_FORCE),
     shell: () => Promise.resolve({ name: 'pwsh', file: shell }),
@@ -189,7 +190,7 @@ describe('what Windows starts outside the container to find out what works', () 
   });
 
   it('a program that may not run in the container is not started without it while the folders are not known', async () => {
-    const off = { ...container(), probe: () => Promise.resolve({ ...IN_FORCE, available: false }) };
+    const off = { ...container(), decided: () => Promise.resolve({ ...IN_FORCE, available: false }) };
     const coding = () => containProgram({ owner: 'engine-codex', file: `${TOOLS}\\codex.exe`, args: [], folder: policy().workspaceRoot, scratchDir: join(dir, 'work'), env: {}, network: true, timeoutMs: 1000 }, { log, windowsContainer: off });
     const addOn = () => prepareServiceLaunch({ command: 'node', args: [] }, policy(), { platform: 'win32', log, windowsContainer: off });
     setBotFolders(null);
@@ -197,10 +198,10 @@ describe('what Windows starts outside the container to find out what works', () 
     expect(await addOn()).toEqual({ ok: false, message: SERVICE_TEXTS.notYet });
     bots(BOT);
     // Nor while the check of the container is late: it may still say that there is one.
-    off.probe = () => Promise.resolve(CONTAINER_LATE);
+    off.decided = () => Promise.resolve(CONTAINER_LATE);
     expect(await coding()).toMatchObject({ ok: false, later: true });
     expect(await addOn()).toEqual({ ok: false, message: SERVICE_TEXTS.notYet });
-    off.probe = () => Promise.resolve({ ...IN_FORCE, available: false });
+    off.decided = () => Promise.resolve({ ...IN_FORCE, available: false });
     expect(await coding()).toBeNull();
     // Known again, it starts as before, past the bots' folders. cmd.exe is told not to look where the program stands.
     const service = await addOn();

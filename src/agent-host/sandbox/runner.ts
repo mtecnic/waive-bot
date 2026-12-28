@@ -1120,7 +1120,7 @@ export async function prepareServiceLaunch(
   if (options.uncontained === true) return plain();
   if (options.platform === 'win32') {
     const container = options.windowsContainer !== undefined ? options.windowsContainer : windowsContainer();
-    const now = await container?.probe();
+    const now = await container?.decided();
     if (now === CONTAINER_LATE) return { ok: false, message: SERVICE_TEXTS.notYet };
     if (container === null || now?.available !== true) return plain();
     // The program's own files: a script named by its full path lies in a folder the container cannot read
@@ -1231,7 +1231,7 @@ export async function containProgram(
 ): Promise<ContainedProgramResult | null> {
   const container = options.windowsContainer !== undefined ? options.windowsContainer : windowsContainer();
   if (container === null) return null;
-  const now = await container.probe();
+  const now = await container.decided();
   if (now === CONTAINER_LATE || (!now.available && (await botFoldersNow()) === null)) return { ok: false, reason: 'the container is still being checked, or the folders of the bots are not known yet', later: true };
   if (!now.available) return null;
   try {
