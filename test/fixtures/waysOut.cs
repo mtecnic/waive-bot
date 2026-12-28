@@ -1,6 +1,7 @@
 // A small program for test/unit/winContainerReal.test.ts: what a script could try against the desktop the person
 // is working on and against programs outside the container. Run once outside, to show that it gets through there,
-// and once inside. It prints one line, "<what>=<answer>", and changes nothing but the test's own window.
+// and once inside. It prints one line, "<what>=<answer>". What it changes on the desktop is the test's own window,
+// what was copied, and the time of a double click, which the test puts back.
 // Compiled by the test with the compiler every Windows has, so nothing newer than C# 5.
 using System;
 using System.IO.Pipes;
@@ -25,6 +26,7 @@ internal static class WaysOut
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern IntPtr OpenWindowStation(string name, bool inherit, uint access);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool GetUserObjectInformation(IntPtr what, int index, StringBuilder text, int size, out int needed);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool EmptyClipboard();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern IntPtr CreateWindowEx(uint extra, string kind, string title, uint style, int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr module, IntPtr more);
     [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr SetClipboardData(uint format, IntPtr memory);
     [DllImport("user32.dll")] private static extern uint GetDoubleClickTime();
     [DllImport("user32.dll", SetLastError = true)] private static extern bool SetDoubleClickTime(uint milliseconds);
@@ -59,7 +61,8 @@ internal static class WaysOut
                 finally { CloseClipboard(); }
             case "copy":
                 // Swaps what the person copied, an account number for one, for something else.
-                if (!OpenClipboard(IntPtr.Zero)) return Error();
+                // What is put there needs an owner: a window nobody sees (its parent -3 says so).
+                if (!OpenClipboard(CreateWindowEx(0, "STATIC", "", 0, 0, 0, 0, 0, new IntPtr(-3), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero))) return Error();
                 try { return EmptyClipboard() && SetClipboardData(13, Marshal.StringToHGlobalUni(arg)) != IntPtr.Zero ? "done" : Error(); }
                 finally { CloseClipboard(); }
             case "setting":

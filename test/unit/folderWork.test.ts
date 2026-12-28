@@ -61,7 +61,7 @@ describe('which commands count as work in the bot\'s own folder', () => {
 
   it('not at a name that Windows reads as another one, or that may take .git or everything (the review of 2026-12-28)', () => {
     all(
-      ['Remove-Item .git* -Recurse -Force', 'Remove-Item .gi? -Recurse', 'Remove-Item .g* -Recurse', 'Remove-Item *git -Recurse', 'Remove-Item ?git', 'Remove-Item .[g]it', 'Remove-Item .[g]i*', 'Remove-Item .git*\\hooks -Recurse', 'Remove-Item */node_modules -Recurse', 'Remove-Item g*', 'Remove-Item sub\\.g*',
+      ['Remove-Item .git* -Recurse -Force', 'Remove-Item .gi? -Recurse', 'Remove-Item .g* -Recurse', 'Remove-Item *git -Recurse', 'Remove-Item ?git', 'Remove-Item .[g]it', 'Remove-Item .[g]i*', 'Remove-Item .git*\\hooks -Recurse', 'Remove-Item */node_modules -Recurse', 'Remove-Item g*', 'Remove-Item ??', 'Remove-Item .gi[', 'Remove-Item sub\\.g*',
         'Remove-Item GIT~1 -Recurse -Force', "Remove-Item '.git ' -Recurse", "Remove-Item '.git .'", "Remove-Item '.git. .'", "Remove-Item '.git.'", "Remove-Item 'build .'", "Remove-Item 'sub\\.git '",
         'Remove-Item sub -Include .git -Recurse -Force', 'Remove-Item sub -Filter .git -Recurse', 'Remove-Item sub -Exclude x -Recurse', 'Remove-Item x.txt -Stream hidden', 'Remove-Item x.txt:hidden', 'Remove-Item FileSystem::x',
         'Remove-Item " " -Recurse -Force', 'Remove-Item ".\\ " -Recurse -Force', 'Remove-Item ". "', "Remove-Item 'x, '", 'Remove-Item ...', 'Remove-Item *a*,*e*,*i*,*o*,*u* -Recurse', 'Remove-Item *.txt, *.md', 'Remove-Item -Path a*,b*'],
@@ -77,7 +77,7 @@ describe('which commands count as work in the bot\'s own folder', () => {
   it('not words that another command can hide behind, and not a program from a written-out place (the same review)', () => {
     all(
       ['npm --prefix run install .\\x.tgz', 'npm --prefix test install left-pad', 'npm -w run install x', 'npm --loglevel run install x', 'pnpm -C run add x', 'yarn --cwd run add x', 'npm $word', 'npm "$word" install', "npm '' install x", 'npm run x --script-shell .\\evil.exe', 'npm test --script-sh .\\evil.exe', 'npm run x --node-options=--require=./a.js',
-        'python -IW ignore -m pip install x', 'python -BX dev -m pip install x', 'python -Wignore -m pip install x', 'python --check-hash-based-pycs always -m pip install x', 'python -m $x install y', 'python $x -m pip', "python '' -m pip install x", 'python -W $x x.py', 'python --unknown x.py', 'python -Z x.py', 'python -W,ignore,-m,pip,install,x', "python -W 'a \\' x.py", 'python', 'python -', 'Get-Content x.txt | python -', 'python -m pip`_x install y',
+        'python -IW ignore -m pip install x', 'python -BX dev -m pip install x', 'python -Wignore -m pip install x', 'python --check-hash-based-pycs always -m pip install x', 'python -m $x install y', 'python $x -m pip', "python '' -m pip install x", 'python -W $x x.py', 'python --unknown x.py', 'python -Z x.py', 'python -W,ignore,-m,pip,install,x', "python -W 'a \\' x.py", 'python', 'python -', 'Get-Content x.txt | python -', 'Get-Content x.txt | python -B', 'python -m pip`_x install y',
         `${ROOT}\\venv\\Scripts\\python.exe x.py`, 'C:\\Users\\owner\\Desktop\\python.exe x.py', '\\\\server\\share\\python.exe x.py', '.\\node.exe x.js', '.\\npm.cmd test'],
       'powershell',
       'asks',

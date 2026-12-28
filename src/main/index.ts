@@ -730,8 +730,6 @@ async function main(): Promise<void> {
     void startupBrowserCheck(check, log).then(browserChecked);
   };
 
-  /** Each question to the host about its runner; only the answer to the latest one counts. */
-  let runnerAsked = 0;
   // The helper program on Windows: beside the archive in an installed copy; in a checkout, in the build folder two
   // levels above this bundle (out/main), wherever the app was started from. It holds the command container and the
   // timer that wakes the computer.
