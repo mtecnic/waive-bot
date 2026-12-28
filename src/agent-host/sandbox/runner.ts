@@ -229,7 +229,7 @@ export function restrictedProcessRunner(log: Log, platform: NodeJS.Platform = pr
   // One object for as long as the answer is the same one, so that saying it again is not a change.
   let said: RunnerCapabilities | undefined;
 
-  const capabilities = async (): Promise<RunnerCapabilities> => {
+  const look = async (): Promise<RunnerCapabilities> => {
     // Having found a shell means it was run and exited 0 (see createProbe): availability is measured, not assumed.
     let available = false;
     try {
@@ -256,6 +256,17 @@ export function restrictedProcessRunner(log: Log, platform: NodeJS.Platform = pr
         : 'Commands cannot be run on this computer: no usable shell was found.',
     };
     return said;
+  };
+
+  // Each question looks at the disk again, and a later look can be done first. The answers come in the order of the
+  // questions all the same: every tool call asks this before anything else, and the calls of one step reach the
+  // owner, and a service that takes one request a second, in the order the model wrote them.
+  let before: Promise<unknown> = Promise.resolve();
+  const capabilities = (): Promise<RunnerCapabilities> => {
+    const mine = look();
+    const inTurn = before.then(() => mine);
+    before = inTurn.catch(() => undefined);
+    return inTurn;
   };
 
   return {

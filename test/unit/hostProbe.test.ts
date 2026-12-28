@@ -13,7 +13,7 @@ import { Settings } from '../../src/shared/settings';
 import { makeTempDir, NO_SYMLINKS, removeTempDir, WINDOWS } from '../fixtures/platform';
 import { pathNow, plantedPrograms, withPath } from '../fixtures/plantedPrograms';
 import type { Planted } from '../fixtures/plantedPrograms';
-import { drained, quiet } from '../fixtures/waits';
+import { drained, quiet, until } from '../fixtures/waits';
 
 /**
  * What the app starts outside every container never lies in a folder a bot can change. These tests put real
@@ -202,6 +202,27 @@ describe('the shell and the tools of a command', () => {
     expect(await runner.run({ shell, command: 'echo it-ran' }, policy(), never())).toMatchObject({ exitCode: null, stderr: RUNNER_TEXTS.noShell });
     expect(planted.started()).toEqual([]);
   });
+
+  it('the plain runner answers in the order it was asked, also when a later look is done first', async () => {
+    const runner = restrictedProcessRunner(log);
+    await runner.capabilities();
+    let goOn = (): void => undefined;
+    const held = new Promise<void>((resolve) => (goOn = resolve));
+    let looks = 0;
+    setBotFolders(async () => {
+      looks += 1;
+      if (looks === 1) await held;
+      return [];
+    });
+    const answered: string[] = [];
+    const asked = ['first', 'second'].map((name) => runner.capabilities().then(() => answered.push(name)));
+    await until(() => looks === 2, 'the second look');
+    // Out of turn, the second answer would be there by now.
+    await quiet();
+    goOn();
+    await Promise.all(asked);
+    expect(answered).toEqual(['first', 'second']);
+  }, 60_000);
 
   it('the Linux container is set up without anything of the bot’s, and its command still has the whole PATH', async (ctx) => {
     if (process.platform !== 'linux' || !(await linuxNamespaceRunner(log).capabilities()).available) return ctx.skip();
