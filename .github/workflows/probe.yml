@@ -12,12 +12,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - part: closed
-            args: test/unit/winContainerReal.test.ts -t "may not open to a container"
-          - part: packages
-            args: test/unit/winContainerReal.test.ts -t "may not open to a container"
           - part: root
             args: test/unit/winContainerReal.test.ts -t "deleting, moving"
+          - part: none
+            args: test/unit/winContainerReal.test.ts -t "deleting, moving|Windows PowerShell 5.1, the one"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

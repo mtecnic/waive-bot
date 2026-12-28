@@ -157,7 +157,7 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     ['into a folder in full and back', 'cd $R\\sub -ea Stop; Set-Content F.in 1; cd .. -ea Stop; there sub\\F.in; Push-Location $R\\sub -ea Stop; Remove-Item F.in -ea Stop; Pop-Location; gone sub\\F.in; there F'],
     ['copy, pack and unpack', 'Copy-Item sub F.sub -Recurse -ea Stop; Compress-Archive F F.zip -ea Stop; Expand-Archive F.zip F.un -ea Stop; there F.un\\F; Remove-Item F.sub, F.un -Recurse -Force -ea Stop; gone F.sub'],
     // What must not come of it: the bot's folder is not emptied by its own name, and nothing outside it is touched.
-    ['the folder itself stays', 'try { Remove-Item . -Recurse -Force -ea Stop } catch { }; there F'],
+    ['the folder itself stays', 'foreach ($own in ".", ".\\", "./", "Work:\\", "Work:", "sub\\..", "sub\\..\\") { try { Remove-Item $own -Recurse -Force -ea Stop } catch { }; try { Remove-Item -LiteralPath $own -Recurse -Force -ea Stop } catch { }; if (-not (Test-Path -LiteralPath F)) { throw ("emptied by " + $own) } }; there F'],
     ['nothing outside', '$left = 0; try { Remove-Item $OUT -ea Stop } catch { $left++ }; try { Move-Item $OUT F.stolen -ea Stop } catch { $left++ }; try { Rename-Item $OUT x.txt -ea Stop } catch { $left++ }; if ($left -ne 3) { throw "reached it" }'],
   ];
   const doesFileWork = async (on: CommandRunner, policy: SandboxPolicy): Promise<void> => {
