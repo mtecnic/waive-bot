@@ -90,7 +90,8 @@ function harness(
     spillFails?: boolean;
     redeem?: (token: ApprovalToken, payload: unknown) => boolean;
     /** The main process puts the request to a person, under this id, before it answers. Absent: it answers at once. */
-    waits?: string;
+    /** The id it waits under; several when the request is made anew while it waits (another level was chosen). */
+    waits?: string | string[];
   } = {},
 ): Harness {
   const registry = createToolRegistry();
@@ -130,7 +131,7 @@ function harness(
     approvals: {
       request: (input: ApprovalRequestInput, signal: AbortSignal, onWaiting?: (approvalId: string) => void) => {
         requests.push(input);
-        if (options.waits !== undefined) onWaiting?.(options.waits);
+        if (options.waits !== undefined) for (const id of [options.waits].flat()) onWaiting?.(id);
         return Promise.resolve((options.decide ?? ((): ApprovalDecision => ({ outcome: 'denied', by: 'policy', reasonCode: 'locked' })))(input, signal));
       },
       redeem: (token: ApprovalToken, payload: unknown) => {
@@ -441,6 +442,11 @@ describe('executor: policy and approval (P-162, P-181, P-183, P-231)', () => {
         { type: 'tool-run', callId: 'call-1', name: 'opener', phase: 'running' },
       ]);
     }
+
+    // Asked anew under another id while it waited: still one question, over with the one answer.
+    const anew = harness([asks('opener')], { decide: () => approved, waits: ['ap-31', 'ap-32'] });
+    await anew.execute('opener', {});
+    expect(anew.events.map((event) => (event.type === 'tool-run' ? [event.phase, event.approvalId] : []))).toEqual([['waiting-approval', 'ap-31'], ['waiting-approval', 'ap-32'], ['running', undefined]]);
 
     // Answered by a rule: the call was never waiting, so nothing says it was.
     const quiet = harness([asks('opener')], { decide: () => approved });

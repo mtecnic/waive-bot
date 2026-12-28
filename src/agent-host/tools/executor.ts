@@ -493,8 +493,9 @@ export function createToolExecutor(options: ToolExecutorOptions): ToolExecutor {
         let waited = false;
         try {
           return await base.request(input.callId === undefined ? { ...input, ...callLabel(call) } : input, signal, (approvalId) => {
+            // Told again under a new id when the owner chose another level meanwhile: still one question.
+            if (!waited) asking += 1;
             waited = true;
-            asking += 1;
             ctx.emit({ type: 'tool-run', callId: call.id, name: call.name, phase: 'waiting-approval', approvalId });
             onWaiting?.(approvalId);
           });

@@ -9,7 +9,7 @@ import { sessionStateBlock } from '../../src/agent-host/roster/roster';
 import { sessionKindOf } from '../../src/agent-host/transcriptStore';
 import { PRESET_RULES } from '../../src/main/approvals/rules';
 import { trustChanges } from '../../src/main/audit/trustChanges';
-import { chatLevelNote, GATE_RISK_COPY, needsTrustConfirmation, PRESET_COPY, PRESET_ORDER, TRUST_CONFIRM_COPY, withTrustConfirmed } from '../../src/renderer/src/features/bots/botCopy';
+import { chatLevelNote, GATE_RISK_COPY, needsTrustConfirmation, PRESET_COPY, PRESET_ORDER, readOnlyBotNote, TRUST_CONFIRM_COPY, withTrustConfirmed } from '../../src/renderer/src/features/bots/botCopy';
 import { chatLevel } from '../../src/renderer/src/features/chat/levelModel';
 import { AuditInput } from '../../src/shared/audit';
 import { BotDefinition, defaultBot } from '../../src/shared/bots';
@@ -162,7 +162,7 @@ describe('the chat\'s "Asking" picker', () => {
   });
 
   it('a read-only bot stays read only whatever a chat chose, and the picker offers nothing', () => {
-    expect(chatLevel({ modeChosen: true, mode: 'full', bot: bot('locked'), group: false })).toEqual({ shown: 'locked', botLevel: 'locked', fixed: true, note: null });
+    expect(chatLevel({ modeChosen: true, mode: 'full', bot: bot('locked'), group: false })).toEqual({ shown: 'locked', botLevel: 'locked', fixed: true, note: readOnlyBotNote('Bookkeeper') });
   });
 
   it('names no level for a group nobody chose one for, or for a bot that is gone', () => {

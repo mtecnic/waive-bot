@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { PermissionPreset } from '../../../../shared/sandbox';
 import type { ChatControls as Controls, ChatControlsPatch } from '../../../../shared/sessions';
 import type { Settings } from '../../../../shared/settings';
-import { needsTrustConfirmation, TRUST_CONFIRM_COPY } from '../bots/botCopy';
+import { levelUnchangedYet, needsTrustConfirmation, TRUST_CONFIRM_COPY } from '../bots/botCopy';
 import type { ConfirmedLevel } from '../bots/botCopy';
 import { chatLevel } from './levelModel';
 import { PERMISSION_LABELS, PERMISSION_ORDER, THINKING_LABELS } from './statusCopy';
@@ -31,7 +31,8 @@ const THINKING_VALUES = ['off', 'auto', 'on'] as const;
 /**
  * The switches of one conversation: who answers, how much it may do without
  * asking and how carefully it thinks. They are sent to the host, which applies
- * them to a running task from its next step; the page itself enforces nothing.
+ * them to a running task from its next step, and the level also to a request
+ * that is waiting for the owner; the page itself enforces nothing.
  */
 export function ChatControls({ settings, controls, modeChosen, botId, botChangeable, groupName, planFirst, disabled, onControls, onLevelConfirmed, onBot, onPlanFirst }: ChatControlsProps) {
   const simple = settings.ui.simpleMode;
@@ -119,6 +120,7 @@ export function ChatControls({ settings, controls, modeChosen, botId, botChangea
         // Nothing has changed yet: "No" leaves the conversation at the level it had.
         <div className="chat-level-confirm" role="alertdialog" aria-label={`Confirm ${PERMISSION_LABELS[asked].label}`} data-testid="chat-level-confirm" data-level={asked}>
           <span data-testid="chat-level-question">{TRUST_CONFIRM_COPY[asked].question(group ? 'the bots in this chat' : (bot?.name ?? 'this bot'))}</span>
+          <strong data-testid="chat-level-unchanged">{levelUnchangedYet(level.shown)}</strong>
           <button type="button" className="primary" data-testid="chat-level-yes" onClick={() => confirm(asked)}>
             {TRUST_CONFIRM_COPY[asked].yes}
           </button>

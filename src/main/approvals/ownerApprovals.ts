@@ -546,6 +546,9 @@ export class OwnerApprovals {
   /** A request left the inbox (the inbox's `onSettled`): its code is dropped now, and its message is brought up to date. */
   onSettled(item: ApprovalItem, how: Settled): void {
     this.refused.delete(item.id);
+    // Taken back by the bot's own turn, because the owner chose another level: it is asked again, and that is one wait.
+    const waited = this.waits.get(item.runId) ?? 0;
+    if (how.outcome === 'cancelled' && item.state === 'pending' && isMessagingSession(item.sessionId) && waited > 0) this.waits.set(item.runId, waited - 1);
     const sent = this.open.get(item.id);
     if (sent === undefined) {
       const at = this.over.indexOf(item.id);

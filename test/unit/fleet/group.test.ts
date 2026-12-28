@@ -3,8 +3,10 @@ import type { ApprovalDecision } from '../../../src/shared/approvals';
 import { addressedMembers, createGroupChatRunner, GROUP_LIMITS, memberSessionId } from '../../../src/agent-host/fleet/group';
 import type { GroupTurnRequest } from '../../../src/agent-host/fleet/group';
 import { runAgentTurn } from '../../../src/agent-host/loop/agentLoop';
+import { createLevelChanges } from '../../../src/agent-host/loop/currentLevel';
 import type { StreamEvent } from '../../../src/shared/events';
 import type { GroupChat } from '../../../src/shared/fleet';
+import type { PermissionPreset } from '../../../src/shared/sandbox';
 import { createLoopHarness, fakeTool, requestText } from '../../fixtures/loopHarness';
 import type { HarnessOptions, LoopHarness, Scripted } from '../../fixtures/loopHarness';
 import { WAIT, quiet } from '../../fixtures/waits';
@@ -244,6 +246,45 @@ describe('a group round through the real loop', () => {
     pending[0]?.resolve({ outcome: 'denied', by: 'user', reasonCode: 'no' });
     await round;
     expect(h.requests).toHaveLength(3);
+  });
+
+  it('the pickers under the group conversation count for the bots that answer in it, also while one of them waits', async () => {
+    const levelChanges = createLevelChanges(() => undefined);
+    const { h, runner, send } = setup([{ calls: [{ name: 'write_file', args: { path: 'a.txt', content: 'x' } }] }, { text: 'Written.' }], {
+      tools: [fakeTool('write_file', 'write')],
+      handlers: {
+        write_file: async (call, ctx) => {
+          const decision = await ctx.services.approvals.request(
+            { runId: ctx.runId, taskId: ctx.taskId, botId: ctx.botId, sessionId: ctx.sessionId, kind: 'tool-call', action: 'write', ruleKey: 'write_file', summary: 'Write a.txt', payload: call.args, reason: '', unattended: ctx.unattended, alwaysAllowOffered: true },
+            ctx.signal,
+          );
+          return { modelText: decision.outcome };
+        },
+      },
+      approvals: (_input, signal, _onWaiting, recall) =>
+        new Promise<ApprovalDecision>((resolve) => {
+          for (const over of [signal, recall]) over?.addEventListener('abort', () => resolve({ outcome: 'cancelled' }), { once: true });
+        }),
+      extras: { levelChanges },
+    });
+    const group = await h.deps.turnState.handle(SESSION);
+    const choose = (permissionMode: PermissionPreset): void => {
+      group.update((state) => {
+        state.controls = { permissionMode, thinking: 'on' };
+      });
+      levelChanges.changed();
+    };
+    choose('auto');
+    const stop = new AbortController();
+    const round = send(runner, '@Books write a.txt', {}, stop.signal);
+    await vi.waitFor(() => expect(h.approvalRequests).toHaveLength(1), WAIT);
+    choose('locked');
+    await vi.waitFor(() => expect(h.approvalRequests).toHaveLength(2), WAIT);
+    expect(h.approvalRequests.map((request) => [request.sessionId, request.chatPreset])).toEqual([['group-0001--books', 'auto'], ['group-0001--books', 'locked']]);
+    // The member's own conversation holds none: they are the group's.
+    expect((await h.deps.turnState.handle('group-0001--books')).get().controls).toEqual({});
+    stop.abort();
+    await round;
   });
 
   it('a group gives a bot no tool it does not have alone', async () => {

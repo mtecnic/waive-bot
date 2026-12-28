@@ -235,8 +235,11 @@ export class MainLink {
    * `onWaiting` is called, at most once, when main says the request is now
    * waiting for a person, with the id it waits under. It is for what the
    * conversation shows meanwhile; it is never an answer.
+   *
+   * `recall` withdraws the request as well, but waits for what main says: `cancelled`
+   * when it was still open, and the answer itself when one had been given by then.
    */
-  requestApproval(input: ApprovalRequestInput, signal: AbortSignal, onWaiting?: (approvalId: string) => void): Promise<ApprovalDecision> {
+  requestApproval(input: ApprovalRequestInput, signal: AbortSignal, onWaiting?: (approvalId: string) => void, recall?: AbortSignal): Promise<ApprovalDecision> {
     if (signal.aborted) return Promise.resolve({ outcome: 'cancelled' });
     let approvalRequestId = '';
     const answered = this.request(
@@ -257,6 +260,13 @@ export class MainLink {
         (): ApprovalDecision => ({ outcome: 'denied', by: 'policy', reasonCode: 'no-answer' }),
       )
       .finally(() => this.approvalWaiting.delete(approvalRequestId));
+    const withdraw = (): void => {
+      try {
+        this.post({ type: 'approval.cancel', approvalRequestId });
+      } catch (err) {
+        this.log('failed to withdraw an approval request', err);
+      }
+    };
     return new Promise<ApprovalDecision>((resolve) => {
       const onAbort = (): void => {
         const entry = this.pending.get(approvalRequestId);
@@ -264,16 +274,15 @@ export class MainLink {
         this.approvalWaiting.delete(approvalRequestId);
         // Settles the waiting request so nothing is left hanging on it.
         entry?.reject(new Error('cancelled'));
-        try {
-          this.post({ type: 'approval.cancel', approvalRequestId });
-        } catch (err) {
-          this.log('failed to withdraw an approval request', err);
-        }
+        withdraw();
         resolve({ outcome: 'cancelled' });
       };
       signal.addEventListener('abort', onAbort, { once: true });
+      // The request stays open on this side: main answers every request, and its answer may be on its way.
+      recall?.addEventListener('abort', withdraw, { once: true });
       void answered.then((decision) => {
         signal.removeEventListener('abort', onAbort);
+        recall?.removeEventListener('abort', withdraw);
         resolve(decision);
       });
     });

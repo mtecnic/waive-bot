@@ -104,6 +104,7 @@ import type { RepairStore } from './localProfile/repairStore';
 import { wantsLocalProfile } from './localProfile/select';
 import { runAgentTurn } from './loop/agentLoop';
 import { createCallGuard } from './loop/callGuard';
+import { createLevelChanges } from './loop/currentLevel';
 import { createNudger } from './loop/nudges';
 import type { NoticeRecord } from './loop/notes';
 import { createReadTracker } from './loop/readTracker';
@@ -449,6 +450,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       store === null ? Promise.reject(new Error('transcript store not initialised')) : store.read(sessionId),
   };
 
+  const levelChanges = createLevelChanges(log);
   const requireParts = (): HostParts => {
     if (parts === null) throw notReady();
     return parts;
@@ -650,6 +652,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
           void container.reconcile(currentRules).catch((err: unknown) => log('windows container: old access rights could not be tidied', err));
         }
         discord?.onSettingsChanged(settings);
+        // A bot may have been given another level on its page.
+        levelChanges.changed();
         if (parts !== null && next.background.paused && before?.background.paused !== true) {
           // "Pause all bots" was just switched on. Every model call is refused from now on by the budget meter;
           // a goal is more than one run (its lead waits inside the call that handed out its tasks, and tasks
@@ -1408,14 +1412,14 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
     });
     {
       const askMain = services.approvals.request.bind(services.approvals);
-      services.approvals.request = async (input, signal, onWaiting) => {
+      services.approvals.request = async (input, signal, onWaiting, recall) => {
         // A request from work on a goal says so, whichever tool or service asks: the inbox shows the goal and
         // the task, and holds standing answers to what every bot above the asker would be allowed too. Found
         // by the asking conversation, which the host names; nothing in the request itself can claim or drop it.
         const session = input.sessionId ?? runs.get(input.runId)?.sessionId;
         const { delegated: _claimed, ...asked } = input;
         const label = session === undefined ? undefined : goals.labelFor(session);
-        const decision = await askMain(label !== undefined ? { ...asked, delegated: label } : asked, signal, onWaiting);
+        const decision = await askMain(label !== undefined ? { ...asked, delegated: label } : asked, signal, onWaiting, recall);
         if (decision.outcome === 'queued' && session !== undefined) {
           // Bounded: the oldest conversation's count goes first. Only a task that has just ended reads its own.
           if (!queuedBySession.has(session) && queuedBySession.size >= 500) {
@@ -1574,6 +1578,7 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       now,
       log,
       extras: {
+        levelChanges,
         marks: {
           read: (sessionId) => requireStore().readMarks(sessionId),
           write: (sessionId, json) => requireStore().writeMarks(sessionId, json),
@@ -2179,6 +2184,10 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
               if (thinking !== undefined) state.controls.thinking = thinking;
             }),
           )
+          // A request that waits for the owner in this conversation is asked again at the level they just chose.
+          .then(() => {
+            if (permissionMode !== undefined) levelChanges.changed();
+          })
           .catch((err: unknown) => log('could not save chat controls', err));
         return;
       }

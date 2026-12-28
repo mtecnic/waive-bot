@@ -859,6 +859,17 @@ describe('the owner writes to the bot on Telegram, and the bot needs a yes', () 
     await replied(made, 'The request ended: approved, approved, approved, queued.');
   });
 
+  it('a request the turn takes back to ask at another level is one wait, however often the level is changed', async () => {
+    const made = await rig({ telegram: WITH_TOOLS });
+    const asked = request({ sessionId: `telegram-${OWNER.id}`, unattended: false, runId: 'run-levels' });
+    for (let i = 0; i <= OWNER_DM_WAITS_PER_TURN; i += 1) {
+      const waited = made.inbox.request(asked, `host-level-${i}`);
+      await until(() => made.inbox.list().some((item) => item.runId === 'run-levels' && item.state === 'pending'), 'the request to wait');
+      made.inbox.cancel(`host-level-${i}`);
+      expect((await waited).outcome).toBe('cancelled');
+    }
+  });
+
   it('the wait is bounded: when the time is up the turn carries on and says so', async () => {
     const made = await rig({ telegram: WITH_TOOLS, expiryMs: 400 });
     made.script.push([{}]);

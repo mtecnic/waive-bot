@@ -26,7 +26,7 @@ import { sessionPlatformOf } from '../transcriptStore';
 import { MEMORY_LIMITS } from '../../shared/memory';
 import type { WorkspaceMode } from '../../shared/review';
 import type { RunnerCapabilities, SandboxPolicy } from '../../shared/sandbox';
-import { levelInForce } from '../../shared/sandbox';
+import { levelInForce, stricterLevel } from '../../shared/sandbox';
 import { canonicalJson } from '../../shared/canonical';
 import type { PlanStep, TodoItem } from '../../shared/tools';
 import type { CompletionPlan } from '../../providers/failover';
@@ -75,6 +75,8 @@ import { createWorkspaceAccess } from '../workspace/paths';
 import type { CallGuardWithView, GuardVerdictWithAudit } from './callGuard';
 import { createEmptyReplyCounter, createRunawayPolicy, endsMidJson, selectRunnableCalls, startWallClock } from './cutoff';
 import type { EmptyReplyCounter, RunawayPolicy } from './cutoff';
+import { approvalsAtCurrentLevel } from './currentLevel';
+import type { LevelNow } from './currentLevel';
 import { runInLanes } from './lanes';
 import { buildStepNote, CARRY_ON_NOTE, CONTINUE_NOTE, cutoffNote, EMPTY_REPLY_NOTE, isNoticeRecord, NOTE_PREFIX, RUNAWAY_NOTE, SUMMARY_NOTE } from './notes';
 import type { NoticeRecord } from './notes';
@@ -147,6 +149,8 @@ interface Turn {
   signal: AbortSignal;
   send(event: StreamEvent): void;
   state: TurnStateHandle;
+  /** Holds the pickers of the chat this turn answers in: the same as `state`, or the group's. */
+  chat: TurnStateHandle;
   /** Pictures that tool results point at, loaded for the request being built. Keyed by `toolImageKey`. Never stored. */
   toolImages: Map<string, { mediaType: ImageMediaType; data: string }>;
   /** The caller owns the history (a gateway reply): nothing is read from disk and nothing is compacted. */
@@ -161,6 +165,8 @@ interface Turn {
   specs: Map<string, AnyToolSpec>;
   definitions: ToolDefinition[];
   policy: SandboxPolicy | null;
+  /** Asks the main process at the level in force at that moment (currentLevel.ts). */
+  approvals: AgentLoopDeps['services']['approvals'];
   toolCtx: ToolRunContext | null;
   /** Calls of the step in hand that are waiting for the owner's answer right now. The run waits while any of them does. */
   waitingCalls: Set<string>;
@@ -415,7 +421,7 @@ function thinkingFor(t: Turn, messages?: readonly ChatMessage[]): 'off' | 'on' |
   // whole reply thinking and returns nothing.
   if (t.hasImages || t.toolImages.size > 0 || (messages !== undefined && carriesImage(messages))) return 'off';
   if (t.thinkingLowered || t.oneShot.thinkingOff === true) return 'off';
-  const level = t.state.get().controls.thinking ?? t.deps.settings().agent.thinking;
+  const level = t.chat.get().controls.thinking ?? t.deps.settings().agent.thinking;
   // How often to think is the profile's dial; the chat's own switch, when set either way, overrides it.
   return thinkingForStep({
     control: level,
@@ -1651,7 +1657,15 @@ async function runTools(
 
   if (ctx !== null && toRun.length > 0) {
     // The user's switch for this chat applies from this step on; with nobody present only a stricter one does.
-    if (t.policy !== null) ctx.policy = { ...t.policy, preset: levelInForce(t.policy.preset, t.state.get().controls.permissionMode, t.req.unattended === true) };
+    // Read when it is needed, not once per step: a tool that says what it is about to do goes by the level then.
+    if (t.policy !== null) {
+      ctx.policy = {
+        ...t.policy,
+        get preset() {
+          return levelNow(t).level;
+        },
+      };
+    }
 
     const byId = new Map(toRun.map((call) => [call.id, call]));
     const settled = await runInLanes(
@@ -1926,11 +1940,25 @@ function planDecision(decision: ApprovalDecision): 'approved' | 'rejected' | 'qu
   return 'rejected';
 }
 
+/**
+ * The level the turn runs at right now: what the owner chose for the conversation, else what the bot's page says
+ * at this moment, never looser than the rules this turn was given (a task of a goal). As the main process reads it.
+ */
+function levelNow(t: Pick<Turn, 'deps' | 'bot' | 'policy' | 'chat' | 'req'>): LevelNow {
+  const own = t.deps.roster.get(t.bot.id)?.preset ?? t.bot.preset;
+  // A task of a goal is held to its lead's level as well; without one the rules are this bot's own, and follow it.
+  const base = t.policy === null || t.req.restrictPolicy === undefined ? own : stricterLevel(own, t.policy.preset);
+  const chosen = t.chat.get().controls.permissionMode;
+  const level = levelInForce(base, chosen, t.req.unattended === true);
+  // Said also where it is the bot's own by now: main may know of a change on the bot's page before this process does.
+  return { level, ...(level !== own || level === chosen ? { chatPreset: level } : {}) };
+}
+
 async function askForPlanApproval(t: Turn, steps: PlanStep[]): Promise<Next> {
-  const level = levelInForce(t.bot.preset, t.state.get().controls.permissionMode, t.req.unattended === true);
   let decision: ApprovalDecision;
   try {
-    decision = await t.deps.services.approvals.request(
+    // The level chosen for this chat decides here as it does for every tool call.
+    decision = await t.approvals.request(
       {
         runId: t.run.id,
         taskId: t.run.taskId,
@@ -1944,8 +1972,6 @@ async function askForPlanApproval(t: Turn, steps: PlanStep[]): Promise<Next> {
         reason: 'The bot wrote this plan and will start on it once you approve.',
         unattended: t.req.unattended === true,
         alwaysAllowOffered: false,
-        // The level chosen for this chat decides here as it does for every tool call.
-        ...(level !== t.bot.preset ? { chatPreset: level } : {}),
       },
       t.signal,
       // The run counts as waiting for the owner only once the main process says a person is being asked.
@@ -2265,6 +2291,8 @@ export async function runAgentTurn(
     const untitled = carryOn !== undefined ? CARRY_ON_TITLE : resume ? 'Continuing a task' : 'Task';
 
     const state = ownHistory ? memoryTurnStateHandle() : await deps.turnState.handle(req.sessionId);
+    // Where the pickers of the chat are kept: with the conversation, or with the group it is part of.
+    const chat = req.controlsSessionId === undefined || ownHistory ? state : await deps.turnState.handle(req.controlsSessionId);
     const inputText = 'text' in req.input ? req.input.text : '';
     try {
       run = deps.services.runs.start({
@@ -2336,7 +2364,7 @@ export async function runAgentTurn(
     }
 
     // The window first: which way of working the turn uses depends on it, and everything below depends on that.
-    const budget = await deps.context.budgetFor(plan, { thinking: (state.get().controls.thinking ?? settings.agent.thinking) !== 'off' && images.length === 0 }, live.signal);
+    const budget = await deps.context.budgetFor(plan, { thinking: (chat.get().controls.thinking ?? settings.agent.thinking) !== 'off' && images.length === 0 }, live.signal);
     // Decided once, here, from the owner's setting and what is known about the server and its window; never from a model's name.
     let local = false;
     try {
@@ -2468,7 +2496,7 @@ export async function runAgentTurn(
                 ...(budget.window !== undefined ? { windowTokens: budget.window } : {}),
                 profile: profile.kind,
                 // As the main process reads it, by the same function.
-                level: levelInForce(policy?.preset ?? bot.preset, state.get().controls.permissionMode, req.unattended === true),
+                level: levelInForce(policy?.preset ?? bot.preset, chat.get().controls.permissionMode, req.unattended === true),
                 ...(req.goal !== undefined ? { goalTools: specs.map((spec) => spec.name) } : {}),
               }) ?? Promise.resolve({}),
             live.signal,
@@ -2553,6 +2581,7 @@ export async function runAgentTurn(
       signal: live.signal,
       send,
       state,
+      chat,
       ownHistory,
       prior: own.messages,
       records,
@@ -2564,6 +2593,7 @@ export async function runAgentTurn(
       specs: new Map(specs.map((spec) => [spec.name, spec])),
       definitions,
       policy,
+      approvals: approvalsAtCurrentLevel(deps.services.approvals, () => levelNow(t), deps.extras?.levelChanges),
       toolCtx: null,
       waitingCalls: new Set(),
       budget,
@@ -2712,7 +2742,7 @@ export async function runAgentTurn(
         signal: live.signal,
         policy: toolPolicy,
         workspace: createWorkspaceAccess(toolPolicy),
-        services: deps.services,
+        services: { ...deps.services, approvals: t.approvals },
         ledger,
         readTracker: t.readTracker,
         turnState: state,

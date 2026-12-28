@@ -743,6 +743,17 @@ describe('startAgentHost', () => {
       type: 'approval.cancel',
       approvalRequestId: sentOf('approval.request').at(-1)?.requestId,
     });
+    // Taking it back to ask anew is not a stop: the link waits for main's word, which may be the owner's answer.
+    for (const decision of [{ outcome: 'cancelled' }, { outcome: 'denied', by: 'user', reasonCode: 'user-denied' }] as const) {
+      const recall = new AbortController();
+      const before = sentOf('approval.request').length;
+      const recalled = link.requestApproval(input, new AbortController().signal, undefined, recall.signal);
+      await until(() => sentOf('approval.request').length === before + 1);
+      recall.abort();
+      expect(sentOf('approval.cancel').at(-1)?.approvalRequestId).toBe(sentOf('approval.request').at(-1)?.requestId);
+      await deliverNext('approval.request', () => ({ type: 'approval.decided', decision }));
+      expect(await recalled).toEqual(decision);
+    }
     link.cancelApprovalsForRun('run-1');
     expect(sentOf('approval.cancelRun').at(-1)).toEqual({ type: 'approval.cancelRun', runId: 'run-1' });
 
