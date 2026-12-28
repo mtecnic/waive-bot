@@ -1055,6 +1055,34 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     expect(direct.stdout).toContain('direct');
   });
 
+  /**
+   * A bot and its helpers share one container, and each of them starts commands when it likes. Many small ones, so that
+   * their starts meet in every step of the set-up: the container that is made or opened, the rights, the record.
+   */
+  it('commands of one bot that start at the same moment all run, in a container that is new and in one that is there', { timeout: 300_000 }, async (ctx) => {
+    if (!available()) return ctx.skip();
+    const lost: string[] = [];
+    let ran = 0;
+    const together = async (policy: SandboxPolicy, round: string, start: (what: string) => Promise<CommandResult>): Promise<void> => {
+      const results = await Promise.all(Array.from({ length: 8 }, async (_, i) => [`${round}-${String(i)}`, await start(`${round}-${String(i)}`)] as const));
+      for (const [what, result] of results) {
+        if (result.exitCode === 0 && result.stdout.includes(what)) ran += 1;
+        else lost.push(brief(what, result));
+      }
+    };
+    const small = (policy: SandboxPolicy) => (what: string): Promise<CommandResult> => runner.run({ shell: 'none', command: 'cmd.exe', args: ['/d', '/c', `echo ${what}`], timeoutMs: 60_000 }, policy, never());
+    const before = logged.length;
+    for (let at = 0; at < 5; at += 1) {
+      const fresh = policyIn(`at-once-${String(at)}`);
+      await together(fresh, `new${String(at)}`, small(fresh));
+    }
+    const known = policyIn('at-once-0');
+    for (let at = 0; at < 15; at += 1) await together(known, `known${String(at)}`, small(known));
+    for (let at = 0; at < 2; at += 1) await together(known, `shell${String(at)}`, (what) => ps(`Write-Output '${what}'`, known));
+    expect(lost.length, `${String(ran)} ran, ${String(lost.length)} did not:${lost.slice(0, 12).join('\n')}\n--- app log ---\n${logged.slice(before).slice(0, 80).join('\n')}`).toBe(0);
+    for (let at = 0; at < 5; at += 1) await container.revokeOwner(policyIn(`at-once-${String(at)}`).botId);
+  });
+
   it('Stop during a hung command ends the whole tree, the program it started included', async (ctx) => {
     if (!available()) return ctx.skip();
     const policy = policyIn('stop');
