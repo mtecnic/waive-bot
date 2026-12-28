@@ -31,7 +31,17 @@ internal static class DeskProbe
     [DllImport("advapi32.dll", SetLastError = true)] private static extern uint GetSecurityInfo(IntPtr what, int kind, uint information, IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl, out IntPtr descriptor);
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool ConvertSecurityDescriptorToStringSecurityDescriptor(IntPtr descriptor, uint revision, uint information, out IntPtr text, IntPtr size);
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct Startup { public int size; public IntPtr r; public string desktop; public string title; public int x, y, width, height, columns, rows, fill, flags; public short show, more; public IntPtr r2, input, output, error; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Started { public IntPtr process, thread; public int processId, threadId; }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool CreateProcess(string file, StringBuilder line, IntPtr process, IntPtr thread, bool inherit, uint flags, IntPtr environment, string folder, ref Startup startup, out Started started);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetExitCodeProcess(IntPtr process, out uint code);
+
     private const uint AsMuchAsAllowed = 0x02000000;
+    /// <summary>What the second program says with its exit code: it was there and saw the screen, or did not see it.</summary>
+    private const int Saw = 71, DidNotSee = 72;
 
     private static string Error() { return "error " + Marshal.GetLastWin32Error(); }
 
@@ -101,6 +111,25 @@ internal static class DeskProbe
         }
     }
 
+    /// <summary>The same program once more, with the wish to be started on the desktop named.</summary>
+    private static void Again(string desktop, string colour)
+    {
+        var startup = new Startup();
+        startup.size = Marshal.SizeOf(typeof(Startup));
+        startup.desktop = desktop;
+        Started started;
+        string answer;
+        if (!CreateProcess(null, new StringBuilder("\"" + System.Reflection.Assembly.GetExecutingAssembly().Location + "\" " + colour), IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, null, ref startup, out started)) answer = "no, " + Error();
+        else
+        {
+            uint code;
+            WaitForSingleObject(started.process, 20000);
+            GetExitCodeProcess(started.process, out code);
+            answer = code == Saw ? "moved, screen seen" : code == DidNotSee ? "started, screen not there" : "no, it ended with 0x" + code.ToString("x");
+        }
+        Console.WriteLine("started on " + (desktop ?? "(the same)") + "=" + answer);
+    }
+
     private static string Sddl(IntPtr what)
     {
         IntPtr descriptor, text;
@@ -111,8 +140,9 @@ internal static class DeskProbe
 
     private static int Main(string[] args)
     {
-        // args: the colour, the title of the test's window, and (inside) its number, found outside.
+        // args: the colour, the title of the test's window, and (inside) its number, found outside. With the colour alone it only looks.
         uint colour = uint.Parse(args[0]);
+        if (args.Length == 1) return Looks(GetDC(IntPtr.Zero), colour, IntPtr.Zero) == "seen" ? Saw : DidNotSee;
         IntPtr station = GetProcessWindowStation(), desktop = GetThreadDesktop(GetCurrentThreadId());
         Console.WriteLine("where=" + NameOf(station) + "\\" + NameOf(desktop));
         Console.WriteLine("station rights=" + Sddl(station));
@@ -123,6 +153,7 @@ internal static class DeskProbe
         if (args.Length > 2) window = new IntPtr(long.Parse(args[2]));
         Console.WriteLine("its own picture=" + (window == IntPtr.Zero ? "no window" : Looks(GetWindowDC(window), colour, IntPtr.Zero)));
         Console.WriteLine("its picture on request=" + (window == IntPtr.Zero ? "no window" : Looks(IntPtr.Zero, colour, window)));
+        foreach (string name in new string[] { null, "WinSta0\\Default", "Default", "" }) Again(name, args[0]);
         Back(colour);
         Console.WriteLine("done=yes");
         return 0;

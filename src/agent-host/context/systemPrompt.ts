@@ -94,6 +94,10 @@ export const NUL_CLOSED_LINE =
 export const CONTAINER_HABITS =
   'Some things to know there. PowerShell may show your workspace as a drive called "Work:", which no other program knows: give programs relative paths, or (Get-Location).ProviderPath for the whole one. Delete files with Remove-Item, not with "cmd /c del", which is refused; a folder cannot be deleted, moved or renamed while you stand in it. In Python, tempfile.mkdtemp and TemporaryDirectory fail with "Access is denied"; make a folder in your workspace with os.mkdir instead.';
 
+/** Where the container's check showed that commands are on a desktop of their own (`screenClosed`). */
+export const SCREEN_CLOSED_LINE =
+  'Commands do not see the user\'s screen, and nobody sees a window that a command opens: it would wait there for ever. To show the user something, save it as a file in your workspace and say where it is (in Python, plt.savefig instead of plt.show).';
+
 const GIT_ALONE_OFF = 'Git cannot be used at all in scheduled or unattended work here: such a command is refused, so plan that work without git.';
 const GIT_ALONE_ON =
   'In scheduled or unattended work a Git command runs only where the user has already stopped being asked for that kind of command in that folder; any other is refused at once, so do not send it again and say in your reply which command it was.';
@@ -150,6 +154,7 @@ function environmentSection(input: SystemPromptInput): string {
       if (caps.kind === 'windows-sandbox') {
         lines.push('Commands run inside a container that can read only your workspace, the folders you were given, Windows itself and installed programs: other files of the user cannot be read by a command. A command cannot reach a program on this computer through localhost or 127.0.0.1. A tool installed in the user\'s own profile folder may be reported as not found; say so instead of trying to install it.');
         lines.push(CONTAINER_HABITS);
+        if (caps.screenClosed === true) lines.push(SCREEN_CLOSED_LINE);
         // Measured on this PC by the container's own check; said so that a bot does not try the same thing five ways.
         if (caps.nulDeviceClosed === true) lines.push(nulClosedLine(input.gitByRule));
       }

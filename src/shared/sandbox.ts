@@ -166,6 +166,11 @@ export const RunnerCapabilities = z.object({
    * other command stays inside. It is also said to the owner and to the bot.
    */
   nulDeviceClosed: z.boolean().optional(),
+  /**
+   * Windows, measured on this PC: a program in the container is on a desktop of its own, does not see the screen of
+   * the person at the computer and does not get back to it. Left out where that was not shown.
+   */
+  screenClosed: z.boolean().optional(),
 });
 export type RunnerCapabilities = z.infer<typeof RunnerCapabilities>;
 

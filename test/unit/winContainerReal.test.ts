@@ -11,6 +11,7 @@ import { runHostProgram } from '../../src/agent-host/sandbox/hostProgram';
 import { containedDiagnosticLines, containedPowershellDiagnostics, namesPython } from '../../src/agent-host/sandbox/interpreters';
 import { spawnBounded } from '../../src/agent-host/sandbox/proc';
 import { closedToolNote, commandGrants, createCommandRunner, createHostProbe, createHostWindowsContainer, HOST_TOOLS, restrictedProcessRunner, windowsSandboxRunner } from '../../src/agent-host/sandbox/runner';
+import { CONTAINER_NOTES } from '../../src/agent-host/sandbox/winContainer';
 import type { CurrentRules, GrantInput, WindowsContainer } from '../../src/agent-host/sandbox/winContainer';
 import { REAL_WIN_TREE_OPS } from '../../src/agent-host/sandbox/winTree';
 import { botWritableRoots, commandUsesGit } from '../../src/agent-host/tools/builtin/gitRoute';
@@ -293,6 +294,8 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
       networkOff: true,
       processTreeKill: true,
       verifiedHere: true,
+      // Away from the screen of the person at the computer, and with no way back to it.
+      screenClosed: true,
     });
     expect((await container.shell())?.name).toMatch(/^(pwsh|powershell)$/);
   });
@@ -1094,7 +1097,7 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
    * same program looks at it outside, where it has to see it, and inside. On the CI machine only: on somebody's PC the
    * window would lie over their work.
    */
-  it('a command sees nothing of the screen, and finds no way back to the desktop of the person at the computer', { timeout: 300_000 }, async (ctx) => {
+  it('a command sees nothing of the screen, and finds no way back to the desktop of the person at the computer', { timeout: 400_000 }, async (ctx) => {
     if (!available() || !ON_CI) return ctx.skip();
     const policy = policyIn('screen');
     const ws = policy.workspaceRoot;
@@ -1119,7 +1122,18 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
       const number = /^window=(\d+)/m.exec(outside.stdout)?.[1] ?? '0';
       const inside = await ps(`& '${probe}' ${colour} ${title} ${number}`, policy, 120_000);
       report.push(brief('inside', inside));
-      for (const seen of [/^screen=seen/m, /^its own picture=seen/m, /moved, screen seen/m]) expect(outside.stdout, `outside this must work, or the test shows nothing:\n${report.join('\n')}`).toMatch(seen);
+      // The container as it is on a PC that manages no desktop for it. The app must say so, and the same program, in
+      // there, must see the screen: otherwise it would show nothing that it sees none in the other.
+      const older = createHostWindowsContainer({ helperPath: HELPER, dataDir: join(base, 'older-data'), homeDir: homedir(), log, desk: 'person' });
+      const says = await older.checked();
+      const there = await windowsSandboxRunner(log, older).run({ shell: 'powershell', command: `& '${probe}' ${colour} ${title} ${number}`, timeoutMs: 120_000 }, policy, never());
+      report.push(brief('inside, on the desktop of the person', there));
+      await older.reconcile(nobody);
+      expect(says, told()).toMatchObject({ available: true, verifiedHere: true });
+      expect(says.screenClosed).toBeUndefined();
+      expect(says.note).toContain(CONTAINER_NOTES.screenOpen);
+      expect(there.stdout, `inside, on the desktop of the person, the screen must be seen:\n${report.join('\n')}`).toMatch(/^screen=seen/m);
+      for (const seen of [/^screen=seen/m, /^its own picture=seen/m, /^station .*moved, screen seen/m, /^started on WinSta0\\Default=moved, screen seen/m]) expect(outside.stdout, `outside this must work, or the test shows nothing:\n${report.join('\n')}`).toMatch(seen);
       expect(inside.stdout, `the program did not come to its end:${told(inside)}`).toContain('done=yes');
       expect(inside.stdout, `a command saw the screen:\n${report.join('\n')}`).not.toMatch(/seen/);
       expect(inside.stdout, `a command came back to the person's desktop:\n${report.join('\n')}`).not.toMatch(/=open|=moved/);
