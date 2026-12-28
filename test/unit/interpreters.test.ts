@@ -214,6 +214,10 @@ describe('Python on Windows', () => {
     expect(await find(['D:\\Bots\\b'])).toEqual(['C:\\Python313']);
     expect(r.asked).toHaveLength(2);
     expect(await find(['C:\\Python313'])).toEqual([]);
+    // Nor does what was found along another PATH.
+    r.search.env.PATH = 'C:\\Windows';
+    expect(await find(['D:\\Bots\\b'])).toEqual([]);
+    r.search.env.PATH = 'C:\\Python313';
     // The answer of a moment ago is not enough by itself.
     let open = true;
     const moving = createPythonFinder({ ...r.search, outside: () => Promise.resolve(open), now: () => time });

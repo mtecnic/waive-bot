@@ -428,7 +428,7 @@ export function createPythonFinder(search: PythonSearch & { outside: (path: stri
   const ask: Ask = (file, args) => answers([file, ...args].join('\n'), () => search.ask(file, args));
   return async (changeable) => {
     const trusted = (path: string): Promise<boolean> => search.outside(path, changeable);
-    const key = changeable.map((dir) => dir.toLowerCase()).sort().join('\n');
+    const key = [search.env['PATH'] ?? search.env['Path'] ?? '', ...changeable.map((dir) => dir.toLowerCase()).sort()].join('\n');
     const homes = await lookups(key, () => findPythonHomes({ ...search, ask, trusted }));
     const still = await Promise.all(homes.map(trusted));
     return homes.filter((_, at) => still[at] === true);
