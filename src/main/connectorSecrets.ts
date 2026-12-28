@@ -91,6 +91,9 @@ type SignInTokens = NonNullable<StoredConnectorSecret['oauthTokens']>;
 export type EndedAtIntuit = 'ended' | 'still-used' | 'not-confirmed';
 /** `changed`: it was written, and by then the connection was for something else. */
 type Written = 'kept' | 'not-written' | 'changed';
+/** How many sign-ins that were left at Intuit are remembered at most. Beyond it the oldest runs out by itself. */
+const LEFT_AT_INTUIT_MAX = 20;
+
 /**
  * The right to change QuickBooks sign-ins, which one at a time has. What can be done with one is on it, so that
  * nothing does it without.
@@ -106,11 +109,12 @@ export interface QuickbooksTurn {
    * Ends a sign-in at Intuit that is not kept here, or no longer. By Intuit's documentation this "both revokes the
    * access token and removes permissions", which are given to the app and not to one sign-in: another sign-in to the
    * same company with the same keys can end along with it. So while such a one is kept, nothing is ended. The one
-   * that was not kept is in nobody's hands then, and runs out.
+   * that was not kept is ended when the last one that may need it has gone, as long as the app is not closed before;
+   * then it is in nobody's hands, and runs out.
    *
    * `company` is left out when it is not known for sure; then any sign-in with these keys counts.
    */
-  endAtIntuit(config: OAuthFlowConfig | null, tokens: { accessToken: string; refreshToken?: string | undefined }, company?: string): Promise<EndedAtIntuit>;
+  endAtIntuit(connectorId: string, config: OAuthFlowConfig | null, tokens: { accessToken: string; refreshToken?: string | undefined }, company?: string): Promise<EndedAtIntuit>;
   release(): void;
 }
 type TokenOutcome<T = { company?: string }> = ({ ok: true; accessToken: string; expiresAt: string } & T) | { ok: false; reason: SecretRefusal; detail: string };
@@ -154,6 +158,11 @@ export class ConnectorSecrets {
   private readonly unsaved = new Map<string, { binding: string; tokens: SignInTokens }>();
   /** QuickBooks: connections as they were before a change to them, with the secret of that time. Whoever clears up next looks whether a sign-in is left of them. */
   private leaving: { connector: QuickBooksConnector; secret: Promise<string | null> }[] = [];
+  /**
+   * QuickBooks: sign-ins that are not kept here and were left at Intuit because another one may have needed them: one
+   * the owner cancelled before Intuit had said which company it is for, say. Tried again whenever one ends. In memory only.
+   */
+  private leftAtIntuit: { connectorId: string; config: OAuthFlowConfig; tokens: { accessToken: string; refreshToken?: string | undefined }; company: string | undefined }[] = [];
   /** QuickBooks: how the last renewal of the sign-in there is failed, until one works or there is a new sign-in. In memory only. */
   private readonly failedRenewal = new Map<string, { until: number; keys: string; outcome: { ok: false; reason: SecretRefusal; detail: string } }>();
 
@@ -241,7 +250,7 @@ export class ConnectorSecrets {
     await before;
     return {
       store: (connectorId, tokens, company, binding, config) => this.storeQuickbooksSignIn(connectorId, tokens, company, binding, config),
-      endAtIntuit: (config, tokens, company) => this.endQuickbooksAtIntuit(config, tokens, company),
+      endAtIntuit: (connectorId, config, tokens, company) => this.endQuickbooksAtIntuit(connectorId, config, tokens, company),
       release,
     };
   }
@@ -270,7 +279,7 @@ export class ConnectorSecrets {
     // be found there again, ended at Intuit by then. It has taken the place of the old one all the same.
     if (written === 'changed') await this.forgetSignIn(connectorId, QUICKBOOKS_SIGN_IN).catch(() => undefined);
     else this.failedRenewal.delete(connectorId);
-    if (before !== null && before.company?.id !== company.id) await this.noteEnd(connectorId, await this.endQuickbooksAtIntuit(config, before, before.company?.id));
+    if (before !== null && before.company?.id !== company.id) await this.noteEnd(connectorId, await this.endQuickbooksAtIntuit(connectorId, config, before, before.company?.id));
     return written === 'kept';
   }
 
@@ -305,12 +314,33 @@ export class ConnectorSecrets {
     return this.inTurn(async () => {
       const kept = await this.quickbooksKept(connector).catch(() => null);
       await this.forgetSignIn(connector.id, QUICKBOOKS_SIGN_IN);
-      return kept === null ? 'not-confirmed' : this.endQuickbooksAtIntuit(config, kept, kept.company?.id);
+      if (kept !== null) return this.endQuickbooksAtIntuit(connector.id, config, kept, kept.company?.id);
+      await this.endWhatWasLeft();
+      return 'not-confirmed';
     });
   }
 
   /** Only in a turn (`quickbooksTurn`). */
-  private async endQuickbooksAtIntuit(config: OAuthFlowConfig | null, tokens: { accessToken: string; refreshToken?: string | undefined }, company?: string): Promise<EndedAtIntuit> {
+  private async endQuickbooksAtIntuit(connectorId: string, config: OAuthFlowConfig | null, tokens: { accessToken: string; refreshToken?: string | undefined }, company?: string): Promise<EndedAtIntuit> {
+    const end = await this.tryToEndAtIntuit(config, tokens, company);
+    if (end === 'still-used' && config !== null) this.leftAtIntuit = [...this.leftAtIntuit.slice(1 - LEFT_AT_INTUIT_MAX), { connectorId, config, tokens, company }];
+    else await this.endWhatWasLeft();
+    return end;
+  }
+
+  /** The one that ended may have been the last that another was left for. */
+  private async endWhatWasLeft(): Promise<void> {
+    const left = this.leftAtIntuit.splice(0);
+    // Together, so that an Intuit out of reach holds the turn for one time limit and not for one after the other.
+    const ends = await Promise.all(left.map((entry) => this.tryToEndAtIntuit(entry.config, entry.tokens, entry.company)));
+    this.leftAtIntuit = left.filter((_, i) => ends[i] === 'still-used');
+    for (const [i, entry] of left.entries()) {
+      const end = ends[i];
+      if (end !== undefined && end !== 'still-used') await this.noteEnd(entry.connectorId, end);
+    }
+  }
+
+  private async tryToEndAtIntuit(config: OAuthFlowConfig | null, tokens: { accessToken: string; refreshToken?: string | undefined }, company?: string): Promise<EndedAtIntuit> {
     if (config === null || this.options.quickbooksRevoke === undefined) return 'not-confirmed';
     // One that was changed counts as it was before, until somebody has cleared up after it: the change may be undone by then.
     for (const connector of [...this.options.settings().connectors, ...this.leaving.map((entry) => entry.connector)]) {
@@ -698,7 +728,8 @@ export class ConnectorSecrets {
       }
       for (const [connectorId, entry] of [...this.unsaved]) if (now.get(connectorId)?.binding !== entry.binding) this.unsaved.delete(connectorId);
       await sweep(settings, true).catch(note);
-      for (const { connector, config, tokens } of gone) await this.noteEnd(connector.id, await this.endQuickbooksAtIntuit(config, tokens, tokens.company?.id));
+      for (const { connector, config, tokens } of gone) await this.noteEnd(connector.id, await this.endQuickbooksAtIntuit(connector.id, config, tokens, tokens.company?.id));
+      if (gone.length === 0 && left.length > 0) await this.endWhatWasLeft();
     });
     return removed;
   }

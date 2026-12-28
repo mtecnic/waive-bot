@@ -443,6 +443,51 @@ describe('QuickBooks: ending one sign-in at Intuit never ends another that is ke
 });
 
 describe('QuickBooks: no sign-in that is given up here stays behind at Intuit', () => {
+  /** Cancelled while its code is exchanged: nobody knows for sure which company it is for. */
+  const cancelledUnknown = async (): Promise<void> => {
+    const real = r.deps.fetch;
+    r.deps.fetch = (async (input: string, init?: RequestInit) => {
+      if (String(init?.body ?? '').includes('authorization_code')) service.cancel('quickbooks');
+      return real(input, init);
+    }) as typeof fetch;
+    expect(await signIn()).toMatchObject({ ok: false });
+    r.deps.fetch = real;
+  };
+
+  it.each(['signed out', 'deleted', 'deleted, with nobody signed in to it any more'])('a cancelled one that was left there because another connection may have needed it is ended when that one is %s', async (how) => {
+    r.settings = withSecond();
+    const listeners: ((next: Settings) => void)[] = [];
+    secrets.attach({ get: () => r.settings, onChange: (cb) => (listeners.push(cb), () => undefined) });
+    await saveSecondSecret();
+    intuit.chosen = OTHER;
+    expect(await signIn(service, (landed) => landed, 'second')).toEqual({ ok: true });
+    intuit.chosen = COMPANY;
+    await cancelledUnknown();
+    // Two companies: ending the one at Intuit does not take the other with it.
+    expect(intuit.liveRefreshTokens()).toHaveLength(2);
+    if (how === 'signed out') expect(await service.signOut('second')).toMatchObject({ ok: true, atIntuit: 'ended' });
+    else {
+      if (how !== 'deleted') await r.vault.deleteScopedSecret('connector', 'second:quickbooks');
+      r.settings = { ...r.settings, connectors: r.settings.connectors.filter((entry) => entry.id !== 'second') };
+      listeners.forEach((listener) => listener(r.settings));
+    }
+    await expect.poll(() => r.audit.filter((row) => row.resource === 'connector quickbooks' && row.detail === 'old sign-in ended at Intuit')).toHaveLength(1);
+    // The one that was taken out of the vault behind the app's back is known to nobody.
+    expect(intuit.liveRefreshTokens()).toHaveLength(how.includes('nobody') ? 1 : 0);
+  });
+
+  it('and as long as the other one is signed in, it is left alone, however often something else ends', async () => {
+    r.settings = withSecond();
+    await saveSecondSecret();
+    expect(await signIn(service, (landed) => landed, 'second')).toEqual({ ok: true });
+    await cancelledUnknown();
+    await cancelledUnknown();
+    await service.signOut('quickbooks');
+    expect(intuit.liveRefreshTokens()).toHaveLength(3);
+    clock += HOUR;
+    expect((await secrets.resolve('second', 'reader', { ...r.settings, bots: r.settings.bots.map((bot) => ({ ...bot, tools: ['second__open'] })) })).value).not.toBeNull();
+  });
+
   it('signing in to another company in its place ends the one before; to the same company again, it does not end the new one', async () => {
     await signIn();
     const [first] = intuit.liveRefreshTokens();

@@ -185,12 +185,12 @@ export function createQuickbooksService(deps: QuickbooksServiceDeps): Quickbooks
       const { turn } = held;
       if ('error' in done || turn === undefined) {
         const { error, unwanted } = 'error' in done ? done : { error: 'exchange-failed', unwanted: undefined };
-        const left = unwanted === undefined ? 'ended' : ((await turn?.endAtIntuit(config, unwanted)) ?? 'not-confirmed');
+        const left = unwanted === undefined ? 'ended' : ((await turn?.endAtIntuit(connectorId, config, unwanted)) ?? 'not-confirmed');
         return await fail(`${error}${LEFT[left]}`, FLOW_WORDS[error] ?? FLOW_FAILED);
       }
       const { tokens, answer } = done;
       /** What is not kept is ended at Intuit, unless that would end a sign-in that is kept (connectorSecrets.ts). */
-      const drop = async (why: string, message: string, known?: string): Promise<OkMessage> => fail(`${why}${LEFT[await turn.endAtIntuit(config, tokens, known)]}`, message);
+      const drop = async (why: string, message: string, known?: string): Promise<OkMessage> => fail(`${why}${LEFT[await turn.endAtIntuit(connectorId, config, tokens, known)]}`, message);
       if (missingScopes(config.scopes, tokens.scopes).length > 0) return await drop('permission-missing', QUICKBOOKS_COPY.notAllowed);
       if (tokens.refreshToken === undefined) return await drop('no-refresh-token', QUICKBOOKS_COPY.notKept);
       // The company came back in the same address as the one-time code, and the code was good. Intuit has the last word on
