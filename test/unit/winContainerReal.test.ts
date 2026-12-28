@@ -1063,12 +1063,12 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
    * A bot and its helpers share one container, and each of them starts commands when it likes. Many small ones, so that
    * their starts meet in every step of the set-up: the container that is made or opened, the rights, the record.
    */
-  it('commands of one bot that start at the same moment all run, in a container that is new and in one that is there', { timeout: 300_000 }, async (ctx) => {
+  it('commands that start at the same moment all run: of one bot, in a container that is new and in one that is there, and of several bots', { timeout: 300_000 }, async (ctx) => {
     if (!available()) return ctx.skip();
     const lost: string[] = [];
     let ran = 0;
-    const together = async (policy: SandboxPolicy, round: string, start: (what: string) => Promise<CommandResult>): Promise<void> => {
-      const results = await Promise.all(Array.from({ length: 8 }, async (_, i) => [`${round}-${String(i)}`, await start(`${round}-${String(i)}`)] as const));
+    const together = async (round: string, start: (what: string, i: number) => Promise<CommandResult>): Promise<void> => {
+      const results = await Promise.all(Array.from({ length: 8 }, async (_, i) => [`${round}-${String(i)}`, await start(`${round}-${String(i)}`, i)] as const));
       for (const [what, result] of results) {
         if (result.exitCode === 0 && result.stdout.includes(what)) ran += 1;
         else lost.push(brief(what, result));
@@ -1076,20 +1076,21 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     };
     const small = (policy: SandboxPolicy) => (what: string): Promise<CommandResult> => runner.run({ shell: 'none', command: 'cmd.exe', args: ['/d', '/c', `echo ${what}`], timeoutMs: 60_000 }, policy, never());
     const before = logged.length;
-    for (let at = 0; at < 5; at += 1) {
-      const fresh = policyIn(`at-once-${String(at)}`);
-      await together(fresh, `new${String(at)}`, small(fresh));
-    }
+    const NEW = 10;
+    for (let at = 0; at < NEW; at += 1) await together(`new${String(at)}`, small(policyIn(`at-once-${String(at)}`)));
+    // Eight containers, all new and all at once: each has a turn of its own, so Windows is asked for them side by side.
+    const several = Array.from({ length: 3 * 8 }, (_, i) => policyIn(`side-by-side-${String(i)}`));
+    for (let at = 0; at < 3; at += 1) await together(`several${String(at)}`, (what, i) => small(several[at * 8 + i]!)(what));
     const known = policyIn('at-once-0');
-    for (let at = 0; at < 15; at += 1) await together(known, `known${String(at)}`, small(known));
-    // After a pause, too: Windows has put the container away by then.
+    for (let at = 0; at < 15; at += 1) await together(`known${String(at)}`, small(known));
+    // After a pause, too, in which nothing runs in the container.
     for (let at = 0; at < 2; at += 1) {
       await new Promise((done) => setTimeout(done, 20_000));
-      await together(known, `later${String(at)}`, small(known));
+      await together(`later${String(at)}`, small(known));
     }
-    for (let at = 0; at < 2; at += 1) await together(known, `shell${String(at)}`, (what) => ps(`Write-Output '${what}'`, known));
+    for (let at = 0; at < 2; at += 1) await together(`shell${String(at)}`, (what) => ps(`Write-Output '${what}'`, known));
     expect(lost.length, `${String(ran)} ran, ${String(lost.length)} did not:${lost.slice(0, 12).join('\n')}\n--- app log ---\n${logged.slice(before).slice(0, 80).join('\n')}`).toBe(0);
-    for (let at = 0; at < 5; at += 1) await container.revokeOwner(policyIn(`at-once-${String(at)}`).botId);
+    for (const policy of [...Array.from({ length: NEW }, (_, at) => policyIn(`at-once-${String(at)}`)), ...several]) await container.revokeOwner(policy.botId);
   });
 
   /**

@@ -1229,18 +1229,29 @@ namespace Waivebot
         }
 
         /// <summary>
-        /// The same for making and removing profiles. A turn of its own: changing rights can take minutes, a profile
-        /// takes a moment. Windows' own function is not safe against itself: of several calls for one name at the
-        /// same moment some failed with 0x8000FFFF or 0x80070003 on the CI machine, and the command did not run.
+        /// The same for making and removing one container's profile. Windows' own function is not safe against itself:
+        /// of several calls for one name at the same moment some failed with 0x8000FFFF or 0x80070003 on the CI
+        /// machine, and the command did not run. Every container has a turn of its own, so that nobody waits while the
+        /// profile of another is removed, which takes as long as there are files in it. (A container's name holds
+        /// nothing that means something in the name of a mutex; see "IsContainerName".)
         /// </summary>
-        public static Mutex TakeForProfiles()
+        public static Mutex TakeForProfile(string container)
         {
-            return Take("waivebot-run-profiles", 30000, "another start is still busy with making a container");
+            return Take("waivebot-run-profile-" + container, 30000, "another start is still busy with making the container");
         }
 
         private static Mutex Take(string name, int waitMs, string busy)
         {
-            Mutex mutex = new Mutex(false, name);
+            Mutex mutex;
+            try
+            {
+                mutex = new Mutex(false, name);
+            }
+            catch (Exception err)
+            {
+                // Something else has this name, or it may not be opened.
+                throw new InvalidOperationException("the turn could not be asked for: " + err.Message);
+            }
             try
             {
                 if (!mutex.WaitOne(waitMs))
@@ -1775,7 +1786,7 @@ namespace Waivebot
             Mutex turn;
             try
             {
-                turn = Turn.TakeForProfiles();
+                turn = Turn.TakeForProfile(name);
             }
             catch (InvalidOperationException err)
             {
@@ -1804,8 +1815,8 @@ namespace Waivebot
 
         /// <summary>
         /// Whether the profile was made: Windows has it in its list, knows its folder, and the folder is there. All
-        /// three, because taking a profile away can leave a folder behind. A "no" that is wrong costs nothing: Windows
-        /// is asked to make it then, and says that it is there.
+        /// three, because taking a profile away can leave a folder behind. After a "no" that is wrong Windows is asked to
+        /// make it, as it was on every start before, and says that it is there.
         /// </summary>
         private static bool Exists(IntPtr sid)
         {
@@ -1832,7 +1843,7 @@ namespace Waivebot
         /// <summary>Removes the profile. The answer is Windows' own (an HRESULT).</summary>
         public static int DeleteProfile(string name)
         {
-            Mutex turn = Turn.TakeForProfiles();
+            Mutex turn = Turn.TakeForProfile(name);
             try
             {
                 return Native.DeleteAppContainerProfile(name);

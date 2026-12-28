@@ -1340,7 +1340,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
     const file = join(stateDir, `revoke-${randomBytes(6).toString('hex')}.json`);
     try {
       await writeFile(file, JSON.stringify({ container, paths, sealed, sealDir, deleteProfile: true }), 'utf8');
-      // It may wait almost two minutes for its turn (`Turn` in WaivebotRun.cs), and a folder with many files takes a while itself.
+      // It may wait more than two minutes for its turns (`Turn` in WaivebotRun.cs), and a folder with many files takes a while itself.
       const result = await runHelper(['--revoke', file], 240_000);
       if (result.exitCode !== 0) log(`windows container: rights of ${container} could not all be removed (exit ${String(result.exitCode)}): ${result.stderr.trim().slice(0, 4000)}`);
       return result.exitCode === 0;
@@ -1666,7 +1666,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
           continue;
         }
         const began = Date.now();
-        // The helper may have to wait almost two minutes for its turn when a bot's command is just being given a big folder.
+        // The helper may have to wait more than two minutes for its turns when a bot's command is just being given a big folder.
         const result = await spawnBounded({ file: launch.file, args: launch.args, cwd: workspace, env: launch.env, timeoutMs: 190_000, maxStdoutBytes: 256 * 1024, maxStderrBytes: 256 * 1024 }, noSignal());
         await launch.dispose();
         const took = Date.now() - began;
