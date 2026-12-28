@@ -156,8 +156,9 @@ describe('Python on Windows', () => {
 
   it('asks a program in its own folder, with nothing of the environment but where programs are', async () => {
     const ask = hostAsk({ PATH: process.env['PATH'], Path: process.env['Path'], SystemRoot: process.env['SystemRoot'], A_SECRET: 'x' });
-    const said = await ask(process.execPath, ['-e', 'console.log(process.cwd() === require("path").dirname(process.execPath), process.env.A_SECRET)']);
-    expect(said).toEqual({ exitCode: 0, stdout: 'true undefined\n' });
+    const said = await ask(process.execPath, ['-e', 'console.log(process.cwd() === require("path").dirname(process.execPath), process.env.A_SECRET, process.env.PYTHON_MANAGER_AUTOMATIC_INSTALL)']);
+    // The last one: asking where Python is must not make its install manager install one.
+    expect(said).toEqual({ exitCode: 0, stdout: 'true undefined false\n' });
   });
 });
 

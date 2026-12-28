@@ -690,8 +690,11 @@ export function withPathDirs(env: Record<string, string>, dirs: readonly string[
  * to cmd inside double quotes gets no line.
  */
 export function closedToolNote(tool: string, folder: string): string {
-  const line = /["$`%]/.test(folder) ? '' : ` Either they run this once in a PowerShell window opened as administrator: icacls "${folder}" /grant "*S-1-15-2-1:(OI)(CI)RX" (it lets programs in Windows' app containers read that folder, as they can read Program Files already; nothing can be changed through it). Or they`;
-  return `${tool} on this computer is in ${folder}, and the app could not open that folder to this command, usually because an administrator installed it. ${tool} therefore does not start here. Do not look for a way around it. Tell the user, who can settle it in one of two ways.${line === '' ? ' They' : line} install ${tool} again for all users, into Program Files.`;
+  const again = `install ${tool} again for all users, into Program Files`;
+  const settle = /["$`%]/.test(folder)
+    ? `They can ${again}.`
+    : `They can do one of two things. Run this once in a PowerShell window opened as administrator: icacls "${folder}" /grant "*S-1-15-2-1:(OI)(CI)RX" (it lets programs in Windows' app containers read that folder, as they can read Program Files already; nothing can be changed through it). Or ${again}.`;
+  return `${tool} on this computer is in ${folder}, and the app could not open that folder to this command, usually because an administrator installed it. ${tool} therefore does not start here. Do not look for a way around it; tell the user. ${settle}`;
 }
 
 /** The programs a command names whose folders may stay closed, as a person would call them. */

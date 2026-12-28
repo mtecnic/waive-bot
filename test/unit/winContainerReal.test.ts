@@ -924,10 +924,11 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
         // As an administrator leaves a folder: readable for everybody, its access list for nobody but the system to
         // change. This job runs as an administrator, and its temp folder hands down entries that carry no mark of
         // it: so every other entry is taken off by name. What is left is looked at, or this would show nothing.
+        // The owner comes first: an owner may always change the list, and nobody but one with rights the owner.
         const steps = [
-          [dir, '/inheritance:r', '/grant:r', '*S-1-1-0:(OI)(CI)(RX)', ...(dir === open ? ['*S-1-15-2-1:(OI)(CI)(RX)'] : [])],
-          [dir, '/remove:g', '*S-1-5-18', '*S-1-5-32-544', userInfo().username, '/T'],
           [dir, '/setowner', '*S-1-5-18', '/T'],
+          [dir, '/inheritance:r', '/grant:r', '*S-1-1-0:(OI)(CI)(RX)', ...(dir === open ? ['*S-1-15-2-1:(OI)(CI)(RX)'] : [])],
+          [dir, '/remove:g', '*S-1-5-18', '*S-1-5-32-544', userInfo().username],
         ];
         for (const step of steps) {
           const said = await icaclsDo(step);

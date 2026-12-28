@@ -375,9 +375,12 @@ function noopArgs(name: string): string[] {
   return ['--version'];
 }
 
-/** What a program gets that is only asked something about itself. */
+/**
+ * What a program gets that is only asked something about itself. The newer `py` of Python (its "install manager")
+ * may install a Python when it is started and finds none; being asked must not do that.
+ */
 function scrubbedEnv(env: Record<string, string | undefined>): Record<string, string> {
-  const scrubbed: Record<string, string> = {};
+  const scrubbed: Record<string, string> = { PYTHON_MANAGER_AUTOMATIC_INSTALL: 'false' };
   for (const name of ['PATH', 'Path', 'SystemRoot', 'PATHEXT', 'ComSpec']) {
     const value = env[name];
     if (value !== undefined) scrubbed[name] = value;
