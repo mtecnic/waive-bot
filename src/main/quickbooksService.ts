@@ -251,8 +251,10 @@ export function createQuickbooksService(deps: QuickbooksServiceDeps): Quickbooks
       const config = await configOf(connector);
       try {
         // Here first: whatever Intuit answers, no bot can use it from this moment on.
-        const atIntuit = await deps.secrets.endQuickbooksSignIn(connector, config);
-        await record(connectorId, 'quickbooks-sign-out', 'ok', atIntuit === 'ended' ? 'ended at Intuit' : 'forgotten here');
+        const { end, behind } = await deps.secrets.endQuickbooksSignIn(connector, config);
+        await record(connectorId, 'quickbooks-sign-out', 'ok', end === 'ended' ? 'ended at Intuit' : 'forgotten here');
+        // "Intuit has ended it" would be wrong while an earlier sign-in of this app is still good there.
+        const atIntuit = end === 'ended' && behind ? 'not-confirmed' : end;
         return { ok: true, atIntuit, message: { ended: QUICKBOOKS_COPY.signedOut, 'still-used': QUICKBOOKS_COPY.signedOutOtherStays, 'not-confirmed': QUICKBOOKS_COPY.signedOutHereOnly }[atIntuit] };
       } catch {
         return { ok: false, message: QUICKBOOKS_COPY.notSignedOut };

@@ -1685,6 +1685,8 @@ The owner reported that the levels did not change from the drop-down. In a chat 
 
 **What it does now.** `connectorSecrets.ts` remembers such a sign-in, at most twenty and in memory only, and tries again each time one ends, in the same turn. What becomes of it is in the activity log. While another sign-in may still need it, it is left alone as before.
 
+**After an independent review.** The first version tried once and then forgot, and the page said "Intuit has ended it" although the one left behind had not been. Now Intuit is asked up to three times, each time a sign-in ends, with the client secret of that moment; the page says when it was not confirmed; with Intuit out of reach a sign-out takes one time limit and not two; giving up the oldest of more than twenty is in the log; and the most ordinary case (signed in again to the same company, cancelled, then signed out) no longer logs that Intuit did not confirm.
+
 **Requirement whose status changed:** none.
 
-**Tests.** `quickbooksSignIn.test.ts`: the other connection signed out, deleted, and deleted with nobody signed in to it any more; and left alone as long as the other one is signed in. The order that failed was repeated under load: 281 failures in 2,272 rounds before, none in 7,712 rounds over many orders after.
+**Tests.** `quickbooksSignIn.test.ts`: the other connection signed out, deleted, and deleted with nobody signed in to it any more; and left alone as long as the other one is signed in; and one test for each point of the review. The order that failed was repeated under load: 281 failures in 2,272 rounds before, none in 7,712 rounds over many orders after.
