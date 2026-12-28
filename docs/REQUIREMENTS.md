@@ -1690,3 +1690,15 @@ The owner reported that the levels did not change from the drop-down. In a chat 
 **Tests.** `winContainerReal.test.ts`, on the Windows CI machine only: eight commands at once, in ten containers one after the other that are new, in one that is there (in a row and after a pause), and in eight new ones side by side. The first form of it, with five new containers, failed before the change.
 
 **An independent review** found no way for the change to run a command without its container or in the wrong one. It found that one turn for all containers would have let the slow removal of one hold up the commands of every bot, and the container's check when the app starts. Hence a turn for each container.
+
+## Commands do not see the screen (2026-12-28)
+
+**What was wrong.** A security review of another change asked whether a command could look at the screen. It could: a script in the Windows container read a window of the test, point by point. Nothing that left the container before leaves it now, and a script with no internet had no way to send what it saw, but it could write it into the bot's folder, for the bot to read. SECURITY.md had not claimed otherwise, and had not said it either.
+
+**What it does now.** Every contained program is started on a desktop of its own and cannot get to yours: not by opening it, and not by starting a second program there. The check at the start of the app tries both. Where a PC does not manage that, the container goes on as before and the app says that the screen is open to commands.
+
+**What is different for the owner.** A window that a command opens (a chart from Python, a program started with `Start-Process`) is no longer seen by anybody. Bots are told, and save a picture instead. Contained add-ons and coding programs are started the same way.
+
+**Requirement whose status changed:** none. SEC1 (a sandbox by default) is held in one more way.
+
+**Tests.** `winContainerReal.test.ts`, on the Windows CI machine only: a program that looks for the screen in every way we know but two (see SECURITY.md), run outside, in the container, and in a container on the person's desktop; in the first and the last it has to see it. `winContainer.test.ts`: what is claimed when the check did not show it, which desktop is tried when, that the answer is remembered with it, and that a program is started where the check was passed. `systemPrompt.test.ts`: what the bot is told. Changed on purpose: the helper is version 7, its request names the desktop, and a remembered result without one counts no longer.
