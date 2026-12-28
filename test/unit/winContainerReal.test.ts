@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import type { Server } from 'node:net';
-import { homedir } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { CommandRunner } from '../../src/agent-host/contracts';
@@ -918,20 +918,28 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     for (const dir of [shut, open]) {
       mkdirSync(join(dir, 'Lib'), { recursive: true });
       writeFileSync(join(dir, 'Lib', 'hello.txt'), 'hello');
-      // As an administrator leaves a folder: readable for everybody, its access list for nobody but the system to
-      // change. (This job runs as an administrator, so an ordinary folder would show nothing.)
-      await icaclsDo([dir, '/inheritance:r', '/grant:r', '*S-1-1-0:(OI)(CI)(RX)', ...(dir === open ? ['/grant', '*S-1-15-2-1:(OI)(CI)RX'] : [])]);
     }
     try {
       for (const dir of [shut, open]) {
-        const said = await icaclsDo([dir, '/setowner', '*S-1-5-18', '/T', '/C']);
-        expect(said, said).toMatch(/^exit 0/);
+        // As an administrator leaves a folder: readable for everybody, its access list for nobody but the system to
+        // change. This job runs as an administrator, and its temp folder hands down entries that carry no mark of
+        // it: so every other entry is taken off by name. What is left is looked at, or this would show nothing.
+        const steps = [
+          [dir, '/inheritance:r', '/grant:r', '*S-1-1-0:(OI)(CI)(RX)', ...(dir === open ? ['*S-1-15-2-1:(OI)(CI)(RX)'] : [])],
+          [dir, '/remove:g', '*S-1-5-18', '*S-1-5-32-544', userInfo().username, '/T'],
+          [dir, '/setowner', '*S-1-5-18', '/T'],
+        ];
+        for (const step of steps) {
+          const said = await icaclsDo(step);
+          expect(said, said).toMatch(/^exit 0/);
+        }
+        const left = await sddl(dir);
+        expect(left).toContain(';;;WD)');
+        expect(left).not.toMatch(/;;;(SY|BA|LA|S-1-5-)/);
       }
       const at = (home: string): CommandRunner => windowsSandboxRunner(log, container, { files: () => Promise.resolve([]), pythonHomes: () => Promise.resolve([home]) });
       const read = (home: string): string => `try { 'read: ' + (Get-Content -LiteralPath '${join(home, 'Lib', 'hello.txt')}' -ErrorAction Stop) } catch { 'closed' }; $null = 'python'`;
       const closed = await at(shut).run({ shell: 'powershell', command: read(shut), timeoutMs: 90_000 }, policyIn('py-shut'), never());
-      const priv = await runHostProgram({ file: join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'whoami.exe'), args: ['/priv'], cwd: base, env: hostEnvForTools, timeoutMs: 30_000 });
-      console.log(`DIAG ${priv.stdout}\n${await icacls(shut)}\n${await sddl(shut)}\n${await icacls(join(shut, 'Lib', 'hello.txt'))}\n${await sddl(open)}`);
       expect(closed, told(closed)).toMatchObject({ exitCode: 0, note: closedToolNote('Python', shut) });
       expect(closed.stdout.trim(), told(closed)).toBe('closed');
       const opened = await at(open).run({ shell: 'powershell', command: read(open), timeoutMs: 90_000 }, policyIn('py-open'), never());
