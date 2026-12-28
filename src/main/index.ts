@@ -20,7 +20,7 @@ import { HIDDEN_ARG } from './background/closeBehaviour';
 import { createBackupService } from './backup/service';
 import type { BackupService } from './backup/service';
 import { finishRestore } from './backup/swap';
-import { defaultWorkspaceOf, openPlaceOf, resolveSandboxPolicy } from './policy/sandboxPolicy';
+import { defaultWorkspaceOf, openPlaceOf, resolveSandboxPolicy, writablePlacesAsWritten } from './policy/sandboxPolicy';
 import { SignInRouteId } from '../shared/signin';
 import { AgentHostSupervisor } from './agentHostSupervisor';
 import { DiscordApprovalPosted } from '../shared/discordApprovals';
@@ -199,7 +199,7 @@ async function main(): Promise<void> {
   setBotFolders(
     createBotFolders({
       settings: () => store.get(),
-      policy: (botId) => Promise.resolve(resolveSandboxPolicy(store.get(), botId, policyEnv)),
+      policy: (botId) => Promise.resolve(writablePlacesAsWritten(store.get(), botId, policyEnv)),
       dataDir: dir,
       homeDir: homedir(),
       recorded: () => Promise.resolve([]),

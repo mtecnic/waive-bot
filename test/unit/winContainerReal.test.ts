@@ -827,16 +827,16 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     rmSync(join(ws, 'git.exe'));
 
     // Nor is one in the folder Windows keeps for the container itself, in which what runs there may write.
-    // Which of them is this container's is not asked: it can write into its own only, and that is one of the newest.
+    // Which of them is this container's is not asked: it can write into its own only.
     const packages = join(process.env['LOCALAPPDATA'] ?? '', 'Packages');
-    const made = readdirSync(packages).filter((name) => /^waivebot\./i.test(name)).map((name) => join(packages, name));
-    const newest = made.sort((a, b) => statSync(b).birthtimeMs - statSync(a).birthtimeMs).slice(0, 20).map((folder) => join(folder, 'AC', 'git.exe'));
-    const wrote = await ps(`foreach ($f in @(${newest.map((file) => `'${file}'`).join(',')})) { try { Set-Content -LiteralPath $f -Value x -ErrorAction Stop } catch { } }`, policy);
-    const written = newest.filter((file) => existsSync(file));
-    console.log(`[winContainerReal.test] a contained command could write into ${String(written.length)} of the folders Windows keeps for containers`);
-    setBotFolders(createBotFolders({ settings: () => Settings.parse({}), policy: () => Promise.resolve(null), dataDir, homeDir: homedir(), recorded: () => Promise.resolve([]) }));
+    const places = readdirSync(packages).filter((name) => /^waivebot\./i.test(name)).map((name) => join(packages, name, 'AC', 'git.exe'));
+    const wrote = await ps(`foreach ($n in @(${places.map((file) => `'${file.split('\\').at(-3) ?? ''}'`).join(',')})) { try { [System.IO.File]::WriteAllText('${packages}\\' + $n + '\\AC\\git.exe', 'x') } catch { } }`, policy);
+    const written = places.filter((file) => existsSync(file));
+    console.log(`[winContainerReal.test] a contained command could write into ${String(written.length)} of the ${String(places.length)} folders Windows keeps for containers`);
+    const settings = Settings.parse({});
+    setBotFolders(createBotFolders({ settings: () => settings, policy: () => Promise.resolve(null), dataDir, homeDir: homedir(), recorded: () => Promise.resolve([]) }));
     try {
-      expect(written, told(wrote)).toHaveLength(1);
+      expect(written, `${String(places.length)} folders${told(wrote)}`).toHaveLength(1);
       for (const file of written) expect(await commandUsesGit(classify(`& "${file}" --version`), roots), file).toBe(false);
       expect(await commandUsesGit(classify(`& "${gitFile}" --version`), roots), gitFile).toBe(true);
     } finally {

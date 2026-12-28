@@ -1796,11 +1796,13 @@ The change above left three places where a program could start outside the conta
 
 - Windows gives every container a folder of its own in the owner's profile, and what runs in the container may write there. The app's lists did not name it, so a `git.exe` put there counted as Git. It is on the list of the bots' folders now, for every look.
 - A Git on a network path counted as Git where the command is prepared, also one that leads back to the bot's own folder, and it was looked up before anybody was asked, which is a connection to that computer. It does not count any more and is not looked up.
-- A check of the Windows container that could not be run (the helper was held back) counted as "there is no container", also where the last start had found it working. Add-ons and coding programs are refused then, and the check is made again.
+- A check of the Windows container that settled nothing (the helper was held back, or ended half-way) counted as "there is no container", also where the container had worked on that PC before. Add-ons and coding programs are refused then, with the sentence that names "Run without the container", and the check is made again.
 - A page did not open when a folder on PATH or a bot's folder was on a network drive that does not answer. After three seconds it opens now, from the system's own places.
 - The Git check of the main process waited just as long for such a folder of any bot. A coding program was still started when Stop came while it was found out how it may start. And the lint rule against opening a page past the new function could be missed.
 
-**What stays as a limit.** A link the owner made in a good folder that leads to a bot's `xdg-open` is not noticed. A Git the owner keeps on a network drive does not count as Git when it is named by its path; its bare name works as before. Where the helper file of the container is missing altogether, add-ons run without the container, as SECURITY.md says.
+**A second look** at these corrections found the third and the fourth not closed in every case: an update of the app or an unreadable helper made the app forget that the container had worked, and a bot's folder on a drive that is gone still held up the whole main process. Both are corrected, and so are two faults in the new tests and some smaller things. These last corrections follow the reviewer's proposals and were not reviewed once more.
+
+**What stays as a limit.** Wherever else the main process works out what a bot may use, it still looks the bot's folders up and stands still while a network drive does not answer; that is older. A link the owner made in a good folder that leads to a bot's `xdg-open` is not noticed. A Git the owner keeps on a network drive does not count as Git when it is named by its path; its bare name works as before. Where the helper file of the container is missing altogether, add-ons run without the container, as SECURITY.md says.
 
 **Requirement whose status changed:** none.
 

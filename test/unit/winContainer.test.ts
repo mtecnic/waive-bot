@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OfferCtx } from '../../src/agent-host/contracts';
 import { liesOutside } from '../../src/agent-host/sandbox/hostProbe';
 import { closedToolNote, containProgram, createCommandRunner, RUNNER_TEXTS, prepareServiceLaunch, SERVICE_TEXTS, windowsSandboxRunner, withPathDirs } from '../../src/agent-host/sandbox/runner';
@@ -47,12 +47,14 @@ import {
   rememberedText,
   reopenedFor,
   sameAnswer,
+  settles,
   staleContainers,
   surplusContainers,
   toolDirFor,
   unsealedFor,
   windowsCommandLine,
   windowsFoldersFrom,
+  workedOnce,
 } from '../../src/agent-host/sandbox/winContainer';
 import type { CheckIdentity, ContainedLaunch, ContainedStart, ContainerAnswer, CurrentRules, DiskLookup, GrantInput, GrantPlan, GrantRegistryData, HelperRequest, SelfTestFacts, WindowsContainer, WindowsFolders } from '../../src/agent-host/sandbox/winContainer';
 import { runCommandTool } from '../../src/agent-host/tools/builtin/shell';
@@ -1426,41 +1428,105 @@ describe('the check that is remembered between starts', () => {
   });
 
   // The "helper" is a script, which Windows cannot start.
-  it.skipIf(process.platform === 'win32')('a check that could not be run is no "there is no container" where the last one found it working: it is made again, and nothing starts without the container until then', { timeout: 60_000 }, async () => {
-    const rig = containerIn('could-not-be-run');
-    // As when a virus scanner holds the helper back: it is started, says nothing and ends.
-    const said = join(rig.dir, 'said.txt');
-    const tried = join(rig.dir, 'tried.txt');
-    writeFileSync(said, '');
-    writeFileSync(rig.helperPath, `#!/bin/sh\n[ "$1" = "--selftest" ] || exit 0\necho x >> '${tried}'\ncat '${said}'\n`, { mode: 0o755 });
-    chmodSync(rig.helperPath, 0o755);
-    await rememberOk(rig);
-    const before = readFileSync(rig.rememberedFile, 'utf8');
-    const container = rig.make();
-    const addOn = () => prepareServiceLaunch({ command: 'node', args: [] }, policyIn('could-not-be-run-add-on'), { platform: 'win32', log, windowsContainer: container });
-    const coding = () => containProgram({ owner: 'engine-codex', file: 'codex', args: [], folder: rig.dir, scratchDir: join(rig.dir, 'work'), env: {}, network: true, timeoutMs: 1000 }, { log, windowsContainer: container });
-    expect(await container.checked()).toMatchObject({ available: false });
-    const times = (): number => readFileSync(tried, 'utf8').trim().split('\n').length;
-    const first = times();
-    expect(await addOn()).toEqual({ ok: false, message: SERVICE_TEXTS.notYet });
-    expect(await coding()).toMatchObject({ ok: false, later: true });
-    // Not made again at every question.
-    expect(times()).toBe(first);
-    expect(readFileSync(rig.rememberedFile, 'utf8')).toBe(before);
-    const clock = vi.spyOn(Date, 'now');
-    try {
-      const at = Date.now();
-      clock.mockImplementation(() => at + CHECK_AGAIN_MS + 1000);
-      expect(await addOn()).toEqual({ ok: false, message: SERVICE_TEXTS.notYet });
-      expect(times()).toBeGreaterThan(first);
-      // Now the helper answers, and what it measured is that there is no container here (no shell runs in it).
-      writeFileSync(said, ALL_PASS);
-      clock.mockImplementation(() => at + 3 * CHECK_AGAIN_MS);
+  describe.skipIf(process.platform === 'win32')('a check that settled nothing, where the container has worked', () => {
+    /** A helper that says what the test tells it to, and counts how often it was asked. Nothing at all: as when a virus scanner holds it back. */
+    const scripted = async (name: string, over: { desk?: ContainerAnswer['desk']; version?: string } = {}) => {
+      const rig = containerIn(name);
+      const [said, tried] = [join(rig.dir, 'said.txt'), join(rig.dir, 'tried.txt')];
+      writeFileSync(said, '');
+      writeFileSync(tried, '');
+      writeFileSync(rig.helperPath, `#!/bin/sh\n[ "$1" = "--selftest" ] || exit 0\necho x >> '${tried}'\ncat '${said}'\n`, { mode: 0o755 });
+      chmodSync(rig.helperPath, 0o755);
+      await rememberOk(rig, over.desk);
+      if (over.version !== undefined) writeFileSync(rig.rememberedFile, readFileSync(rig.rememberedFile, 'utf8').replace('"0.1.0"', `"${over.version}"`));
+      const starts = (container: WindowsContainer) => ({
+        addOn: () => prepareServiceLaunch({ command: 'node', args: [] }, policyIn(`${name}-add-on`), { platform: 'win32', log, windowsContainer: container }),
+        coding: () => containProgram({ owner: 'engine-codex', file: 'codex', args: [], folder: rig.dir, scratchDir: join(rig.dir, 'work'), env: {}, network: true, timeoutMs: 1000 }, { log, windowsContainer: container }),
+      });
+      return { ...rig, starts, says: (text: string) => writeFileSync(said, text), times: () => readFileSync(tried, 'utf8').split('\n').length - 1 };
+    };
+    const HELD_BACK = { ok: false, message: SERVICE_TEXTS.containerFailed };
+    /** Two processes that are not there, as after the helper was ended. */
+    const NO_SHELL = `${ALL_PASS}selftest:pids:99999998:99999999\n`;
+
+    let later = 0;
+    beforeEach(() => {
+      later = 0;
+      const real = performance.now.bind(performance);
+      vi.spyOn(performance, 'now').mockImplementation(() => real() + later);
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('is no "there is no container": nothing starts without it, the owner is told of the switch, and the check is made again, each time after a longer wait', { timeout: 60_000 }, async () => {
+      const rig = await scripted('held-back');
+      const before = readFileSync(rig.rememberedFile, 'utf8');
+      const container = rig.make();
+      const { addOn, coding } = rig.starts(container);
+      expect(await container.checked()).toMatchObject({ available: false });
+      const first = rig.times();
+      expect(first).toBeGreaterThan(0);
+      expect(await addOn()).toEqual(HELD_BACK);
+      const refused = await coding();
+      expect(refused).toMatchObject({ ok: false });
+      expect(refused).not.toHaveProperty('later');
+      // Not made again at every question, and by all who ask at once only one time.
+      expect(rig.times()).toBe(first);
+      later += CHECK_AGAIN_MS + 1000;
+      expect(await Promise.all([addOn(), addOn(), addOn(), coding()])).toEqual([HELD_BACK, HELD_BACK, HELD_BACK, expect.objectContaining({ ok: false })]);
+      expect(rig.times()).toBe(first + 1);
+      later += CHECK_AGAIN_MS + 1000;
+      expect(await addOn()).toEqual(HELD_BACK);
+      expect(rig.times()).toBe(first + 1);
+      expect(readFileSync(rig.rememberedFile, 'utf8')).toBe(before);
+      // Now the helper answers, and what the whole check finds is that there is no container here (no shell runs in it).
+      rig.says(NO_SHELL);
+      later += CHECK_AGAIN_MS;
       expect(await addOn()).toMatchObject({ ok: true, launch: { contained: false } });
       expect(await coding()).toBeNull();
-    } finally {
-      clock.mockRestore();
-    }
+      expect(workedOnce(readFileSync(rig.rememberedFile, 'utf8'))).toBe(false);
+    });
+
+    it.each([
+      ['the helper was ended after its first line', '', {}, `selftest:helper:pass:${HELPER_VERSION}\n`],
+      ['the copy inside was ended half-way through', '', {}, `selftest:helper:pass:${HELPER_VERSION}\nselftest:child-exit:fail:exit code 5\nselftest:write-inside-seen:fail:the file is not there\nselftest:write-outside-absent:pass\n`],
+      ['it did not get to what stopping leaves running', '', {}, ALL_PASS],
+      ['the app is a new version since', '', { version: '0.0.9' }, ''],
+      ['the container worked on the desktop of the person at the computer', '', { desk: 'person' as const }, ''],
+      ['the helper is there and cannot be read', 'unreadable', {}, ''],
+    ])('also where %s', { timeout: 60_000 }, async (why, how, over, said) => {
+      const rig = await scripted(`held-back-${String(why.length)}-${String(said.length)}`, over);
+      rig.says(said);
+      if (how === 'unreadable') {
+        rmSync(rig.helperPath);
+        mkdirSync(rig.helperPath);
+      }
+      // The next start of the app knows it too.
+      for (const container of [rig.make(), rig.make()]) {
+        expect(await container.checked()).toMatchObject({ available: false });
+        expect(await rig.starts(container).addOn()).toEqual(HELD_BACK);
+        expect(await rig.starts(container).coding()).toMatchObject({ ok: false });
+        expect(workedOnce(readFileSync(rig.rememberedFile, 'utf8'))).toBe(true);
+      }
+    });
+  });
+
+  it('what settles the question: each proof has its line, and one failed or the rest came to its end too', () => {
+    const settled = (over: Partial<SelfTestFacts>, stdout?: string): boolean => {
+      const found = facts(over, stdout);
+      return settles(found, capabilitiesFromSelfTest(found).available);
+    };
+    expect(settled({})).toBe(true);
+    expect(settled({ shell: null })).toBe(true);
+    expect(settled({ shell: null, shellCut: true })).toBe(false);
+    expect(settled({ tree: null })).toBe(false);
+    expect(settled({ tree: { pids: [4120, 4121], survivors: [4121] }, shell: null, shellCut: true })).toBe(true);
+    expect(settled({ listenerConnections: 1, tree: null })).toBe(true);
+    // A proof that failed is an answer, whatever came after it.
+    expect(settled({ tree: null, shell: null, shellCut: true }, without('read-canary', 'selftest:read-canary:fail:read 12 characters\n'))).toBe(true);
+    for (const name of ['write-inside', 'write-inside-seen', 'write-outside', 'write-outside-absent', 'read-canary', 'loopback']) expect(settled({ tree: null }, without(name)), name).toBe(false);
+    for (const text of ['', 'null', '7', '{"capabilities":{"available":"yes"}}']) expect(workedOnce(text), text).toBe(false);
   });
 
   it('a check that could not be run leaves a computer usable on which the container never worked', { timeout: 60_000 }, async () => {

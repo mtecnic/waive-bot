@@ -48,10 +48,13 @@ export const SILENT_MS = 10_000;
 const TRIES = 6;
 const PAUSE_MS = 1000;
 
+/** The folders of a policy a bot can put a file into. */
+export type WritablePlaces = Pick<SandboxPolicy, 'workspaceRoot' | 'writablePaths' | 'scratchDir'>;
+
 export interface BotFolderSources {
   settings(): Settings | null;
-  /** A bot's rules as main resolves them now. Null: it can use no folder. Rejects when main did not answer. */
-  policy(botId: string): Promise<SandboxPolicy | null>;
+  /** What a bot's rules, as main resolves them now, let it write to. Null: it can use no folder. Rejects when main did not answer. */
+  policy(botId: string): Promise<WritablePlaces | null>;
   /** The app's own data: the scratch folders of the bots and the working folders of add-ons and coding programs. */
   dataDir: string;
   homeDir: string;
@@ -107,8 +110,11 @@ export function createBotFolders(sources: BotFolderSources): BotFolders {
       try {
         const at = now();
         const rules = await Promise.all(of.bots.map((bot) => sources.policy(bot.id)));
-        // Changed while main was asked: the answers may belong to either.
-        if (sources.settings() !== of) continue;
+        // Changed while main was asked: the answers may belong to either. Not for ever: nothing else would run meanwhile.
+        if (sources.settings() !== of) {
+          if ((left -= 1) > 0) continue;
+          throw new Error('the settings changed at every look');
+        }
         const dirs = of.bots.flatMap((bot, index) => {
           const policy = rules[index];
           return [...named(bot), ...(policy === null || policy === undefined ? [] : [policy.workspaceRoot, ...policy.writablePaths, policy.scratchDir])];

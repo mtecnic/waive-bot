@@ -132,6 +132,11 @@ export async function liesOutside(path: string, dirs: readonly string[], platfor
   return (await outsideOf(dirs, platform, disk))(path);
 }
 
+/** Whether the name of a place alone already puts it into one of these folders. Nothing is looked up. */
+export function namedInside(path: string, dirs: readonly string[], platform: NodeJS.Platform): boolean {
+  return dirs.some((dir) => isWithin(dir, path, platform));
+}
+
 /** Whether no bot can change what lies at this place, by the rules as they are now. Not known is no. */
 export async function outsideBotFolders(path: string, platform: NodeJS.Platform = process.platform): Promise<boolean> {
   const dirs = await botFoldersNow();

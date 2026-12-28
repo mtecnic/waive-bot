@@ -440,6 +440,10 @@ describe('the folders of all bots', () => {
   });
   const at = (...names: string[]): string[] => names.map((name) => join(dir, name)).sort();
 
+  it('are not known, instead of being asked for without an end, while the settings are other ones at every look', async () => {
+    await expect(createBotFolders(sources({ settings: () => ({ ...SETTINGS }) }))()).rejects.toThrow();
+  });
+
   it('and the folder Windows keeps for each container of the app, in which what runs there may write', async () => {
     const packagesDir = join(dir, 'Packages');
     const ask = createBotFolders(sources({ packagesDir }));

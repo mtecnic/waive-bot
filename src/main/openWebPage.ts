@@ -4,16 +4,18 @@ import { withoutBotFolders } from '../agent-host/sandbox/hostProbe';
 
 /** How long the look at the folders may take. One on a network drive that is gone may never answer. */
 export const LOOK_MS = 3000;
-/** A look that took longer and is still waiting. Until it ends nobody waits again: each holds one of the few threads that read files. */
-let stuck = false;
+/** Looks that took longer and are still waiting. Until they have ended nobody waits again: each holds one of the few threads that read files. */
+let stuck = 0;
 
 /** The owner's PATH without the folders of the bots. While these are not known, or not in time, nothing is left of it, and the system looks in its own places only. */
 async function cleanPath(platform: NodeJS.Platform): Promise<string | undefined> {
-  if (stuck) return undefined;
+  if (stuck > 0) return undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let counted = 0;
   const late = new Promise<undefined>((resolve) => {
     timer = setTimeout(() => {
-      stuck = true;
+      counted = 1;
+      stuck += 1;
       resolve(undefined);
     }, LOOK_MS);
   });
@@ -24,7 +26,7 @@ async function cleanPath(platform: NodeJS.Platform): Promise<string | undefined>
     )
     .finally(() => {
       clearTimeout(timer);
-      stuck = false;
+      stuck -= counted;
     });
   return Promise.race([look, late]);
 }

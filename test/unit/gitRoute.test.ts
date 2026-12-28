@@ -169,6 +169,8 @@ describe('what counts as a Git command', () => {
       expect(await commandUsesGit(ps(`& "${path}" status`), watching), path).toBe(false);
       expect(await isGitPart({ program: 'git', programPath: path }, watching), path).toBe(false);
     }
+    // Nor in the bot's own folder, whose links may lead there.
+    for (const path of [`${WS}\\link\\git.exe`, `${SCRATCH}\\link\\git.exe`]) expect(await isGitPart({ program: 'git', programPath: path }, watching), path).toBe(false);
     expect(looked).toEqual([]);
     expect(await isGitPart({ program: 'git', programPath: 'S:\\git.exe' }, { ...ROOTS, realpath: (path) => Promise.resolve(path.replace('S:', '\\\\files.example\\tools')) })).toBe(false);
   });

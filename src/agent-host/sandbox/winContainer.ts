@@ -727,6 +727,18 @@ export function parseTreePids(stdout: string): [number, number] | null {
   return pids.every((pid) => Number.isInteger(pid) && pid > 4) ? pids : null;
 }
 
+/**
+ * Whether the test settled the question. A container in force always is that. A "no" is one only when each proof gave
+ * its line, and one of them failed, or the last two (what stopping leaves running, and the shell) came to their end as
+ * well. A helper that was held back or ended half-way through has said nothing about this PC.
+ */
+export function settles(facts: SelfTestFacts, available: boolean): boolean {
+  if (available) return true;
+  if (!PROOFS.every((proof) => facts.lines.has(proof.name))) return false;
+  const failed = PROOFS.some((proof) => facts.lines.get(proof.name)?.pass === false) || facts.listenerConnections > 0 || (facts.tree?.survivors.length ?? 0) > 0;
+  return failed || (facts.tree !== null && facts.shellCut !== true);
+}
+
 /** Everything the probe found out, before it is turned into capabilities. */
 export interface SelfTestFacts {
   helperFound: boolean;
@@ -741,6 +753,8 @@ export interface SelfTestFacts {
   /** The shell that ran a command inside the container, or null when none did. */
   shell: string | null;
   /** The shells that were tried. */
+  /** Whether a shell was not seen to its own end: out of time, or the helper did not start it. */
+  shellCut?: boolean;
   shellsTried: string[];
   /** What went wrong outside the proofs themselves (the helper said something, a step threw), for the log and the note. */
   problem?: string;
@@ -754,6 +768,7 @@ export const CONTAINER_NOTES = {
   noShell: 'The protective container works on this PC, but PowerShell could not be started inside it.',
   checking: 'The protective container for commands is being checked on this PC. This takes a moment after the app starts; a bot that needs to run a command waits until it is done.',
   slow: 'The protective container for commands is not used yet: its check on this PC is taking longer than usual and is still running. Until it is done, every command asks you first.',
+  unproven: 'The protective container for commands is not used now: it worked on this PC before, but its check could not be run to the end this time. It is tried again.',
   /** Added to `ok` where the check found the NUL device closed to the container. */
   nulClosed: 'On this PC, programs inside the container cannot open the "NUL" device of Windows. Programs that need it do not work inside it: "> nul" in the command prompt is one case. Git is another, so a Git command runs outside the container, where it can reach what your account can, and only after you allow that one command, or, while you are at the app, for a kind of Git command you chose to stop being asked about; scheduled tasks cannot use Git, unless you switched on in Settings that Git goes on while you are away.',
 } as const;
@@ -794,6 +809,8 @@ const PROOFS: readonly { name: string; missing: string }[] = [
  * nobody is asked about must not take it for "this PC has no container": it is told apart by being this very object.
  */
 export const CONTAINER_LATE: RunnerCapabilities = containerOff(CONTAINER_NOTES.slow);
+/** The same where the check has ended and settled nothing, on a PC on which the container has worked. Told apart the same way. */
+export const CONTAINER_UNPROVEN: RunnerCapabilities = containerOff(CONTAINER_NOTES.unproven);
 
 /**
  * The capabilities the Windows container reports, from what the self-test measured. Each claim is true only when
@@ -1041,6 +1058,15 @@ export function parseRemembered(text: string, identity: CheckIdentity, shellNow:
   return { capabilities, shell: capabilities.available ? shell : null, aboveVisible: record.aboveVisible === true, desk: 'own', checkedAt: typeof record.checkedAt === 'string' ? record.checkedAt.slice(0, 40) : '' };
 }
 
+/** Whether what was written down says that the container worked on this PC, whatever has changed since: the app, the helper, Windows, the desktop. */
+export function workedOnce(text: string): boolean {
+  try {
+    return (JSON.parse(text) as { capabilities?: { available?: unknown } } | null)?.capabilities?.available === true;
+  } catch {
+    return false;
+  }
+}
+
 export function rememberedText(identity: CheckIdentity, answer: ContainerAnswer, checkedAt: string): string {
   const record: RememberedCheck = { version: 1, identity, capabilities: answer.capabilities, shell: answer.shell, aboveVisible: answer.aboveVisible, desk: answer.desk, checkedAt };
   return JSON.stringify(record, null, 1);
@@ -1149,15 +1175,16 @@ export interface WindowsContainer {
   /**
    * What holds now. A result remembered from an earlier start answers at once; with none, this waits for the
    * self-test of this start, but not for ever (`CHECK_WAIT_MS`): after that the answer is "not used yet", and
-   * the real one replaces it when the test ends. Ask again for every decision: the answer can change once, when
-   * this start's own test disagrees with what was remembered.
+   * the real one replaces it when the test ends. Ask again for every decision: the answer can change, when this
+   * start's own test disagrees with what was remembered, or is made again.
    */
   probe(): Promise<RunnerCapabilities>;
   /**
    * The same for what is started without the container when the answer is "no", and nobody is asked about (an add-on,
    * a coding program). A "no" remembered from an earlier start does not count here before this start's own test has
-   * said it too: this waits for that one, and answers `CONTAINER_LATE` when it takes too long. It answers the same
-   * when that test could not be run although the last one had found the container working, and has it made again.
+   * said it too: this waits for that one, and answers `CONTAINER_LATE` when it takes too long. When that test settled
+   * nothing (`settles`) although the container has worked on this PC, it has it made again, and answers
+   * `CONTAINER_UNPROVEN` until one has settled it.
    */
   decided(): Promise<RunnerCapabilities>;
   /** The same as `probe` without waiting for a running test: null while nothing is known yet. */
@@ -1242,7 +1269,7 @@ const noSignal = (): AbortSignal => new AbortController().signal;
  * for whatever reason, because a container that shows the screen is better than none. It holds for this start alone
  * (`parseRemembered`), is said to the owner, and nothing that needs a closed screen goes by it.
  */
-export async function onADeskThatWorks<T extends { answer: ContainerAnswer; complete: boolean }>(check: (desk: ContainerDesk) => Promise<T>): Promise<T> {
+export async function onADeskThatWorks<T extends { answer: ContainerAnswer; complete: boolean; settled?: boolean }>(check: (desk: ContainerDesk) => Promise<T>): Promise<T> {
   const own = await check('own');
   if (own.answer.capabilities.available || !own.complete) return own;
   const persons = await check('person');
@@ -1256,8 +1283,9 @@ export async function onADeskThatWorks<T extends { answer: ContainerAnswer; comp
  * result takes over when it is there.
  */
 export const CHECK_WAIT_MS = 30_000;
-/** A check that could not be run is made again when somebody needs its answer, but not sooner than this after it ended. */
+/** A check that settled nothing is made again when somebody needs its answer, but not sooner than this after it ended, then twice that, and so on up to the longest. */
 export const CHECK_AGAIN_MS = 60_000;
+export const CHECK_AGAIN_MAX_MS = 15 * 60_000;
 
 /**
  * What the shell is asked to do as its proof. First it only tells (`containedPowershellDiagnostics`: its version,
@@ -1658,8 +1686,9 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
    * The first shell that really runs a command inside a container, tried on a workspace made for the purpose,
    * with the environment and the command line a bot's command gets. It stops at the first that works.
    */
-  const shellProof = async (dir: string, desk: ContainerDesk): Promise<{ shell: ContainedShell | null; tried: string[] }> => {
+  const shellProof = async (dir: string, desk: ContainerDesk): Promise<{ shell: ContainedShell | null; tried: string[]; cut: boolean }> => {
     const tried: string[] = [];
+    let cut = false;
     const workspace = join(dir, 'shell-workspace');
     const scratch = join(dir, 'shell-scratch');
     const home = join(scratch, 'home');
@@ -1690,6 +1719,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
         );
         if (!launch.ok) {
           log(`windows container: ${candidate.name} could not be prepared for the container: ${launch.reason}`);
+          cut = true;
           continue;
         }
         const began = Date.now();
@@ -1712,13 +1742,15 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
           } catch {
             // The file ran a moment ago; without its size and date the result is simply not remembered as usable.
           }
-          return { shell: { name: candidate.name, file: candidate.file, size, modifiedMs }, tried };
+          return { shell: { name: candidate.name, file: candidate.file, size, modifiedMs }, tried, cut };
         }
+        // It ran out of time, or it was the helper that failed: that shell was not seen to fail in the container.
+        if (result.timedOut || result.exitCode === null || isHelperExit(result.exitCode)) cut = true;
         log(
           `windows container: ${candidate.name} did not run inside the container (${String(took)} ms, exit ${String(result.exitCode)}${result.timedOut ? ', timed out' : ''}, file written in the workspace: ${wrote ? 'yes' : 'no'}). ${told} | error output: ${result.stderr.trim() || '(none)'}`,
         );
       }
-      return { shell: null, tried };
+      return { shell: null, tried, cut };
     } finally {
       await timed('taking the shell test’s rights off the disk again', () => revokeAll(owner));
     }
@@ -1728,17 +1760,17 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
    * The self-test of this start. Where nothing runs on a desktop of its own, it is made once more on the person's: the
    * container then holds as it did before there were such desktops, and says that the screen is open.
    */
-  const runCheck = (): Promise<{ answer: ContainerAnswer; complete: boolean }> =>
+  const runCheck = (): Promise<{ answer: ContainerAnswer; complete: boolean; settled: boolean }> =>
     onADeskThatWorks((desk) => {
       if (desk === 'person') log('windows container: the check is made again on the desktop of the person at the computer');
       return checkOn(desk);
     });
 
-  /** The whole self-test. `complete` is false when it could not be run (the helper did not start, a step threw): such a result is never written down. */
-  const checkOn = async (desk: ContainerDesk): Promise<{ answer: ContainerAnswer; complete: boolean }> => {
+  /** The whole self-test. `complete` is false when it could not be run (the helper did not start, a step threw): such a result is never written down. `settled`: see `settles`. */
+  const checkOn = async (desk: ContainerDesk): Promise<{ answer: ContainerAnswer; complete: boolean; settled: boolean }> => {
     const began = Date.now();
     const facts: SelfTestFacts = { helperFound: existsSync(helperPath), desk, lines: new Map(), listenerConnections: 0, tree: null, shell: null, shellsTried: [] };
-    if (!facts.helperFound) return { answer: { capabilities: capabilitiesFromSelfTest(facts), shell: null, aboveVisible: false, desk }, complete: false };
+    if (!facts.helperFound) return { answer: { capabilities: capabilitiesFromSelfTest(facts), shell: null, aboveVisible: false, desk }, complete: false, settled: false };
     let dir: string | undefined;
     let shellFound: ContainedShell | null = null;
     let complete = false;
@@ -1763,6 +1795,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
         shellFound = found.shell;
         facts.shell = found.shell?.name ?? null;
         facts.shellsTried = found.tried;
+        facts.shellCut = found.cut;
       };
       // Side by side: each uses a container and folders of its own, and a first start waits for both.
       await Promise.all([proofs(), shell()]);
@@ -1787,7 +1820,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
     if (capabilities.available) log(`windows container: in force (shell inside: ${String(facts.shell)})`);
     else log(`windows container: not used. ${capabilities.note}${facts.shellsTried.length > 0 ? ` Shells tried: ${facts.shellsTried.join(', ')}.` : ''}`);
     log(`windows container: timing: the whole check took ${String(Date.now() - began)} ms`);
-    return { answer: { capabilities, shell: capabilities.available ? shellFound : null, aboveVisible: facts.lines.get('above')?.pass === true, desk }, complete };
+    return { answer: { capabilities, shell: capabilities.available ? shellFound : null, aboveVisible: facts.lines.get('above')?.pass === true, desk }, complete, settled: complete && settles(facts, capabilities.available) };
   };
 
   /**
@@ -1832,19 +1865,22 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
   let wholeCheck: Promise<ContainerAnswer> | undefined;
   /** Whether what is in force was found out at this start, or never will be. */
   let own = false;
-  /** The last start found the container working, with everything it rests on as it is now. Then a check that could not be run is no "there is none". */
+  /** An earlier start found the container working. Then a check that settled nothing is no "there is none". */
   let workedBefore = false;
   let checking = false;
+  /** How many checks in a row settled nothing, and from when on (`performance.now()`, which nobody can set back) the next may be made. */
+  let unsettled = 0;
   let checkAgainFrom = 0;
 
   /** Runs this start's self-test; resolves with its answer, or after CHECK_WAIT_MS with "not used yet" while the test goes on. */
   const check = async (identity: CheckIdentity | null): Promise<ContainerAnswer> => {
     checking = true;
     const finished = exclusive(runCheck)
-      .then(async ({ answer, complete }) => {
-        own = complete || !workedBefore;
+      .then(async ({ answer, complete, settled }) => {
+        own = settled || !workedBefore;
         adopt(answer, 'the check made at this start');
-        if (complete && identity !== null) await remember(identity, answer);
+        // A "no" that settled nothing never takes the place of a "works".
+        if (complete && own && identity !== null) await remember(identity, answer);
         return answer;
       })
       .catch((err: unknown) => {
@@ -1857,7 +1893,8 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
       })
       .finally(() => {
         checking = false;
-        checkAgainFrom = Date.now() + CHECK_AGAIN_MS;
+        checkAgainFrom = performance.now() + Math.min(CHECK_AGAIN_MS * 2 ** unsettled, CHECK_AGAIN_MAX_MS);
+        unsettled += 1;
       });
     wholeCheck = finished;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1872,6 +1909,18 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
     const notYet: ContainerAnswer = { capabilities: CONTAINER_LATE, shell: null, aboveVisible: false, desk: 'own' };
     if (inForce === null) adopt(notYet, 'the wait for the check');
     return inForce ?? notYet;
+  };
+
+  let again: Promise<unknown> | null = null;
+  /** One more check for all who ask meanwhile, however many. */
+  const checkAgain = (): Promise<unknown> => {
+    again ??= (async () => {
+      log('windows container: the check of this start settled nothing; it is made again');
+      await check(await identityNow().catch(() => null));
+    })().finally(() => {
+      again = null;
+    });
+    return again;
   };
 
   let begun: { looked: Promise<void>; checked: Promise<ContainerAnswer> } | undefined;
@@ -1892,12 +1941,16 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
           adopt(none, 'the look for the helper');
           return none;
         }
+        // Before the helper is read: a scanner that keeps the app from doing so must not make it forget.
+        const text = await readFile(rememberedFile, 'utf8').catch((err: NodeJS.ErrnoException) => {
+          workedBefore = err.code !== 'ENOENT';
+          return null;
+        });
+        if (text !== null) workedBefore = workedOnce(text);
         identity = await identityNow();
-        const text = await readFile(rememberedFile, 'utf8').catch(() => null);
         const found = text === null ? null : parseRemembered(text, identity, shellNow);
         if (found !== null) {
           remembered = { capabilities: found.capabilities, shell: found.shell, aboveVisible: found.aboveVisible, desk: found.desk };
-          workedBefore = found.capabilities.available;
           log(`windows container: the result remembered from ${found.checkedAt || 'an earlier start'} is used until this start's own check has run: ${say(remembered)}`);
           adopt(remembered, 'the remembered result');
         } else {
@@ -1933,11 +1986,9 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
       const now = (await answer()).capabilities;
       if (now.available) return now;
       await begin().checked;
-      if (!own && !checking && Date.now() >= checkAgainFrom) {
-        log('windows container: the check of this start could not be run; it is made again');
-        await check(await identityNow().catch(() => null));
-      }
-      return own ? (await answer()).capabilities : CONTAINER_LATE;
+      if (!own && (again !== null || (!checking && performance.now() >= checkAgainFrom))) await checkAgain();
+      if (own) return (await answer()).capabilities;
+      return checking ? CONTAINER_LATE : CONTAINER_UNPROVEN;
     },
     async peek() {
       await begin().looked;
