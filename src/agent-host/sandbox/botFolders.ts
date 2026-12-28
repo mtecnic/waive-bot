@@ -1,4 +1,5 @@
-import { isAbsolute, parse, relative } from 'node:path';
+import { readdir } from 'node:fs/promises';
+import { isAbsolute, join, parse, relative } from 'node:path';
 import type { SandboxPolicy } from '../../shared/sandbox';
 import type { Settings } from '../../shared/settings';
 
@@ -56,8 +57,24 @@ export interface BotFolderSources {
   homeDir: string;
   /** The folders the Windows container has a record of. */
   recorded(): Promise<readonly string[]>;
+  /** Where Windows keeps a folder for each container (see `containerFolders`). By itself the one of this PC, and null anywhere but on Windows. */
+  packagesDir?: string | null;
   now?(): number;
   pause?(ms: number): Promise<void>;
+}
+
+/**
+ * Windows gives every container a folder of its own in the owner's profile, and what runs in the container may write
+ * there whatever rights it was given elsewhere. Those of this app are known by their names (`containerNameFor`).
+ */
+async function containerFolders(packagesDir: string | null): Promise<string[]> {
+  if (packagesDir === null) return [];
+  try {
+    return (await readdir(packagesDir)).filter((name) => /^waivebot\./i.test(name)).map((name) => join(packagesDir, name));
+  } catch (err) {
+    // Not there: no container was ever made. There and not to be read: any of it may be one.
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? [] : [packagesDir];
+  }
 }
 
 /**
@@ -68,6 +85,7 @@ export interface BotFolderSources {
 export function createBotFolders(sources: BotFolderSources): BotFolders {
   const now = sources.now ?? Date.now;
   const pause = sources.pause ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const packagesDir = sources.packagesDir !== undefined ? sources.packagesDir : process.platform === 'win32' ? join(process.env['LOCALAPPDATA'] ?? join(sources.homeDir, 'AppData', 'Local'), 'Packages') : null;
   let known: { of: Settings; at: number; dirs: string[] } | null = null;
   let silent: { of: Settings | null; until: number; err: unknown } | null = null;
   let asking: Promise<string[]> | null = null;
@@ -117,6 +135,6 @@ export function createBotFolders(sources: BotFolderSources): BotFolders {
     asking ??= askMain().finally(() => {
       asking = null;
     });
-    return [...new Set([sources.dataDir, ...(await asking), ...(await sources.recorded())])];
+    return [...new Set([sources.dataDir, ...(await asking), ...(await sources.recorded()), ...(await containerFolders(packagesDir))])];
   };
 }

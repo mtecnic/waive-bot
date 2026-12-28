@@ -1,5 +1,33 @@
+// eslint-disable-next-line no-restricted-syntax -- the one place that may
 import { shell } from 'electron';
 import { withoutBotFolders } from '../agent-host/sandbox/hostProbe';
+
+/** How long the look at the folders may take. One on a network drive that is gone may never answer. */
+export const LOOK_MS = 3000;
+/** A look that took longer and is still waiting. Until it ends nobody waits again: each holds one of the few threads that read files. */
+let stuck = false;
+
+/** The owner's PATH without the folders of the bots. While these are not known, or not in time, nothing is left of it, and the system looks in its own places only. */
+async function cleanPath(platform: NodeJS.Platform): Promise<string | undefined> {
+  if (stuck) return undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => {
+      stuck = true;
+      resolve(undefined);
+    }, LOOK_MS);
+  });
+  const look = withoutBotFolders({ PATH: process.env['PATH'] ?? '' }, platform)
+    .then(
+      (env) => env['PATH'],
+      () => undefined,
+    )
+    .finally(() => {
+      clearTimeout(timer);
+      stuck = false;
+    });
+  return Promise.race([look, late]);
+}
 
 /**
  * Opens a web page in the owner's browser. Which addresses may be opened is the caller's matter; everything that
@@ -10,15 +38,12 @@ import { withoutBotFolders } from '../agent-host/sandbox/hostProbe';
  * Windows and macOS open a page without looking at PATH.
  */
 export async function openWebPage(url: string, platform: NodeJS.Platform = process.platform): Promise<void> {
-  // eslint-disable-next-line no-restricted-syntax -- the one place that may
   if (platform !== 'linux') return shell.openExternal(url);
-  // While the folders are not known nothing is left of it, and the system looks in its own places only.
-  const { PATH: clean } = await withoutBotFolders({ PATH: process.env['PATH'] ?? '' }, platform);
+  const clean = await cleanPath(platform);
   const own = process.env['PATH'];
   setPath(clean);
   try {
     // Not awaited here: Electron has started the program when this returns, and PATH is the owner's again at once.
-    // eslint-disable-next-line no-restricted-syntax -- as above, with the folders of the bots off PATH
     return shell.openExternal(url);
   } finally {
     setPath(own);

@@ -8,6 +8,7 @@ import { homedir, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { CommandRunner } from '../../src/agent-host/contracts';
+import { createBotFolders, setBotFolders } from '../../src/agent-host/sandbox/botFolders';
 import { buildChildEnv } from '../../src/agent-host/sandbox/env';
 import { runHostProgram } from '../../src/agent-host/sandbox/hostProgram';
 import { containedDiagnosticLines, containedPowershellDiagnostics, namesPython } from '../../src/agent-host/sandbox/interpreters';
@@ -20,6 +21,7 @@ import { REAL_WIN_TREE_OPS } from '../../src/agent-host/sandbox/winTree';
 import { botWritableRoots, commandUsesGit } from '../../src/agent-host/tools/builtin/gitRoute';
 import { classifyCommand } from '../../src/agent-host/tools/builtin/shellClassifier';
 import type { CommandResult, RunnerCapabilities, SandboxPolicy } from '../../src/shared/sandbox';
+import { Settings } from '../../src/shared/settings';
 import { makeTempDir, removeTempDir, WINDOWS } from '../fixtures/platform';
 
 /**
@@ -823,6 +825,24 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     writeFileSync(join(ws, 'git.exe'), 'not a program');
     expect(await commandUsesGit(classify(`& "${join(ws, 'git.exe')}" --version`), roots)).toBe(false);
     rmSync(join(ws, 'git.exe'));
+
+    // Nor is one in the folder Windows keeps for the container itself, in which what runs there may write.
+    // Which of them is this container's is not asked: it can write into its own only, and that is one of the newest.
+    const packages = join(process.env['LOCALAPPDATA'] ?? '', 'Packages');
+    const made = readdirSync(packages).filter((name) => /^waivebot\./i.test(name)).map((name) => join(packages, name));
+    const newest = made.sort((a, b) => statSync(b).birthtimeMs - statSync(a).birthtimeMs).slice(0, 20).map((folder) => join(folder, 'AC', 'git.exe'));
+    const wrote = await ps(`foreach ($f in @(${newest.map((file) => `'${file}'`).join(',')})) { try { Set-Content -LiteralPath $f -Value x -ErrorAction Stop } catch { } }`, policy);
+    const written = newest.filter((file) => existsSync(file));
+    console.log(`[winContainerReal.test] a contained command could write into ${String(written.length)} of the folders Windows keeps for containers`);
+    setBotFolders(createBotFolders({ settings: () => Settings.parse({}), policy: () => Promise.resolve(null), dataDir, homeDir: homedir(), recorded: () => Promise.resolve([]) }));
+    try {
+      expect(written, told(wrote)).toHaveLength(1);
+      for (const file of written) expect(await commandUsesGit(classify(`& "${file}" --version`), roots), file).toBe(false);
+      expect(await commandUsesGit(classify(`& "${gitFile}" --version`), roots), gitFile).toBe(true);
+    } finally {
+      setBotFolders(() => Promise.resolve([]));
+      for (const file of written) rmSync(file, { force: true });
+    }
 
     // (b) The route the app takes after the owner's yes: the same runner the app builds, asked to run outside.
     const noHooks = join(dataDir, 'git-no-hooks');

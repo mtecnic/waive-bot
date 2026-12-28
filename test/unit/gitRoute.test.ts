@@ -142,7 +142,6 @@ describe('what counts as a Git command', () => {
       expect(await at(`${OTHER}\\tools\\git.exe`)).toBe(false);
       expect(await at('D:\\link\\git.exe', (path) => Promise.resolve(path.replace('D:\\link', OTHER)))).toBe(false);
       expect(await usesGit(`& "${OTHER}\\git.exe" status`)).toBe(false);
-      expect(await commandLineUsesGit(`& "${OTHER}\\git.exe" status`, 'powershell', { workspaceRoot: WS, writablePaths: [], scratchDir: SCRATCH, deniedPaths: [] })).toBe(false);
       expect(await at(program)).toBe(true);
       setBotFolders(null);
       expect(await at(program)).toBe(false);
@@ -162,6 +161,18 @@ describe('what counts as a Git command', () => {
     expect(await isGitPart({ program: 'git', programPath: '/tools/git.exe' }, ROOTS)).toBe(false);
   });
 
+  it('a git.exe on another computer is not Git and is not even looked up; nor is one behind a drive letter that leads there', async () => {
+    const looked: string[] = [];
+    const watching = { ...ROOTS, realpath: (path: string) => (looked.push(path), Promise.resolve(path)) };
+    // This computer's own folders have such a name too: the first is the bot's own.
+    for (const path of [`\\\\localhost\\C$${WS.slice(2)}\\git.exe`, '\\\\files.example\\tools\\git.exe', '//files.example/tools/git.exe', '\\\\?\\C:\\Program Files\\Git\\cmd\\git.exe']) {
+      expect(await commandUsesGit(ps(`& "${path}" status`), watching), path).toBe(false);
+      expect(await isGitPart({ program: 'git', programPath: path }, watching), path).toBe(false);
+    }
+    expect(looked).toEqual([]);
+    expect(await isGitPart({ program: 'git', programPath: 'S:\\git.exe' }, { ...ROOTS, realpath: (path) => Promise.resolve(path.replace('S:', '\\\\files.example\\tools')) })).toBe(false);
+  });
+
   // The links on the way are read from the disk itself.
   it.skipIf(NO_SYMLINKS || ON_WINDOWS)('a way to Git that leads through a bot’s folder and out again is the bot’s to turn', async () => {
     const at = join(base, 'through');
@@ -172,6 +183,15 @@ describe('what counts as a Git command', () => {
     const git = (path: string): Promise<boolean> => isGitPart({ program: 'git', programPath: path }, { botWritable: [join(at, 'bot')] });
     expect(await git(join(at, 'real', 'git'))).toBe(true);
     expect(await git(join(at, 'mine', 'tools', 'git'))).toBe(false);
+    // The same on the real disk for another bot's folder, and for the check command of a workflow.
+    const check = (): Promise<boolean> => commandLineUsesGit(`${join(at, 'real', 'git')} status`, 'sh', { workspaceRoot: join(at, 'bot'), writablePaths: [], scratchDir: join(at, 'scratch'), deniedPaths: [] });
+    expect(await check()).toBe(true);
+    setBotFolders(() => Promise.resolve([join(at, 'real')]));
+    try {
+      expect(await check()).toBe(false);
+    } finally {
+      setBotFolders(() => Promise.resolve([]));
+    }
   });
 
   it('a program started without a shell is judged the same way', async () => {

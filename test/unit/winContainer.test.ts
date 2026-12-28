@@ -12,6 +12,7 @@ import {
   alreadyReadable,
   buildHelperRequest,
   capabilitiesFromSelfTest,
+  CHECK_AGAIN_MS,
   CHECK_WAIT_MS,
   closedInOpenFolders,
   collectToolDirs,
@@ -1422,6 +1423,49 @@ describe('the check that is remembered between starts', () => {
     expect(await make(true).decided()).toEqual(FAILED.capabilities);
     rmSync(rig.helperPath);
     expect(await make().decided()).toMatchObject({ available: false, note: CONTAINER_NOTES.noHelper });
+  });
+
+  // The "helper" is a script, which Windows cannot start.
+  it.skipIf(process.platform === 'win32')('a check that could not be run is no "there is no container" where the last one found it working: it is made again, and nothing starts without the container until then', { timeout: 60_000 }, async () => {
+    const rig = containerIn('could-not-be-run');
+    // As when a virus scanner holds the helper back: it is started, says nothing and ends.
+    const said = join(rig.dir, 'said.txt');
+    const tried = join(rig.dir, 'tried.txt');
+    writeFileSync(said, '');
+    writeFileSync(rig.helperPath, `#!/bin/sh\n[ "$1" = "--selftest" ] || exit 0\necho x >> '${tried}'\ncat '${said}'\n`, { mode: 0o755 });
+    chmodSync(rig.helperPath, 0o755);
+    await rememberOk(rig);
+    const before = readFileSync(rig.rememberedFile, 'utf8');
+    const container = rig.make();
+    const addOn = () => prepareServiceLaunch({ command: 'node', args: [] }, policyIn('could-not-be-run-add-on'), { platform: 'win32', log, windowsContainer: container });
+    const coding = () => containProgram({ owner: 'engine-codex', file: 'codex', args: [], folder: rig.dir, scratchDir: join(rig.dir, 'work'), env: {}, network: true, timeoutMs: 1000 }, { log, windowsContainer: container });
+    expect(await container.checked()).toMatchObject({ available: false });
+    const times = (): number => readFileSync(tried, 'utf8').trim().split('\n').length;
+    const first = times();
+    expect(await addOn()).toEqual({ ok: false, message: SERVICE_TEXTS.notYet });
+    expect(await coding()).toMatchObject({ ok: false, later: true });
+    // Not made again at every question.
+    expect(times()).toBe(first);
+    expect(readFileSync(rig.rememberedFile, 'utf8')).toBe(before);
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      const at = Date.now();
+      clock.mockImplementation(() => at + CHECK_AGAIN_MS + 1000);
+      expect(await addOn()).toEqual({ ok: false, message: SERVICE_TEXTS.notYet });
+      expect(times()).toBeGreaterThan(first);
+      // Now the helper answers, and what it measured is that there is no container here (no shell runs in it).
+      writeFileSync(said, ALL_PASS);
+      clock.mockImplementation(() => at + 3 * CHECK_AGAIN_MS);
+      expect(await addOn()).toMatchObject({ ok: true, launch: { contained: false } });
+      expect(await coding()).toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('a check that could not be run leaves a computer usable on which the container never worked', { timeout: 60_000 }, async () => {
+    const container = containerIn('never-worked').make();
+    expect(await prepareServiceLaunch({ command: 'node', args: [] }, policyIn('never-worked-add-on'), { platform: 'win32', log, windowsContainer: container })).toMatchObject({ ok: true, launch: { contained: false } });
   });
 
   it('a start that waits for this start’s check gets the container when the check finds that there is one now', async () => {

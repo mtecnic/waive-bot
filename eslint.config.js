@@ -64,10 +64,10 @@ const NO_RAW_CONTENT = [
   },
 ];
 
-/** On Linux each of these starts `xdg-open` from the owner's PATH, which may name a folder a bot can change. */
+/** On Linux what Electron's `shell` opens is opened by a program from the owner's PATH, which may name a folder a bot can change. */
 const NO_RAW_OPEN = [
   {
-    selector: "MemberExpression[object.name='shell'][property.name=/^(openExternal|openPath|showItemInFolder)$/]",
+    selector: "ImportDeclaration[source.value='electron'] ImportSpecifier[imported.name='shell'], MemberExpression[object.property.name='shell'][property.name=/^(openExternal|openPath|showItemInFolder|trashItem)$/]",
     message: 'Open a web page with openWebPage() from main/openWebPage.ts: it keeps the folders of the bots off PATH.',
   },
 ];

@@ -3,8 +3,9 @@ import { mkdirSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setBotFolders } from '../../src/agent-host/sandbox/botFolders';
-import { openWebPage } from '../../src/main/openWebPage';
+import { LOOK_MS, openWebPage } from '../../src/main/openWebPage';
 import { makeTempDir, removeTempDir, WINDOWS } from '../fixtures/platform';
+import { drained } from '../fixtures/waits';
 import { plantedPrograms, withPath } from '../fixtures/plantedPrograms';
 import type { Planted } from '../fixtures/plantedPrograms';
 
@@ -77,6 +78,35 @@ describe.skipIf(WINDOWS)('opening a web page on Linux', () => {
     await openWebPage(PAGE, 'linux');
     expect(paths).toEqual([undefined]);
     expect(planted.started()).toEqual([]);
+    expect(process.env['PATH']).toBe(tools);
+  });
+
+  it('does not wait for a folder that never answers: the page opens from the system’s own places, and the look is not made again until it has ended', async () => {
+    let answer: (dirs: string[]) => void = () => undefined;
+    let asked = 0;
+    setBotFolders(() => {
+      asked += 1;
+      return new Promise((resolve) => (answer = resolve));
+    });
+    restorePath = withPath(tools);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const opened = openWebPage(PAGE, 'linux');
+      await vi.advanceTimersByTimeAsync(LOOK_MS);
+      await opened;
+      await openWebPage(PAGE, 'linux');
+      expect(paths).toEqual([undefined, undefined]);
+      expect(asked).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+    // The drive is back.
+    answer([bot]);
+    await drained();
+    setBotFolders(() => Promise.resolve([bot]));
+    planted.plant(tools, 'xdg-open');
+    await openWebPage(PAGE, 'linux');
+    expect(paths.at(-1)).toBe(tools);
     expect(process.env['PATH']).toBe(tools);
   });
 

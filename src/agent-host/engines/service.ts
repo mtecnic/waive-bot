@@ -393,6 +393,11 @@ export function createEngineService(deps: EngineServiceDeps): EngineService {
     // the size of each message are what is bounded.
     const what = await startFor(payload, timeoutMs);
     if (!what.ok) return failed(what.message);
+    // Stopped while it was found out how it may start, which can take half a minute at the start of the app.
+    if (options.signal.aborted) {
+      await what.contained?.dispose();
+      return failed(ENGINE_TEXTS.cancelled, { cancelled: true });
+    }
     const child = start({ file: what.file, args: what.args, cwd: payload.folder, env: what.env, maxLogBytes: Number.MAX_SAFE_INTEGER });
     if (child.pid === undefined) {
       await what.contained?.dispose();

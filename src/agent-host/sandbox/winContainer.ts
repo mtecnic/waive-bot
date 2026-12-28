@@ -1156,7 +1156,8 @@ export interface WindowsContainer {
   /**
    * The same for what is started without the container when the answer is "no", and nobody is asked about (an add-on,
    * a coding program). A "no" remembered from an earlier start does not count here before this start's own test has
-   * said it too: this waits for that one, and answers `CONTAINER_LATE` when it takes too long.
+   * said it too: this waits for that one, and answers `CONTAINER_LATE` when it takes too long. It answers the same
+   * when that test could not be run although the last one had found the container working, and has it made again.
    */
   decided(): Promise<RunnerCapabilities>;
   /** The same as `probe` without waiting for a running test: null while nothing is known yet. */
@@ -1255,6 +1256,8 @@ export async function onADeskThatWorks<T extends { answer: ContainerAnswer; comp
  * result takes over when it is there.
  */
 export const CHECK_WAIT_MS = 30_000;
+/** A check that could not be run is made again when somebody needs its answer, but not sooner than this after it ended. */
+export const CHECK_AGAIN_MS = 60_000;
 
 /**
  * What the shell is asked to do as its proof. First it only tells (`containedPowershellDiagnostics`: its version,
@@ -1829,12 +1832,17 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
   let wholeCheck: Promise<ContainerAnswer> | undefined;
   /** Whether what is in force was found out at this start, or never will be. */
   let own = false;
+  /** The last start found the container working, with everything it rests on as it is now. Then a check that could not be run is no "there is none". */
+  let workedBefore = false;
+  let checking = false;
+  let checkAgainFrom = 0;
 
   /** Runs this start's self-test; resolves with its answer, or after CHECK_WAIT_MS with "not used yet" while the test goes on. */
   const check = async (identity: CheckIdentity | null): Promise<ContainerAnswer> => {
+    checking = true;
     const finished = exclusive(runCheck)
       .then(async ({ answer, complete }) => {
-        own = true;
+        own = complete || !workedBefore;
         adopt(answer, 'the check made at this start');
         if (complete && identity !== null) await remember(identity, answer);
         return answer;
@@ -1843,9 +1851,13 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
         // Nothing above is meant to throw. If it does, the answer is "not used", never a question left open.
         log('windows container: the check failed', err);
         const failed: ContainerAnswer = { capabilities: capabilitiesFromSelfTest({ helperFound: true, desk: 'own', lines: new Map(), listenerConnections: 0, tree: null, shell: null, shellsTried: [], problem: 'its check could not be run' }), shell: null, aboveVisible: false, desk: 'own' };
-        own = true;
+        own = !workedBefore;
         adopt(failed, 'the failed check');
         return failed;
+      })
+      .finally(() => {
+        checking = false;
+        checkAgainFrom = Date.now() + CHECK_AGAIN_MS;
       });
     wholeCheck = finished;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1885,6 +1897,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
         const found = text === null ? null : parseRemembered(text, identity, shellNow);
         if (found !== null) {
           remembered = { capabilities: found.capabilities, shell: found.shell, aboveVisible: found.aboveVisible, desk: found.desk };
+          workedBefore = found.capabilities.available;
           log(`windows container: the result remembered from ${found.checkedAt || 'an earlier start'} is used until this start's own check has run: ${say(remembered)}`);
           adopt(remembered, 'the remembered result');
         } else {
@@ -1920,6 +1933,10 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
       const now = (await answer()).capabilities;
       if (now.available) return now;
       await begin().checked;
+      if (!own && !checking && Date.now() >= checkAgainFrom) {
+        log('windows container: the check of this start could not be run; it is made again');
+        await check(await identityNow().catch(() => null));
+      }
       return own ? (await answer()).capabilities : CONTAINER_LATE;
     },
     async peek() {

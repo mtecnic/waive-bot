@@ -433,10 +433,24 @@ describe('the folders of all bots', () => {
     dataDir: join(dir, 'data'),
     homeDir: join(dir, 'home'),
     recorded: () => Promise.resolve([join(dir, 'recorded')]),
+    // Not the containers of the computer the tests run on.
+    packagesDir: null,
     pause: () => Promise.resolve(),
     ...over,
   });
   const at = (...names: string[]): string[] => names.map((name) => join(dir, name)).sort();
+
+  it('and the folder Windows keeps for each container of the app, in which what runs there may write', async () => {
+    const packagesDir = join(dir, 'Packages');
+    const ask = createBotFolders(sources({ packagesDir }));
+    const none = await ask();
+    // Made since: the answer is always the one that holds now.
+    for (const name of ['waivebot.0123abc', 'WAIVEBOT.selftest-1', 'Python.3.12_x', 'waivebotish_y']) mkdirSync(join(packagesDir, name), { recursive: true });
+    expect((await ask()).filter((folder) => !none.includes(folder)).sort()).toEqual([join(packagesDir, 'WAIVEBOT.selftest-1'), join(packagesDir, 'waivebot.0123abc')]);
+    // A place that is there and cannot be listed: any of it may be a container's.
+    writeFileSync(join(dir, 'no-folder'), '');
+    expect(await createBotFolders(sources({ packagesDir: join(dir, 'no-folder') }))()).toContain(join(dir, 'no-folder'));
+  });
 
   it('are the workspace, the scratch folder and the further writable ones of each, the app’s own data and what the container has a record of; not what a bot may only read', async () => {
     const all = await createBotFolders(sources())();
