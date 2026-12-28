@@ -192,6 +192,8 @@ export interface CommandUse {
   writes?: GivenWord[];
   /** It writes at a place that is not written in the line. */
   elsewhere?: true;
+  /** A pattern beside the places decides what is taken there (`-Include`, `-Filter`), or which part of it (`-Stream`). */
+  picks?: true;
 }
 
 /**
@@ -233,6 +235,7 @@ export function useOf(program: string, args: readonly GivenWord[], about: { rule
     if (parameter.use === 'writes' && word !== null) use.writes?.push(word);
     if (parameter.use === 'sends' || (parameter.use === 'method' && (word === null || word.dynamic || !/^(?:default|get|head|options|download)$/i.test(word.text)))) use.sends = true;
   }
+  if (['filter', 'include', 'exclude', 'stream'].some((name) => value(name) !== undefined)) use.picks = true;
   if (program === 'add-member') return {};
   if (/^(?:invoke|start)-/.test(program)) {
     // What comes through the pipe is the body.

@@ -10,7 +10,6 @@ import type { DavCheckResult } from '../shared/dav';
 import { isAllowedExternalUrl } from '../shared/externalLinks';
 import { IPC } from '../shared/ipc';
 import type { FireResult, Routine, SchedulerStatus } from '../shared/routines';
-import { commandsAreContained, commandsFullyContained, programsHeldOffline, RunnerCapabilities } from '../shared/sandbox';
 import type { TrifectaFacts } from '../shared/trifecta';
 import { grantFor } from '../shared/mail';
 import { BACKUP_EXTENSION, BACKUP_WINDOWS, RESTORE_ASK, RESTORE_STUCK } from '../shared/backup';
@@ -81,6 +80,7 @@ import { DueReminders } from './reminders/due';
 import { OwnerResults } from './results/places';
 import { selectCipher } from './safeStorageCipher';
 import { SettingsStore } from './settingsStore';
+import { createRunnerFacts } from './runnerFacts';
 import { sheetTickChanges } from './sheetTicks';
 import { Vault } from './vault';
 import { createMainWindow, setVoiceSwitch } from './window';
@@ -179,22 +179,9 @@ async function main(): Promise<void> {
     // A notification may follow from an entry's kind and status (a bot stopped by a limit, a background task that ended).
     onAppended: (entry) => background?.onAudit(entry),
   });
-  /**
-   * Whether the command runner in the agent host confines what a command can
-   * write, as that runner reported after really running a probe. False until
-   * it says so and again whenever the host is gone, so the rule that every
-   * command asks first is the default, not the exception.
-   */
-  let commandsContained = false;
-  /** The same, and the container also keeps a command from reading protected places: what a level relies on. */
-  let commandsHeld = false;
-  /**
-   * What the runner reported, for SEC5: whether a program started here with its network off is really kept
-   * offline (the Linux namespace container or the Windows AppContainer, tried on this computer). Unknown, and
-   * so "no", until the host has said so and again whenever it is gone.
-   */
-  let heldOffline = false;
-  const trifectaFacts = (): TrifectaFacts => ({ programsHeldOffline: heldOffline && store.get().agent.executionBackend === 'local' });
+  /** What the runner in the agent host reported about the container commands run in; every answer is no until it has. */
+  const runnerFacts = createRunnerFacts({ ask: () => supervisor?.rpc({ method: 'exec.status' }) ?? Promise.reject(new Error('no agent host yet')), local: () => store.get().agent.executionBackend === 'local' });
+  const trifectaFacts = (): TrifectaFacts => ({ programsHeldOffline: runnerFacts.programsHeldOffline() });
   /** What a bot's folders are resolved from. The same values the agent host's policies are made of. */
   const policyEnv: PolicyEnv = {
     platform: process.platform,
@@ -317,8 +304,9 @@ async function main(): Promise<void> {
     audit,
     // Commands sent to a container are never counted as contained by this build: its container backend was only
     // ever run against a stand-in for Docker, so each of them asks.
-    commandsContained: () => commandsContained && store.get().agent.executionBackend === 'local',
-    commandsFullyContained: () => commandsHeld && store.get().agent.executionBackend === 'local',
+    commandsContained: runnerFacts.commandsContained,
+    commandsFullyContained: runnerFacts.commandsFullyContained,
+    programsHeld: runnerFacts.programsHeld,
     trifectaFacts,
     now: () => new Date(),
     // The standing send rules are judged here, in the main process, on the exact message about to leave.
@@ -742,8 +730,6 @@ async function main(): Promise<void> {
     void startupBrowserCheck(check, log).then(browserChecked);
   };
 
-  /** Each question to the host about its runner; only the answer to the latest one counts. */
-  let runnerAsked = 0;
   // The helper program on Windows: beside the archive in an installed copy; in a checkout, in the build folder two
   // levels above this bundle (out/main), wherever the app was started from. It holds the command container and the
   // timer that wakes the computer.
@@ -805,47 +791,18 @@ async function main(): Promise<void> {
       background?.onRoutinesChanged();
     },
     onHostState: (state) => {
-      commandsContained = false;
-      commandsHeld = false;
-      heldOffline = false;
-      runnerAsked += 1;
+      runnerFacts.forget();
       if (state !== 'ready') return;
       // The page asks again for whatever it could not get while the host was away (its model lists).
       tellWindow(IPC.appHostReady, null);
-      askRunner();
+      runnerFacts.refresh();
       background?.onRoutinesChanged();
     },
     // The host's runner has just become another one (its container's check ended, or disagrees with the result
     // remembered from an earlier start). What was believed is dropped BEFORE anything else the host sends is
     // looked at: until the new answer is in, every command asks. Then the host is asked afresh.
-    onRunnerChanged: () => {
-      commandsContained = false;
-      commandsHeld = false;
-      heldOffline = false;
-      askRunner();
-    },
+    onRunnerChanged: () => runnerFacts.refresh(),
   });
-  function askRunner(): void {
-    const asked = (runnerAsked += 1);
-    void host.rpc({ method: 'exec.status' }).then(
-      (value) => {
-        if (asked !== runnerAsked) return;
-        const parsed = RunnerCapabilities.safeParse(value);
-        // Keyed on what the runner measured, never on the kind of computer: the Linux namespace container and
-        // the Windows AppContainer are treated alike, and so is their absence. While the container is still
-        // being checked the answer claims nothing, and the host says so again when the check has ended.
-        commandsContained = parsed.success && commandsAreContained(parsed.data);
-        commandsHeld = parsed.success && commandsFullyContained(parsed.data);
-        heldOffline = parsed.success && programsHeldOffline(parsed.data);
-      },
-      () => {
-        if (asked !== runnerAsked) return;
-        commandsContained = false;
-        commandsHeld = false;
-        heldOffline = false;
-      },
-    );
-  }
   supervisor = host;
   // Running without a window: the icon in the notification area, notifications, starting with Windows.
   packagedUi = overrides.background?.packagedUi === true;

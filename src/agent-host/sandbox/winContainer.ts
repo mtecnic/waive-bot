@@ -1096,6 +1096,8 @@ export interface ContainedStart {
   timeoutMs: number;
   /** Ask the helper to say on standard error when the program is running (for a program that keeps running). */
   announceReady?: boolean;
+  /** Not on the desktop of the person at the computer: it was allowed without a question because it cannot see the screen. */
+  onlyHeld?: boolean;
   /** Ends the wait for rights that are just being taken away. */
   signal?: AbortSignal;
 }
@@ -1105,6 +1107,7 @@ export const NOT_PREPARED = {
   notFound: 'The program was not found.',
   rulesChanged: 'The folders this bot may use were changed while it was at work.',
   stopped: 'Stopped before it began.',
+  notHeld: 'The container that is in force now starts programs on the desktop of the person at the computer.',
 } as const;
 
 /** What holds at the moment of asking: who a container may still be for (`containerOwners`), and what each bot may use. A bot whose rules are not known is missing, and its containers are left alone. */
@@ -1430,6 +1433,8 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
   };
 
   const prepare = async (start: ContainedStart, tools: readonly string[], desk: ContainerDesk = inForce?.desk ?? 'own'): Promise<ContainedLaunch> => {
+    // `desk` is settled for this start here: an answer that changes while it waits below does not move it.
+    if (start.onlyHeld === true && desk !== 'own') return { ok: false, reason: NOT_PREPARED.notHeld };
     // Windows only: a bare name is found through PATH and PATHEXT, and a .cmd file becomes cmd.exe with one
     // finished line, exactly as for an uncontained start (winCommand.ts). A CmdLineError is the caller's to report.
     const lookup = hostSpawnLookup(start.env, start.cwd);

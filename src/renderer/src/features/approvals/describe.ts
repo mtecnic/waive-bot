@@ -11,7 +11,7 @@ import type { ApprovalDescription, DescribeContext } from './describers';
 
 // The warnings and which answers a card offers follow from the request alone. They live in shared code, because the
 // main process writes the same request into a direct message on Discord and must offer exactly what the card does.
-export { askedEveryTime, asksAtEveryLevel, EVERY_LEVEL_NOTE, FINDING_LABELS, offersAlways, OUTSIDE_CONTAINER_LABEL, repositoryConcernLabel, SAFETY_GATE_LABEL, warningLabels } from '../../../../shared/approvalCard';
+export { askedEveryTime, FINDING_LABELS, levelNote, offersAlways, OUTSIDE_CONTAINER_LABEL, repositoryConcernLabel, SAFETY_GATE_LABEL, warningLabels } from '../../../../shared/approvalCard';
 import { GRANT_ALWAYS_WORDS, grantWords } from '../../../../shared/approvalCard';
 
 /**

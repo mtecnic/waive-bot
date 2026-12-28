@@ -29,17 +29,26 @@ export const FINDING_LABELS: Record<ShellFinding, string> = {
 /** Said on the card of a command that leaves the container on the owner's yes (a Git command on Windows). */
 export const OUTSIDE_CONTAINER_LABEL = 'This runs outside the protective container, so it can read and change whatever your account can';
 
-/**
- * Whether a request asks because of what it does and not because of the level: a command with a warning sign
- * (main/approvals/rules.ts, `mustAlwaysAsk`, which decides; this only chooses words). Said on the card, because an
- * owner who has just picked a looser level otherwise only sees that it still asks. Not said of a Git command that
- * leaves the container: that asks at every level too, but the owner can teach the app to stop asking for one.
- */
-export function asksAtEveryLevel(item: Pick<ApprovalItem, 'findings' | 'facts'>): boolean {
-  return (item.findings ?? []).length > 0 && item.facts?.outsideContainer !== true;
-}
-
 export const EVERY_LEVEL_NOTE = 'No level lets a command like this run without asking you, \u201cFull auto\u201d included.';
+/** For a script or a delete by command that "Full auto" runs (`facts.folderWork`), and for the two reasons why it does not here. */
+export const FOLDER_WORK_NOTES: Readonly<Record<'held' | 'internet' | 'folders', string>> = {
+  held: 'Only the level \u201cFull auto\u201d runs a command like this without asking you, and only while the protective container is in force and nobody on a messaging platform is being answered. What it deletes or overwrites does not go to Recently deleted.',
+  internet:
+    'No level lets this run without asking you while this bot may open any website: the app cannot see what a script downloads or sends. With the bot\u2019s internet switched off, or limited to sites you list, its commands have none, and \u201cFull auto\u201d runs a script like this without asking.',
+  folders: 'No level lets this run without asking you while this bot may also change files in another folder than its own.',
+};
+
+/**
+ * What the card of a command with a warning sign says about the levels (main/approvals/rules.ts, `mustAlwaysAsk`
+ * and `isFolderWork`, which decide; this only chooses words), or null. Said because an owner who has just picked a
+ * looser level otherwise only sees that it still asks. Not said of a Git command that leaves the container: that
+ * asks at every level too, but the owner can teach the app to stop asking for one.
+ */
+export function levelNote(item: Pick<ApprovalItem, 'findings' | 'facts'>): string | null {
+  if ((item.findings ?? []).length === 0 || item.facts?.outsideContainer === true) return null;
+  const work = item.facts?.folderWork;
+  return work !== undefined ? FOLDER_WORK_NOTES[work] : EVERY_LEVEL_NOTE;
+}
 
 /** Whether a request is asked about every single time, with no "for this task" and no "always": the main process honours neither for it. */
 export function askedEveryTime(item: Pick<ApprovalItem, 'kind' | 'facts'> & { action?: ApprovalItem['action'] }): boolean {

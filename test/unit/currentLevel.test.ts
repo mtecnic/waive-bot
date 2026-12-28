@@ -10,7 +10,7 @@ import { MainLink } from '../../src/agent-host/mainLink';
 import { AgentHostSupervisor } from '../../src/main/agentHostSupervisor';
 import { ApprovalInbox } from '../../src/main/approvals/inbox';
 import { mustAlwaysAsk } from '../../src/main/approvals/rules';
-import { asksAtEveryLevel } from '../../src/shared/approvalCard';
+import { EVERY_LEVEL_NOTE, levelNote } from '../../src/shared/approvalCard';
 import { ApprovalRequestInput } from '../../src/shared/approvals';
 import type { ApprovalItem } from '../../src/shared/approvals';
 import type { AuditInput } from '../../src/shared/audit';
@@ -149,14 +149,14 @@ describe('a request that waits for the owner follows the level they choose', () 
     expect(await approvals.redeem(answer.token, { path: 'other.txt', content: 'hello' })).toBe(false);
   });
 
-  it('a command with a warning sign goes on asking at every level, and only the owner\'s answer lets it run', async () => {
+  it('a command with a warning sign goes on asking at every level (but for the two kinds in folderWork.test.ts), and only the owner\'s answer lets it run', async () => {
     const decision = approvals.request(ask({ ...COMMAND, findings: ['destructive'] }), signal, (id) => shown.push(id));
     let item = await waitingItem();
     for (const level of ['auto', 'trusted', 'full'] as const) {
       choose(level);
       item = await waitingItem(item.id);
       expect(item.chatPreset).toBe(level);
-      expect(asksAtEveryLevel(item)).toBe(true);
+      expect(levelNote(item)).toBe(EVERY_LEVEL_NOTE);
     }
     await vi.waitFor(() => expect(shown).toHaveLength(4), WAIT);
     expect(statuses()).not.toContain('allowed-by-rule');
@@ -324,15 +324,15 @@ describe('the card says when no level changes that it asks', () => {
     for (const finding of ShellFinding.options) {
       const request = ask({ ...COMMAND, findings: [finding] });
       expect(mustAlwaysAsk(request, 'full'), finding).not.toBeNull();
-      expect(asksAtEveryLevel(request), finding).toBe(true);
+      expect(levelNote(request), finding).toBe(EVERY_LEVEL_NOTE);
     }
     // A Git command outside the container asks too, but there the owner can teach the app to stop: not said of it.
     const outside = ask({ ...COMMAND, findings: ['publishes'], facts: { outsideContainer: true } });
     expect(mustAlwaysAsk(outside, 'full')).not.toBeNull();
-    expect(asksAtEveryLevel(outside)).toBe(false);
+    expect(levelNote(outside)).toBeNull();
     for (const plain of [ask({ ...COMMAND, findings: [] }), ask()]) {
       expect(mustAlwaysAsk(plain, 'full')).toBeNull();
-      expect(asksAtEveryLevel(plain)).toBe(false);
+      expect(levelNote(plain)).toBeNull();
     }
   });
 });

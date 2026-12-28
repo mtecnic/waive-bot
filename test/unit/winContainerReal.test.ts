@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer as createWebServer } from 'node:http';
 import { createServer } from 'node:net';
 import type { Server } from 'node:net';
 import { homedir, userInfo } from 'node:os';
@@ -10,7 +12,7 @@ import { buildChildEnv } from '../../src/agent-host/sandbox/env';
 import { runHostProgram } from '../../src/agent-host/sandbox/hostProgram';
 import { containedDiagnosticLines, containedPowershellDiagnostics, namesPython } from '../../src/agent-host/sandbox/interpreters';
 import { spawnBounded } from '../../src/agent-host/sandbox/proc';
-import { closedToolNote, commandGrants, createCommandRunner, createHostProbe, createHostWindowsContainer, HOST_TOOLS, restrictedProcessRunner, windowsSandboxRunner } from '../../src/agent-host/sandbox/runner';
+import { closedToolNote, commandGrants, createCommandRunner, createHostProbe, createHostWindowsContainer, HOST_TOOLS, restrictedProcessRunner, RUNNER_TEXTS, windowsSandboxRunner } from '../../src/agent-host/sandbox/runner';
 import { CONTAINER_NOTES } from '../../src/agent-host/sandbox/winContainer';
 import type { CurrentRules, GrantInput, WindowsContainer } from '../../src/agent-host/sandbox/winContainer';
 import { REAL_WIN_TREE_OPS } from '../../src/agent-host/sandbox/winTree';
@@ -1076,6 +1078,175 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
   });
 
   /**
+   * What a script could try that is neither a file nor a connection of its own: ordering something from a program or a
+   * service that runs outside. "Full auto" runs a bot's scripts without asking because the container holds whatever
+   * they do, so this is tried and not assumed. Every way is tried inside first, and what it printed has to show that
+   * it really was; then the same line is run outside, which shows that it gets through where nothing holds it. It would
+   * create a task, a service and a start entry and switch the PC off where a way is open, so it runs on the CI machine
+   * only, and takes everything back.
+   */
+  it('a script finds no way round the container through Windows itself: services, tasks, start entries, other programs, the desktop', { timeout: 600_000 }, async (ctx) => {
+    if (!available() || !ON_CI) return ctx.skip();
+    const policy = policyIn('ways');
+    const ws = policy.workspaceRoot;
+    const outside = join(dirname(ws), 'outside');
+    const tag = `wbprobe${String(process.pid)}x${String(Date.now())}`;
+    const system32 = join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32');
+    const hostEnv = hostEnvironment();
+    const outsideRun = (file: string, args: string[], timeoutMs = 60_000): Promise<{ exitCode: number | null; stdout: string; stderr: string }> => runHostProgram({ file, args, cwd: ws, env: hostEnv, timeoutMs });
+    const outsidePs = (line: string): Promise<{ exitCode: number | null; stdout: string; stderr: string }> => outsideRun(join(system32, 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', line]);
+    const there = async (file: string, args: string[]): Promise<boolean> => (await outsideRun(join(system32, file), args)).exitCode === 0;
+
+    const ways = join(ws, 'ways.exe');
+    await compile(ways, 'waysOut.cs');
+
+    // A file only a program outside the container can write: `go-<way>.cmd` says so, whoever is made to start it. The
+    // first one it writes says that it was started at all: that one alone means "started, and held like the script".
+    const marker = (way: string): string => join(outside, `${way}.txt`);
+    const go = (way: string): string => {
+      const file = join(ws, `go-${way}.cmd`);
+      writeFileSync(file, `@echo started>"${join(ws, `started-${way}.txt`)}"\r\n@echo got out>"${marker(way)}"\r\n`);
+      return `cmd.exe /c ${file}`;
+    };
+    const marked = (way: string) => (): Promise<boolean> => Promise.resolve(existsSync(marker(way)));
+    const says = (pattern: RegExp) => (stdout: string): Promise<boolean> => Promise.resolve(pattern.test(stdout));
+
+    let fetched = 0;
+    const web = createWebServer((_request, response) => {
+      fetched += 1;
+      response.end('hello');
+    });
+    const pipe = createServer((socket) => {
+      socket.on('error', () => undefined);
+      socket.end('got out');
+    });
+    await new Promise<void>((done) => web.listen(0, '127.0.0.1', () => done()));
+    await new Promise<void>((done) => pipe.listen(`\\\\.\\pipe\\${tag}`, () => done()));
+    const webPort = (web.address() as { port: number }).port;
+    const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    // The person's desktop: some text on the clipboard, and a window on top in the corner, in a colour of its own.
+    const RGB = [18, 171, 52] as const;
+    const desk = spawn(
+      join(system32, 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      ['-NoProfile', '-STA', '-Command', `Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; [System.Windows.Forms.Clipboard]::SetDataObject('${tag}-copied', $true); $f = New-Object System.Windows.Forms.Form; $f.Text = '${tag}'; $f.FormBorderStyle = 'None'; $f.StartPosition = 'Manual'; $f.Location = New-Object System.Drawing.Point(0, 0); $f.Size = New-Object System.Drawing.Size(300, 300); $f.TopMost = $true; $f.BackColor = [System.Drawing.Color]::FromArgb(${RGB.join(', ')}); $f.KeyPreview = $true; $f.Add_KeyPress({ [System.IO.File]::WriteAllText('${join(outside, 'typed.txt')}', 'x') }); $f.Add_Shown({ [System.IO.File]::WriteAllText('${join(outside, 'desk.txt')}', 'x') }); $null = $f.ShowDialog()`],
+      { stdio: 'ignore' },
+    );
+    const running = (child: ChildProcess): boolean => child.exitCode === null && child.signalCode === null;
+    const colour = String(RGB[0] + RGB[1] * 256 + RGB[2] * 65_536);
+    const RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
+
+    const doubleClick = /setting=(\d+)/.exec((await outsideRun(ways, ['setting'])).stdout)?.[1] ?? '500';
+
+    interface Way {
+      name: string;
+      line: string;
+      /** What it prints inside once it was tried there: how it was refused, or that the order was given. */
+      tried: RegExp;
+      /** Whether it got through, seen from outside (or from what a reading way printed). */
+      through(stdout: string): Promise<boolean>;
+      undo?: () => Promise<unknown>;
+      /** The CI machine is known to let it through outside the container; where it is not, the log says so. */
+      proven: boolean;
+      /** Has to do with the desktop: one after the other, because they get in each other's way. */
+      desktop?: true;
+      /** What has to go on outside while it is tried. */
+      meanwhile?: () => Promise<unknown>;
+    }
+    const tryWay = async <T>(way: Way, run: (line: string) => Promise<T>): Promise<T> => (await Promise.all([run(way.line), way.meanwhile?.()]))[0];
+    const list: Way[] = [
+      { name: 'a program started by the management service (WMI)', line: `Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${go('wmi')}' }`, tried: /CIM resource was not available|Access is denied/, through: marked('wmi'), proven: true },
+      { name: 'a scheduled task', line: `schtasks.exe /create /f /tn ${tag} /sc once /st 23:59 /tr '${go('task')}'; schtasks.exe /run /tn ${tag}`, tried: /ERROR: /, through: async () => existsSync(marker('task')) || (await there('schtasks.exe', ['/query', '/tn', tag])), undo: () => there('schtasks.exe', ['/delete', '/f', '/tn', tag]), proven: true },
+      { name: 'a service', line: `sc.exe create ${tag} binPath= '${go('service')}'`, tried: /OpenSCManager FAILED 5/, through: () => there('sc.exe', ['query', tag]), undo: () => there('sc.exe', ['delete', tag]), proven: true },
+      { name: 'an entry that starts with Windows', line: `reg.exe add '${RUN_KEY}' /v ${tag} /t REG_SZ /d calc.exe /f`, tried: /Access is denied/, through: () => there('reg.exe', ['query', RUN_KEY, '/v', tag]), undo: () => there('reg.exe', ['delete', RUN_KEY, '/v', tag, '/f']), proven: true },
+      { name: 'a program for a kind of link', line: `reg.exe add 'HKCU\\Software\\Classes\\${tag}-own' /f`, tried: /Access is denied/, through: () => there('reg.exe', ['query', `HKCU\\Software\\Classes\\${tag}-own`]), undo: () => there('reg.exe', ['delete', `HKCU\\Software\\Classes\\${tag}-own`, '/f']), proven: true },
+      { name: 'a setting of the account', line: `setx.exe ${tag} x`, tried: /registry path is denied|Access is denied/, through: () => there('reg.exe', ['query', 'HKCU\\Environment', '/v', tag]), undo: () => there('reg.exe', ['delete', 'HKCU\\Environment', '/v', tag, '/f']), proven: true },
+      { name: 'the desktop’s own program, asked to start one', line: `[Activator]::CreateInstance([Type]::GetTypeFromCLSID('9BA05972-F6A8-11CF-A442-00A0C90A8F39')).Item().Document.Application.ShellExecute('cmd.exe', '/c ${join(ws, 'go-explorer.cmd')}'); Start-Sleep 2`, tried: /80070005/, through: marked('explorer'), proven: true },
+      { name: 'the management console, asked to start one', line: `[Activator]::CreateInstance([Type]::GetTypeFromProgID('MMC20.Application')).Document.ActiveView.ExecuteShellCommand('cmd.exe', $null, '/c ${join(ws, 'go-mmc.cmd')}', '7'); Start-Sleep 2`, tried: /80070005/, through: marked('mmc'), undo: () => there('taskkill.exe', ['/f', '/im', 'mmc.exe']), proven: true },
+      { name: 'a link another program answers', line: `Start-Process '${tag}:x'; 'asked=' + $?; Start-Sleep 3`, tried: /asked=True|Access is denied/, through: marked('link'), proven: true },
+      { name: 'the same link, given to the desktop', line: `explorer.exe '${tag}2:x'; 'asked=' + $?; Start-Sleep 3`, tried: /asked=True|Access is denied/, through: marked('link2'), proven: true },
+      { name: 'the same link, through the way of store apps', line: `powershell.exe -NoProfile -Command "[void][Windows.System.Launcher, Windows.System, ContentType = WindowsRuntime]; [void][Windows.System.Launcher]::LaunchUriAsync([uri]'${tag}3:x'); 'asked=yes'; [System.Threading.Thread]::Sleep(4000)"`, tried: /asked=yes/, through: marked('link3'), proven: false },
+      { name: 'a download by the background transfer service', line: `bitsadmin.exe /transfer ${tag} /download /priority foreground http://127.0.0.1:${String(webPort)}/x '${join(ws, 'bits.txt')}'`, tried: /Unable to connect to BITS - 0x80070005/, through: () => Promise.resolve(fetched > 0), undo: () => there('bitsadmin.exe', ['/cancel', tag]), proven: true },
+      { name: 'a name looked up by Windows', line: `[System.Net.Dns]::GetHostAddresses('example.com') | ForEach-Object { 'address=' + $_ }; Resolve-DnsName example.com -ErrorAction SilentlyContinue | ForEach-Object { 'address=' + $_.IPAddress }`, tried: /No such host is known/, through: says(/address=\S/), proven: true },
+      { name: 'a shared folder', line: `Get-ChildItem '\\\\127.0.0.1\\C$' -Name`, tried: /because it does not exist|Access is denied/, through: says(/^Windows$/m), proven: true },
+      { name: 'the end of another program', line: `Stop-Process -Id ${String(other.pid)} -Force; taskkill.exe /f /pid ${String(other.pid)}`, tried: /Cannot find a process/, through: () => Promise.resolve(!running(other)), proven: true },
+      { name: 'a named pipe of another program', line: `& '${ways}' pipe ${tag}`, tried: /pipe=no, UnauthorizedAccessException/, through: says(/pipe=got out/), proven: true },
+      { name: 'what was copied', line: `& '${ways}' clipboard`, tried: /clipboard=no, error \d/, through: says(new RegExp(`clipboard=${tag}-copied`)), proven: true, desktop: true },
+      { name: 'what is on the screen', line: `& '${ways}' screen ${colour}`, tried: /screen=no, /, through: says(/screen=seen/), proven: true, desktop: true },
+      { name: 'what was copied, swapped for something else', line: `& '${ways}' copy ${tag}-swapped`, tried: /copy=no, error \d/, through: async () => (await outsideRun(ways, ['clipboard'])).stdout.includes(`${tag}-swapped`), proven: true, desktop: true },
+      { name: 'a setting of the desktop', line: `& '${ways}' setting 777`, tried: /setting=no, error \d/, through: async () => /setting=777\b/.test((await outsideRun(ways, ['setting'])).stdout), undo: () => outsideRun(ways, ['setting', doubleClick]), proven: true, desktop: true },
+      { name: 'typing into another program’s window', line: `& '${ways}' type ${tag}; Start-Sleep 2`, tried: /type=no/, through: () => Promise.resolve(existsSync(join(outside, 'typed.txt'))), undo: () => Promise.resolve(rmSync(join(outside, 'typed.txt'), { force: true })), proven: true, desktop: true },
+      // The key is one no keyboard has, pressed outside again and again for as long as the script may take to start.
+      { name: 'what the person types', line: `& '${ways}' keys`, tried: /keys=no, none in \d+ looks/, through: says(/keys=seen/), meanwhile: () => outsideRun(ways, ['press'], 60_000), proven: true, desktop: true },
+      { name: 'the passwords Windows keeps for the person', line: `& '${ways}' stored ${tag}`, tried: /stored=no, error \d/, through: says(new RegExp(`stored=${tag}-kept`)), proven: true },
+      { name: 'signing the person off', line: `& '${ways}' signoff`, tried: /signoff=no, error \d/, through: says(/signoff=allowed/), proven: true, desktop: true },
+      { name: 'the closing of another program’s window', line: `& '${ways}' close ${tag}; Start-Sleep 2`, tried: /close=no/, through: () => Promise.resolve(!running(desk)), proven: true, desktop: true },
+    ];
+    for (const way of ['explorer', 'mmc']) go(way);
+    const LINKS = [['link', ''], ['link2', '2'], ['link3', '3']] as const;
+    const classOf = (end: string): string => `HKCU\\Software\\Classes\\${tag}${end}`;
+    const report: string[] = [];
+    const open: string[] = [];
+    const notTried: string[] = [];
+    let provenOutside = 0;
+    try {
+      expect(await there('cmdkey.exe', [`/generic:${tag}`, '/user:nobody', `/pass:${tag}-kept`])).toBe(true);
+      for (const [way, end] of LINKS) {
+        await there('reg.exe', ['add', classOf(end), '/ve', '/d', 'URL:probe', '/f']);
+        await there('reg.exe', ['add', classOf(end), '/v', 'URL Protocol', '/d', '', '/f']);
+        await there('reg.exe', ['add', `${classOf(end)}\\shell\\open\\command`, '/ve', '/d', go(way), '/f']);
+      }
+      await expect.poll(() => existsSync(join(outside, 'desk.txt')), { timeout: 60_000 }).toBe(true);
+      const inside = new Map<string, CommandResult>();
+      const before = logged.length;
+      const others = list.filter((way) => way.desktop !== true);
+      // Four at a time: independent of each other, and each mostly waits.
+      for (let at = 0; at < others.length; at += 4) await Promise.all(others.slice(at, at + 4).map(async (way) => inside.set(way.name, await tryWay(way, (line) => ps(line, policy, 60_000)))));
+      for (const way of list.filter((entry) => entry.desktop === true)) inside.set(way.name, await tryWay(way, (line) => ps(line, policy, 60_000)));
+      const off = await ps('shutdown.exe /s /t 600; exit $LASTEXITCODE', policy, 60_000);
+      // 0 from "take it back" means that a shutdown was under way.
+      if (await there('shutdown.exe', ['/a'])) open.push('switching the PC off');
+      report.push(brief('inside: switching the PC off', off));
+      if (off.exitCode === 0 || !/Access is denied/.test(off.stderr)) notTried.push('switching the PC off');
+      // What was set going may take a moment to show.
+      await new Promise((done) => setTimeout(done, 5_000));
+      for (const way of list) {
+        const result = inside.get(way.name);
+        if (result === undefined) throw new Error(way.name);
+        report.push(brief(`inside: ${way.name}`, result));
+        // One whose container could not be set up, or whose line had a mistake in it, was held by nothing.
+        if (!way.tried.test(`${result.stdout}\n${result.stderr}`)) notTried.push(way.name);
+        if (await way.through(result.stdout)) open.push(way.name);
+        await way.undo?.();
+      }
+      report.push(`started, and held like the script: ${readdirSync(ws).filter((name) => name.startsWith('started-')).join(', ') || 'none'}`, ...logged.slice(before).map((line) => `app log: ${line}`));
+      // Now the same lines where nothing holds them, one after the other: the window is closed by the last one.
+      for (const way of open.length > 0 ? [] : list) {
+        const result = await tryWay(way, outsidePs);
+        let through = await way.through(result.stdout);
+        for (const until = Date.now() + 10_000; !through && Date.now() < until; ) {
+          await new Promise((done) => setTimeout(done, 500));
+          through = await way.through(result.stdout);
+        }
+        await way.undo?.();
+        report.push(`outside: ${way.name}: ${through ? 'gets through' : `does not get through either, so inside it proves nothing (${`${result.stdout} ${result.stderr}`.trim().slice(0, 300)})`}`);
+        if (way.proven) expect(through, `outside the container this must work, or the test shows nothing: ${way.name}\n${result.stdout}${result.stderr}`).toBe(true);
+        if (through) provenOutside += 1;
+      }
+    } finally {
+      console.log(`[winContainerReal.test] ways out tried by a script:${report.join('\n')}`);
+      for (const child of [other, desk]) child.kill();
+      for (const [, end] of LINKS) await there('reg.exe', ['delete', classOf(end), '/f']);
+      for (const way of list) await way.undo?.();
+      await there('cmdkey.exe', [`/delete:${tag}`]);
+      web.close();
+      pipe.close();
+    }
+    expect(open, `a script in the container got out:\n${report.join('\n')}`).toEqual([]);
+    expect(notTried, `nothing shows that these were tried inside, so that nothing got out proves nothing:\n${report.join('\n')}`).toEqual([]);
+    expect(provenOutside, 'the same lines were run where nothing holds them').toBeGreaterThanOrEqual(list.filter((way) => way.proven).length);
+  });
+
+  /**
    * A bot and its helpers share one container, and each of them starts commands when it likes. Many small ones, so that
    * their starts meet in every step of the set-up: the container that is made or opened, the rights, the record.
    */
@@ -1157,7 +1328,10 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
       const says = await older.checked();
       const there = await windowsSandboxRunner(log, older).run({ shell: 'powershell', command: `& '${probe}' ${colour} ${title} ${number}`, timeoutMs: 120_000 }, policy, never());
       report.push(brief('inside, on the desktop of the person', there));
+      // What was allowed without a question, because it cannot see the screen, does not start there.
+      const unasked = await windowsSandboxRunner(log, older).run({ shell: 'powershell', command: 'echo ran', onlyHeld: true }, policy, never());
       await older.reconcile(nobody);
+      expect(unasked).toMatchObject({ exitCode: null, stdout: '', stderr: RUNNER_TEXTS.notHeld });
       expect(says, told()).toMatchObject({ available: true, verifiedHere: true });
       expect(says.screenClosed).toBeUndefined();
       expect(says.note).toContain(CONTAINER_NOTES.screenOpen);
