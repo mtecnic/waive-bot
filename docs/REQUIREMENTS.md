@@ -1806,4 +1806,6 @@ The change above left three places where a program could start outside the conta
 
 **Requirement whose status changed:** none.
 
+**Runs on 2026-12-28,** on one Linux machine: both type checks, lint and `npm run build` clean. As on the CI machine, where Linux makes no container: 11,308 unit tests passed, 118 skipped, 2 marked to do; 319 end-to-end tests passed, 17 skipped. With the Linux container: 11,324 and 322 passed, 102 and 14 skipped. `npm run evals` 11 passed. **Not tried:** a Windows PC by hand, a real browser opened on a Linux desktop, and macOS. What the tests show on Windows, the CI job does.
+
 **Existing tests changed.** The stand-ins for the Windows container in three test files answer the new question too, and one test in `hostProbeWindows.test.ts` gives its answers there instead of at the old one, because add-ons and coding programs now ask that. In `test/e2e/harness.ts` a test can have pages opened for real. None was skipped or removed.
