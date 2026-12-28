@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { CONTAINED_CWD_EXIT, CONTAINED_SHELL_TROUBLE, MODULE_CHECK_BUDGET_MS, MODULE_CHECK_MAX_FOLDERS, containedCwdMarker, containedDiagnosticLines, containedPowershellDiagnostics, containedPowershellPrelude, createProbe, createPythonFinder, detectTools, findShell, isStorePlaceholder, isWslLauncher, NOT_REALLY_THERE_EXIT, POWERSHELL_UTF8_PRELUDE, psQuote, findPythonHomes, hostAsk, launcherStarts, LOOK_AGAIN_MS, namesPython, WORK_DRIVE_COMMANDS } from '../../src/agent-host/sandbox/interpreters';
+import { describe, expect, it, vi } from 'vitest';
+import { CONTAINED_CWD_EXIT, CONTAINED_SHELL_TROUBLE, MODULE_CHECK_BUDGET_MS, MODULE_CHECK_MAX_FOLDERS, containedCwdMarker, containedDiagnosticLines, containedPowershellDiagnostics, containedPowershellPrelude, createProbe, createPythonFinder, detectTools, findShell, isStorePlaceholder, isWslLauncher, NOT_REALLY_THERE_EXIT, POWERSHELL_UTF8_PRELUDE, psQuote, findPythonHomes, hostAsk, launcherStarts, LOOK_AGAIN_MS, namesPython, RUN_AGAIN_MS, timesCutShort, WORK_DRIVE_COMMANDS } from '../../src/agent-host/sandbox/interpreters';
 import type { Probe } from '../../src/agent-host/sandbox/interpreters';
 
 const fakeProbe = (found: Record<string, string>): Probe => (name) => Promise.resolve(found[name] ?? null);
@@ -69,6 +69,36 @@ describe('createProbe (P-215, P-219)', () => {
     expect(isWslLauncher('C:\\WINDOWS\\system32\\bash.exe')).toBe(true);
     expect(isWslLauncher('C:\\Program Files\\Git\\bin\\bash.exe')).toBe(false);
     expect(isStorePlaceholder('C:\\Users\\o\\AppData\\Local\\Microsoft\\WindowsApps\\python3.exe')).toBe(true);
+  });
+
+  it('a run that did not come to its end says nothing about the program: it is tried again, but not at every look', async () => {
+    const real = performance.now.bind(performance);
+    let later = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => real() + later);
+    try {
+      const ends = [null, null, 0];
+      let runs = 0;
+      const probe = createProbe({
+        platform: 'linux',
+        env: { PATH: '/usr/bin' },
+        isFile: () => Promise.resolve(true),
+        run: () => Promise.resolve({ exitCode: ends[runs++] as number | null }),
+      });
+      for (const expected of [1, 2]) {
+        const before = timesCutShort();
+        expect(await probe('git')).toBeNull();
+        expect(await probe('git')).toBeNull();
+        expect(timesCutShort()).toBe(before + 2);
+        expect(runs).toBe(expected);
+        later += RUN_AGAIN_MS;
+      }
+      expect(await probe('git')).toBe('/usr/bin/git');
+      later += RUN_AGAIN_MS;
+      expect(await probe('git')).toBe('/usr/bin/git');
+      expect(runs).toBe(3);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('believes a program exists only after it ran and exited 0, and asks each name once', async () => {

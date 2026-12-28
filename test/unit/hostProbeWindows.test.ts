@@ -29,6 +29,8 @@ const world = vi.hoisted(() => ({
   files: new Set<string>(),
   /** Every start outside a container: the program, and the PATH it was given. */
   started: [] as { file: string; path: string; env: Record<string, string>; args: readonly string[]; cwd: string }[],
+  /** How each start ends. Null: it was stopped, because it took too long. */
+  exitCode: 0 as number | null,
   shells: [] as (() => Promise<{ file: string } | null>)[],
   /** Folders on a network drive that gives no answer for now. */
   silent: new Set<string>(),
@@ -62,7 +64,7 @@ vi.mock('../../src/agent-host/sandbox/proc', async (original) => ({
   spawnBounded: (spec: { file: string; args: string[]; cwd: string; env: Record<string, string> }) => {
     world.started.push({ file: spec.file, path: spec.env['PATH'] ?? spec.env['Path'] ?? '', env: spec.env, args: spec.args, cwd: spec.cwd });
     const stdout = spec.args.some((arg) => arg.includes('sys.base_prefix')) ? `${PYTHON}\r\n` : '';
-    return Promise.resolve({ exitCode: 0, stdout, stderr: '', truncated: false, timedOut: false, cancelled: false, durationMs: 1 });
+    return Promise.resolve({ exitCode: world.exitCode, stdout, stderr: '', truncated: false, timedOut: world.exitCode === null, cancelled: false, durationMs: 1 });
   },
 }));
 
@@ -131,6 +133,7 @@ function policy(): SandboxPolicy {
 beforeEach(() => {
   dir = makeTempDir('wb-host-probe-win-');
   world.started.length = 0;
+  world.exitCode = 0;
   const names = ['pwsh', 'powershell', 'git', 'node', 'python3', 'python', 'py'];
   world.files = new Set([...names.map((name) => `${BOT}\\bin\\${name}.exe`), ...names.filter((name) => name !== 'py').map((name) => `${TOOLS}\\${name}.exe`), `${PYTHON}\\Lib\\os.py`, `${PYTHON}\\python.exe`]);
   world.silent.clear();
@@ -171,6 +174,19 @@ describe('what Windows starts outside the container to find out what works', () 
     known?.([BOT]);
     expect((await found)?.file).toBe(`${TOOLS}\\pwsh.exe`);
     expect(startedFiles()).toEqual([`${TOOLS}\\pwsh.exe`]);
+  });
+
+  it('a PowerShell that took too long to start is told apart from one that is not there', async () => {
+    const look = (): Promise<unknown> | undefined => {
+      createHostWindowsContainer({ helperPath: 'C:\\app\\waivebot-run.exe', dataDir: dir, homeDir: dir, log }, ['pwsh']);
+      return world.shells[0]?.();
+    };
+    world.exitCode = null;
+    expect(await look()).toBe('cut');
+    expect(startedFiles()).toEqual([`${TOOLS}\\pwsh.exe`]);
+    world.files.delete(`${TOOLS}\\pwsh.exe`);
+    vi.stubEnv('PATHEXT', '.exe;.com');
+    expect(await look()).toBeNull();
   });
 
   it('an answer that main never gives is no "there is no PowerShell": the look goes on until the folders are known', async () => {

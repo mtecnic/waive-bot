@@ -729,14 +729,15 @@ export function parseTreePids(stdout: string): [number, number] | null {
 
 /**
  * Whether the test settled the question. A container in force always is that. A "no" is one only when each proof gave
- * its line, and one of them failed, or the last two (what stopping leaves running, and the shell) came to their end as
- * well. A helper that was held back or ended half-way through has said nothing about this PC.
+ * its line, and one of them failed, or the last two came to their end as well: what stopping leaves running, and the
+ * shell, of which at least one was seen to fail. A helper that was held back or ended half-way through has said nothing
+ * about this PC.
  */
 export function settles(facts: SelfTestFacts, available: boolean): boolean {
   if (available) return true;
   if (!PROOFS.every((proof) => facts.lines.has(proof.name))) return false;
   const failed = PROOFS.some((proof) => facts.lines.get(proof.name)?.pass === false) || facts.listenerConnections > 0 || (facts.tree?.survivors.length ?? 0) > 0;
-  return failed || (facts.tree !== null && facts.shellCut !== true);
+  return failed || (facts.tree !== null && facts.shellsTried.length > 0 && facts.shellCut !== true);
 }
 
 /** Everything the probe found out, before it is turned into capabilities. */
@@ -753,7 +754,7 @@ export interface SelfTestFacts {
   /** The shell that ran a command inside the container, or null when none did. */
   shell: string | null;
   /** The shells that were tried. */
-  /** Whether a shell was not seen to its own end: out of time, or the helper did not start it. */
+  /** Whether a shell was not seen to its own end: out of time, also when it was looked for, or the helper did not start it. */
   shellCut?: boolean;
   shellsTried: string[];
   /** What went wrong outside the proofs themselves (the helper said something, a step threw), for the log and the note. */
@@ -1273,8 +1274,10 @@ export async function onADeskThatWorks<T extends { answer: ContainerAnswer; comp
   const own = await check('own');
   if (own.answer.capabilities.available || !own.complete) return own;
   const persons = await check('person');
-  // What is said about a container that is not used either way is what was found the way it is meant to be.
-  return persons.answer.capabilities.available ? persons : own;
+  if (persons.answer.capabilities.available) return persons;
+  // What is said about a container that is not used either way is what was found the way it is meant to be. It is
+  // settled only when both are: on some computers the container works on the person's desktop alone.
+  return persons.settled === false ? { ...own, settled: false } : own;
 }
 
 /**
@@ -1300,9 +1303,9 @@ const SHELL_PROOF_COMMAND = `${containedPowershellDiagnostics()}'ok' | Set-Conte
 
 /**
  * `shells` are looked up one at a time, in order, and only as far as needed: finding out that a PowerShell is
- * installed means starting it, which costs a second or more.
+ * installed means starting it, which costs a second or more. 'cut': that start did not come to its end.
  */
-export function createWindowsContainer(options: WindowsContainerOptions, shells: readonly (() => Promise<ShellCandidate | null>)[]): WindowsContainer {
+export function createWindowsContainer(options: WindowsContainerOptions, shells: readonly (() => Promise<ShellCandidate | null | 'cut'>)[]): WindowsContainer {
   // Paths that are only ever touched on the disk are put together with the system's own rules (`join`,
   // `dirname`), which on Windows are the Windows ones. The decisions about paths further up use `win32` by name,
   // so that they can be tested, with Windows paths, on any system.
@@ -1697,7 +1700,8 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
     try {
       for (const find of shells) {
         const candidate = await timed(`looking for the ${tried.length === 0 ? 'first' : 'next'} shell on this PC`, find);
-        if (candidate === null) continue;
+        if (candidate === 'cut') cut = true;
+        if (candidate === null || candidate === 'cut') continue;
         tried.push(candidate.name);
         const nonce = randomBytes(8).toString('hex');
         const proofFile = join(workspace, SHELL_PROOF_FILE);

@@ -11,7 +11,7 @@ import { baseHostEnv, buildChildEnv } from './env';
 import { botFoldersNow, timesUnknown } from './botFolders';
 import { createHostProbe, liesOutside, outsideBotFolders, withoutBotFolders } from './hostProbe';
 import { gitHardeningConfigEnv } from './hostProgram';
-import { containedCwdMarker, containedPowershellPrelude, createPythonFinder, detectTools, findShell, hostAsk, namesPython, POWERSHELL_NAMES, powershellAt } from './interpreters';
+import { containedCwdMarker, containedPowershellPrelude, createPythonFinder, detectTools, findShell, hostAsk, namesPython, POWERSHELL_NAMES, powershellAt, timesCutShort } from './interpreters';
 import type { FoundShell, Probe } from './interpreters';
 import { DEFAULT_MAX_STDERR_BYTES, DEFAULT_MAX_STDOUT_BYTES, HARD_MAX_TIMEOUT_MS, spawnBounded } from './proc';
 import type { SpawnSpec } from './proc';
@@ -674,12 +674,12 @@ export function createHostWindowsContainer(options: WindowsContainerOptions, nam
     names.map((name) => async () => {
       let file: string | null;
       for (;;) {
-        const before = timesUnknown();
+        const [before, cutBefore] = [timesUnknown(), timesCutShort()];
         file = await probe(name);
-        if (file !== null || timesUnknown() === before) break;
+        if (file !== null) break;
+        if (timesUnknown() === before) return timesCutShort() === cutBefore ? null : 'cut';
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
-      if (file === null) return null;
       const shell = powershellAt(file, CONTAINED_POWERSHELL_FLAGS);
       return { name, file, argsFor: (command, where) => shell.argsFor(containedPowershellPrelude(where.cwd, where.workspaceRoot, where.nonce) + command) };
     }),

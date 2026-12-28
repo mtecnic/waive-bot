@@ -461,6 +461,15 @@ export function isStorePlaceholder(file: string): boolean {
 /** The exit code of the Microsoft Store `python` placeholder ("Python was not found"), and of cmd for a missing program. */
 export const NOT_REALLY_THERE_EXIT = 9009;
 
+/** How long a run that did not come to its end stands for the next ones. */
+export const RUN_AGAIN_MS = 60_000;
+let cutShort = 0;
+
+/** How often a look passed over a file because its run did not come to an end. "There is none" after this has gone up says nothing about the computer. */
+export function timesCutShort(): number {
+  return cutShort;
+}
+
 export interface ProbeOptions {
   platform: NodeJS.Platform;
   /** Only PATH and PATHEXT are read. */
@@ -536,6 +545,8 @@ async function isExecutableFile(file: string, platform: NodeJS.Platform): Promis
  * Each file is run once, and an answer holds as long as the probe does, but
  * only while its place is still `trusted`: a place can become a bot's in
  * between. "Nothing found" is looked up again when a file was passed over.
+ * A file that did not come to an end when it was run (a slow start, a
+ * scanner) is run once more, but not within `RUN_AGAIN_MS`.
  */
 export function createProbe(options: ProbeOptions): Probe {
   const { platform, env } = options;
@@ -557,11 +568,11 @@ export function createProbe(options: ProbeOptions): Probe {
     });
   interface Look {
     file: string | null;
-    /** A file was left out because of where it lies: another look may end otherwise. */
+    /** A file was left out because of where it lies, or because its run did not come to an end: another look may end otherwise. */
     passedOver: boolean;
   }
   const looks = new Map<string, Promise<Look>>();
-  const runs = new Map<string, Promise<{ exitCode: number | null }>>();
+  const runs = new Map<string, { ended: Promise<{ exitCode: number | null }>; until?: number }>();
   const trusted = async (file: string): Promise<boolean> => options.trusted === undefined || (await options.trusted(file));
 
   const look = async (name: string): Promise<Look> => {
@@ -578,11 +589,17 @@ export function createProbe(options: ProbeOptions): Probe {
           continue;
         }
         let ran = runs.get(candidate);
-        if (ran === undefined) {
-          ran = run(candidate, noopArgs(name));
+        if (ran === undefined || (ran.until !== undefined && performance.now() >= ran.until)) {
+          ran = { ended: run(candidate, noopArgs(name)) };
           runs.set(candidate, ran);
         }
-        if ((await ran).exitCode === 0) return { file: candidate, passedOver };
+        const { exitCode } = await ran.ended;
+        if (exitCode === 0) return { file: candidate, passedOver };
+        if (exitCode === null) {
+          ran.until ??= performance.now() + RUN_AGAIN_MS;
+          passedOver = true;
+          cutShort += 1;
+        }
         // 9009 and every other failure: the file is there, the program is not.
       }
     }
