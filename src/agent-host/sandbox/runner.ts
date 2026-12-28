@@ -224,6 +224,8 @@ interface RestrictedRunner extends CommandRunner {
  */
 export function restrictedProcessRunner(log: Log, platform: NodeJS.Platform = process.platform, extraEnv?: Readonly<Record<string, string>>): RestrictedRunner {
   const host = createHost(platform);
+  // One object for as long as the answer is the same one, so that saying it again is not a change.
+  let said: RunnerCapabilities | undefined;
 
   const capabilities = async (): Promise<RunnerCapabilities> => {
     // Having found a shell means it was run and exited 0 (see createProbe): availability is measured, not assumed.
@@ -233,7 +235,8 @@ export function restrictedProcessRunner(log: Log, platform: NodeJS.Platform = pr
     } catch (err) {
       log('restricted runner probe failed', err);
     }
-    return {
+    if (said?.available === available) return said;
+    said = {
       kind: 'restricted-process',
       available,
       fsWriteConfined: false,
@@ -250,6 +253,7 @@ export function restrictedProcessRunner(log: Log, platform: NodeJS.Platform = pr
         ? 'Commands run as ordinary programs on this computer. They start in the bot’s folder with a time limit and without your saved keys, but nothing stops a command from reading or changing other files or using the internet. So every command asks you first, and scheduled tasks cannot run commands.'
         : 'Commands cannot be run on this computer: no usable shell was found.',
     };
+    return said;
   };
 
   return {
@@ -925,11 +929,13 @@ export function createCommandRunner(options: CommandRunnerOptions): CommandRunne
     const reason = platform === 'linux' ? 'This computer does not allow the protective container for commands.' : measured.note;
     log(`the command container is not usable here; commands will run uncontained and each will ask. ${reason}`);
     const runner = plainRunner();
+    let last: { own: RunnerCapabilities; said: RunnerCapabilities } | undefined;
     return {
       runner,
       async capabilities() {
         const own = await runner.capabilities();
-        return { ...own, note: `${reason} ${own.note}`, fallbackReason: reason };
+        if (last?.own !== own) last = { own, said: { ...own, note: `${reason} ${own.note}`, fallbackReason: reason } };
+        return last.said;
       },
     };
   };
