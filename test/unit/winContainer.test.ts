@@ -31,6 +31,7 @@ import {
   moreFolders,
   NOT_PREPARED,
   olderContainers,
+  onADeskThatWorks,
   parseRegistry,
   parseRemembered,
   parseSelfTest,
@@ -241,6 +242,7 @@ describe('the request file', () => {
     timeoutMs: 120_000,
     protectedRoots: FOLDERS.protectedRoots,
     announceReady: false,
+    desk: 'own',
     sealDir: 'C:\\Data\\win-container\\seals',
     closedFile: 'C:\\Data\\win-container\\requests\\ab12.closed',
     ...over,
@@ -265,7 +267,9 @@ describe('the request file', () => {
       network: 'none',
       protectedRoots: FOLDERS.protectedRoots,
       announceReady: false,
+      desk: 'own',
     });
+    expect(buildHelperRequest(input({ desk: 'person' })).desk).toBe('person');
     // No Deny entries: Windows does not honour one that names a container. The request has no field for them.
     expect(Object.keys(request).filter((name) => /deny/i.test(name))).toEqual([]);
     // The helper's own limit is only a backstop behind the app's, which is the one that reports a timeout.
@@ -357,13 +361,63 @@ describe('what the helper says', () => {
   });
 });
 
-const ALL_PASS = `selftest:helper:pass:${HELPER_VERSION}\nselftest:write-inside:pass\nselftest:write-outside:pass:UnauthorizedAccessException\nselftest:read-canary:pass:UnauthorizedAccessException\nselftest:loopback:pass:socket error 10013\nselftest:child-exit:pass\nselftest:write-inside-seen:pass\nselftest:write-outside-absent:pass\n`;
-const facts = (over: Partial<SelfTestFacts> = {}, stdout = ALL_PASS): SelfTestFacts => ({ helperFound: true, lines: parseSelfTest(stdout), listenerConnections: 0, tree: { pids: [4120, 5332], survivors: [] }, shell: 'pwsh', shellsTried: ['pwsh'], ...over });
+const ALL_PASS = `selftest:helper:pass:${HELPER_VERSION}\nselftest:write-inside:pass\nselftest:write-outside:pass:UnauthorizedAccessException\nselftest:read-canary:pass:UnauthorizedAccessException\nselftest:loopback:pass:socket error 10013\nselftest:child-exit:pass\nselftest:write-inside-seen:pass\nselftest:write-outside-absent:pass\nselftest:desk:pass\n`;
+const facts = (over: Partial<SelfTestFacts> = {}, stdout = ALL_PASS): SelfTestFacts => ({ helperFound: true, desk: 'own', lines: parseSelfTest(stdout), listenerConnections: 0, tree: { pids: [4120, 5332], survivors: [] }, shell: 'pwsh', shellsTried: ['pwsh'], ...over });
 const without = (name: string, replacement = ''): string => ALL_PASS.replace(new RegExp(`selftest:${name}:pass[^\\n]*\\n`), replacement);
 
 describe('capabilities from the self-test', () => {
+  it('the app expects the version the helper in this repository says it is', () => {
+    const source = readFileSync(join(__dirname, '../../native/waivebot-run/WaivebotRun.cs'), 'utf8');
+    expect(/ Version = "([^"]*)"/.exec(source)?.[1]).toBe(HELPER_VERSION);
+  });
+
   it('every proof passed and a shell ran inside: the container is in force, and each claim is its own proof', () => {
-    expect(capabilitiesFromSelfTest(facts())).toEqual({ kind: 'windows-sandbox', available: true, fsWriteConfined: true, fsReadDenied: true, networkOff: true, networkAllowlist: false, processTreeKill: true, verifiedHere: true, note: CONTAINER_NOTES.ok });
+    expect(capabilitiesFromSelfTest(facts())).toEqual({ kind: 'windows-sandbox', available: true, fsWriteConfined: true, fsReadDenied: true, networkOff: true, networkAllowlist: false, processTreeKill: true, verifiedHere: true, note: CONTAINER_NOTES.ok, screenClosed: true });
+  });
+
+  it('a screen that is not shown to be closed to commands is said, and changes no other claim', () => {
+    for (const said of ['selftest:desk:fail:the screen can be read from Service-0x0-1\n', '']) {
+      const { screenClosed, ...others } = capabilitiesFromSelfTest(facts());
+      expect(screenClosed).toBe(true);
+      const answer = capabilitiesFromSelfTest(facts({}, without('desk', said)));
+      expect(answer, said).toEqual({ ...others, note: `${CONTAINER_NOTES.ok} ${CONTAINER_NOTES.screenOpen}` });
+    }
+    // Both things a PC can lack are told, and nothing about the screen of a container that is not in force.
+    const both = capabilitiesFromSelfTest(facts({}, `${without('desk')}selftest:devices:fail:NUL r=5 w=5 rw=5\n`));
+    expect(both).toMatchObject({ available: true, nulDeviceClosed: true, note: `${CONTAINER_NOTES.ok} ${CONTAINER_NOTES.screenOpen} ${CONTAINER_NOTES.nulClosed}` });
+    expect(both.screenClosed).toBeUndefined();
+    expect(capabilitiesFromSelfTest(facts({ shell: null })).screenClosed).toBeUndefined();
+    // Nor is it ever closed on the person's own desktop, whatever the program found: with nobody at the screen (a
+    // service, a sign-in from afar) that desktop shows nothing either.
+    const persons = capabilitiesFromSelfTest(facts({ desk: 'person' }));
+    expect(persons.screenClosed).toBeUndefined();
+    expect(persons).toMatchObject({ available: true, note: `${CONTAINER_NOTES.ok} ${CONTAINER_NOTES.screenOpen}` });
+  });
+
+  it('the check is made on a desktop of the program’s own, and on the person’s only where the container is not to be had otherwise', async () => {
+    const works: ContainerAnswer = { capabilities: capabilitiesFromSelfTest(facts()), shell: null, aboveVisible: false, desk: 'own' };
+    const fails: ContainerAnswer = { ...works, capabilities: capabilitiesFromSelfTest(facts({ tree: null })) };
+    const result = (answer: ContainerAnswer, complete = true) => ({ answer, complete });
+    let tried: string[] = [];
+    const decide = (own: ReturnType<typeof result>, person: ReturnType<typeof result>) => {
+      tried = [];
+      return onADeskThatWorks((desk) => {
+        tried.push(desk);
+        return Promise.resolve(desk === 'own' ? own : person);
+      });
+    };
+    const [own, person] = [result(works), result({ ...works, desk: 'person' })];
+    expect(await decide(own, person)).toBe(own);
+    expect(tried).toEqual(['own']);
+    const failed = result(fails);
+    expect(await decide(failed, person)).toBe(person);
+    expect(tried).toEqual(['own', 'person']);
+    // Neither: what is said is what the first found.
+    expect(await decide(failed, result({ ...fails, desk: 'person' }))).toBe(failed);
+    // One that could not be made at all says nothing about the desktop.
+    const broken = result(fails, false);
+    expect(await decide(broken, person)).toBe(broken);
+    expect(tried).toEqual(['own']);
   });
 
   it('a NUL device that is closed inside is said, to the owner and in the answer, and changes no claim; one that was not measured is not', () => {
@@ -384,7 +438,7 @@ describe('capabilities from the self-test', () => {
     expect(capabilitiesFromSelfTest(facts({ tree: null }, ALL_PASS + closed)).nulDeviceClosed).toBeUndefined();
     // Two answers that differ only in this are not the same answer: the app tells whoever listens.
     const shell = { name: 'pwsh', file: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', size: 1, modifiedMs: 1 };
-    expect(sameAnswer({ capabilities: answer, shell, aboveVisible: false }, { capabilities: capabilitiesFromSelfTest(facts()), shell, aboveVisible: false })).toBe(false);
+    expect(sameAnswer({ capabilities: answer, shell, aboveVisible: false, desk: 'own' }, { capabilities: capabilitiesFromSelfTest(facts()), shell, aboveVisible: false, desk: 'own' })).toBe(false);
   });
 
   it('without the helper nothing is claimed', () => {
@@ -823,8 +877,8 @@ describe('the environment of a contained program', () => {
 describe('the check that is remembered between starts', () => {
   const IDENTITY: CheckIdentity = { helper: 'ab'.repeat(32), helperVersion: HELPER_VERSION, windows: '10.0.26100', arch: 'x64', appVersion: '0.1.0' };
   const SHELL = { name: 'pwsh', file: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', size: 290_000, modifiedMs: 1_760_000_000_000 };
-  const OK: ContainerAnswer = { capabilities: capabilitiesFromSelfTest(facts()), shell: SHELL, aboveVisible: false };
-  const FAILED: ContainerAnswer = { capabilities: capabilitiesFromSelfTest(facts({ shell: null, shellsTried: ['pwsh', 'powershell'] })), shell: null, aboveVisible: false };
+  const OK: ContainerAnswer = { capabilities: capabilitiesFromSelfTest(facts()), shell: SHELL, aboveVisible: false, desk: 'own' };
+  const FAILED: ContainerAnswer = { capabilities: capabilitiesFromSelfTest(facts({ shell: null, shellsTried: ['pwsh', 'powershell'] })), shell: null, aboveVisible: false, desk: 'own' };
   const there = (): { size: number; modifiedMs: number } => ({ size: SHELL.size, modifiedMs: SHELL.modifiedMs });
 
   it('is used when the helper, Windows, the app and the shell are what they were', () => {
@@ -864,6 +918,10 @@ describe('the check that is remembered between starts', () => {
       { ...record, capabilities: { ...CONTAINER_CHECKING } },
       { ...record, capabilities: { ...FAILED.capabilities, fallbackReason: 'x' }, shell: null },
       { ...record, shell: { name: 'pwsh', file: 7 } },
+      { ...record, desk: undefined },
+      { ...record, desk: 'somewhere' },
+      // What is started on the person's desktop stays there, also when the check then finds that it need not have been.
+      { ...record, desk: 'person' },
     ];
     for (const entry of bad) expect(parseRemembered(typeof entry === 'string' ? entry : JSON.stringify(entry), IDENTITY, there), JSON.stringify(entry).slice(0, 120)).toBeNull();
   });
@@ -873,6 +931,8 @@ describe('the check that is remembered between starts', () => {
     expect(sameAnswer(OK, FAILED)).toBe(false);
     expect(sameAnswer(OK, { ...OK, shell: { ...SHELL, name: 'powershell', file: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' } })).toBe(false);
     expect(sameAnswer(OK, { ...OK, aboveVisible: true })).toBe(false);
+    expect(sameAnswer(OK, { ...OK, desk: 'person' })).toBe(false);
+    expect(sameAnswer(OK, { ...OK, capabilities: { ...OK.capabilities, screenClosed: false } })).toBe(false);
     expect(sameAnswer(OK, { ...OK, capabilities: { ...OK.capabilities, networkOff: false } })).toBe(false);
   });
 
@@ -1278,11 +1338,11 @@ describe('the check that is remembered between starts', () => {
   });
 
   /** A remembered "in force" for the helper file of `rig`, as an earlier start would have written it. */
-  const rememberOk = async (rig: ReturnType<typeof containerIn>): Promise<ContainerAnswer> => {
+  const rememberOk = async (rig: ReturnType<typeof containerIn>, desk: ContainerAnswer['desk'] = 'own'): Promise<ContainerAnswer> => {
     const { createHash } = await import('node:crypto');
     const shellFile = rig.helperPath;
     const info = statSync(shellFile);
-    const answer: ContainerAnswer = { capabilities: OK.capabilities, shell: { name: 'pwsh', file: shellFile, size: info.size, modifiedMs: Math.round(info.mtimeMs) }, aboveVisible: false };
+    const answer: ContainerAnswer = { capabilities: OK.capabilities, shell: { name: 'pwsh', file: shellFile, size: info.size, modifiedMs: Math.round(info.mtimeMs) }, aboveVisible: false, desk };
     const identity: CheckIdentity = { helper: createHash('sha256').update(readFileSync(rig.helperPath)).digest('hex'), helperVersion: HELPER_VERSION, windows: '10.0.26100', arch: process.arch, appVersion: '0.1.0' };
     mkdirSync(join(rig.dir, 'shared'), { recursive: true });
     writeFileSync(rig.rememberedFile, rememberedText(identity, answer, '2026-12-07T08:00:00.000Z'));
@@ -1310,6 +1370,38 @@ describe('the check that is remembered between starts', () => {
     // A check that could not be run to its end is never written down: the next start still finds the old result
     // and checks for itself.
     expect(parseRemembered(readFileSync(rig.rememberedFile, 'utf8'), JSON.parse(readFileSync(rig.rememberedFile, 'utf8')).identity as CheckIdentity, () => statSync(rig.helperPath) && { size: statSync(rig.helperPath).size, modifiedMs: Math.round(statSync(rig.helperPath).mtimeMs) })?.capabilities.available).toBe(true);
+  });
+
+  it('programs are started on a desktop of their own; a container that had none at the last start is not used before this start’s check', { timeout: 60_000 }, async () => {
+    const own = containerIn('started-on-own');
+    await rememberOk(own);
+    const shell = 'C:\\Windows\\System32\\cmd.exe';
+    const there = ['C:\\', 'D:\\', WORKSPACE, SCRATCH];
+    const look: DiskLookup = { isDir: (path) => disk(there).isDir(path), exists: (path) => disk(there, [shell]).exists(path), real: (path) => path };
+    const running = createWindowsContainer({ helperPath: own.helperPath, dataDir: join(own.dir, 'data'), homeDir: 'C:\\Users\\Sam', env: { SystemRoot: 'C:\\Windows' }, appVersion: '0.1.0', windowsBuild: '10.0.26100', rememberedFile: own.rememberedFile, trustRemembered: true, disk: look, log: () => undefined }, []);
+    expect((await running.probe()).available).toBe(true);
+    const launch = await running.prepare({ owner: 'a', file: shell, args: [], cwd: WORKSPACE, env: {}, grants: grants(), network: 'off', timeoutMs: 1000 }, []);
+    if (!launch.ok) throw new Error(launch.reason);
+    expect((JSON.parse(readFileSync(launch.args[0] ?? '', 'utf8')) as HelperRequest).desk).toBe('own');
+    await launch.dispose();
+
+    const rig = containerIn('persons-last-time');
+    await rememberOk(rig, 'person');
+    const container = rig.make();
+    expect(await container.peek()).toBeNull();
+    expect(await container.checked()).toMatchObject({ available: false });
+  });
+
+  // The "helper" is a script here, and the shell cannot be tried: which desktops the check asks for is all this shows.
+  // Windows itself is in winContainerReal.test.ts, with a helper that can make no desktop.
+  it.skipIf(process.platform === 'win32')('the check asks for a desktop of the program’s own, and once more for the person’s where that did not do', { timeout: 60_000 }, async () => {
+    const rig = containerIn('both-desks');
+    const asked = join(rig.dir, 'asked.txt');
+    writeFileSync(rig.helperPath, `#!/bin/sh\n[ "$1" = "--selftest" ] || exit 0\nwhile [ $# -gt 0 ]; do [ "$1" = "--desk" ] && echo "$2" >> '${asked}'; shift; done\nprintf '%s\\n' ${ALL_PASS.trim().split('\n').map((line) => `'${line}'`).join(' ')}\n`, { mode: 0o755 });
+    chmodSync(rig.helperPath, 0o755);
+    expect(await rig.make().checked()).toMatchObject({ available: false });
+    expect(readFileSync(asked, 'utf8')).toBe('own\nperson\n');
+    expect(rig.logged.join('\n')).toMatch(/made again on the desktop of the person/);
   });
 
   it('with no result to remember, a question that does not wait says "being checked", and one that waits gets the check’s answer', { timeout: 60_000 }, async () => {
