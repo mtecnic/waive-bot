@@ -90,6 +90,10 @@ const SHELL_NAMES = { powershell: 'PowerShell', cmd: 'the Windows command prompt
 export const NUL_CLOSED_LINE =
   'On this PC a program inside that container cannot open the NUL device of Windows, and Git needs it. So a command that starts git is handled differently: it runs outside the container, and only after the user has approved that one command. Git commands therefore work, but each one waits for the user, so use few of them and put what belongs together in one command line; the whole line then runs outside the container. Git cannot be used at all in scheduled or unattended work here: such a command is refused, so plan that work without git. Start git by its plain name ("git status"), not through cmd, Start-Process or a script, which stay inside the container where git ends with "could not open \'/dev/null\'". Other programs stay inside the container; in cmd any redirection to nul ("> nul", "2> nul") still fails there with "Access is denied". In PowerShell itself, discard output with "| Out-Null" or "> $null", which do not use that device.';
 
+/** Three things that fail inside the Windows container although nothing is wrong, and what works in their place. */
+export const CONTAINER_HABITS =
+  'Three things to know there. PowerShell may show your workspace as a drive called "Work:", which no other program knows: give programs relative paths, or (Get-Location).ProviderPath for the whole one. Delete files with Remove-Item, not with "cmd /c del", which is refused. In Python, tempfile.mkdtemp and TemporaryDirectory fail with "Access is denied"; make a folder in your workspace with os.mkdir instead.';
+
 const GIT_ALONE_OFF = 'Git cannot be used at all in scheduled or unattended work here: such a command is refused, so plan that work without git.';
 const GIT_ALONE_ON =
   'In scheduled or unattended work a Git command runs only where the user has already stopped being asked for that kind of command in that folder; any other is refused at once, so do not send it again and say in your reply which command it was.';
@@ -145,6 +149,7 @@ function environmentSection(input: SystemPromptInput): string {
       // is information about where the command runs, and decides nothing.
       if (caps.kind === 'windows-sandbox') {
         lines.push('Commands run inside a container that can read only your workspace, the folders you were given, Windows itself and installed programs: other files of the user cannot be read by a command. A command cannot reach a program on this computer through localhost or 127.0.0.1. A tool installed in the user\'s own profile folder may be reported as not found; say so instead of trying to install it.');
+        lines.push(CONTAINER_HABITS);
         // Measured on this PC by the container's own check; said so that a bot does not try the same thing five ways.
         if (caps.nulDeviceClosed === true) lines.push(nulClosedLine(input.gitByRule));
       }

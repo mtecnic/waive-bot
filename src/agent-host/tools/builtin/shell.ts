@@ -394,6 +394,7 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
       const meta = (exitCode: number | null): NonNullable<ToolOutput['meta']> => ({ exitCode, ...(prepared.outside ? { outside: 'content' as const } : {}) });
       const output = [...section('stdout', result.stdout), ...section('stderr', result.stderr)];
       if (result.truncated) output.push('[The output was longer than can be kept and was cut.]');
+      if (result.note !== undefined) output.push(`[${result.note}]`);
 
       if (result.cancelled) {
         return { ok: false, status: 'cancelled', modelText: [refusalText('cancelled'), ...output].join('\n'), summary: 'Stopped', ui, meta: meta(null) };

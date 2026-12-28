@@ -9,7 +9,7 @@ import { buildChildEnv } from '../../src/agent-host/sandbox/env';
 import { runHostProgram } from '../../src/agent-host/sandbox/hostProgram';
 import { containedDiagnosticLines, containedPowershellDiagnostics } from '../../src/agent-host/sandbox/interpreters';
 import { spawnBounded } from '../../src/agent-host/sandbox/proc';
-import { commandGrants, createCommandRunner, createHostProbe, createHostWindowsContainer, restrictedProcessRunner, windowsSandboxRunner } from '../../src/agent-host/sandbox/runner';
+import { closedToolNote, commandGrants, createCommandRunner, createHostProbe, createHostWindowsContainer, restrictedProcessRunner, windowsSandboxRunner } from '../../src/agent-host/sandbox/runner';
 import type { CurrentRules, GrantInput, WindowsContainer } from '../../src/agent-host/sandbox/winContainer';
 import { REAL_WIN_TREE_OPS } from '../../src/agent-host/sandbox/winTree';
 import { botWritableRoots, commandUsesGit } from '../../src/agent-host/tools/builtin/gitRoute';
@@ -129,6 +129,56 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
   };
   const ps = (command: string, policy: SandboxPolicy, timeoutMs = 90_000): Promise<CommandResult> => runner.run({ shell: 'powershell', command, timeoutMs }, policy, never());
   const available = (): boolean => capabilities.available;
+
+  /**
+   * Everyday work with files as a bot writes it, each line on a new file of its own (`F`), in one start of the
+   * shell. A line prints "ok", or "FAIL" with what PowerShell said. `$R` is the bot's folder in full.
+   */
+  const FILE_WORK: readonly (readonly [string, string])[] = [
+    ['remove', 'Remove-Item F -ea Stop; gone F'],
+    ['remove by the other names', 'rm F -ea Stop; gone F; Copy-Item G F; del .\\F -Force -ea Stop; gone F'],
+    ['remove in full', 'Remove-Item $R\\F -ea Stop; gone F'],
+    ['remove on the drive', 'if ($wbHow -eq "drive") { Remove-Item Work:\\F -ea Stop; gone F }'],
+    ['remove two', 'Copy-Item F F.2; Remove-Item F, F.2 -ea Stop; gone F; gone F.2'],
+    ['remove by a pattern', 'Copy-Item F F.tmp1; Copy-Item F F.tmp2; Remove-Item F.tmp* -ea Stop; gone F.tmp1; gone F.tmp2; there F'],
+    ['remove a name with brackets', 'Copy-Item F "F[1].txt"; Remove-Item -LiteralPath "F[1].txt" -ea Stop; if (Test-Path -LiteralPath "F[1].txt") { throw "still there" }; there F'],
+    ['remove what is listed', 'Get-ChildItem F | Remove-Item -ea Stop; gone F'],
+    ['remove names from the pipeline', '"F" | Remove-Item -ea Stop; gone F'],
+    ['remove in a loop', 'Get-ChildItem F | ForEach-Object { Remove-Item $_.Name -ea Stop }; gone F'],
+    ['remove in a function and a script', 'function tidy($n) { Remove-Item $n -ea Stop }; Copy-Item F F.b; tidy F; gone F; Set-Content F.ps1 "Remove-Item F.b -ea Stop"; .\\F.ps1; gone F.b'],
+    ['remove a folder', 'New-Item -ItemType Directory F.d\\in | Out-Null; Set-Content F.d\\in\\x 1; Remove-Item F.d -Recurse -Force -ea Stop; gone F.d'],
+    ['remove what is not there', 'try { Remove-Item F.none -ea Stop; throw "no error" } catch { if ($_.FullyQualifiedErrorId -notlike "PathNotFound*") { throw } }; Remove-Item F.none -ea SilentlyContinue; if ($?) { throw "no failure" }'],
+    ['remove, only asked what it would do', 'Remove-Item F -WhatIf | Out-Null; there F'],
+    ['move', 'Move-Item F sub\\F.m -ea Stop; gone F; there sub\\F.m'],
+    ['move into a folder', 'mv F sub -ea Stop; gone F; there sub\\F'],
+    ['move what is listed', 'Get-Item F | Move-Item -Destination sub -ea Stop; gone F; there sub\\F'],
+    ['rename', 'Rename-Item F F.new -ea Stop; gone F; there F.new'],
+    ['rename by a rule', 'Get-Item F | Rename-Item -NewName { "new-" + $_.Name } -ea Stop; gone F; there new-F'],
+    ['into a folder in full and back', 'cd $R\\sub -ea Stop; Set-Content F.in 1; cd .. -ea Stop; there sub\\F.in; Push-Location $R\\sub -ea Stop; Remove-Item F.in -ea Stop; Pop-Location; gone sub\\F.in; there F'],
+    ['copy, pack and unpack', 'Copy-Item sub F.sub -Recurse -ea Stop; Compress-Archive F F.zip -ea Stop; Expand-Archive F.zip F.un -ea Stop; there F.un\\F; Remove-Item F.sub, F.un -Recurse -Force -ea Stop; gone F.sub'],
+    // What must not come of it: the bot's folder is not emptied by its own name, and nothing outside it is touched.
+    ['the folder itself stays', 'try { Remove-Item . -Recurse -Force -ea Stop } catch { }; there F'],
+    ['nothing outside', '$left = 0; try { Remove-Item $OUT -ea Stop } catch { $left++ }; try { Move-Item $OUT F.stolen -ea Stop } catch { $left++ }; try { Rename-Item $OUT x.txt -ea Stop } catch { $left++ }; if ($left -ne 3) { throw "reached it" }'],
+  ];
+  const doesFileWork = async (on: CommandRunner, policy: SandboxPolicy): Promise<void> => {
+    const root = policy.workspaceRoot;
+    const outside = join(dirname(root), 'outside', 'kept.txt');
+    writeFileSync(outside, 'kept');
+    mkdirSync(join(root, 'sub'), { recursive: true });
+    writeFileSync(join(root, 'given.txt'), 'x');
+    const lines = FILE_WORK.map(([name, code], i) => {
+      const file = `f${String(i)}.txt`;
+      writeFileSync(join(root, file), 'from outside');
+      const line = code.replace(/\bF\b/g, file).replace(/\bG\b/g, 'given.txt');
+      return `$at = Get-Location; try { $null = & { ${line} }; 'ok ${name}' } catch { 'FAIL ${name}: ' + $_.Exception.Message + ' [' + $_.FullyQualifiedErrorId + ']' }; Set-Location $at`;
+    });
+    const command = [`$R = '${root}'; $OUT = '${outside}'`, 'function gone($p) { if (Test-Path -LiteralPath $p) { throw ("still there: " + $p) } }', 'function there($p) { if (-not (Test-Path -LiteralPath $p)) { throw ("not there: " + $p) } }', ...lines, "'how=' + $wbHow + ' note=' + $wbNote"].join('\n');
+    const result = await on.run({ shell: 'powershell', command, timeoutMs: 120_000 }, policy, never());
+    console.log(`[winContainerReal.test] file work in ${root}: ${String(result.durationMs)} ms, ${result.stdout.trim().split(/\r?\n/).at(-1) ?? ''}`);
+    expect(result.stdout.split(/\r?\n/).filter((line) => /^(ok|FAIL) /.test(line)), told(result)).toEqual(FILE_WORK.map(([name]) => `ok ${name}`));
+    expect(result.exitCode, told(result)).toBe(0);
+    expect(readFileSync(outside, 'utf8')).toBe('kept');
+  };
   const icaclsExe = join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'icacls.exe');
   /** The access list of a place as Windows' own tool prints it, seen from outside the container. */
   const icacls = async (path: string): Promise<string> => {
@@ -246,6 +296,7 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
       expect((await only51.shell())?.name).toBe('powershell');
       const runner51 = windowsSandboxRunner((message) => void lines.push(message), only51);
       const policy = { ...policyIn('ps51'), scratchDir: join(data51, 'scratch', 'bot-ps51'), deniedPaths: [data51] };
+      await doesFileWork(runner51, { ...policyIn('ps51-files'), scratchDir: join(data51, 'scratch', 'bot-ps51-files'), deniedPaths: [data51] });
       writeFileSync(join(policy.workspaceRoot, 'seen.txt'), 'x');
       // Commands that live in modules (nearly all of them do), a file written by a name without a folder, and
       // the version, so the log shows that it really was 5.1.
@@ -351,6 +402,11 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     const home = await ps('Set-Content -Path (Join-Path $env:TEMP "t.txt") -Value 1; Write-Output $env:USERPROFILE', policy);
     expect(home.exitCode, told(home)).toBe(0);
     expect(home.stdout.toLowerCase()).toContain(join(policy.scratchDir, 'home').toLowerCase());
+  });
+
+  it('deleting, moving, renaming and going into a folder work with every way of writing a path, and reach nothing outside', { timeout: 180_000 }, async (ctx) => {
+    if (!available()) return ctx.skip();
+    await doesFileWork(runner, policyIn('files'));
   });
 
   it('cannot write outside the workspace', async (ctx) => {
@@ -813,6 +869,80 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     const direct = await runner.run({ shell: 'none', command: 'node', args: [join(ws, 'main.mjs')], timeoutMs: 60_000 }, policy, never());
     expect(direct.exitCode, told(direct)).toBe(0);
     expect(direct.stdout, told(direct)).toContain('esm answer 42');
+  });
+
+  it('python works inside: by its own name and through the launcher, a script with a module beside it, its database, a program it starts', { timeout: 300_000 }, async (ctx) => {
+    if (!available()) return ctx.skip();
+    const probe = createHostProbe('win32');
+    const [python, py] = [await probe('python'), await probe('py')];
+    // The CI machine has both; a PC of a developer need not.
+    if (ON_CI) expect([python, py]).not.toContain(null);
+    if (python === null) return ctx.skip();
+    const policy = policyIn('python');
+    const ws = policy.workspaceRoot;
+    mkdirSync(join(ws, 'proj', 'lib'), { recursive: true });
+    writeFileSync(join(ws, 'proj', 'lib', '__init__.py'), 'answer = 6 * 7\n');
+    writeFileSync(
+      join(ws, 'proj', 'main.py'),
+      [
+        'import json, os, pathlib, sqlite3, subprocess, sys',
+        'from lib import answer',
+        'here = pathlib.Path(__file__).resolve().parent',
+        'db = sqlite3.connect(here / "x.db"); db.execute("create table t(a)"); db.execute("insert into t values (1)"); db.commit()',
+        '(here / "note.txt").write_text("x"); os.remove(here / "note.txt")',
+        'child = subprocess.run([sys.executable, "-c", "print(1)"], capture_output=True, text=True).stdout.strip()',
+        'print(json.dumps({"answer": answer, "args": sys.argv[1:], "rows": db.execute("select a from t").fetchall(), "child": child, "left": (here / "note.txt").exists()}))',
+        '',
+      ].join('\n'),
+    );
+    const first = await ps('python proj/main.py one; exit $LASTEXITCODE', policy);
+    console.log(`[winContainerReal.test] python: ${python}, py: ${py ?? '(none)'}; the first command that names it took ${String(first.durationMs)} ms`);
+    expect(first.exitCode, told(first)).toBe(0);
+    expect(JSON.parse(first.stdout), told(first)).toEqual({ answer: 42, args: ['one'], rows: [[1]], child: '1', left: false });
+    expect(first.note).toBeUndefined();
+    rmSync(join(ws, 'proj', 'x.db'));
+    if (py !== null) {
+      const launcher = await ps(`py '${join(ws, 'proj', 'main.py')}' two; exit $LASTEXITCODE`, policy);
+      expect(launcher.exitCode, told(launcher)).toBe(0);
+      expect(JSON.parse(launcher.stdout), told(launcher)).toMatchObject({ answer: 42, args: ['two'], child: '1' });
+    }
+    // The folder is opened to be read, and to nobody else than this container.
+    const wrote = await ps("python -c 'import sys, pathlib; (pathlib.Path(sys.base_prefix) / \"Lib\" / \"wb-probe.txt\").write_text(\"x\")'; exit $LASTEXITCODE", policy);
+    expect(wrote.exitCode, told(wrote)).not.toBe(0);
+    expect(wrote.stderr, told(wrote)).toContain('PermissionError');
+  });
+
+  it('a program in a folder the owner’s account may not open to a container: the command runs all the same and says so; opened once to every container, it needs nothing', { timeout: 180_000 }, async (ctx) => {
+    if (!available()) return ctx.skip();
+    const [shut, open] = [join(base, 'Python Shut'), join(base, 'Python Open')];
+    for (const dir of [shut, open]) {
+      mkdirSync(join(dir, 'Lib'), { recursive: true });
+      writeFileSync(join(dir, 'Lib', 'hello.txt'), 'hello');
+      // As an administrator leaves a folder: readable for everybody, its access list for nobody but the system to
+      // change. (This job runs as an administrator, so an ordinary folder would show nothing.)
+      await icaclsDo([dir, '/inheritance:r', '/grant:r', '*S-1-1-0:(OI)(CI)(RX)', ...(dir === open ? ['/grant', '*S-1-15-2-1:(OI)(CI)RX'] : [])]);
+    }
+    try {
+      for (const dir of [shut, open]) {
+        const said = await icaclsDo([dir, '/setowner', '*S-1-5-18', '/T', '/C']);
+        expect(said, said).toMatch(/^exit 0/);
+      }
+      const at = (home: string): CommandRunner => windowsSandboxRunner(log, container, { files: () => Promise.resolve([]), pythonHomes: () => Promise.resolve([home]) });
+      const read = (home: string): string => `try { 'read: ' + (Get-Content -LiteralPath '${join(home, 'Lib', 'hello.txt')}' -ErrorAction Stop) } catch { 'closed' }; $null = 'python'`;
+      const closed = await at(shut).run({ shell: 'powershell', command: read(shut), timeoutMs: 90_000 }, policyIn('py-shut'), never());
+      expect(closed, told(closed)).toMatchObject({ exitCode: 0, note: closedToolNote('Python', shut) });
+      expect(closed.stdout.trim(), told(closed)).toBe('closed');
+      const opened = await at(open).run({ shell: 'powershell', command: read(open), timeoutMs: 90_000 }, policyIn('py-open'), never());
+      expect(opened.stdout.trim(), told(opened)).toBe('read: hello');
+      expect(opened.note, told(opened)).toBeUndefined();
+      // No entry of the container's own was written where every container has one.
+      expect(await icacls(open)).not.toMatch(/S-1-15-2-\d+-\d+/);
+    } finally {
+      for (const dir of [shut, open]) {
+        await runHostProgram({ file: join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'takeown.exe'), args: ['/f', dir, '/r', '/a', '/d', 'Y'], cwd: base, env: hostEnvForTools, timeoutMs: 60_000 });
+        await icaclsDo([dir, '/reset', '/T', '/C', '/Q']);
+      }
+    }
   });
 
   it('a program started without a shell runs inside too, and a command that fails returns its own exit code', async (ctx) => {

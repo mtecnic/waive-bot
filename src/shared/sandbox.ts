@@ -116,6 +116,8 @@ export interface CommandResult {
   timedOut: boolean;
   cancelled: boolean;
   durationMs: number;
+  /** A sentence of the app's own about this run (never anything the program printed), for the bot to pass on. */
+  note?: string;
 }
 
 export const RunnerKind = z.enum(['windows-sandbox', 'linux-namespaces', 'restricted-process', 'docker']);

@@ -343,6 +343,9 @@ describe('run_command: running', () => {
     expect(await runCommandTool.run(parse({ command: 'sleep 9' }), stopped.ctx)).toMatchObject({ ok: false, status: 'cancelled' });
     const cut = fixture('cut', CONTAINED, { result: { ...OK_RESULT, truncated: true } });
     expect((await runCommandTool.run(parse({ command: 'yes' }), cut.ctx)).modelText).toContain('[The output was longer than can be kept and was cut.]');
+    // What the app itself has to say about a run comes after what the program printed, marked as the app's.
+    const noted = fixture('noted', CONTAINED, { result: { ...OK_RESULT, exitCode: 1, stderr: 'Access is denied', note: 'Python is closed here.' } });
+    expect((await runCommandTool.run(parse({ command: 'python x.py' }), noted.ctx)).modelText.split('\n').at(-1)).toBe('[Python is closed here.]');
   });
 
   it('a command the runner could not start is an error with the runner’s reason; one it could not contain is a refusal (X-01)', async () => {

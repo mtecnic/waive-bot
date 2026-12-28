@@ -7,11 +7,17 @@ permissions:
 jobs:
   probe:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        part: [pwsh, powershell, python]
+        include:
+          - part: files
+            args: test/unit/winContainerReal.test.ts -t "deleting, moving|Windows PowerShell 5.1, the one"
+          - part: python
+            args: test/unit/winContainerReal.test.ts -t "python works inside|may not open to a container"
+          - part: rest
+            args: test/unit/gitStops.test.ts test/unit/winContainer.test.ts test/unit/interpreters.test.ts test/unit/shellTool.test.ts test/unit/systemPrompt.test.ts test/unit/commandRunner.test.ts
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -20,4 +26,4 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run build:helper
-      - run: npx vitest run test/unit/insideProbe.test.ts -t "${{ matrix.part == 'python' && 'python$' || format('files with {0}$', matrix.part) }}"
+      - run: npx vitest run ${{ matrix.args }}

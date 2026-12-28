@@ -1,6 +1,6 @@
 import { constants as fsConstants } from 'node:fs';
 import { access, stat } from 'node:fs/promises';
-import { posix, win32 } from 'node:path';
+import { dirname, posix, win32 } from 'node:path';
 import type { CommandRequest } from '../../shared/sandbox';
 import { spawnBounded } from './proc';
 
@@ -63,13 +63,59 @@ export const CONTAINED_DIAG_PREFIX = 'wb-diag ';
 /** PowerShell: the exception in a `catch` block as one line, in full, inner exceptions included. */
 const PS_EXCEPTION = "($_.Exception.ToString() -replace '\\s+', ' ')";
 
+/** The five commands of PowerShell that follow a path from the drive down before they do anything (see `workDriveRepair`). */
+export const WORK_DRIVE_COMMANDS: readonly string[] = ['Remove-Item', 'Move-Item', 'Rename-Item', 'Set-Location', 'Push-Location'];
+
+/**
+ * PowerShell, for a session that stands on the "Work" drive (point 2 of `containedPowershellPrelude`): makes five
+ * everyday commands usable there. Part of the prelude, on one line.
+ *
+ * What was wrong, in both PowerShells: `Remove-Item notes.txt` answered "Access is denied", and so did Move-Item
+ * and Rename-Item, with a path that is not written in full; `cd` did with one that is. Nothing was wrong with the
+ * rights. These commands first work out how a path is spelled by looking up every folder on it from the drive down
+ * (FileSystemProvider.NormalizeThePath), and the folders above the bot's own are closed to the container. The
+ * three that change files do not do so for a path written in full, and the two that move to another folder do not
+ * for one on the "Work" drive. So each gets its path in the form it can use, and is otherwise the command it was:
+ * a function of the same name (PowerShell's own way of wrapping a command, `ProxyCommand`) that passes everything
+ * on, with `rm`, `del`, `mv`, `ren` and `cd` leading to it as they do to the command.
+ *
+ * What is changed in a path, and nothing else:
+ * - `Remove-Item`, `Move-Item`, `Rename-Item`: a path on the "Work" drive is written in full. Where wildcards
+ *   count (`-Path`, and names that arrive through the pipeline), those in the name of the bot's folder itself
+ *   are marked as plain characters. The bot's folder itself is left as it was written: PowerShell refuses to
+ *   delete the folder it stands in, and it only knows it by the name of the drive.
+ * - `Set-Location`, `Push-Location`: a full path of the bot's folder, or of one inside it, is written on "Work".
+ *
+ * This decides nothing about what a command may do: the container does, and what it refuses stays refused. If a
+ * wrapper cannot be made (a PC that allows only a limited language), the command stays as it is and $wbNote says why.
+ */
+function workDriveRepair(root: string): string {
+  const params = "foreach ($wbN in @('Path', 'LiteralPath')) { if ($PSBoundParameters.ContainsKey($wbN)) { $wbHad = $PSBoundParameters[$wbN]; $wbNew = @(foreach ($wbOne in $wbHad) { FIX }); if ($wbHad -is [array]) { $PSBoundParameters[$wbN] = [string[]]$wbNew } else { $PSBoundParameters[$wbN] = [string]$wbNew[0] } } }; ";
+  const send = '$steppablePipeline.Process($_)';
+  return [
+    "if ($wbHow -eq 'drive') {",
+    `$global:wbRoot = ${psQuote(root)};`,
+    'function global:wbWhole($wbV, $wbGlob) { if ($wbV -isnot [string] -or $wbV -eq \'\') { return $wbV }; $wbP = $null; $wbD = $null;',
+    'try { $wbW = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($wbV, [ref]$wbP, [ref]$wbD) } catch { return $wbV };',
+    "if ($null -eq $wbD -or $wbD.Name -ne 'Work' -or -not $wbW.StartsWith($wbRoot + '\\', [StringComparison]::OrdinalIgnoreCase) -or $wbW.Length -le $wbRoot.Length + 1) { return $wbV };",
+    'if ($wbGlob) { return [System.Management.Automation.WildcardPattern]::Escape($wbRoot) + $wbW.Substring($wbRoot.Length) }; return $wbW };',
+    "function global:wbWork($wbV) { if ($wbV -is [string]) { $wbW = $wbV.Replace('/', '\\'); if (($wbW.TrimEnd('\\') + '\\').StartsWith($wbRoot + '\\', [StringComparison]::OrdinalIgnoreCase)) { return 'Work:\\' + $wbW.Substring($wbRoot.Length).TrimStart('\\') } }; return $wbV };",
+    `foreach ($wbC in @(${WORK_DRIVE_COMMANDS.map(psQuote).join(', ')})) { try {`,
+    "$wbText = [System.Management.Automation.ProxyCommand]::Create([System.Management.Automation.CommandMetadata]::new($ExecutionContext.InvokeCommand.GetCommand('Microsoft.PowerShell.Management\\' + $wbC, [System.Management.Automation.CommandTypes]::Cmdlet)));",
+    "$wbOne = 'wbWhole $wbOne ($wbN -eq ''Path'')'; $wbAll = 'wbWhole $_ $true'; if ($wbC -like '*-Location') { $wbOne = 'wbWork $wbOne'; $wbAll = 'wbWork $_' };",
+    `$wbI = $wbText.IndexOf('$scriptCmd ='); $wbJ = $wbText.IndexOf(${psQuote(send)}); if ($wbI -lt 0 -or $wbJ -lt $wbI) { throw 'PowerShell wrote the wrapper in a form that is not known' };`,
+    `$wbText = $wbText.Remove($wbJ, ${String(send.length)}).Insert($wbJ, '$steppablePipeline.Process((' + $wbAll + '))').Insert($wbI, ${psQuote(params)}.Replace('FIX', $wbOne));`,
+    "Set-Item -LiteralPath ('function:global:' + $wbC) -Value ([scriptblock]::Create($wbText)) } catch { $wbNote = $wbNote + ' | ' + $wbC + ': ' + [string]$_.Exception.Message } } };",
+  ].join(' ');
+}
+
 /** The most the look through the module folders may cost one start of Windows PowerShell 5.1 (see point 1 of `containedPowershellPrelude`). */
 export const MODULE_CHECK_BUDGET_MS = 1500;
 export const MODULE_CHECK_MAX_FOLDERS = 3000;
 
 /**
  * Put in front of every PowerShell command that runs inside the Windows container, before anything else. One
- * line, so that it can also travel on standard input. It does three things an ordinary start does not need:
+ * line, so that it can also travel on standard input. It does four things an ordinary start does not need:
  *
  * 1. The list of module folders ($env:PSModulePath, which each PowerShell works out for itself) is cut down to
  *    the folders the container can use, and PowerShell's own module folder ($PSHOME\Modules) is always on it.
@@ -94,7 +140,8 @@ export const MODULE_CHECK_MAX_FOLDERS = 3000;
  *      - first the folder is asked for directly (this works wherever the folder above can be listed);
  *      - failing that, a drive named "Work" is made whose root IS the bot's folder, and the location is taken
  *        inside it: nothing above the bot's folder is looked at any more. Programs started from there still get
- *        the real folder as their working folder, and a file name without a folder lands in it;
+ *        the real folder as their working folder, and a file name without a folder lands in it. Five commands
+ *        need help to work there (`workDriveRepair`);
  *      - failing that, on the drive PowerShell already stands on, the place is written into the drive's own
  *        record of where it is.
  *    Whatever way was taken, the result is checked against the folder that was asked for. If PowerShell is not
@@ -111,6 +158,8 @@ export const MODULE_CHECK_MAX_FOLDERS = 3000;
  *    failure is only noted ($wbNote); it was seen to find these two by itself inside the container.
  *    Commands of any other module (Get-ExecutionPolicy in Microsoft.PowerShell.Security, say) are found by the
  *    look through the module folders, which is why 1 matters.
+ *
+ * 4. On the "Work" drive, deleting, moving, renaming and `cd` are repaired (`workDriveRepair`).
  *
  * Progress displays are switched off as well: nobody watches them, and Windows PowerShell 5.1 would write
  * them into the command's error output.
@@ -150,6 +199,7 @@ export function containedPowershellPrelude(cwd: string, workspaceRoot: string, n
     '$wbT2 = $wbSw.ElapsedMilliseconds;',
     `if ($PSVersionTable.PSVersion.Major -lt 6) { if (-not (Get-Command -Name Set-Content -CommandType Cmdlet -ErrorAction SilentlyContinue)) { [Console]::Error.WriteLine('${CONTAINED_SHELL_TROUBLE} the everyday commands of Windows PowerShell could not be loaded inside the container. ' + $wbNote) } };`,
     `if ($wbHow -eq '' -or $wbAt.TrimEnd('\\') -ne $wbDir.TrimEnd('\\')) { [Console]::Error.WriteLine(${psQuote(containedCwdMarker(nonce))} + ' PowerShell could not start in its working folder (it is at ' + $wbAt + '): ' + $wbWhy); exit ${String(CONTAINED_CWD_EXIT)} };`,
+    workDriveRepair(root),
     '',
   ].join(' ');
 }
@@ -253,6 +303,44 @@ export async function detectTools(probe: Probe): Promise<Record<string, string>>
 }
 
 /**
+ * Whether a command names Python, one of its usual companions, or a Python file. Only decides whether the folder
+ * of Python is opened to the container for it (runner.ts), so a wrong yes costs a moment and nothing else.
+ */
+export function namesPython(request: { command: string; args?: readonly string[] }): boolean {
+  return /(?:^|[^\p{L}\p{N}_.-])(?:i?pythonw?|pyw?|pipx?|pytest|uvx?|poetry|jupyter)(?:\d+(?:\.\d+)*)?(?:\.exe)?(?![\p{L}\p{N}_-])|\.pyw?(?![\p{L}\p{N}_])/iu.test([request.command, ...(request.args ?? [])].join(' '));
+}
+
+/** Asked of a Python: where its own files are. Not the folder of a virtual environment, but of what that was made from. */
+const PYTHON_HOME_ARGS: readonly string[] = ['-X', 'utf8', '-I', '-S', '-c', 'import sys; print(sys.base_prefix)'];
+
+/** Runs a program outside any container, with a scrubbed environment, and says what it printed. */
+export type Ask = (file: string, args: readonly string[]) => Promise<{ exitCode: number | null; stdout: string }>;
+
+/**
+ * Windows: the installation folder of every Python a command can reach by name. There can be two: what `python`
+ * starts and what the launcher `py` starts need not be the same, and `py.exe` lies in the Windows folder and says
+ * nothing about where that Python is. So each is asked. An answer counts only when Python's own library is in that
+ * folder (`Lib\os.py`): the folder is opened to the container for reading, and a loose `python.exe` in a folder
+ * full of other things (a download, say) must not open that one.
+ */
+export async function findPythonHomes(probe: Probe, ask: Ask, isFile: (path: string) => Promise<boolean>): Promise<string[]> {
+  const each = await Promise.all(
+    (TOOL_CANDIDATES['python'] ?? []).map(async (name): Promise<string | null> => {
+      const file = await probe(name);
+      if (file === null) return null;
+      const { exitCode, stdout } = await ask(file, PYTHON_HOME_ARGS);
+      const home = stdout.trim();
+      if (exitCode !== 0 || !/^[A-Za-z]:[\\/][^\r\n]+$/.test(home)) return null;
+      const full = win32.resolve(home).replace(/\\+$/, '');
+      return (await isFile(win32.join(full, 'Lib', 'os.py'))) ? full : null;
+    }),
+  );
+  const homes: string[] = [];
+  for (const home of each) if (home !== null && !homes.some((seen) => seen.toLowerCase() === home.toLowerCase())) homes.push(home);
+  return homes;
+}
+
+/**
  * System32\bash.exe is the launcher of the Windows Subsystem for Linux: it
  * would run a command inside a Linux machine with different files and tools,
  * not on this computer.
@@ -287,6 +375,24 @@ function noopArgs(name: string): string[] {
   return ['--version'];
 }
 
+/** What a program gets that is only asked something about itself. */
+function scrubbedEnv(env: Record<string, string | undefined>): Record<string, string> {
+  const scrubbed: Record<string, string> = {};
+  for (const name of ['PATH', 'Path', 'SystemRoot', 'PATHEXT', 'ComSpec']) {
+    const value = env[name];
+    if (value !== undefined) scrubbed[name] = value;
+  }
+  return scrubbed;
+}
+
+/** `Ask` over this computer. The program stands in its own folder: never in a bot's, where a file could be found in place of one of its own. */
+export function hostAsk(env: Record<string, string | undefined>): Ask {
+  return async (file, args) => {
+    const result = await spawnBounded({ file, args: [...args], cwd: dirname(file), env: scrubbedEnv(env), timeoutMs: 15_000, maxStdoutBytes: 8192, maxStderrBytes: 4096 }, new AbortController().signal);
+    return { exitCode: result.exitCode, stdout: result.stdout };
+  };
+}
+
 async function isExecutableFile(file: string, platform: NodeJS.Platform): Promise<boolean> {
   try {
     if (!(await stat(file)).isFile()) return false;
@@ -316,13 +422,8 @@ export function createProbe(options: ProbeOptions): Probe {
   const run =
     options.run ??
     (async (file: string, args: string[]) => {
-      const scrubbed: Record<string, string> = {};
-      for (const name of ['PATH', 'Path', 'SystemRoot', 'PATHEXT', 'ComSpec']) {
-        const value = env[name];
-        if (value !== undefined) scrubbed[name] = value;
-      }
       const result = await spawnBounded(
-        { file, args, cwd: dirs[0] ?? '/', env: scrubbed, timeoutMs: 15_000, maxStdoutBytes: 4096, maxStderrBytes: 4096 },
+        { file, args, cwd: dirs[0] ?? '/', env: scrubbedEnv(env), timeoutMs: 15_000, maxStdoutBytes: 4096, maxStderrBytes: 4096 },
         new AbortController().signal,
       );
       return { exitCode: result.exitCode };
