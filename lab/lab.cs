@@ -90,6 +90,8 @@ internal static class Lab
     }
 
     /// <summary>lpDesktop for a kind of place; "" is the person's own. What is made stays open until the end.</summary>
+    static uint limitsOf = 0xFF; static uint heap = 0;
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateDesktopExW(string n, IntPtr d, IntPtr m, uint f, uint a, ref SA sa, uint heapKb, IntPtr zero);
     static string Desk(string kind)
     {
         if (kind == "person") return null;
@@ -111,11 +113,10 @@ internal static class Lab
             if (station == IntPtr.Zero) throw new Exception("CreateWindowStation " + Err());
             if (!SetProcessWindowStation(station)) throw new Exception("SetProcessWindowStation " + Err());
         }
-        try { var da = Allow(d); desktop = CreateDesktopW(name, IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, ref da); if (desktop == IntPtr.Zero) throw new Exception("CreateDesktop " + Err()); held.Add(desktop); }
+        try { var da = Allow(d); desktop = heap == 0 ? CreateDesktopW(name, IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, ref da) : CreateDesktopExW(name, IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, ref da, heap, IntPtr.Zero); if (desktop == IntPtr.Zero) throw new Exception("CreateDesktop " + Err()); held.Add(desktop); }
         finally { if (station != before) SetProcessWindowStation(before); }
         if (station != before) stations.Add(station);
         string full = Name(station) + "\\" + name;
-        Console.WriteLine("  place " + full + "\n    station " + Sddl(station) + "\n    desktop " + Sddl(desktop));
         return full;
     }
     static readonly List<IntPtr> held = new List<IntPtr>(), stations = new List<IntPtr>();
@@ -135,7 +136,7 @@ internal static class Lab
             if (token == "own") ok = CreateProcessW(null, new StringBuilder(command), IntPtr.Zero, IntPtr.Zero, true, flags, IntPtr.Zero, @"C:\lab", ref si, out pi);
             else { IntPtr t = Token(token); ok = CreateProcessAsUserW(t, null, new StringBuilder(command), IntPtr.Zero, IntPtr.Zero, true, flags, IntPtr.Zero, @"C:\lab", ref si, out pi); }
             if (!ok) return "not started, " + Err();
-            if (uiLimits) { IntPtr job = CreateJobObjectW(IntPtr.Zero, null); uint all = 0xFF; if (!SetInformationJobObject(job, 4, ref all, 4)) how += "limits " + Err() + " "; if (!AssignProcessToJobObject(job, pi.p)) how += "job " + Err() + " "; }
+            if (uiLimits) { IntPtr job = CreateJobObjectW(IntPtr.Zero, null); uint all = limitsOf; if (!SetInformationJobObject(job, 4, ref all, 4)) how += "limits " + Err() + " "; if (!AssignProcessToJobObject(job, pi.p)) how += "job " + Err() + " "; }
             ResumeThread(pi.t);
             if (WaitForSingleObject(pi.p, waitMs) != 0) { TerminateProcess(pi.p, 99); how += "stopped after its time "; }
             uint code; GetExitCodeProcess(pi.p, out code); how += "exit 0x" + code.ToString("x"); CloseHandle(pi.p); CloseHandle(pi.t);
@@ -162,39 +163,61 @@ internal static class Lab
         finally { LetGo(); }
     }
 
+    static void Box(string name)
+    {
+        DeleteAppContainerProfile(name); int hr = CreateAppContainerProfile(name, "lab", "lab", IntPtr.Zero, 0, out boxSid);
+        if (hr != 0) DeriveAppContainerSidFromAppContainerName(name, out boxSid);
+        box = new SecurityIdentifier(boxSid).Value;
+    }
+    static string Say(string how, string said) { return how + "\n    " + said.Trim().Replace("\n", "\n    "); }
+    static void One(string title, string desk, string token, uint limits, bool contained, string command)
+    {
+        string said; limitsOf = limits;
+        try { Console.WriteLine("== " + title + ": " + Say(Start(token, contained ? Desk(desk) : null, command, limits != 0, contained, out said, 100000), said)); }
+        catch (Exception e) { Console.WriteLine("== " + title + ": " + e.Message); }
+        finally { LetGo(); }
+    }
     static int Main(string[] args)
     {
-        // args: the probe's command line behind the program, that is colour, title and window number.
-        string probe = @"C:\lab\probe.exe " + string.Join(" ", args), said;
-        Console.WriteLine("me " + me); Token("list");
-        IntPtr station = GetProcessWindowStation(), desktop = GetThreadDesktop(GetCurrentThreadId());
-        Console.WriteLine("here " + Name(station) + "\\" + Name(desktop) + "\n  station " + Sddl(station) + "\n  desktop " + Sddl(desktop));
-        DeleteAppContainerProfile("waivebot.lab");
-        int hr = CreateAppContainerProfile("waivebot.lab", "lab", "lab", IntPtr.Zero, 0, out boxSid);
-        if (hr != 0) { Console.WriteLine("profile 0x" + hr.ToString("x")); DeriveAppContainerSidFromAppContainerName("waivebot.lab", out boxSid); }
-        box = new SecurityIdentifier(boxSid).Value; Console.WriteLine("box " + box);
+        const string tool = @"C:\lab\capture.exe ";
+        if (args[0] == "outer") // this program itself in a job, as an app started by something that uses one
+        {
+            IntPtr job = CreateJobObjectW(IntPtr.Zero, null); uint none = uint.Parse(args[1]); string how = "";
+            if (none != 0 && !SetInformationJobObject(job, 4, ref none, 4)) how = "limits " + Err() + " ";
+            Console.WriteLine("this program in a job (limits " + none.ToString("x") + "): " + how + (AssignProcessToJobObject(job, GetCurrentProcess()) ? "yes" : Err()));
+            Token("list"); Box("waivebot.lab");
+            foreach (uint limits in new uint[] { 0, 0xFE }) One("in an outer job, limits " + limits.ToString("x"), "own-narrow", "LADE", limits, true, "cmd.exe /d /c exit 7");
+            DeleteAppContainerProfile("waivebot.lab"); return 0;
+        }
+        Token("list"); string word = "wb" + Guid.NewGuid().ToString("N"), said;
+        Box("waivebot.lab2"); IntPtr sid2 = boxSid; string box2 = box; Box("waivebot.lab"); IntPtr sid1 = boxSid; string box1 = box;
         try
         {
-            Console.WriteLine("== outside: " + Start("own", null, probe, false, false, out said, 60000)); foreach (string l in said.Split('\n')) if (l.StartsWith("screen") || l.Contains("picture")) Console.WriteLine("    " + l.Trim());
-            foreach (string token in new[] { "own", "LAD", "LD", "AD" }) foreach (string desk in new[] { "person", "own-narrow" }) Try(desk, token, false, probe);
-            foreach (string both in new[] { "person own", "person LAD", "own-narrow own", "own-narrow LAD", "own-open LAD" })
+            foreach (string both in new[] { "person own", "own-narrow LADE" })
             {
                 string desk = both.Split(' ')[0], token = both.Split(' ')[1];
-                Console.WriteLine("== programs on " + both);
-                try
+                One("seeing, " + desk, desk, token, 0, true, tool + "see " + string.Join(" ", args));
+                One("seeing, " + desk + ", with limits", desk, token, 0xFE, true, tool + "see " + string.Join(" ", args));
+                foreach (uint limits in new uint[] { 0, 0xFE })
                 {
-                    string place = Desk(desk);
-                    foreach (string line in new[] { "powershell.exe -NoProfile -Command \"'hello ' + $PSVersionTable.PSVersion; cmd /c echo inner; [IO.File]::WriteAllText('C:\\lab\\made.txt', 'x'); (Get-Acl C:\\lab\\made.txt).Owner\"", "python.exe -c \"import subprocess,sys; print(sys.version); print(subprocess.run(['cmd','/c','echo','inner'],capture_output=True,text=True))\"", "node.exe -e \"console.log(process.version, require('child_process').execSync('echo inner').toString())\"", "git.exe --version" })
-                    {
-                        var clock = Stopwatch.StartNew(); string how = Start(token, place, line, false, true, out said, 30000);
-                        Console.WriteLine("  " + line.Split(' ')[0] + ": " + how + " " + clock.ElapsedMilliseconds + " ms\n    " + said.Trim().Replace("\n", "\n    "));
-                    }
+                    One("jobs, " + desk + ", limits " + limits.ToString("x"), desk, token, limits, true, tool + "job");
+                    // Another container puts, this one looks.
+                    string w = word + desk.Length + limits, putSaid = "", putHow = ""; boxSid = sid2; box = box2; limitsOf = limits;
+                    string place = Desk(desk); var t = new System.Threading.Thread(() => { putHow = Start(token, place, tool + "put " + w + " 8", limits != 0, true, out putSaid, 30000); }); t.Start(); System.Threading.Thread.Sleep(3500);
+                    boxSid = sid1; box = box1; place = Desk(desk); string getHow = Start(token, place, tool + "get " + w, limits != 0, true, out said, 30000); t.Join();
+                    Console.WriteLine("== from one container to another, " + desk + ", limits " + limits.ToString("x") + ": put " + Say(putHow, putSaid) + "\n  get " + Say(getHow, said)); LetGo();
+                    // The person puts, this one looks.
+                    putHow = Start("own", null, tool + "put " + w + "p 0", false, false, out putSaid, 30000);
+                    One("from the person to a container, " + desk + ", limits " + limits.ToString("x") + " (put: " + putSaid.Replace("\r\n", " ").Trim() + ")", desk, token, limits, true, tool + "get " + w + "p");
                 }
-                catch (Exception e) { Console.WriteLine("  " + e.Message); }
-                finally { LetGo(); }
             }
+            foreach (uint kb in new uint[] { 0, 4096, 20480 }) foreach (string kind in new[] { "each", "one" }) { heap = kb; One("room " + kb + " KB", "own-narrow", "LADE", 0xFE, true, tool + "many 230 " + kind); }
+            heap = 4096; int made = 0; string stop = ""; try { for (; made < 60; made++) Desk("own-narrow"); } catch (Exception e) { stop = e.Message; } Console.WriteLine("== desktops of 4096 KB at once: " + made + " " + stop); LetGo(); heap = 0;
+            One("PowerShell with limits", "own-narrow", "LADE", 0xFE, true, "powershell.exe -NoProfile -Command \"'hello ' + $PSVersionTable.PSVersion; cmd /c echo inner; Add-Type -TypeDefinition 'public class A { public static int B = 6; }'; [A]::B\"");
+            One("Python with limits", "own-narrow", "LADE", 0xFE, true, "python.exe -c \"import subprocess,sys,multiprocessing; print(subprocess.run([sys.executable,'-c','print(6*7)'],capture_output=True,text=True))\"");
+            One("Node with limits", "own-narrow", "LADE", 0xFE, true, "node.exe -e \"console.log(require('child_process').execSync('echo inner').toString())\"");
         }
-        finally { DeleteAppContainerProfile("waivebot.lab"); }
+        finally { DeleteAppContainerProfile("waivebot.lab"); DeleteAppContainerProfile("waivebot.lab2"); }
         return 0;
     }
 }
