@@ -81,9 +81,12 @@ export const WORK_DRIVE_COMMANDS: readonly string[] = ['Remove-Item', 'Move-Item
  *
  * What is changed in a path, and nothing else:
  * - `Remove-Item`, `Move-Item`, `Rename-Item`: a path on the "Work" drive is written in full. Where wildcards
- *   count (`-Path`, and names that arrive through the pipeline), those in the name of the bot's folder itself
- *   are marked as plain characters. The bot's folder itself is left as it was written: PowerShell refuses to
- *   delete the folder it stands in, and it only knows it by the name of the drive.
+ *   count (`-Path`, and names that arrive through the pipeline), only those the command itself wrote are
+ *   wildcards: what comes from the name of the bot's folder, or of the folder PowerShell stands in, is marked as
+ *   plain characters. (Standing in a folder called "[id]", `Remove-Item page.tsx` would otherwise look in "i" and "d".)
+ * - Left as it was written, and so refused as before: a path that names the folder PowerShell stands in or one
+ *   above it, up to the bot's own, also by a wildcard. PowerShell deletes and moves none of these, but knows
+ *   them only by the name of the drive.
  * - `Set-Location`, `Push-Location`: a full path of the bot's folder, or of one inside it, is written on "Work".
  *
  * This decides nothing about what a command may do: the container does, and what it refuses stays refused. If a
@@ -97,8 +100,16 @@ function workDriveRepair(root: string): string {
     `$global:wbRoot = ${psQuote(root)};`,
     'function global:wbWhole($wbV, $wbGlob) { if ($wbV -isnot [string] -or $wbV -eq \'\') { return $wbV }; $wbP = $null; $wbD = $null;',
     'try { $wbW = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($wbV, [ref]$wbP, [ref]$wbD) } catch { return $wbV };',
-    "if ($null -eq $wbD -or $wbD.Name -ne 'Work' -or -not $wbW.StartsWith($wbRoot + '\\', [StringComparison]::OrdinalIgnoreCase) -or $wbW.Length -le $wbRoot.Length + 1) { return $wbV };",
-    'if ($wbGlob) { return [System.Management.Automation.WildcardPattern]::Escape($wbRoot) + $wbW.Substring($wbRoot.Length) }; return $wbW };',
+    "if ($null -eq $wbD -or $wbD.Name -ne 'Work') { return $wbV };",
+    // The path piece by piece: as names ($wbA), and as it is handed on ($wbT), where a piece of the folder PowerShell stands in is no wildcard.
+    "$wbCut = [char[]]@('\\', '/'); $wbNone = [StringSplitOptions]::RemoveEmptyEntries; $wbHere = @(([string]$wbD.CurrentLocation).Split($wbCut, $wbNone));",
+    "$wbA = [System.Collections.Generic.List[string]]::new(); $wbT = [System.Collections.Generic.List[string]]::new(); $wbRest = $wbV -replace '^Work:', '';",
+    "if ($wbRest -notmatch '^[\\/]') { foreach ($wbS in $wbHere) { $wbA.Add($wbS); $wbT.Add([System.Management.Automation.WildcardPattern]::Escape($wbS)) } };",
+    "foreach ($wbS in $wbRest.Split($wbCut, $wbNone)) { if ($wbS -eq '.') { continue }; if ($wbS -ne '..') { $wbA.Add($wbS); $wbT.Add($wbS); continue }; if ($wbA.Count -eq 0) { return $wbV }; $wbA.RemoveAt($wbA.Count - 1); $wbT.RemoveAt($wbT.Count - 1) };",
+    // PowerShell has the last word on what a path means: where it reads it in another way, nothing is changed.
+    "$wbAll = $wbRoot + '\\' + ($wbA -join '\\'); if ($wbA.Count -eq 0 -or $wbW.TrimEnd($wbCut) -ne $wbAll) { return $wbV };",
+    "if ($wbA.Count -le $wbHere.Count) { $wbIn = $true; for ($wbK = 0; $wbK -lt $wbA.Count; $wbK++) { if ($wbGlob) { $wbIn = $wbIn -and [System.Management.Automation.WildcardPattern]::new($wbT[$wbK], 'IgnoreCase').IsMatch($wbHere[$wbK]) } else { $wbIn = $wbIn -and $wbA[$wbK] -eq $wbHere[$wbK] } }; if ($wbIn) { return $wbV } };",
+    "if ($wbGlob) { return [System.Management.Automation.WildcardPattern]::Escape($wbRoot) + '\\' + ($wbT -join '\\') }; return $wbAll };",
     "function global:wbWork($wbV) { if ($wbV -is [string]) { $wbW = $wbV.Replace('/', '\\'); if (($wbW.TrimEnd('\\') + '\\').StartsWith($wbRoot + '\\', [StringComparison]::OrdinalIgnoreCase)) { return 'Work:\\' + $wbW.Substring($wbRoot.Length).TrimStart('\\') } }; return $wbV };",
     `foreach ($wbC in @(${WORK_DRIVE_COMMANDS.map(psQuote).join(', ')})) { try {`,
     "$wbText = [System.Management.Automation.ProxyCommand]::Create([System.Management.Automation.CommandMetadata]::new($ExecutionContext.InvokeCommand.GetCommand('Microsoft.PowerShell.Management\\' + $wbC, [System.Management.Automation.CommandTypes]::Cmdlet)));",
@@ -303,8 +314,9 @@ export async function detectTools(probe: Probe): Promise<Record<string, string>>
 }
 
 /**
- * Whether a command names Python, one of its usual companions, or a Python file. Only decides whether the folder
- * of Python is opened to the container for it (runner.ts), so a wrong yes costs a moment and nothing else.
+ * Whether a command names Python, one of its usual companions, or a Python file. Decides whether the folder of
+ * Python is opened to the container for it (runner.ts). A wrong yes costs a moment, and leaves the folder open
+ * to later commands of that bot as a right one does; what must stay closed inside it is closed either way.
  */
 export function namesPython(request: { command: string; args?: readonly string[] }): boolean {
   return /(?:^|[^\p{L}\p{N}_.-])(?:i?pythonw?|pyw?|pipx?|pytest|uvx?|poetry|jupyter)(?:\d+(?:\.\d+)*)?(?:\.exe)?(?![\p{L}\p{N}_-])|\.pyw?(?![\p{L}\p{N}_])/iu.test([request.command, ...(request.args ?? [])].join(' '));
@@ -322,17 +334,21 @@ export type Ask = (file: string, args: readonly string[]) => Promise<{ exitCode:
  * nothing about where that Python is. So each is asked. An answer counts only when Python's own library is in that
  * folder (`Lib\os.py`): the folder is opened to the container for reading, and a loose `python.exe` in a folder
  * full of other things (a download, say) must not open that one.
+ *
+ * `trusted` says whether a place is one no bot can change. It is asked before a program is started and before an
+ * answer is believed: a program is asked OUTSIDE the container, as the owner's own account, and the owner's PATH
+ * may well name a folder that a bot works in (a project with an environment of its own).
  */
-export async function findPythonHomes(probe: Probe, ask: Ask, isFile: (path: string) => Promise<boolean>): Promise<string[]> {
+export async function findPythonHomes(probe: Probe, ask: Ask, isFile: (path: string) => Promise<boolean>, trusted: (path: string) => Promise<boolean>): Promise<string[]> {
   const each = await Promise.all(
     (TOOL_CANDIDATES['python'] ?? []).map(async (name): Promise<string | null> => {
       const file = await probe(name);
-      if (file === null) return null;
+      if (file === null || !(await trusted(file))) return null;
       const { exitCode, stdout } = await ask(file, PYTHON_HOME_ARGS);
       const home = stdout.trim();
       if (exitCode !== 0 || !/^[A-Za-z]:[\\/][^\r\n]+$/.test(home)) return null;
       const full = win32.resolve(home).replace(/\\+$/, '');
-      return (await isFile(win32.join(full, 'Lib', 'os.py'))) ? full : null;
+      return (await isFile(win32.join(full, 'Lib', 'os.py'))) && (await trusted(full)) ? full : null;
     }),
   );
   const homes: string[] = [];

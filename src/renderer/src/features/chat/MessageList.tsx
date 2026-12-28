@@ -13,6 +13,7 @@ import { splitAttachments } from '../onboarding/attachments';
 import { copy } from '../onboarding/copy';
 import { askForSection } from '../settings/focus';
 import { errorWords } from './errorMessages';
+import { AppNote } from './AppNote';
 import { Markdown } from './MarkdownView';
 import type { AssistantMessage, ChatItem, PlanView, QueuedSteer, StatusPart, StepPart, TodoView, ToolCallView, UserMessage } from './model';
 import {
@@ -158,6 +159,7 @@ function ToolCallCard({ call, simple, turnOver }: { call: ToolCallView; simple: 
           Open this file
         </button>
       )}
+      {command?.note !== undefined && <AppNote note={command.note} />}
       {command !== undefined && !simple && (
         <div className="muted" data-testid="tool-exit">
           {command.timedOut ? 'Stopped after taking too long' : command.exitCode === null ? 'Did not finish' : `Finished with code ${String(command.exitCode)}`}

@@ -403,12 +403,15 @@ export function planGrants(input: GrantInput, folders: WindowsFolders, disk: Dis
   const rw = readWrite.filter((path) => !readWrite.some((other) => lower(other) !== lower(path) && isInsideWin(path, other)));
 
   // Without a folder that lies in one that is opened to be changed, or in another of the list.
+  const wantedFrom = (paths: readonly string[], opened: readonly string[]): string[] =>
+    uniqueWin(paths).filter((path) => !isDenied(path) && !alreadyReadable(path, folders) && grantRefusal(path, folders) === null && disk.exists(path) && !opened.some((root) => isInsideWin(path, root)));
   const toRead = (paths: readonly string[], opened: readonly string[]): string[] => {
-    const wanted = uniqueWin(paths).filter((path) => !isDenied(path) && !alreadyReadable(path, folders) && grantRefusal(path, folders) === null && disk.exists(path) && !opened.some((root) => isInsideWin(path, root)));
+    const wanted = wantedFrom(paths, opened);
     return wanted.filter((path) => !wanted.some((other) => lower(other) !== lower(path) && isInsideWin(path, other)));
   };
   const ro = toRead(more.read, rw);
-  const tools = toRead(written(input.toolDirs), [...rw, ...ro]);
+  // A program's folder inside another program's is kept: the outer one may stay closed where the inner one need not.
+  const tools = wantedFrom(written(input.toolDirs), [...rw, ...ro]);
   const listed = [...rw, ...ro, ...tools];
 
   const strictlyInside = (path: string, roots: readonly string[]): boolean => roots.some((root) => lower(root) !== lower(path) && isInsideWin(path, root));
@@ -417,6 +420,25 @@ export function planGrants(input: GrantInput, folders: WindowsFolders, disk: Dis
   const denyAll = denied.filter((path) => disk.exists(path) && strictlyInside(path, listed) && !listed.some((root) => isInsideWin(root, path)));
   const denyWrite = uniqueWin(written(input.readOnlyPaths)).filter((path) => disk.exists(path) && strictlyInside(path, rw) && !denyAll.some((hidden) => isInsideWin(path, hidden)));
   return { ok: true, plan: { readWrite: rw, readOnly: ro, readTools: tools, denyAll, denyWrite } };
+}
+
+/**
+ * The same plan, with the protected places closed that lie in a folder this start does not ask for and that the
+ * container can enter all the same (`open`): one an earlier start had opened, since entries stay on the disk, or
+ * one that every container may read. Without this, a command that does not name Python would have a protected
+ * place in Python's folder opened again as "no longer in need of it" (`unsealedFor`).
+ */
+export function closedInOpenFolders(plan: GrantPlan, deniedPaths: readonly string[], open: readonly string[], disk: DiskLookup): GrantPlan {
+  const listed = [...plan.readWrite, ...plan.readOnly, ...plan.readTools];
+  const denied = uniqueWin(written(deniedPaths)).filter((path) => disk.exists(path) && !listed.some((root) => isInsideWin(root, path)));
+  const others = uniqueWin(written(open)).filter((path) => !listed.some((root) => isInsideWin(path, root)));
+  const closed = [
+    ...denied.filter((path) => others.some((folder) => isInsideWin(path, folder))),
+    // A folder with an entry that lies in a place protected by now.
+    ...others.filter((folder) => disk.exists(folder) && denied.some((path) => isInsideWin(folder, path)) && !listed.some((root) => isInsideWin(root, folder))),
+  ];
+  const added = uniqueWin(closed).filter((path) => !plan.denyAll.some((other) => lower(other) === lower(path)));
+  return added.length === 0 ? plan : { ...plan, denyAll: [...plan.denyAll, ...added] };
 }
 
 /**
@@ -1046,6 +1068,8 @@ export interface ContainedStart {
   cwd: string;
   env: Record<string, string>;
   grants: GrantInput;
+  /** Folders the container may be able to read although this start does not ask for them (Python's, once it was opened to every container). */
+  open?: readonly string[];
   network: SandboxPolicy['network']['mode'];
   /** 0 for a program that keeps running. */
   timeoutMs: number;
@@ -1109,6 +1133,8 @@ export interface WindowsContainer {
   onChange(listener: (capabilities: RunnerCapabilities) => void): () => void;
   /** Writes the request for one start and records its grants. Starts nothing. */
   prepare(start: ContainedStart, tools: readonly string[]): Promise<ContainedLaunch>;
+  /** The folders that somebody a container was made for can change: of every bot, add-on and coding program that is known here. */
+  botFolders(): Promise<string[]>;
   /** Takes every recorded right of this owner's containers off the disk and deletes their profiles, whatever it may use now. For tests. */
   revokeOwner(owner: string): Promise<void>;
   /**
@@ -1430,13 +1456,14 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
   };
 
   /** Writes the request for one start, and its grants into the record. */
-  const write = async (start: ContainedStart, how: ResolvedSpawn, wanted: GrantPlan, more: MoreFolders, container: string, release: () => void): Promise<ContainedLaunch> => {
+  const write = async (start: ContainedStart, how: ResolvedSpawn, planned: GrantPlan, more: MoreFolders, container: string, release: () => void): Promise<ContainedLaunch> => {
     const nonce = randomBytes(12).toString('hex');
     const requestDir = join(stateDir, 'requests');
     const closedFile = join(requestDir, `${nonce}.closed`);
     // A place closed for another container in the same folder, which this one may enter, is named for it.
     await registryQueue;
     const recorded = await readRegistry();
+    const wanted = closedInOpenFolders(planned, start.grants.deniedPaths, [...(recorded.containers[container]?.paths ?? []), ...(start.open ?? [])], disk);
     const reopened = reopenedFor(wanted, recorded, container);
     const plan: GrantPlan = { ...wanted, readWrite: [...wanted.readWrite, ...reopened.readWrite], readOnly: [...wanted.readOnly, ...reopened.readOnly] };
     const request = buildHelperRequest({
@@ -1837,6 +1864,12 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
       };
     },
     prepare,
+    async botFolders() {
+      await registryQueue;
+      const recorded = Object.values((await readRegistry()).containers).flatMap((record) => [record.workspaceRoot, ...(record.more?.write ?? [])]);
+      const now = [...(holds?.known.bots.values() ?? [])].flatMap((grants) => [grants.workspaceRoot, grants.scratchDir, ...grants.writablePaths]);
+      return uniqueWin([...recorded, ...now]);
+    },
     revokeOwner: (owner) => exclusive(() => revokeAll(owner)),
     async reconcile(ask, { unused = false } = {}) {
       // At once, for the starts of now, and again when it is this one's turn: that can take minutes.

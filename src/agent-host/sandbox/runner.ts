@@ -3,13 +3,13 @@ import { existsSync, statSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep, win32 } from 'node:path';
-import type { CommandRequest, CommandResult, RunnerCapabilities, RunnerKind, SandboxPolicy } from '../../shared/sandbox';
+import type { CommandNote, CommandRequest, CommandResult, RunnerCapabilities, RunnerKind, SandboxPolicy } from '../../shared/sandbox';
 import type { CommandRunner, Log } from '../contracts';
 import { dockerCommandRunner } from './dockerBackend';
 import { baseHostEnv, buildChildEnv } from './env';
 import { gitHardeningConfigEnv } from './hostProgram';
 import { containedCwdMarker, containedPowershellPrelude, createProbe, detectTools, findPythonHomes, findShell, hostAsk, namesPython, POWERSHELL_NAMES, powershellAt } from './interpreters';
-import type { FoundShell, Probe } from './interpreters';
+import type { Ask, FoundShell, Probe } from './interpreters';
 import { DEFAULT_MAX_STDERR_BYTES, DEFAULT_MAX_STDOUT_BYTES, HARD_MAX_TIMEOUT_MS, spawnBounded } from './proc';
 import type { SpawnSpec } from './proc';
 import { CmdLineError } from './winCommand';
@@ -634,7 +634,7 @@ export function createHostWindowsContainer(options: WindowsContainerOptions, nam
 }
 
 let windowsTools: Promise<string[]> | undefined;
-let windowsPython: Promise<string[]> | undefined;
+const pythonsAsked = new Map<string, ReturnType<Ask>>();
 
 /** The tools whose folders every contained start may read, beside the shell and the program being started. */
 const CONTAINER_TOOLS: readonly string[] = ['git', 'node'];
@@ -653,25 +653,49 @@ function windowsToolFiles(): Promise<string[]> {
 }
 
 /**
- * The installation folders of Python on this PC. Looked up once, and only when a command names Python.
+ * Whether a place lies outside all of these folders, by its name and by where it really is. A place that cannot be
+ * looked up is not said to be outside.
+ */
+export async function liesOutside(path: string, dirs: readonly string[]): Promise<boolean> {
+  const real = await realpath(path).catch(() => null);
+  if (real === null) return false;
+  return !dirs.some((dir) => isInsideWin(path, dir) || isInsideWin(real, dir));
+}
+
+/**
+ * The installation folders of Python on this PC. Each Python is asked once in a run of the app; `changeable` (the
+ * folders a bot can change) is looked at every time, because what a bot may use can change in between.
  *
  * Opening a folder to a container means writing an access entry on every file in it, once per container, and a
  * Python with its packages is thousands of files (about two seconds for a plain one on the CI machine, longer
- * with many packages). So only a command that names Python waits for that, once for each bot, and no other does.
+ * with many packages). So only a command that names Python has the folder opened. Every command is told of it,
+ * though: a protected place inside is closed whether or not this one names Python (`ContainedStart.open`).
  */
-function windowsPythonHomes(): Promise<string[]> {
-  return (windowsPython ??= findPythonHomes(createHostProbe('win32'), hostAsk(process.env), (path) =>
+function windowsPythonHomes(changeable: readonly string[]): Promise<string[]> {
+  const ask = hostAsk(process.env);
+  const once: Ask = (file, args) => {
+    const known = pythonsAsked.get(file) ?? ask(file, args);
+    pythonsAsked.set(file, known);
+    return known;
+  };
+  const isFile = (path: string): Promise<boolean> =>
     stat(path).then(
       (info) => info.isFile(),
       () => false,
-    ),
-  ).catch(() => []));
+    );
+  return findPythonHomes(createHostProbe('win32'), once, isFile, (path) => liesOutside(path, changeable)).catch(() => []);
 }
 
 /** What a contained start may read beside its own folders. Another one is given only by a test. */
 export interface ContainerTools {
   files(): Promise<string[]>;
-  pythonHomes(): Promise<string[]>;
+  /** `changeable`: the folders a bot can change. Nothing in them is started or believed. */
+  pythonHomes(changeable: readonly string[]): Promise<string[]>;
+}
+
+/** The folders a bot can change, or must not see, as one command knows them: its own, and those of the other bots. */
+async function changeableFolders(grants: GrantInput, container: WindowsContainer): Promise<string[]> {
+  return [grants.workspaceRoot, grants.scratchDir, ...grants.writablePaths, ...grants.deniedPaths, ...(await container.botFolders())];
 }
 
 /** Puts folders at the end of PATH, so that a program in them is found when no other folder has one of that name. */
@@ -684,17 +708,19 @@ export function withPathDirs(env: Record<string, string>, dirs: readonly string[
 }
 
 /**
- * What a bot is told when the folder of a program it named stayed closed to the container, with the one line an
- * administrator can run about it. That line lets every Windows app container read that one folder, as each can
- * read Program Files; it gives no right to change anything. A folder whose name means something to PowerShell or
- * to cmd inside double quotes gets no line.
+ * What is said when the folder of a program that a command named stayed closed to the container. The line for an
+ * administrator lets every Windows app container read that one folder, as each can read Program Files; it gives no
+ * right to change anything. It goes to the owner on the card of the command and never through the bot: anything a
+ * command prints could read just like it, with another folder in it. A folder with an unusual name gets no line,
+ * because PowerShell gives a meaning to more characters in double quotes than one would think.
  */
-export function closedToolNote(tool: string, folder: string): string {
-  const again = `install ${tool} again for all users, into Program Files`;
-  const settle = /["$`%]/.test(folder)
-    ? `They can ${again}.`
-    : `They can do one of two things. Run this once in a PowerShell window opened as administrator: icacls "${folder}" /grant "*S-1-15-2-1:(OI)(CI)RX" (it lets programs in Windows' app containers read that folder, as they can read Program Files already; nothing can be changed through it). Or ${again}.`;
-  return `${tool} on this computer is in ${folder}, and the app could not open that folder to this command, usually because an administrator installed it. ${tool} therefore does not start here. Do not look for a way around it; tell the user. ${settle}`;
+export function closedToolNote(tool: string, folder: string): CommandNote {
+  const plain = /^[A-Za-z]:\\[\p{L}\p{M}\p{N} ._+()\\-]+$/u.test(folder);
+  return {
+    bot: `${tool} does not start in commands on this computer: the app could not open its folder to them. Do not look for a way around it. The app shows the user what they can do about it, on the card of this command: tell them to look there, and do not give them a command for it yourself.`,
+    owner: `${tool} does not start in the commands of your bots. It is in ${folder}, and the app may not open that folder to them, usually because an administrator installed it. Installing ${tool} again for all users, into Program Files, settles it.${plain ? " So does running this line once, in a PowerShell window opened as administrator. It lets programs in Windows' app containers read that folder, as they can read Program Files already; nothing can be changed through it." : ''}`,
+    ...(plain ? { line: `icacls "${folder}" /grant "*S-1-15-2-1:(OI)(CI)RX"` } : {}),
+  };
 }
 
 /** The programs a command names whose folders may stay closed, as a person would call them. */
@@ -705,13 +731,14 @@ const NAMED_TOOLS: readonly { name: string; file: RegExp; named: (request: Comma
 ];
 
 /** The note for a command that names a program whose folder stayed closed, or undefined. */
-async function closedNote(request: CommandRequest, tools: readonly string[], closed: readonly string[]): Promise<string | undefined> {
+async function closedNote(request: CommandRequest, tools: readonly string[], closed: readonly string[]): Promise<CommandNote | undefined> {
   if (closed.length === 0) return undefined;
   for (const { name, file, named } of NAMED_TOOLS) {
     if (!named(request)) continue;
     for (const tool of tools.filter((path) => file.test(path))) {
       const places = [tool, await realpath(tool).catch(() => tool)];
-      const folder = closed.find((path) => places.some((place) => isInsideWin(place, path)));
+      // The smallest of them: C:\Tools may be closed as well, and holds more than this program.
+      const [folder] = closed.filter((path) => places.some((place) => isInsideWin(place, path))).sort((a, b) => b.length - a.length);
       if (folder !== undefined) return closedToolNote(name, folder);
     }
   }
@@ -781,11 +808,13 @@ export function windowsSandboxRunner(log: Log, container: WindowsContainer | nul
         try {
           // A program started without a shell may still call the shell itself.
           const shellFile = (await host.shell())?.file;
-          const python = namesPython(request) ? await found.pythonHomes() : [];
+          const grants = await grantsFor(policy, workspaceRoot, scratchDir);
+          const homes = await found.pythonHomes(await changeableFolders(grants, container));
+          const python = namesPython(request) ? homes : [];
           tools = [...(await found.files()), ...python.map((home) => win32.join(home, 'python.exe'))];
           const env = withPathDirs(spec.env, python.flatMap((home) => [home, win32.join(home, 'Scripts')]));
           launch = await container.prepare(
-            { owner: policy.botId, file: spec.file, args: spec.args, cwd: spec.cwd, env, grants: await grantsFor(policy, workspaceRoot, scratchDir), network: policy.network.mode, timeoutMs: spec.timeoutMs, signal },
+            { owner: policy.botId, file: spec.file, args: spec.args, cwd: spec.cwd, env, grants, open: homes, network: policy.network.mode, timeoutMs: spec.timeoutMs, signal },
             [...tools, ...(shellFile !== undefined ? [shellFile] : [])],
           );
         } catch (err) {
@@ -799,7 +828,7 @@ export function windowsSandboxRunner(log: Log, container: WindowsContainer | nul
           return failure(launch.reason === NOT_PREPARED.notFound ? launch.reason : RUNNER_TEXTS.notContained);
         }
         let result: CommandResult;
-        let note: string | undefined;
+        let note: CommandNote | undefined;
         try {
           // The helper stands where the program stood: the same time limit, output caps and Stop apply to it,
           // and ending it ends the job it holds, with everything the command started.
@@ -1039,9 +1068,11 @@ export async function prepareServiceLaunch(
     }
     let launch: ContainedLaunch;
     try {
+      const grants = await grantsFor(policy, workspaceRoot, scratchDir, named);
+      const homes = await windowsPythonHomes(await changeableFolders(grants, container));
       launch = await container.prepare(
-        { owner: policy.botId, file: spec.command, args: spec.args, cwd: workspaceRoot, env, grants: await grantsFor(policy, workspaceRoot, scratchDir, named), network: policy.network.mode, timeoutMs: 0, announceReady: true },
-        [...(await windowsToolFiles()), ...(namesPython(spec) ? await windowsPythonHomes() : []).map((home) => win32.join(home, 'python.exe'))],
+        { owner: policy.botId, file: spec.command, args: spec.args, cwd: workspaceRoot, env, grants, open: homes, network: policy.network.mode, timeoutMs: 0, announceReady: true },
+        [...(await windowsToolFiles()), ...(namesPython(spec) ? homes : []).map((home) => win32.join(home, 'python.exe'))],
       );
     } catch (err) {
       options.log('add-on program: it could not be prepared for the container', err);

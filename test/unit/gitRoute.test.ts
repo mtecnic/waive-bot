@@ -674,6 +674,7 @@ function fakeContainer(capabilities: RunnerCapabilities): WindowsContainer {
     shell: () => Promise.resolve(null),
     onChange: () => () => undefined,
     prepare: () => Promise.resolve({ ok: false, reason: 'not in this test' }),
+    botFolders: () => Promise.resolve([]),
     revokeOwner: () => Promise.resolve(),
     reconcile: () => Promise.resolve(),
   };

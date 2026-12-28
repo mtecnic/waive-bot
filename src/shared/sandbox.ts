@@ -106,6 +106,14 @@ export interface CommandRequest {
   timeoutMs?: number;
 }
 
+/** What the app says about a run: to the bot, and to the owner on the card of the command. What only the owner should act on is not in the bot's part. */
+export interface CommandNote {
+  bot: string;
+  owner: string;
+  /** One command line the owner may run, shown so that it can be copied. */
+  line?: string;
+}
+
 export interface CommandResult {
   /** null when the process was killed or never started. */
   exitCode: number | null;
@@ -116,8 +124,8 @@ export interface CommandResult {
   timedOut: boolean;
   cancelled: boolean;
   durationMs: number;
-  /** A sentence of the app's own about this run (never anything the program printed), for the bot to pass on. */
-  note?: string;
+  /** Something the app itself has to say about this run. Never anything the program printed. */
+  note?: CommandNote;
 }
 
 export const RunnerKind = z.enum(['windows-sandbox', 'linux-namespaces', 'restricted-process', 'docker']);

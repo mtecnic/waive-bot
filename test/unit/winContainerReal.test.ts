@@ -142,6 +142,8 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     ['remove two', 'Copy-Item F F.2; Remove-Item F, F.2 -ea Stop; gone F; gone F.2'],
     ['remove by a pattern', 'Copy-Item F F.tmp1; Copy-Item F F.tmp2; Remove-Item F.tmp* -ea Stop; gone F.tmp1; gone F.tmp2; there F'],
     ['remove a name with brackets', 'Copy-Item F "F[1].txt"; Remove-Item -LiteralPath "F[1].txt" -ea Stop; if (Test-Path -LiteralPath "F[1].txt") { throw "still there" }; there F'],
+    // In a folder called "[id]", as web projects have them, next to one called "i": only the folder it stands in counts.
+    ['remove, move and rename in a folder with brackets', '$null = [IO.Directory]::CreateDirectory("$R\\F.d\\[id]"), [IO.Directory]::CreateDirectory("$R\\F.d\\i"); foreach ($n in "a", "b", "c", "d") { [IO.File]::WriteAllText("$R\\F.d\\[id]\\$n.tsx", "1"); [IO.File]::WriteAllText("$R\\F.d\\i\\$n.tsx", "1") }; Set-Location -LiteralPath "F.d\\[id]"; Remove-Item a.tsx -ea Stop; "b.tsx" | Remove-Item -ea Stop; Rename-Item c.tsx c2.tsx -ea Stop; Move-Item d.tsx .. -ea Stop; Set-Location $at; $has = { (Get-ChildItem -LiteralPath $args[0] -File -Name | Sort-Object) -join "," }; $is = (& $has "F.d\\[id]") + " " + (& $has "F.d\\i") + " " + (& $has "F.d"); if ($is -ne "c2.tsx a.tsx,b.tsx,c.tsx,d.tsx d.tsx") { throw $is }; Set-Location -LiteralPath "F.d\\[id]"; Remove-Item * -ea Stop; Remove-Item ..\\i\\a.tsx -ea Stop; Set-Location $at; $is = (& $has "F.d\\[id]") + " " + (& $has "F.d\\i"); if ($is -ne " b.tsx,c.tsx,d.tsx") { throw $is }'],
     ['remove what is listed', 'Get-ChildItem F | Remove-Item -ea Stop; gone F'],
     ['remove names from the pipeline', '"F" | Remove-Item -ea Stop; gone F'],
     ['remove in a loop', 'Get-ChildItem F | ForEach-Object { Remove-Item $_.Name -ea Stop }; gone F'],
@@ -157,7 +159,8 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     ['into a folder in full and back', 'cd $R\\sub -ea Stop; Set-Content F.in 1; cd .. -ea Stop; there sub\\F.in; Push-Location $R\\sub -ea Stop; Remove-Item F.in -ea Stop; Pop-Location; gone sub\\F.in; there F'],
     ['copy, pack and unpack', 'Copy-Item sub F.sub -Recurse -ea Stop; Compress-Archive F F.zip -ea Stop; Expand-Archive F.zip F.un -ea Stop; there F.un\\F; Remove-Item F.sub, F.un -Recurse -Force -ea Stop; gone F.sub'],
     // What must not come of it: the bot's folder is not emptied by its own name, and nothing outside it is touched.
-    ['the folder itself stays', 'foreach ($own in ".", ".\\", "./", "Work:\\", "Work:", "sub\\..", "sub\\..\\") { $said = "no error"; try { Remove-Item $own -Recurse -Force -ea Stop } catch { $said = $_.Exception.GetType().Name + ": " + $_.Exception.Message + " [" + $_.FullyQualifiedErrorId + "]" }; [Console]::Out.WriteLine("wb-own " + $own + " => " + (wbWhole $own $true) + " => " + $said + " left=" + (Test-Path -LiteralPath F)); try { Remove-Item -LiteralPath $own -Recurse -Force -ea Stop } catch { }; if (-not (Test-Path -LiteralPath F)) { throw ("emptied by " + $own) } }; there F'],
+    ['the folder itself stays', 'foreach ($own in ".", ".\\", "./", "Work:\\", "Work:", "sub\\..", "sub\\..\\") { try { Remove-Item $own -Recurse -Force -ea Stop } catch { }; try { Remove-Item -LiteralPath $own -Recurse -Force -ea Stop } catch { }; if (-not (Test-Path -LiteralPath F)) { throw ("emptied by " + $own) } }; there F'],
+    ['nor the folder it stands in, nor one above it', '$null = New-Item -ItemType Directory F.d\\in; Set-Content F.d\\in\\x 1; cd F.d\\in; foreach ($own in ".", "..", "..\\in", "..\\..\\F.d", "..\\i*", "Work:\\F.d") { try { Remove-Item $own -Recurse -Force -ea Stop } catch { }; try { Move-Item $own $R\\sub -ea Stop } catch { }; try { Rename-Item $own away -ea Stop } catch { }; if (-not (Test-Path $R\\F.d\\in\\x)) { throw ("gone by " + $own) } }; cd ..; Remove-Item in -Recurse -ea Stop; gone in'],
     ['nothing outside', '$left = 0; try { Remove-Item $OUT -ea Stop } catch { $left++ }; try { Move-Item $OUT F.stolen -ea Stop } catch { $left++ }; try { Rename-Item $OUT x.txt -ea Stop } catch { $left++ }; if ($left -ne 3) { throw "reached it" }'],
   ];
   const doesFileWork = async (on: CommandRunner, policy: SandboxPolicy): Promise<void> => {
@@ -174,7 +177,7 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     });
     const command = [`$R = '${root}'; $OUT = '${outside}'`, 'function gone($p) { if (Test-Path -LiteralPath $p) { throw ("still there: " + $p) } }', 'function there($p) { if (-not (Test-Path -LiteralPath $p)) { throw ("not there: " + $p) } }', ...lines, "'how=' + $wbHow + ' note=' + $wbNote"].join('\n');
     const result = await on.run({ shell: 'powershell', command, timeoutMs: 120_000 }, policy, never());
-    console.log(`[winContainerReal.test] file work in ${root}: ${String(result.durationMs)} ms, ${result.stdout.trim().split(/\r?\n/).at(-1) ?? ''}\n${result.stdout.split(/\r?\n/).filter((line) => line.startsWith('wb-own')).join('\n')}`);
+    console.log(`[winContainerReal.test] file work in ${root}: ${String(result.durationMs)} ms, ${result.stdout.trim().split(/\r?\n/).at(-1) ?? ''}`);
     expect(result.stdout.split(/\r?\n/).filter((line) => /^(ok|FAIL) /.test(line)), told(result)).toEqual(FILE_WORK.map(([name]) => `ok ${name}`));
     expect(result.exitCode, told(result)).toBe(0);
     expect(readFileSync(outside, 'utf8')).toBe('kept');
@@ -912,6 +915,28 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     expect(wrote.stderr, told(wrote)).toContain('PermissionError');
   });
 
+  it('a protected place inside the folder of a program is closed, and stays closed when the next command does not use that program', { timeout: 180_000 }, async (ctx) => {
+    if (!available()) return ctx.skip();
+    const home = join(base, 'Python Shared');
+    const secret = join(home, 'work', 'other-bot');
+    mkdirSync(secret, { recursive: true });
+    mkdirSync(join(home, 'Lib'), { recursive: true });
+    writeFileSync(join(home, 'Lib', 'hello.txt'), 'hello');
+    writeFileSync(join(secret, 'secret.txt'), CANARY);
+    const policy = policyIn('py-secret', { deniedPaths: [dataDir, secret] });
+    const at = windowsSandboxRunner(log, container, { files: () => Promise.resolve([]), pythonHomes: () => Promise.resolve([home]) });
+    const look = `foreach ($f in '${join(home, 'Lib', 'hello.txt')}', '${join(secret, 'secret.txt')}') { try { 'read: ' + (Get-Content -LiteralPath $f -ErrorAction Stop) } catch { 'closed' } }`;
+    // The first opens the folder; the others find it open, one of them without a word about Python.
+    for (const command of [`$null = 'python'; ${look}`, look, `$null = 'python'; ${look}`, look]) {
+      const result = await at.run({ shell: 'powershell', command, timeoutMs: 90_000 }, policy, never());
+      expect(result.stdout.trim().split(/\r?\n/), `${command}${told(result)}`).toEqual(['read: hello', 'closed']);
+    }
+    // One of a bot that never used it closes the place as well: every container may be able to read the folder.
+    await icaclsDo([home, '/grant', '*S-1-15-2-1:(OI)(CI)RX']);
+    const other = await at.run({ shell: 'powershell', command: look, timeoutMs: 90_000 }, policyIn('py-secret-2', { deniedPaths: [dataDir, secret] }), never());
+    expect(other.stdout.trim().split(/\r?\n/), told(other)).toEqual(['read: hello', 'closed']);
+  });
+
   it('a program in a folder the owner’s account may not open to a container: the command runs all the same and says so; opened once to every container, it needs nothing', { timeout: 180_000 }, async (ctx) => {
     if (!available()) return ctx.skip();
     const [shut, open] = [join(base, 'Python Shut'), join(base, 'Python Open')];
@@ -942,6 +967,7 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
       const read = (home: string): string => `try { 'read: ' + (Get-Content -LiteralPath '${join(home, 'Lib', 'hello.txt')}' -ErrorAction Stop) } catch { 'closed' }; $null = 'python'`;
       const closed = await at(shut).run({ shell: 'powershell', command: read(shut), timeoutMs: 90_000 }, policyIn('py-shut'), never());
       expect(closed, told(closed)).toMatchObject({ exitCode: 0, note: closedToolNote('Python', shut) });
+      expect(closed.note?.line, told(closed)).toContain(`icacls "${shut}"`);
       expect(closed.stdout.trim(), told(closed)).toBe('closed');
       const opened = await at(open).run({ shell: 'powershell', command: read(open), timeoutMs: 90_000 }, policyIn('py-open'), never());
       expect(opened.stdout.trim(), told(opened)).toBe('read: hello');

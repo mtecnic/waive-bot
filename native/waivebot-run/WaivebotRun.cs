@@ -666,6 +666,8 @@ namespace Waivebot
         public const uint GENERIC_READ = 0x80000000;
         public const uint GENERIC_WRITE = 0x40000000;
         public const uint READ_CONTROL = 0x00020000;
+        public const uint WRITE_DAC = 0x00040000;
+        public const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
         public const uint SYNCHRONIZE = 0x00100000;
         public const uint FILE_READ_ATTRIBUTES = 0x00000080;
         public const uint OPEN_EXISTING = 3;
@@ -1006,7 +1008,16 @@ namespace Waivebot
                 try
                 {
                     if (!Ensure(path, AllPackages, FileSystemRights.ReadAndExecute, AccessControlType.Allow, false)) continue;
-                    if (Ensure(path, sid, FileSystemRights.ReadAndExecute, AccessControlType.Allow, write)) missing = true;
+                    if (!Ensure(path, sid, FileSystemRights.ReadAndExecute, AccessControlType.Allow, false)) continue;
+                    // Found out before anything is waited for: otherwise every start on this PC would take its turn
+                    // for a folder that cannot be opened anyway.
+                    if (!MayChangeRights(path))
+                    {
+                        request.Closed.Add(path);
+                        continue;
+                    }
+                    missing = true;
+                    if (write) Ensure(path, sid, FileSystemRights.ReadAndExecute, AccessControlType.Allow, true);
                 }
                 catch (Exception)
                 {
@@ -1014,6 +1025,15 @@ namespace Waivebot
                 }
             }
             return missing;
+        }
+
+        /// <summary>Whether this account may change the access list of a folder. Only asks: nothing is changed.</summary>
+        private static bool MayChangeRights(string path)
+        {
+            IntPtr handle = Native.CreateFileW(path, Native.READ_CONTROL | Native.WRITE_DAC, 7, IntPtr.Zero, Native.OPEN_EXISTING, Native.FILE_FLAG_BACKUP_SEMANTICS, IntPtr.Zero);
+            if (handle == new IntPtr(-1)) return false;
+            Native.CloseHandle(handle);
+            return true;
         }
 
         /// <summary>"ALL APPLICATION PACKAGES": every container is in this group. Only ever looked for, never written.</summary>

@@ -120,7 +120,7 @@ describe('Python on Windows', () => {
     expect(namesPython({ command: 'cmd', args: ['/c', 'server.py'] })).toBe(true);
   });
 
-  const rig = (programs: Record<string, string>, says: Record<string, string>, files: string[]) => {
+  const rig = (programs: Record<string, string>, says: Record<string, string>, files: string[], changeable: string[] = []) => {
     const asked: string[][] = [];
     const homes = findPythonHomes(
       (name) => Promise.resolve(programs[name] ?? null),
@@ -129,6 +129,7 @@ describe('Python on Windows', () => {
         return Promise.resolve(file in says ? { exitCode: 0, stdout: says[file] ?? '' } : { exitCode: 1, stdout: 'C:\\Python315\r\n' });
       },
       (path) => Promise.resolve(files.includes(path)),
+      (path) => Promise.resolve(!changeable.some((dir) => path.toLowerCase().startsWith(dir.toLowerCase()))),
     );
     return { asked, homes };
   };
@@ -153,6 +154,17 @@ describe('Python on Windows', () => {
     // One that names a real folder and fails all the same, and a PC without any.
     expect(await rig({ python }, {}, files).homes).toEqual([]);
     expect(await rig({}, {}, files).homes).toEqual([]);
+  });
+
+  it('starts no Python that lies where a bot can change files, and believes none that names such a folder', async () => {
+    const python = 'C:\\Work\\project\\.venv\\Scripts\\python.exe';
+    const files = ['C:\\Python315\\Lib\\os.py', 'C:\\Work\\project\\py\\Lib\\os.py'];
+    const planted = rig({ python }, { [python]: 'C:\\Python315' }, files, ['C:\\Work\\project']);
+    expect(await planted.homes).toEqual([]);
+    // It is started outside the container, as the owner: that alone would be too much.
+    expect(planted.asked).toEqual([]);
+    const pointing = rig({ py: 'C:\\Windows\\py.exe' }, { 'C:\\Windows\\py.exe': 'C:\\Work\\project\\py' }, files, ['C:\\Work\\project']);
+    expect(await pointing.homes).toEqual([]);
   });
 
   it('asks a program in its own folder, with nothing of the environment but where programs are', async () => {
@@ -264,8 +276,10 @@ describe('PowerShell inside the Windows container', () => {
     expect(repair).toContain(`$global:wbRoot = ${psQuote('C:\\Work\\Sam\u2019s shop')};`);
     expect(WORK_DRIVE_COMMANDS).toEqual(['Remove-Item', 'Move-Item', 'Rename-Item', 'Set-Location', 'Push-Location']);
     for (const name of WORK_DRIVE_COMMANDS) expect(repair).toContain(`'${name}'`);
-    // The bot's folder itself keeps the name it was given: PowerShell refuses to delete the folder it stands in only under that.
-    expect(repair).toContain('-or $wbW.Length -le $wbRoot.Length + 1) { return $wbV }');
+    // What a path means is tried in winContainerReal.test.ts, by a real PowerShell. Here only that the guards are there:
+    // a piece of the folder it stands in is no wildcard, and where PowerShell reads a path in another way it is left alone.
+    expect(repair).toContain('$wbT.Add([System.Management.Automation.WildcardPattern]::Escape($wbS))');
+    expect(repair).toContain('if ($wbA.Count -eq 0 -or $wbW.TrimEnd($wbCut) -ne $wbAll) { return $wbV }');
     // A command that cannot be wrapped stays what it was.
     expect(repair).toContain("catch { $wbNote = $wbNote + ' | ' + $wbC + ': ' + [string]$_.Exception.Message }");
   });

@@ -13,7 +13,13 @@ jobs:
       matrix:
         include:
           - part: none
-            args: test/unit/cutProbe.test.ts
+            args: test/unit/winContainerReal.test.ts
+          - part: root
+            args: test/unit/winContainerReal.test.ts -t "deleting, moving"
+          - part: open
+            args: test/unit/winContainerReal.test.ts -t "protected place inside the folder of a program"
+          - part: rights
+            args: test/unit/winContainerReal.test.ts -t "may not open to a container"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

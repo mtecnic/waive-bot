@@ -1,15 +1,16 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { OfferCtx } from '../../src/agent-host/contracts';
-import { closedToolNote, containProgram, createCommandRunner, prepareServiceLaunch, SERVICE_TEXTS, windowsSandboxRunner, withPathDirs } from '../../src/agent-host/sandbox/runner';
+import { closedToolNote, containProgram, createCommandRunner, liesOutside, prepareServiceLaunch, SERVICE_TEXTS, windowsSandboxRunner, withPathDirs } from '../../src/agent-host/sandbox/runner';
 import { resolveSpawn } from '../../src/agent-host/sandbox/winCommand';
 import type { SpawnLookup } from '../../src/agent-host/sandbox/winCommand';
 import {
   alreadyReadable,
   buildHelperRequest,
   capabilitiesFromSelfTest,
+  closedInOpenFolders,
   collectToolDirs,
   containedEnv,
   containedFailure,
@@ -200,11 +201,11 @@ describe('what one start may reach', () => {
     expect(planned).toEqual({ ok: true, plan: { readWrite: [WORKSPACE, SCRATCH], readOnly: [], readTools: [], denyAll: [], denyWrite: [] } });
   });
 
-  it('the folder of a program is kept apart from what the owner opened, is not named twice, and a protected place in it is closed', () => {
+  it('the folder of a program is kept apart from what the owner opened, and by itself inside another program’s; a protected place in it is closed', () => {
     const bin = 'D:\\Shared\\In\\bin';
     const d = disk([WORKSPACE, SCRATCH, tools, `${tools}\\Scripts`, 'D:\\Shared\\In', bin, `${tools}\\keys`, 'C:\\Users\\Sam\\.ssh']);
     const planned = planGrants(grants({ readablePaths: ['D:\\Shared\\In'], toolDirs: [`${tools}\\Scripts`, tools, bin, `${WORKSPACE}\\tool`, 'C:\\Users\\Sam\\.ssh'], deniedPaths: [`${tools}\\keys`, 'C:\\Users\\Sam\\.ssh'] }), FOLDERS, d);
-    expect(planned).toEqual({ ok: true, plan: { readWrite: [WORKSPACE, SCRATCH], readOnly: ['D:\\Shared\\In'], readTools: [tools], denyAll: [`${tools}\\keys`], denyWrite: [] } });
+    expect(planned).toEqual({ ok: true, plan: { readWrite: [WORKSPACE, SCRATCH], readOnly: ['D:\\Shared\\In'], readTools: [`${tools}\\Scripts`, tools], denyAll: [`${tools}\\keys`], denyWrite: [] } });
   });
 
   it('refuses the start when the bot’s own folder cannot be opened to a container', () => {
@@ -562,6 +563,7 @@ function fakeContainer(capabilities: RunnerCapabilities, launch?: (start: Contai
       starts.push(start);
       return Promise.resolve(launch !== undefined ? launch(start) : { ok: false, reason: 'not in this test' });
     },
+    botFolders: () => Promise.resolve(['C:\\Bots\\other']),
     revokeOwner: () => Promise.resolve(),
     reconcile: () => Promise.resolve(),
   };
@@ -1340,11 +1342,11 @@ describe('a program whose folder stays closed to the container', { timeout: 60_0
   const sh = { file: '/bin/sh', args: ['-c', 'echo out'] };
   /** A contained runner with a made-up Python and Git, whose container ran the command and says what stayed closed. */
   const rig = (closed: string[]) => {
-    const asked = { homes: 0, tools: [] as string[], disposed: 0 };
+    const asked = { homes: 0, changeable: [] as string[], tools: [] as string[], disposed: 0 };
     const container = fakeContainer(WINDOWS_OK, () => ({ ok: true, ...sh, env: {}, nonce: 'ab12cd34ef56', container: 'waivebot.x', closedTools: () => Promise.resolve(asked.disposed > 0 ? [] : closed), dispose: () => Promise.resolve(void (asked.disposed += 1)) }));
     const { prepare } = container;
     const seen: WindowsContainer = { ...container, prepare: (start, tools) => ((asked.tools = [...tools]), prepare(start, tools)) };
-    const runner = windowsSandboxRunner(log, seen, { files: () => Promise.resolve(['C:\\Git\\cmd\\git.exe']), pythonHomes: () => Promise.resolve(((asked.homes += 1), [PYTHON])) });
+    const runner = windowsSandboxRunner(log, seen, { files: () => Promise.resolve(['C:\\Git\\cmd\\git.exe']), pythonHomes: (changeable) => Promise.resolve(((asked.homes += 1), (asked.changeable = [...changeable]), [PYTHON])) });
     const run = (command: string) => runner.run({ shell: 'powershell', command }, policyIn('closed-tools', { envAllowlist: [] }), new AbortController().signal);
     return { asked, container, run };
   };
@@ -1352,33 +1354,58 @@ describe('a program whose folder stays closed to the container', { timeout: 60_0
   it.skipIf(process.platform === 'win32')('only a command that names Python has its folder opened, and finds it on PATH', async () => {
     const r = rig([]);
     expect(await r.run('Get-Date')).toMatchObject({ exitCode: 0, stdout: 'out\n' });
-    expect(r.asked).toMatchObject({ homes: 0, tools: ['C:\\Git\\cmd\\git.exe', 'C:\\Program Files\\PowerShell\\7\\pwsh.exe'] });
+    expect(r.asked).toMatchObject({ homes: 1, tools: ['C:\\Git\\cmd\\git.exe', 'C:\\Program Files\\PowerShell\\7\\pwsh.exe'] });
     expect(JSON.stringify(r.container.starts[0]?.env)).not.toContain('Python315');
+    // All the same the container is told of it: a protected place inside is closed whatever a command names.
+    expect(r.container.starts[0]?.open).toEqual([PYTHON]);
     const result = await r.run('py report.py');
     expect(result.note).toBeUndefined();
-    expect(r.asked).toMatchObject({ homes: 1, tools: ['C:\\Git\\cmd\\git.exe', `${PYTHON}\\python.exe`, 'C:\\Program Files\\PowerShell\\7\\pwsh.exe'] });
+    expect(r.asked).toMatchObject({ homes: 2, tools: ['C:\\Git\\cmd\\git.exe', `${PYTHON}\\python.exe`, 'C:\\Program Files\\PowerShell\\7\\pwsh.exe'] });
     const path = Object.entries(r.container.starts[1]?.env ?? {}).find(([name]) => name.toUpperCase() === 'PATH')?.[1] ?? '';
     expect(path.split(';').slice(-2)).toEqual([PYTHON, `${PYTHON}\\Scripts`]);
+    // No Python that lies where this bot, or another, can put a file is started or believed.
+    expect(r.asked.changeable).toEqual([join(base, 'closed-tools', 'workspace'), expect.stringContaining('scratch'), 'C:\\Bots\\other']);
   });
 
   it.skipIf(process.platform === 'win32')('the command runs all the same, and one that names the program says what an administrator can do', async () => {
     const r = rig([PYTHON]);
     const named = await r.run('python -c "print(1)"');
     expect(named).toMatchObject({ exitCode: 0, stdout: 'out\n' });
-    expect(named.note).toBe(closedToolNote('Python', PYTHON));
-    expect(named.note).toContain('icacls "C:\\Python315" /grant "*S-1-15-2-1:(OI)(CI)RX"');
+    expect(named.note).toEqual(closedToolNote('Python', PYTHON));
+    expect(named.note?.line).toBe('icacls "C:\\Python315" /grant "*S-1-15-2-1:(OI)(CI)RX"');
+    // What to run as administrator is for the owner, from the app: the bot is given no such line, nor the folder.
+    expect(named.note?.bot).not.toMatch(/icacls|S-1-|Python315/);
+    expect(named.note?.bot).toMatch(/do not give them a command for it yourself/);
     // Asked before the start is cleared away, which takes the answer with it.
     expect(r.asked.disposed).toBe(1);
     // Git's folder stayed closed: of no interest to a command that does not use Git.
     expect((await rig(['C:\\Git\\cmd']).run('Get-ChildItem')).note).toBeUndefined();
-    expect((await rig(['C:\\Git\\cmd']).run('git status')).note).toMatch(/^Git on this computer is in C:\\Git\\cmd, /);
+    expect((await rig(['C:\\Git\\cmd']).run('git status')).note?.owner).toMatch(/^Git does not start in the commands of your bots\. It is in C:\\Git\\cmd, /);
+    // A folder that holds more than the program is closed too: the line names the program's own.
+    expect((await rig(['C:\\', PYTHON]).run('py x.py')).note).toEqual(closedToolNote('Python', PYTHON));
   });
 
-  it('a folder whose name means something to a shell gets no line to copy', () => {
-    for (const folder of ['C:\\Tools $(calc)', 'C:\\To`ols', 'C:\\%PATH%', 'C:\\a" & calc "']) {
-      expect(closedToolNote('Python', folder), folder).not.toContain('icacls');
-      expect(closedToolNote('Python', folder), folder).toContain('for all users');
+  it('a folder with an unusual name gets no line to copy: PowerShell ends a text at typographic quotes too', () => {
+    for (const folder of ['C:\\Tools $(calc)', 'C:\\To`ols', 'C:\\%PATH%', 'C:\\a" & calc "', 'C:\\Tools\u201d; calc #', 'C:\\a\u201cb', 'C:\\a\u201eb', 'C:\\a\nb', 'C:\\a;b', '\\\\server\\x']) {
+      const note = closedToolNote('Python', folder);
+      expect(note.line, folder).toBeUndefined();
+      expect(note.owner, folder).toMatch(/for all users, into Program Files, settles it\.$/);
     }
+    for (const folder of ['D:\\Tools (x86)\\Python_3.15-64', 'C:\\Programme f\u00fcr alle\\Python315']) expect(closedToolNote('Python', folder).line, folder).toContain(`"${folder}"`);
+  });
+
+  it('a place counts as outside a bot’s folders only when it really is: by its name and by where a link leads', async () => {
+    const dir = join(base, 'outside-of');
+    const [bot, tools] = [join(dir, 'bot'), join(dir, 'tools')];
+    for (const path of [bot, tools]) {
+      mkdirSync(path, { recursive: true });
+      writeFileSync(join(path, 'python.exe'), 'x');
+    }
+    expect(await liesOutside(join(tools, 'python.exe'), [bot])).toBe(true);
+    expect(await liesOutside(join(bot, 'python.exe'), [bot])).toBe(false);
+    expect(await liesOutside(join(tools, 'none.exe'), [bot])).toBe(false);
+    symlinkSync(bot, join(dir, 'link'), 'junction');
+    expect(await liesOutside(join(dir, 'link', 'python.exe'), [bot])).toBe(false);
   });
 
   it('PATH: added at the end, once, under the name it has', () => {
@@ -1398,6 +1425,7 @@ describe('a program whose folder stays closed to the container', { timeout: 60_0
     const launch = await container.prepare({ owner: 'a', file: shell, args: [], cwd: WORKSPACE, env: {}, grants: grants(), network: 'off', timeoutMs: 1000 }, [`${PYTHON}\\python.exe`]);
     if (!launch.ok) throw new Error(launch.reason);
     const request = JSON.parse(readFileSync(launch.args[0] ?? '', 'utf8')) as HelperRequest;
+    expect(await container.botFolders()).toEqual([WORKSPACE]);
     expect(request).toMatchObject({ readTools: [PYTHON], readOnly: [], env: { GIT_CEILING_DIRECTORIES: ';C:/Users/Sam/Documents/waivebot;C:/Users/Sam/AppData/Roaming/waivebot/scratch' } });
     expect(readFileSync(join(dir, 'data', 'win-container', 'grants.json'), 'utf8')).toContain('Python315');
     expect(await launch.closedTools?.()).toEqual([]);
@@ -1405,6 +1433,51 @@ describe('a program whose folder stays closed to the container', { timeout: 60_0
     expect(await launch.closedTools?.()).toEqual([PYTHON, 'C:\\Müller']);
     await launch.dispose();
     expect([existsSync(request.closedFile), existsSync(launch.args[0] ?? '')]).toEqual([false, false]);
+  });
+});
+
+describe('a protected place inside the folder of a program', () => {
+  const PYTHON = 'C:\\Python315';
+  const OTHER_BOT = `${PYTHON}\\work\\other-bot`;
+  const shell = 'C:\\Windows\\System32\\cmd.exe';
+
+  it('stays closed when a later command does not use that program: the folder is still open to it', async () => {
+    const dir = join(base, 'closed-later');
+    mkdirSync(dir, { recursive: true });
+    const helperPath = join(dir, 'waivebot-run.exe');
+    writeFileSync(helperPath, 'x');
+    const there = [WORKSPACE, SCRATCH, PYTHON];
+    const container = createWindowsContainer({ helperPath, dataDir: join(dir, 'data'), homeDir: 'C:\\Users\\Sam', env: { SystemRoot: 'C:\\Windows' }, disk: { isDir: (path) => disk(there).isDir(path), exists: (path) => disk(there, [shell]).exists(path), real: (path) => path }, log }, []);
+    const asked = async (tools: string[], open: string[] = [], owner = 'a'): Promise<HelperRequest> => {
+      const launch = await container.prepare({ owner, file: shell, args: [], cwd: WORKSPACE, env: {}, grants: grants({ deniedPaths: [OTHER_BOT] }), open, network: 'off', timeoutMs: 1000 }, tools);
+      if (!launch.ok) throw new Error(launch.reason);
+      const request = JSON.parse(readFileSync(launch.args[0] ?? '', 'utf8')) as HelperRequest;
+      await launch.dispose();
+      return request;
+    };
+    // Not there yet when Python was used first; the folder was opened all the same.
+    expect(await asked([`${PYTHON}\\python.exe`])).toMatchObject({ readTools: [PYTHON], sealAll: [], unseal: [] });
+    there.push(OTHER_BOT);
+    // Now it is, and a command that names no Python closes it, and never asks for it to be opened again.
+    expect(await asked([])).toMatchObject({ readTools: [], sealAll: [OTHER_BOT], unseal: [] });
+    expect(await asked([`${PYTHON}\\python.exe`])).toMatchObject({ readTools: [PYTHON], sealAll: [OTHER_BOT], unseal: [] });
+    expect(await asked([])).toMatchObject({ sealAll: [OTHER_BOT], unseal: [] });
+    // A bot that never used Python, on a PC where every container may read the folder.
+    expect(await asked([], [PYTHON], 'b')).toMatchObject({ readTools: [], sealAll: [OTHER_BOT], unseal: [] });
+    expect(await asked([], [], 'c')).toMatchObject({ sealAll: [], unseal: [] });
+  });
+
+  it('closes nothing else on that account: not what holds a folder of this start, nor what lies elsewhere', () => {
+    const d = disk([WORKSPACE, SCRATCH, PYTHON, `${PYTHON}\\work`, OTHER_BOT, 'C:\\Users\\Sam']);
+    const plan: GrantPlan = { readWrite: [WORKSPACE, SCRATCH], readOnly: [], readTools: ['C:\\Git'], denyAll: [], denyWrite: [] };
+    expect(closedInOpenFolders(plan, [OTHER_BOT, 'C:\\Users\\Sam', 'relative'], [], d)).toBe(plan);
+    expect(closedInOpenFolders(plan, [OTHER_BOT], ['C:\\Git\\cmd', WORKSPACE], d)).toBe(plan);
+    expect(closedInOpenFolders(plan, [OTHER_BOT.toUpperCase()], [PYTHON], d).denyAll).toEqual([OTHER_BOT.toUpperCase()]);
+    // A folder with an entry that became, or lies in, a protected place since.
+    expect(closedInOpenFolders(plan, [PYTHON], [PYTHON], d).denyAll).toEqual([PYTHON]);
+    expect(closedInOpenFolders(plan, ['C:\\Python315\\work'], [OTHER_BOT], d).denyAll).toEqual([OTHER_BOT]);
+    // One that holds the bot's own folder cannot be closed without closing that.
+    expect(closedInOpenFolders(plan, ['C:\\Users\\Sam'], ['C:\\Users'], d)).toBe(plan);
   });
 });
 
