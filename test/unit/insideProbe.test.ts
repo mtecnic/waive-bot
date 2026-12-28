@@ -46,46 +46,76 @@ describe.skipIf(!WINDOWS)('probe', { timeout: 900_000 }, () => {
     mkdirSync(join(root, 'sub'), { recursive: true });
     const p = policy(root, dataDir, `bot-${shell}`);
     const steps: [string, string][] = [
-      ['write then remove, relative', "Set-Content t.txt x -ea Stop; Remove-Item t.txt -ea Stop"],
-      ['write then remove, whole', "Set-Content $R\\t.txt x -ea Stop; Remove-Item $R\\t.txt -ea Stop"],
-      ['remove from outside, relative', 'Remove-Item F -ea Stop'],
-      ['remove from outside, whole', 'Remove-Item $R\\F -ea Stop'],
-      ['remove from outside, whole literal force', 'Remove-Item -LiteralPath $R\\F -Force -ea Stop'],
-      ['remove .\\', 'Remove-Item .\\F -ea Stop'],
-      ['folder, relative', 'New-Item -ItemType Directory d1\\d2 -ea Stop | Out-Null; Set-Content d1\\d2\\x 1; Remove-Item d1 -Recurse -Force -ea Stop'],
-      ['folder, whole', 'New-Item -ItemType Directory $R\\d3\\d4 -ea Stop | Out-Null; Set-Content $R\\d3\\d4\\x 1; Remove-Item $R\\d3 -Recurse -Force -ea Stop'],
-      ['gci | remove, relative', 'Get-ChildItem F -ea Stop | Remove-Item -ea Stop'],
-      ['gci | remove, whole', 'Get-ChildItem $R\\F -ea Stop | Remove-Item -ea Stop'],
-      ['gci fullname | remove', '(Get-ChildItem F -ea Stop).FullName | Remove-Item -ea Stop'],
-      ['.NET delete whole', '[System.IO.File]::Delete("$R\\F")'],
-      ['cmd del relative', 'cmd /c del F'],
-      ['cmd del whole', 'cmd /c del "$R\\F"'],
-      ['move relative', 'Move-Item F sub\\m1.txt -Force -ea Stop'],
-      ['move whole', 'Move-Item $R\\F $R\\sub\\m2.txt -Force -ea Stop'],
-      ['copy relative', 'Copy-Item F sub\\c1.txt -Force -ea Stop'],
-      ['copy whole', 'Copy-Item $R\\F $R\\sub\\c2.txt -Force -ea Stop'],
-      ['rename relative', 'Rename-Item F ren1.txt -ea Stop'],
-      ['rename whole', 'Rename-Item $R\\F ren2.txt -ea Stop'],
-      ['list whole', '(Get-ChildItem $R -ea Stop).Count'],
-      ['get-item whole', '(Get-Item $R\\F -ea Stop).FullName'],
-      ['resolve whole', '(Resolve-Path $R\\F -ea Stop).Path'],
-      ['convert-path relative', '(Convert-Path F -ea Stop)'],
-      ['new-item file whole', 'New-Item -ItemType File $R\\n1.txt -ea Stop | Out-Null'],
-      ['clear whole', 'Clear-Content $R\\F -ea Stop'],
-      ['set-location whole', 'Push-Location $R\\sub -ea Stop; (Get-Location).Path; Pop-Location'],
-      ['set-location relative', 'Push-Location sub -ea Stop; (Get-Location).Path; Pop-Location'],
+      ['remove, relative', 'Remove-Item F -ea Stop'],
+      ['rm alias', 'rm F -ea Stop'],
+      ['del alias force', 'del F -Force -ea Stop'],
+      ['remove wildcard', 'Copy-Item F zz1.tmp; Copy-Item F zz2.tmp; Remove-Item zz*.tmp -ea Stop; if (Test-Path zz1.tmp) { throw "still there" }'],
+      ['remove -Include', 'Copy-Item F zz3.tmp; Remove-Item * -Include *.tmp -ea Stop; if (Test-Path zz3.tmp) { throw "still there" }'],
+      ['remove two', 'Copy-Item F y1; Copy-Item F y2; Remove-Item y1, y2 -ea Stop; if (Test-Path y2) { throw "still there" }'],
+      ['remove name with brackets', 'Copy-Item F "b[1].txt"; Remove-Item -LiteralPath "b[1].txt" -ea Stop; if (Test-Path -LiteralPath "b[1].txt") { throw "still there" }'],
+      ['remove piped names', '"F" | Remove-Item -ea Stop; if (Test-Path F) { throw "still there" }'],
+      ['remove piped files', 'Get-ChildItem F | Remove-Item -ea Stop; if (Test-Path F) { throw "still there" }'],
+      ['remove Work:', 'Remove-Item Work:\\F -ea Stop'],
+      ['remove whole', 'Remove-Item $R\\F -ea Stop'],
+      ['remove missing says so', 'try { Remove-Item nothere.txt -ea Stop; throw "no error" } catch { "$($_.FullyQualifiedErrorId)" }'],
+      ['remove folder', 'New-Item -ItemType Directory d1\\d2 | Out-Null; Set-Content d1\\d2\\x 1; Remove-Item d1 -Recurse -Force -ea Stop; if (Test-Path d1) { throw "still there" }'],
+      ['remove -WhatIf', 'Remove-Item F -WhatIf; if (-not (Test-Path F)) { throw "gone" }'],
+      ['remove above', 'try { Remove-Item ..\\nothing.txt -ea Stop; "no error" } catch { "$($_.Exception.Message)" }'],
+      ['move relative', 'Move-Item F sub\\m1.txt -Force -ea Stop; if (-not (Test-Path sub\\m1.txt)) { throw "not there" }'],
+      ['move into folder', 'Move-Item F sub -Force -ea Stop; if (-not (Test-Path sub\\F)) { throw "not there" }'],
+      ['move wildcard', 'Copy-Item F q1.tmp; Move-Item q*.tmp sub -Force -ea Stop; if (-not (Test-Path sub\\q1.tmp)) { throw "not there" }'],
+      ['move piped', 'Get-Item F | Move-Item -Destination sub -Force -ea Stop; if (-not (Test-Path sub\\F)) { throw "not there" }'],
+      ['rename relative', 'Rename-Item F ren1.txt -ea Stop; if (-not (Test-Path ren1.txt)) { throw "not there" }'],
+      ['rename script block', 'Get-Item F | Rename-Item -NewName { "z-" + $_.Name } -ea Stop; if (-not (Test-Path z-F)) { throw "not there" }'],
+      ['cd whole', 'Push-Location $R\\sub -ea Stop; (Get-Location).Path; Pop-Location'],
+      ['cd whole and back', 'cd $R\\sub -ea Stop; (Get-Location).Path; cd .. -ea Stop; (Get-Location).Path; cd $R -ea Stop; (Get-Location).Path'],
+      ['cd above', 'try { Set-Location (Split-Path $R) -ea Stop; "no error" } catch { "$($_.Exception.Message)" }'],
+      ['resolve relative', 'Resolve-Path F -Relative -ea Stop'],
+      ['gci -Name', '(Get-ChildItem -Name -ea Stop).Count'],
+      ['gci -Recurse -Name', '(Get-ChildItem -Recurse -Name -ea Stop).Count'],
+      ['copy folder', 'Copy-Item sub sub2 -Recurse -Force -ea Stop; Remove-Item sub2 -Recurse -Force -ea Stop'],
+      ['zip and unzip', 'Compress-Archive F z.zip -Force -ea Stop; Expand-Archive z.zip unz -Force -ea Stop; if (-not (Test-Path unz\\F)) { throw "not there" }'],
+      ['script by name', 'Set-Content s.ps1 "Remove-Item F -ea Stop; 7"; .\\s.ps1; if (Test-Path F) { throw "still there" }'],
+      ['function of the bot', 'function clean($n) { Remove-Item $n -ea Stop }; clean F; if (Test-Path F) { throw "still there" }'],
+      ['error variable, no stop', '$ErrorActionPreference = "Continue"; Remove-Item nope1.txt -ErrorVariable ev -ea SilentlyContinue; "$? $($ev.Count)"'],
+      ['cmd del', 'cmd /c del F; "exit $LASTEXITCODE there=$(Test-Path F)"'],
+      ['cmd del /q /f', 'cmd /c del /q /f F; "exit $LASTEXITCODE there=$(Test-Path F)"'],
+      ['cmd del .\\', 'cmd /c del .\\F; "exit $LASTEXITCODE there=$(Test-Path F)"'],
+      ['cmd del long form', 'cmd /c del "\\\\?\\$R\\F"; "exit $LASTEXITCODE there=$(Test-Path F)"'],
+      ['cmd ren', 'cmd /c ren F cren.txt; "exit $LASTEXITCODE there=$(Test-Path F)"'],
+      ['cmd move', 'cmd /c move F sub\\cm.txt; "exit $LASTEXITCODE there=$(Test-Path F)"'],
+      ['cmd copy', 'cmd /c copy F sub\\cc.txt; "exit $LASTEXITCODE there=$(Test-Path sub\\cc.txt)"'],
+      ['cmd rd', 'New-Item -ItemType Directory rd1 | Out-Null; cmd /c rd /s /q rd1; "exit $LASTEXITCODE there=$(Test-Path rd1)"'],
+      ['cmd del /s', 'cmd /c del /s /q F; "exit $LASTEXITCODE there=$(Test-Path F)"'],
     ];
-    const script = [
-      `$R = '${root}'; "at $((Get-Location).Path) / $((Get-Location).ProviderPath) how=$wbHow why=$wbWhy"`,
-      ...steps.map(([name, code], i) => {
-        const file = `f${String(i)}.txt`;
-        writeFileSync(join(root, file), 'from outside');
-        const line = code.replace(/\bF\b/g, file);
-        return `try { $o = (& { ${line} } 2>&1 | Out-String).Trim(); "ok   ${name}: $o" } catch { "FAIL ${name}: " + $_.Exception.GetType().Name + ' | ' + $_.Exception.Message + ' | ' + $_.FullyQualifiedErrorId + ' | ' + ([string]$_.Exception.StackTrace -replace '\\s+', ' ').Substring(0, [Math]::Min(700, ([string]$_.Exception.StackTrace -replace '\\s+', ' ').Length)) }`;
-      }),
-    ].join('\n');
-    const r = await runner.run({ shell: 'powershell', command: script, timeoutMs: 170_000 }, p, new AbortController().signal);
-    say(`-- [${shell}] exit ${String(r.exitCode)} ${String(r.durationMs)}ms\n${r.stdout.trim()}\nerr: ${r.stderr.trim().slice(0, 3000)}\nthere now: ${readdirSync(root).join(' ')}`);
+    // The repair that is tried: the commands that look a path up from the drive down are given the whole path,
+    // and going to a whole path inside the folder goes there on the stand-in drive.
+    const REPAIR = [
+      "$wbSwR = [System.Diagnostics.Stopwatch]::StartNew(); $wbMsg = '';",
+      `$global:wbRoot = '${root}';`,
+      "function global:wbWhole($wbV, $wbGlob) { if ($wbV -isnot [string] -or $wbV -eq '' -or $wbV.Contains('::') -or $wbV.StartsWith('\\\\') -or ($wbV -match '^[^\\\\/:]+:' -and $wbV -notlike 'Work:*')) { return $wbV }; $wbW = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($wbV); if ($wbGlob -and $wbW.StartsWith($wbRoot, [StringComparison]::OrdinalIgnoreCase)) { $wbW = [System.Management.Automation.WildcardPattern]::Escape($wbRoot) + $wbW.Substring($wbRoot.Length) }; return $wbW };",
+      "function global:wbWork($wbV) { if ($wbV -is [string]) { $wbW = $wbV.Replace('/', '\\'); if ($wbW.TrimEnd('\\') -eq $wbRoot -or $wbW.StartsWith($wbRoot + '\\', [StringComparison]::OrdinalIgnoreCase)) { return 'Work:\\' + $wbW.Substring($wbRoot.Length).TrimStart('\\') } }; return $wbV };",
+      "foreach ($wbC in @('Remove-Item', 'Move-Item', 'Rename-Item', 'Set-Location', 'Push-Location')) { try {",
+      "$wbCmd = $ExecutionContext.InvokeCommand.GetCommand('Microsoft.PowerShell.Management\\' + $wbC, [System.Management.Automation.CommandTypes]::Cmdlet);",
+      "$wbText = [System.Management.Automation.ProxyCommand]::Create([System.Management.Automation.CommandMetadata]::new($wbCmd));",
+      "$wbFix = \"foreach (`$wbN in @('Path', 'LiteralPath')) { if (`$PSBoundParameters.ContainsKey(`$wbN)) { `$wbHad = `$PSBoundParameters[`$wbN]; `$wbNew = @(foreach (`$wbOne in `$wbHad) { \" + $(if ($wbC -like '*-Location') { 'wbWork $wbOne' } else { 'wbWhole $wbOne ($wbN -eq ''Path'')' }) + \" }); if (`$wbHad -is [array]) { `$PSBoundParameters[`$wbN] = [string[]]`$wbNew } else { `$PSBoundParameters[`$wbN] = [string]`$wbNew[0] } } }; \";",
+      "$wbAt1 = $wbText.IndexOf('$scriptCmd = {'); $wbAt2 = $wbText.IndexOf('$steppablePipeline.Process($_)');",
+      "if ($wbAt1 -lt 0 -or $wbAt2 -lt $wbAt1) { throw ('not the text that was expected: ' + $wbText) };",
+      "$wbText = $wbText.Remove($wbAt2, '$steppablePipeline.Process($_)'.Length).Insert($wbAt2, $(if ($wbC -like '*-Location') { '$steppablePipeline.Process((wbWork $_))' } else { '$steppablePipeline.Process((wbWhole $_ $true))' })).Insert($wbAt1, $wbFix);",
+      "Set-Item -LiteralPath ('function:global:' + $wbC) -Value ([scriptblock]::Create($wbText)) } catch { $wbMsg += $wbC + ': ' + $_.Exception.Message + ' | ' } };",
+      "\"repair took $($wbSwR.ElapsedMilliseconds) ms $wbMsg\"",
+    ].join(' ');
+    const lines = steps.map(([name, code], i) => {
+      const file = `f${String(i)}.txt`;
+      const line = code.replace(/\bF\b/g, file);
+      return { file, text: `Set-Location Work:\\; try { $o = (& { ${line} } 2>&1 | Out-String).Trim() -replace '\\s+', ' '; "ok   ${name}: $o" } catch { "FAIL ${name}: " + $_.Exception.GetType().Name + ' | ' + $_.Exception.Message + ' | ' + $_.FullyQualifiedErrorId }` };
+    });
+    for (const [label, before] of [['as it is', "''"], ['with the repair', REPAIR]] as const) {
+      for (const { file } of lines) writeFileSync(join(root, file), 'from outside');
+      const command = [`$R = '${root}'; "at $((Get-Location).Path) how=$wbHow"`, before, ...lines.map(({ text }) => text)].join('\n');
+      const r = await runner.run({ shell: 'powershell', command, timeoutMs: 100_000 }, p, new AbortController().signal);
+      say(`-- [${shell}] ${label}: exit ${String(r.exitCode)} ${String(r.durationMs)}ms\n${r.stdout.trim()}\nerr: ${r.stderr.trim().slice(0, 1500)}`);
+    }
     await container.reconcile(() => Promise.resolve({ owners: new Set<string>(), bots: new Map() }));
   });
 

@@ -18,6 +18,6 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run build:helper
-      - run: npx vitest run test/unit/insideProbe.test.ts -t "${{ matrix.part == 'python' && 'probe python' || format('files with {0}$', matrix.part) }}"
+      - run: npx vitest run test/unit/insideProbe.test.ts -t "${{ matrix.part == 'python' && 'python$' || format('files with {0}$', matrix.part) }}"
