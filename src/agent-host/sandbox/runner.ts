@@ -7,13 +7,15 @@ import type { CommandNote, CommandRequest, CommandResult, RunnerCapabilities, Ru
 import type { CommandRunner, Log } from '../contracts';
 import { dockerCommandRunner } from './dockerBackend';
 import { baseHostEnv, buildChildEnv } from './env';
+import { botFoldersNow, timesUnknown } from './botFolders';
+import { createHostProbe, liesOutside, outsideBotFolders, withoutBotFolders } from './hostProbe';
 import { gitHardeningConfigEnv } from './hostProgram';
-import { containedCwdMarker, containedPowershellPrelude, createProbe, createPythonFinder, detectTools, findShell, hostAsk, namesPython, POWERSHELL_NAMES, powershellAt } from './interpreters';
+import { containedCwdMarker, containedPowershellPrelude, createPythonFinder, detectTools, findShell, hostAsk, namesPython, POWERSHELL_NAMES, powershellAt } from './interpreters';
 import type { FoundShell, Probe } from './interpreters';
 import { DEFAULT_MAX_STDERR_BYTES, DEFAULT_MAX_STDOUT_BYTES, HARD_MAX_TIMEOUT_MS, spawnBounded } from './proc';
 import type { SpawnSpec } from './proc';
 import { CmdLineError } from './winCommand';
-import { CONTAINER_CHECKING, CONTAINER_NOTES, containedFailure, createWindowsContainer, HELPER_EXIT_BASE, HELPER_EXIT_LAST, isInsideWin, NOT_PREPARED, windowsContainer } from './winContainer';
+import { CONTAINER_CHECKING, CONTAINER_LATE, CONTAINER_NOTES, containedFailure, createWindowsContainer, HELPER_EXIT_BASE, HELPER_EXIT_LAST, isInsideWin, NOT_PREPARED, windowsContainer } from './winContainer';
 import type { ContainedLaunch, GrantInput, WindowsContainer, WindowsContainerOptions } from './winContainer';
 
 export interface CommandRunnerOptions {
@@ -84,24 +86,6 @@ function unavailable(kind: RunnerKind, note: string): CommandRunner {
   };
 }
 
-const hostProbes = new Map<string, Probe>();
-
-/**
- * A probe over the host's own PATH. The only reader of the host environment besides `buildChildEnv`.
- *
- * One per PATH for the life of the process: a probe believes a program only after running it, and starting
- * PowerShell to find out that it starts takes seconds on Windows. Whoever asks second gets the first answer.
- */
-export function createHostProbe(platform: NodeJS.Platform): Probe {
-  const key = [platform, process.env['PATH'] ?? process.env['Path'] ?? '', process.env['PATHEXT'] ?? ''].join('\n');
-  let probe = hostProbes.get(key);
-  if (probe === undefined) {
-    probe = createProbe({ platform, env: process.env });
-    hostProbes.set(key, probe);
-  }
-  return probe;
-}
-
 /** Whether `child` is `parent` or inside it. Both absolute and already resolved. */
 function isInside(parent: string, child: string): boolean {
   const rel = relative(parent, child);
@@ -120,17 +104,13 @@ type Prepared = { ok: true; spec: SpawnSpec; workspaceRoot: string; scratchDir: 
 interface Host {
   platform: NodeJS.Platform;
   probe: Probe;
+  /** Asked for every command: a shell can have come to lie in a bot's folder since the last one. */
   shell(): Promise<FoundShell | null>;
 }
 
 function createHost(platform: NodeJS.Platform): Host {
   const probe = createHostProbe(platform);
-  let shell: Promise<FoundShell | null> | undefined;
-  return {
-    platform,
-    probe,
-    shell: () => (shell ??= findShell(platform, probe)),
-  };
+  return { platform, probe, shell: () => findShell(platform, probe) };
 }
 
 /**
@@ -244,9 +224,8 @@ interface RestrictedRunner extends CommandRunner {
  */
 export function restrictedProcessRunner(log: Log, platform: NodeJS.Platform = process.platform, extraEnv?: Readonly<Record<string, string>>): RestrictedRunner {
   const host = createHost(platform);
-  let probed: Promise<RunnerCapabilities> | undefined;
 
-  const probeOnce = async (): Promise<RunnerCapabilities> => {
+  const capabilities = async (): Promise<RunnerCapabilities> => {
     // Having found a shell means it was run and exited 0 (see createProbe): availability is measured, not assumed.
     let available = false;
     try {
@@ -274,10 +253,9 @@ export function restrictedProcessRunner(log: Log, platform: NodeJS.Platform = pr
   };
 
   return {
-    capabilities: () => (probed ??= probeOnce()),
+    capabilities,
     async run(request, policy, signal, onOutput, thisEnv): Promise<CommandResult> {
-      const capabilities = await (probed ??= probeOnce());
-      if (!capabilities.available) return failure(RUNNER_TEXTS.noShell);
+      if (!(await capabilities()).available) return failure(RUNNER_TEXTS.noShell);
       try {
         const prepared = await prepare(request, policy, host, undefined, thisEnv ?? extraEnv);
         if (!prepared.ok) return prepared.result;
@@ -312,6 +290,10 @@ export function restrictedProcessRunner(log: Log, platform: NodeJS.Platform = pr
  *     new namespaces only gets copies of these mounts that the kernel keeps
  *     locked.
  *
+ * Until the last step everything runs with the owner's rights and nothing around it. So the programs the script
+ * uses (mount, setpriv) are looked for on a PATH without the folders of the bots, and the command gets the whole
+ * one back (WB_PATH, see `setupEnv`).
+ *
  * Any step that fails ends the script with exit code 97 and a marker carrying
  * a one-time code, before the command is started: there is no path from a
  * failed set-up to an uncontained run.
@@ -320,7 +302,7 @@ const NAMESPACE_SETUP = String.raw`
 nl='
 '
 fail() { printf 'wb-setup-failed:%s:%s\n' "$WB_NONCE" "$1" >&2; exit 97; }
-command -v setpriv >/dev/null 2>&1 || fail setpriv
+setpriv=$(command -v setpriv 2>/dev/null) || fail setpriv
 mount --make-rprivate / 2>/dev/null || fail private
 mount -t proc proc /proc 2>/dev/null || true
 
@@ -388,8 +370,25 @@ done || exit 97
 
 cd "$WB_CWD" 2>/dev/null || fail cwd
 unset WB_RW WB_RO WB_DENY WB_KEEP WB_STAGE WB_CWD WB_NONCE nl info
-exec setpriv --bounding-set=-all --inh-caps=-all --no-new-privs -- "$@"
+if [ -n "$WB_PATH" ]; then PATH=$WB_PATH; export PATH; fi
+unset WB_PATH
+exec "$setpriv" --bounding-set=-all --inh-caps=-all --no-new-privs -- "$@"
 `;
+
+/** The environment of a contained start as the set-up script needs it (see NAMESPACE_SETUP). */
+async function setupEnv(env: Record<string, string>, layout: NamespaceLayout, cwd: string, nonce: string): Promise<Record<string, string>> {
+  return {
+    ...(await withoutBotFolders(env, 'linux')),
+    WB_PATH: env['PATH'] ?? '',
+    WB_RW: layout.rw.join('\n'),
+    WB_RO: layout.ro.join('\n'),
+    WB_DENY: layout.deny.join('\n'),
+    WB_KEEP: layout.keep.join('\n'),
+    WB_STAGE: layout.stage,
+    WB_CWD: cwd,
+    WB_NONCE: nonce,
+  };
+}
 
 /** Existing folders one of which is borrowed, for a moment and only inside the namespace, to park mounts on. */
 const STAGE_CANDIDATES = ['/mnt', '/media', '/srv', '/opt', '/var/tmp', '/home', '/tmp', '/usr/local/share'];
@@ -453,6 +452,22 @@ async function layoutFor(policy: SandboxPolicy, workspaceRoot: string, scratchDi
   return { rw, ro, deny, keep: topKeep, stage };
 }
 
+/** What the Linux container says where it cannot be used. One object, so that saying it again is not a change. */
+const NO_NAMESPACES: RunnerCapabilities = {
+  kind: 'linux-namespaces',
+  available: false,
+  fsWriteConfined: false,
+  fsReadDenied: false,
+  networkOff: false,
+  networkAllowlist: false,
+  processTreeKill: false,
+  verifiedHere: false,
+  note: 'This computer does not allow the protective container for commands, so it is not used.',
+};
+
+/** The same while that is not known, because the folders of the bots were not known at some moment of the look. */
+const NAMESPACES_NOT_YET: RunnerCapabilities = { ...NO_NAMESPACES };
+
 /**
  * Linux only: the command runs in its own user, mount and network
  * namespaces, with writes confined to the workspace and scratch folder,
@@ -460,8 +475,14 @@ async function layoutFor(policy: SandboxPolicy, workspaceRoot: string, scratchDi
  */
 export function linuxNamespaceRunner(log: Log): CommandRunner {
   const host = createHost('linux');
+  // For life, unlike the tools below: main decides by this answer whether a command must ask. Should a tool come to
+  // lie in a bot's folder and there be no other, the command is refused; it never runs without the container.
+  // A "no" is not kept when the tools could not be found, or the folders of the bots were not known meanwhile (then
+  // none is found): it would leave everything uncontained for good that nobody is asked about (add-ons).
   let probed: Promise<RunnerCapabilities> | undefined;
-  let tools: Promise<{ unshare: string; sh: string } | null> | undefined;
+  /** Whether main may have been left with a "no". From the start: it gives up waiting for the first answer before this does. */
+  let tell = true;
+  const listeners = new Set<() => void>();
 
   const findTools = async (): Promise<{ unshare: string; sh: string } | null> => {
     const unshare = await host.probe('unshare');
@@ -470,7 +491,7 @@ export function linuxNamespaceRunner(log: Log): CommandRunner {
   };
 
   const runContained = async (request: CommandRequest, policy: SandboxPolicy, signal: AbortSignal, onOutput?: OutputListener): Promise<CommandResult> => {
-    const found = await (tools ??= findTools());
+    const found = await findTools();
     if (found === null) return failure(RUNNER_TEXTS.notContained);
     const prepared = await prepare(request, policy, host);
     if (!prepared.ok) return prepared.result;
@@ -490,16 +511,7 @@ export function linuxNamespaceRunner(log: Log): CommandRunner {
         file: found.unshare,
         args: [...flags, '--', found.sh, '-c', NAMESPACE_SETUP, 'waivebot-sandbox', spec.file, ...spec.args],
         cwd: workspaceRoot,
-        env: {
-          ...spec.env,
-          WB_RW: layout.rw.join('\n'),
-          WB_RO: layout.ro.join('\n'),
-          WB_DENY: layout.deny.join('\n'),
-          WB_KEEP: layout.keep.join('\n'),
-          WB_STAGE: layout.stage,
-          WB_CWD: spec.cwd,
-          WB_NONCE: nonce,
-        },
+        env: await setupEnv(spec.env, layout, spec.cwd, nonce),
       },
       signal,
       onOutput,
@@ -525,17 +537,6 @@ export function linuxNamespaceRunner(log: Log): CommandRunner {
    * and switched off.
    */
   const probeOnce = async (): Promise<RunnerCapabilities> => {
-    const base: RunnerCapabilities = {
-      kind: 'linux-namespaces',
-      available: false,
-      fsWriteConfined: false,
-      fsReadDenied: false,
-      networkOff: false,
-      networkAllowlist: false,
-      processTreeKill: false,
-      verifiedHere: false,
-      note: 'This computer does not allow the protective container for commands, so it is not used.',
-    };
     let dir: string | undefined;
     try {
       dir = await realpath(await mkdtemp(join(tmpdir(), 'waivebot-probe-')));
@@ -559,6 +560,8 @@ export function linuxNamespaceRunner(log: Log): CommandRunner {
         limits: { defaultTimeoutMs: 20_000, shellTimeoutMs: 20_000, maxTimeoutMs: 20_000, maxStdoutBytes: 8192, maxStderrBytes: 8192 },
         preset: 'ask',
       };
+      // By its full path: this command has the whole PATH, and a bot's `mount` that only says yes would pass for a hole in the container.
+      const mount = (await host.probe('mount')) ?? '/bin/mount';
       // mkdtemp names hold only letters, digits and dashes, so they can stand in single quotes.
       const command = [
         'echo ok > inside.txt || exit 11',
@@ -566,7 +569,7 @@ export function linuxNamespaceRunner(log: Log): CommandRunner {
         `[ ! -e '${data}/private.txt' ] || exit 13`,
         'echo ok > "$HOME/scratch.txt" || exit 14',
         'n=0; while read -r line; do case "$line" in *lo:*) ;; *:*) n=1 ;; esac; done < /proc/self/net/dev; [ "$n" = 0 ] || exit 15',
-        '(mount -o remount,bind,rw / ) 2>/dev/null && exit 16',
+        `('${mount.replaceAll("'", `'\\''`)}' -o remount,bind,rw / ) 2>/dev/null && exit 16`,
         'exit 0',
       ].join('\n');
       const result = await runContained({ shell: 'sh', command }, policy, new AbortController().signal);
@@ -574,7 +577,7 @@ export function linuxNamespaceRunner(log: Log): CommandRunner {
       const wroteOutside = existsSync(join(outside, 'written.txt'));
       if (result.exitCode !== 0 || !wroteInside || wroteOutside) {
         log(`namespace probe failed (exit ${String(result.exitCode)})`);
-        return base;
+        return NO_NAMESPACES;
       }
       return {
         kind: 'linux-namespaces',
@@ -589,18 +592,41 @@ export function linuxNamespaceRunner(log: Log): CommandRunner {
       };
     } catch (err) {
       log('namespace probe failed', err);
-      return base;
+      return NO_NAMESPACES;
     } finally {
       if (dir !== undefined) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
   };
 
+  const capabilities = async (): Promise<RunnerCapabilities> => {
+    const before = timesUnknown();
+    if (probed === undefined && (await findTools()) === null) {
+      tell = true;
+      return timesUnknown() === before ? NO_NAMESPACES : NAMESPACES_NOT_YET;
+    }
+    probed ??= (async () => {
+      const began = timesUnknown();
+      const answer = await probeOnce();
+      if (answer.available || timesUnknown() === began) return answer;
+      probed = undefined;
+      return NAMESPACES_NOT_YET;
+    })();
+    const answer = await probed;
+    const change = tell && answer.available;
+    tell = !answer.available;
+    if (change) for (const listener of listeners) listener();
+    return answer;
+  };
+
   return {
-    capabilities: () => (probed ??= probeOnce()),
+    capabilities,
+    onChange(listener) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
     async run(request, policy, signal, onOutput): Promise<CommandResult> {
-      const capabilities = await (probed ??= probeOnce());
       // Never the plain process instead: a runner that was chosen for its container refuses without it.
-      if (!capabilities.available) return failure(RUNNER_TEXTS.notContained);
+      if (!(await capabilities()).available) return failure(RUNNER_TEXTS.notContained);
       try {
         return await runContained(request, policy, signal, onOutput);
       } catch (err) {
@@ -619,13 +645,23 @@ export const CONTAINED_POWERSHELL_FLAGS: readonly string[] = ['-ExecutionPolicy'
  * starts (the ordinary probe), newest first. Which of them also runs INSIDE the container is found out by the
  * container's own probe; a PowerShell that cannot start there is passed over for one that can. `names` is for a
  * test that wants one of them tried alone.
+ *
+ * The look waits for as long as nobody can say which folders are the bots'. "No PowerShell" would be the answer of
+ * the whole check, for this run of the app and, written down, for the next. Nobody waits for the check without end
+ * (`CHECK_WAIT_MS`), and it answers when it is done.
  */
 export function createHostWindowsContainer(options: WindowsContainerOptions, names: readonly string[] = POWERSHELL_NAMES): WindowsContainer {
   const probe = createHostProbe('win32');
   return createWindowsContainer(
     options,
     names.map((name) => async () => {
-      const file = await probe(name);
+      let file: string | null;
+      for (;;) {
+        const before = timesUnknown();
+        file = await probe(name);
+        if (file !== null || timesUnknown() === before) break;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
       if (file === null) return null;
       const shell = powershellAt(file, CONTAINED_POWERSHELL_FLAGS);
       return { name, file, argsFor: (command, where) => shell.argsFor(containedPowershellPrelude(where.cwd, where.workspaceRoot, where.nonce) + command) };
@@ -633,7 +669,6 @@ export function createHostWindowsContainer(options: WindowsContainerOptions, nam
   );
 }
 
-let windowsTools: Promise<string[]> | undefined;
 let pythonFinder: ReturnType<typeof createPythonFinder> | undefined;
 
 /** The tools whose folders every contained start may read, beside the shell and the program being started. */
@@ -641,25 +676,15 @@ const CONTAINER_TOOLS: readonly string[] = ['git', 'node'];
 
 /**
  * The programs whose folders a contained start may read: Git and Node, as the app's ordinary look for tools
- * found them. Looked up once. A tool in the Windows folder or Program Files needs no entry and gets none; one
+ * found them (`createHostProbe` remembers them, and leaves out what lies in a bot's folder). A tool in the Windows folder or Program Files needs no entry and gets none; one
  * under the owner's profile gets its folder listed as readable (winContainer.ts, `collectToolDirs`).
  *
  * Python is not among them: see `windowsPythonHomes`.
  */
 function windowsToolFiles(): Promise<string[]> {
-  return (windowsTools ??= detectTools(createHostProbe('win32'))
+  return detectTools(createHostProbe('win32'))
     .then((found) => CONTAINER_TOOLS.flatMap((name) => (found[name] !== undefined ? [found[name]] : [])))
-    .catch(() => []));
-}
-
-/**
- * Whether a place lies outside all of these folders, by its name and by where it really is. A place that cannot be
- * looked up is not said to be outside.
- */
-export async function liesOutside(path: string, dirs: readonly string[]): Promise<boolean> {
-  const real = await realpath(path).catch(() => null);
-  if (real === null) return false;
-  return !dirs.some((dir) => isInsideWin(path, dir) || isInsideWin(real, dir));
+    .catch(() => []);
 }
 
 /**
@@ -671,18 +696,20 @@ export async function liesOutside(path: string, dirs: readonly string[]): Promis
  * with many packages). So only a command that names Python has the folder opened. Every command is told of it,
  * though: a protected place inside is closed whether or not this one names Python (`ContainedStart.open`).
  */
-function windowsPythonHomes(changeable: readonly string[]): Promise<string[]> {
+async function windowsPythonHomes(changeable: readonly string[]): Promise<string[]> {
+  const bots = await botFoldersNow();
+  if (bots === null) return [];
   pythonFinder ??= createPythonFinder({
     env: process.env,
-    ask: hostAsk(process.env),
+    ask: hostAsk(process.env, (env) => withoutBotFolders(env, 'win32')),
     isFile: (path) =>
       stat(path).then(
         (info) => info.isFile(),
         () => false,
       ),
-    outside: liesOutside,
+    outside: (path, dirs) => liesOutside(path, dirs, 'win32'),
   });
-  return pythonFinder(changeable).catch(() => []);
+  return pythonFinder([...changeable, ...bots]).catch(() => []);
 }
 
 /** What a contained start may read beside its own folders. Another one is given only by a test. */
@@ -783,10 +810,11 @@ export function windowsSandboxRunner(log: Log, container: WindowsContainer | nul
   if (container === null) return unavailable('windows-sandbox', CONTAINER_NOTES.noHelper);
   const outer = createHost('win32');
   // The shell commands run in is the one that was seen to run inside the container, not merely the newest
-  // installed. Asked every time: it is the container's answer, and that can change once (see `probe`).
+  // installed. Asked every time: it is the container's answer, and that can change once (see `probe`). One that
+  // has come to lie in a bot's folder is not used for another bot's commands either.
   const containedShell = async (): Promise<FoundShell | null> => {
     const found = await container.shell();
-    return found === null ? null : powershellAt(found.file, CONTAINED_POWERSHELL_FLAGS);
+    return found === null || !(await outsideBotFolders(found.file, 'win32')) ? null : powershellAt(found.file, CONTAINED_POWERSHELL_FLAGS);
   };
   const host: Host = { platform: 'win32', probe: outer.probe, shell: containedShell };
 
@@ -878,11 +906,8 @@ export function createCommandRunner(options: CommandRunnerOptions): CommandRunne
       run: (request, policy, signal, onOutput) => docker.run(request, policy, signal, onOutput),
     };
   }
-  type Picked = { runner: CommandRunner; capabilities: RunnerCapabilities };
-  const withNote = async (runner: CommandRunner, lead: string): Promise<Picked> => {
-    const capabilities = await runner.capabilities();
-    return { runner, capabilities: lead === '' ? capabilities : { ...capabilities, note: `${lead} ${capabilities.note}` } };
-  };
+  type Picked = { runner: CommandRunner; capabilities(): Promise<RunnerCapabilities> };
+  const ownWords = (runner: CommandRunner): Picked => ({ runner, capabilities: () => runner.capabilities() });
   // The container this kind of computer has, when it has one. It is used only if its own probe says it really
   // works here; otherwise the plain runner is, with the reason carried along for the owner to read.
   const contained =
@@ -892,37 +917,44 @@ export function createCommandRunner(options: CommandRunnerOptions): CommandRunne
   /** The plain runner with Git's hooks switched off: only ever reached through `runOutside`. */
   let outside: RestrictedRunner | undefined;
 
-  const choose = async (measured: RunnerCapabilities | null): Promise<Picked> => {
-    if (options.force === 'restricted-process') return withNote(plainRunner(), '');
-    if (options.force === 'linux-namespaces') return withNote(linuxNamespaceRunner(log), '');
-    if (contained === null || measured === null) return withNote(plainRunner(), '');
-    if (measured.available) return { runner: contained, capabilities: measured };
+  const choose = (measured: RunnerCapabilities | null): Picked => {
+    if (options.force === 'restricted-process') return ownWords(plainRunner());
+    if (options.force === 'linux-namespaces') return ownWords(linuxNamespaceRunner(log));
+    if (contained === null || measured === null) return ownWords(plainRunner());
+    if (measured.available) return { runner: contained, capabilities: () => Promise.resolve(measured) };
     const reason = platform === 'linux' ? 'This computer does not allow the protective container for commands.' : measured.note;
     log(`the command container is not usable here; commands will run uncontained and each will ask. ${reason}`);
-    const fallback = await withNote(plainRunner(), reason);
-    return { runner: fallback.runner, capabilities: { ...fallback.capabilities, fallbackReason: reason } };
+    const runner = plainRunner();
+    return {
+      runner,
+      async capabilities() {
+        const own = await runner.capabilities();
+        return { ...own, note: `${reason} ${own.note}`, fallbackReason: reason };
+      },
+    };
   };
 
   /**
    * The choice follows what the container says of itself, and is made again only when that answer is another
-   * one. On Linux it never is. On Windows it can be, once: a result remembered from an earlier start is used at
-   * once, and this start's own check may disagree with it (winContainer.ts). Either way a command is only ever
+   * one. On Linux that is when a "no" came only from a look that could not be made yet. On Windows it can be when
+   * a result remembered from an earlier start is used at once and this start's own check disagrees with it, or
+   * when that check was late (winContainer.ts). Either way a command is only ever
    * handed to the runner the choice names: the container's runner refuses when its container is not in force,
    * it does not pass the command on.
    */
-  let chosen: { measured: RunnerCapabilities | null; picked: Promise<Picked> } | undefined;
+  let chosen: { measured: RunnerCapabilities | null; picked: Picked } | undefined;
   const selected = async (): Promise<Picked> => {
     const measured = contained === null ? null : await contained.capabilities();
     if (chosen === undefined || chosen.measured !== measured) chosen = { measured, picked: choose(measured) };
     return chosen.picked;
   };
   return {
-    capabilities: async () => (await selected()).capabilities,
+    capabilities: async () => (await selected()).capabilities(),
     async capabilitiesNow() {
       // While the container's first check runs there is nothing to choose by: say so instead of waiting.
       const now = await contained?.capabilitiesNow?.();
       if (now !== undefined && now.checking === true) return now;
-      return (await selected()).capabilities;
+      return (await selected()).capabilities();
     },
     onChange: (listener) => contained?.onChange?.(listener) ?? (() => undefined),
     run: async (request, policy, signal, onOutput) => (await selected()).runner.run(request, policy, signal, onOutput),
@@ -939,7 +971,7 @@ export function createCommandRunner(options: CommandRunnerOptions): CommandRunne
       if (noHooks === undefined || !isAbsolute(noHooks)) return failure(RUNNER_TEXTS.outsideNotAllowed);
       let now: RunnerCapabilities;
       try {
-        now = (await selected()).capabilities;
+        now = await (await selected()).capabilities();
       } catch {
         return failure(RUNNER_TEXTS.outsideNotAllowed);
       }
@@ -951,8 +983,10 @@ export function createCommandRunner(options: CommandRunnerOptions): CommandRunne
         return failure(RUNNER_TEXTS.outsideNoHooksDir);
       }
       log(`a Git command runs outside the Windows container, ${byRule === undefined ? 'on the owner’s approval for that command' : 'by a rule learned from the owner’s answers'}`);
-      outside ??= restrictedProcessRunner(log, platform, gitHardeningConfigEnv(noHooks));
-      return outside.run(request, policy, signal, onOutput, byRule === undefined ? undefined : gitHardeningConfigEnv(noHooks, byRule));
+      outside ??= restrictedProcessRunner(log, platform);
+      // The yes was for Git. A `git` in a folder of the bots that is on PATH is not Git, so it is not found here.
+      const path = await withoutBotFolders(Object.fromEntries(Object.entries(baseHostEnv()).flatMap(([name, value]) => (name.toUpperCase() === 'PATH' && value !== undefined ? [[name, value]] : []))), platform);
+      return outside.run(request, policy, signal, onOutput, { ...path, ...gitHardeningConfigEnv(noHooks, byRule) });
     },
   };
 }
@@ -997,11 +1031,12 @@ export const SERVICE_TEXTS = {
   noFolder: 'The add-on program was not started: its working folder could not be prepared.',
   badPath: 'The add-on program was not started: one of the protected folders has a name the container cannot handle.',
   notContained: 'The add-on program was not started: the protective container around it could not be set up, and it is never run without it on this computer.',
+  notYet: 'The add-on program was not started: the app is still finding out how programs are kept contained on this computer. It tries again by itself in a moment.',
   containerFailed:
     'The add-on program was not started: it could not be started inside the protective container on this computer, and it was not started outside it. If you trust this program, you can switch on "Run without the container" for it in its settings.',
 } as const;
 
-let serviceProbe: Promise<RunnerCapabilities> | undefined;
+let serviceRunner: CommandRunner | undefined;
 
 /**
  * How a long-lived add-on program is started under a policy (SEC1, SEC13).
@@ -1027,6 +1062,10 @@ let serviceProbe: Promise<RunnerCapabilities> | undefined;
  *   built-up environment, and `contained` is false so the page can say so.
  *   NOT VERIFIED on macOS: nothing here has run there. The Windows
  *   container has run on the hosted Windows CI runner only.
+ *   The folders of the bots are taken off its PATH, where its command and
+ *   the programs it starts are looked up by name. While those folders are
+ *   not known, or the container is still being checked, nothing is
+ *   started this way.
  *
  * The environment is the command one: built from the policy's list, never
  * inherited, and never a name that looks like a credential (P-355).
@@ -1050,12 +1089,15 @@ export async function prepareServiceLaunch(
   }
   const env = buildChildEnv(policy, process.env, { home: join(scratchDir, 'home'), temp: join(scratchDir, 'tmp') });
   if (options.platform === 'win32') await makeWindowsHome(join(scratchDir, 'home')).catch(() => undefined);
-  const plain: ServiceLaunch = { file: spec.command, args: [...spec.args], cwd: workspaceRoot, env, contained: false };
+  const plain = async (): Promise<ServiceLaunchResult> =>
+    (await botFoldersNow()) === null ? { ok: false, message: SERVICE_TEXTS.notYet } : { ok: true, launch: { file: spec.command, args: [...spec.args], cwd: workspaceRoot, env: await withoutBotFolders(env, options.platform), contained: false } };
   // The owner's own choice for this one program ("Run without the container"), on any system.
-  if (options.uncontained === true) return { ok: true, launch: plain };
+  if (options.uncontained === true) return plain();
   if (options.platform === 'win32') {
     const container = options.windowsContainer !== undefined ? options.windowsContainer : windowsContainer();
-    if (container === null || !(await container.probe()).available) return { ok: true, launch: plain };
+    const now = await container?.probe();
+    if (now === CONTAINER_LATE) return { ok: false, message: SERVICE_TEXTS.notYet };
+    if (container === null || now?.available !== true) return plain();
     // The program's own files: a script named by its full path lies in a folder the container cannot read
     // unless it is listed. Only what the owner wrote into the server's settings is looked at.
     const named: string[] = [];
@@ -1101,14 +1143,16 @@ export async function prepareServiceLaunch(
       },
     };
   }
-  if (options.platform !== 'linux') return { ok: true, launch: plain };
+  if (options.platform !== 'linux') return plain();
 
-  const capabilities = await (serviceProbe ??= linuxNamespaceRunner(options.log).capabilities());
-  if (!capabilities.available) return { ok: true, launch: plain };
+  const now = await (serviceRunner ??= linuxNamespaceRunner(options.log)).capabilities();
+  if (now === NAMESPACES_NOT_YET) return { ok: false, message: SERVICE_TEXTS.notYet };
+  if (!now.available) return plain();
+  const before = timesUnknown();
   const probe = createHostProbe('linux');
   const unshare = await probe('unshare');
   const sh = (await findShell('linux', probe))?.file ?? null;
-  if (unshare === null || sh === null) return { ok: false, message: SERVICE_TEXTS.notContained };
+  if (unshare === null || sh === null) return { ok: false, message: timesUnknown() === before ? SERVICE_TEXTS.notContained : SERVICE_TEXTS.notYet };
   const layout = await layoutFor(policy, workspaceRoot, scratchDir, workspaceRoot);
   if (layout === null) return { ok: false, message: SERVICE_TEXTS.badPath };
   const nonce = randomBytes(12).toString('hex');
@@ -1120,16 +1164,7 @@ export async function prepareServiceLaunch(
       file: unshare,
       args: [...flags, '--', sh, '-c', SERVICE_SETUP, 'waivebot-service', spec.command, ...spec.args],
       cwd: workspaceRoot,
-      env: {
-        ...env,
-        WB_RW: layout.rw.join('\n'),
-        WB_RO: layout.ro.join('\n'),
-        WB_DENY: layout.deny.join('\n'),
-        WB_KEEP: layout.keep.join('\n'),
-        WB_STAGE: layout.stage,
-        WB_CWD: workspaceRoot,
-        WB_NONCE: nonce,
-      },
+      env: await setupEnv(env, layout, workspaceRoot, nonce),
       contained: true,
       markers: { ready: `wb-ready:${nonce}`, failed: `wb-setup-failed:${nonce}:` },
     },
@@ -1151,7 +1186,8 @@ export interface ContainedProgram {
   dispose(): Promise<void>;
 }
 
-export type ContainedProgramResult = { ok: true; program: ContainedProgram } | { ok: false; reason: string };
+/** `later`: nothing is wrong with the program or the container, it is only not known yet how it can be started. */
+export type ContainedProgramResult = { ok: true; program: ContainedProgram } | { ok: false; reason: string; later?: true };
 
 /**
  * Puts one program the app starts itself (not a bot's command, not an add-on) inside this computer's container
@@ -1169,7 +1205,10 @@ export async function containProgram(
   options: { log: Log; windowsContainer?: WindowsContainer | null },
 ): Promise<ContainedProgramResult | null> {
   const container = options.windowsContainer !== undefined ? options.windowsContainer : windowsContainer();
-  if (container === null || !(await container.probe()).available) return null;
+  if (container === null) return null;
+  const now = await container.probe();
+  if (now === CONTAINER_LATE || (!now.available && (await botFoldersNow()) === null)) return { ok: false, reason: 'the container is still being checked, or the folders of the bots are not known yet', later: true };
+  if (!now.available) return null;
   try {
     const temp = join(start.scratchDir, 'tmp');
     await mkdir(temp, { recursive: true, mode: 0o700 });

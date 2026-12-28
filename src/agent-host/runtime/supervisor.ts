@@ -13,6 +13,7 @@ import type { Timers } from '../../providers/types';
 import type { Log } from '../contracts';
 import { BASE_ENV_NAMES, isSecretName, windowsHomeVars } from '../sandbox/env';
 import type { LongProcess, LongProcessSpec } from '../sandbox/longProcess';
+import { withoutBotFolders } from '../sandbox/hostProbe';
 import { killTree, processStartMark } from '../sandbox/proc';
 import { downloadFailureText, downloadVerified, emptyRecord, insideDir, readCatalogueFile, readRecord, RECORD_FILE, unpackRunner, writeRecord } from './install';
 import type { CatalogueSource, InstalledRecord } from './install';
@@ -455,16 +456,18 @@ export function createManagedRuntime(deps: ManagedRuntimeDeps): ManagedRuntime {
       deps.log('the model runner could not be prepared', err);
       return void fail('not-started');
     }
+    const standIn = deps.overrides?.nodeBinary === true && /\.mjs$/i.test(binary);
+    // It runs outside every container, and Windows looks for its libraries on PATH as well.
+    const env = await withoutBotFolders(runnerEnv(binary, standIn), deps.platform);
     if (mine !== session || disposed) return;
 
     // Each conversation gets the window the owner chose: the server divides what it is given over its slots.
     const args = llamaServerArgs({ modelPath: model, port, contextTokens: totalContext(s.contextTokens, s.parallel), parallel: s.parallel, backend });
-    const standIn = deps.overrides?.nodeBinary === true && /\.mjs$/i.test(binary);
     const spec: LongProcessSpec = {
       file: standIn ? deps.execPath : binary,
       args: standIn ? [binary, ...args] : args,
       cwd: deps.dir,
-      env: runnerEnv(binary, standIn),
+      env,
       maxLogBytes: tuning.maxLogBytes,
     };
 

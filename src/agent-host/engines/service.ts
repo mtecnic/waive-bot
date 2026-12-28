@@ -7,6 +7,7 @@ import type { EngineEntry, EngineRunPayload, EngineRunResult, EngineStatus } fro
 import { isSecretName, windowsHomeVars } from '../../shared/sandbox';
 import type { Settings } from '../../shared/settings';
 import type { Log } from '../contracts';
+import { outsideBotFolders, withoutBotFolders } from '../sandbox/hostProbe';
 import type { HostProgramResult, HostProgramSpec } from '../sandbox/hostProgram';
 import { startLongProcess } from '../sandbox/longProcess';
 import type { LongProcess, LongProcessSpec } from '../sandbox/longProcess';
@@ -126,6 +127,7 @@ export const ENGINE_TEXTS = {
   cancelled: 'The program was stopped, with everything it had started.',
   containerFailed: (label: string): string =>
     `${label} could not be started inside the protective container on this computer, and it was not started outside it. If the owner trusts it, they can switch on "Run without the container" for it under Power tools.`,
+  notYet: (label: string): string => `${label} was not started: the app is still finding out how programs are kept contained on this computer. Try again in a moment.`,
   containedNote: (label: string): string =>
     `Note: ${label} ran inside the protective container on this computer. There it can change only the folder it was given, and it cannot read its own sign-in in the owner's home folder. If that is why it failed, the owner can switch on "Run without the container" for it under Power tools.`,
 } as const;
@@ -277,7 +279,9 @@ export function createEngineService(deps: EngineServiceDeps): EngineService {
     const label = ENGINE_LABELS[engine];
     const entry = entryOf(engine);
     if (entry === undefined || !entry.enabled) return { ok: false, message: ENGINE_TEXTS.off(label) };
-    if (stale(engine)) await look(engine);
+    // One the app found by itself is looked for again once its place has become a bot's. A file the owner chose stays.
+    const before = current(engine);
+    if (before === undefined || (before.command === undefined && before.path !== undefined && !(await outsideBotFolders(before.path, platform)))) await look(engine);
     const row = current(engine);
     if (row === undefined || !row.found || row.path === undefined) return { ok: false, message: ENGINE_TEXTS.notFound(label) };
     if (!isAbsolute(cwd) || cwd.includes('\0') || !isAbsolute(row.path)) return { ok: false, message: ENGINE_TEXTS.badFolder };
@@ -320,11 +324,12 @@ export function createEngineService(deps: EngineServiceDeps): EngineService {
    * program. When it cannot be set up the run is refused: it is never started outside the container instead.
    */
   const startFor = async (payload: EngineRunPayload, timeoutMs: number): Promise<Start> => {
-    const plain: Start = { ok: true, file: payload.program, args: [...payload.args], env: env(), contained: null };
-    if (deps.contain === undefined || entryOf(payload.engine)?.runUncontained === true) return plain;
+    // Outside a container what it looks up on PATH must not be a bot's file (see HostProgramSpec; this start may be another).
+    const plain = async (): Promise<Start> => ({ ok: true, file: payload.program, args: [...payload.args], env: await withoutBotFolders(env(), platform), contained: null });
+    if (deps.contain === undefined || entryOf(payload.engine)?.runUncontained === true) return plain();
     const wrapped = await deps.contain({ owner: `engine-${payload.engine}`, file: payload.program, args: payload.args, folder: payload.folder, env: env(), timeoutMs }).catch((): ContainedProgramResult => ({ ok: false, reason: 'the container could not be asked' }));
-    if (wrapped === null) return plain;
-    if (!wrapped.ok) return { ok: false, message: ENGINE_TEXTS.containerFailed(ENGINE_LABELS[payload.engine]) };
+    if (wrapped === null) return plain();
+    if (!wrapped.ok) return { ok: false, message: (wrapped.later === true ? ENGINE_TEXTS.notYet : ENGINE_TEXTS.containerFailed)(ENGINE_LABELS[payload.engine]) };
     return { ok: true, file: wrapped.program.file, args: wrapped.program.args, env: wrapped.program.env, contained: wrapped.program };
   };
 

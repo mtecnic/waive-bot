@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { setBotFolders } from '../../src/agent-host/sandbox/botFolders';
 import { createHostWindowsContainer } from '../../src/agent-host/sandbox/runner';
 import { realTmpDir, removeTempDir, WINDOWS, WINDOWS_HELPER } from '../fixtures/platform';
 
@@ -37,6 +38,8 @@ export default async function globalSetup(): Promise<(() => void) | undefined> {
   const started = Date.now();
   // No app version: the app leaves its own out as well when it is handed this file (agent-host/index.ts), so
   // that the result made here fits it.
+  // No bots yet. Without this word the look for a PowerShell starts none.
+  setBotFolders(() => Promise.resolve([]));
   const container = createHostWindowsContainer({
     helperPath: WINDOWS_HELPER,
     dataDir,

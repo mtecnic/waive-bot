@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { StringDecoder } from 'node:string_decoder';
 import type { CommandResult } from '../../shared/sandbox';
 import { CmdLineError, hostSpawnLookup, resolveSpawn } from './winCommand';
-import { killWindowsTree, REAL_WIN_TREE_OPS, survivorsSentence } from './winTree';
+import { killWindowsTree, REAL_WIN_TREE_OPS, survivorsSentence, systemProgram } from './winTree';
 import type { TreeKillReport } from './winTree';
 
 export interface SpawnSpec {
@@ -99,10 +99,10 @@ export async function processStartMark(pid: number, platform: NodeJS.Platform): 
     }
   }
   if (isWindows(platform)) {
-    const out = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${String(pid)}).StartTime.ToFileTimeUtc()`]);
+    const out = await run(systemProgram('WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${String(pid)}).StartTime.ToFileTimeUtc()`]);
     return out !== null && /^\d+$/.test(out) ? `win:${out}` : null;
   }
-  const out = await run('ps', ['-o', 'lstart=', '-p', String(pid)]);
+  const out = await run('/bin/ps', ['-o', 'lstart=', '-p', String(pid)]);
   return out !== null && out !== '' ? `ps:${out}` : null;
 }
 

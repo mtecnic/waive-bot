@@ -2,13 +2,14 @@ import { spawn } from 'node:child_process';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { setBotFolders } from '../../../src/agent-host/sandbox/botFolders';
 import { processStartMark } from '../../../src/agent-host/sandbox/proc';
 import { alive, makeRig, MOCK_BINARY, until } from './harness';
 import type { Rig } from './harness';
 import { BASE_ENV_NAMES, WINDOWS_FORCED_ENV_NAMES } from '../../../src/shared/sandbox';
-import { WINDOWS } from '../../fixtures/platform';
+import { makeTempDir, removeTempDir, WINDOWS } from '../../fixtures/platform';
 import { QUIET_MS, quiet } from '../../fixtures/waits';
 
 /**
@@ -99,7 +100,8 @@ describe('managed model runner: start to ready (S1)', () => {
     const expected = [...BASE_ENV_NAMES, 'APPDATA', 'ELECTRON_RUN_AS_NODE', 'HOME', 'LOCALAPPDATA', 'MOCK_LLAMA_ARGS_FILE', 'TEMP', 'TMP', 'TMPDIR', 'USERPROFILE', process.platform === 'darwin' ? 'DYLD_LIBRARY_PATH' : 'LD_LIBRARY_PATH'];
     // Windows gives every process a few names whatever it was started with (the account, the machine, the system
     // drive). The two of them that say where home is are set by the app, to the runner's own folder (below).
-    if (WINDOWS) expected.push(...WINDOWS_FORCED_ENV_NAMES);
+    // The last one is the app's (cmd.exe is not to look for programs in the folder it stands in).
+    if (WINDOWS) expected.push(...WINDOWS_FORCED_ENV_NAMES, 'NoDefaultCurrentDirectoryInExePath');
     // (Node itself may add a name of its own to a child; nothing of the host's is among them.) Names are compared
     // without case: Windows spells Path and PATH alike.
     const allowed = [...expected, '__CF_USER_TEXT_ENCODING'].map((name) => name.toUpperCase());
@@ -109,6 +111,19 @@ describe('managed model runner: start to ready (S1)', () => {
     // Started directly, never through a shell.
     expect(spec?.file).toBe(process.execPath);
     expect(spec?.args[0]).toBe(MOCK_BINARY);
+  });
+
+  it('its PATH has no folder on it that a bot can change', async () => {
+    const [bot, own] = [makeTempDir('wb-runner-bot-'), makeTempDir('wb-runner-own-')];
+    try {
+      setBotFolders(() => Promise.resolve([bot]));
+      rig = await makeRig({ deps: { hostEnv: { PATH: [bot, own].join(delimiter) } } });
+      await rig.runtime.start();
+      expect(rig.specs[0]?.env['PATH']).toBe(own);
+    } finally {
+      setBotFolders(() => Promise.resolve([]));
+      for (const dir of [bot, own]) removeTempDir(dir);
+    }
   });
 
   it('P-341: with several conversations each one gets the window that was chosen, and the app budgets against what the runner reports per conversation', async () => {

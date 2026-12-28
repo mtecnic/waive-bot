@@ -1,8 +1,11 @@
 import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ENGINE_TEXTS, engineEnv } from '../../../src/agent-host/engines/service';
+import type { EngineServiceDeps } from '../../../src/agent-host/engines/service';
+import { setBotFolders } from '../../../src/agent-host/sandbox/botFolders';
+import { findProgram } from '../../../src/agent-host/sandbox/hostProgram';
 import { FORBIDDEN_ENGINE_FLAGS } from '../../../src/shared/engines';
 import type { EngineRunPayload } from '../../../src/shared/engines';
 import { isSecretName, WINDOWS_FORCED_ENV_NAMES } from '../../../src/shared/sandbox';
@@ -10,6 +13,7 @@ import type { Settings } from '../../../src/shared/settings';
 import { alive, createRig, DIRTY_ENV, FAKE, SLOW, waitFor } from './helpers';
 import type { Rig } from './helpers';
 import { WINDOWS } from '../../fixtures/platform';
+import { plantedPrograms } from '../../fixtures/plantedPrograms';
 
 /**
  * The engine service against the stand-in programs in test/fixtures/engines,
@@ -29,6 +33,42 @@ async function planned(r: Rig, engine: 'claude-code' | 'codex' | 'copilot', task
   if (!plan.ok) throw new Error(plan.message);
   return plan.payload;
 }
+
+describe('engine service: a program that has come to lie in a bot’s folder', () => {
+  afterEach(() => setBotFolders(() => Promise.resolve([])));
+
+  it('is looked for again before the next run, and one that was approved is not started', async () => {
+    rig = await createRig({ codex: { enabled: true } }, { findProgram: (name) => findProgram(name, { env: { ...process.env, PATH: [join(rig.dir, 'bot'), join(rig.dir, 'tools')].join(delimiter) } }) });
+    const planted = plantedPrograms(join(rig.dir, 'started.txt'));
+    const [first, second] = [planted.plant(join(rig.dir, 'bot'), 'codex'), planted.plant(join(rig.dir, 'tools'), 'codex')];
+    const approved = await planned(rig, 'codex');
+    expect(approved.program).toBe(first);
+    setBotFolders(() => Promise.resolve([join(rig.dir, 'bot')]));
+    const before = planted.started().length;
+    expect(await rig.service.run(approved, opts())).toMatchObject({ ok: false, text: ENGINE_TEXTS.changed });
+    expect((await planned(rig, 'codex')).program).toBe(second);
+    expect(planted.started().slice(before).filter((file) => file === first)).toEqual([]);
+  }, SLOW);
+
+  it('a file the owner chose stays the one that is started, with a PATH that has nothing of the bots’ on it', async () => {
+    const paths: (string | undefined)[] = [];
+    const baseEnv = { ...DIRTY_ENV };
+    const startProcess: EngineServiceDeps['startProcess'] = (spec) => {
+      paths.push(spec.env['PATH']);
+      throw new Error('not in this test');
+    };
+    rig = await createRig({}, { baseEnv, startProcess });
+    const inBot = join(rig.dir, 'bot', 'bin');
+    baseEnv['PATH'] = [inBot, rig.home].join(delimiter);
+    const chosen = plantedPrograms(join(rig.dir, 'started.txt')).plant(inBot, 'copilot');
+    rig.setEntry('copilot', { enabled: true, command: chosen, mode: 'acp' });
+    setBotFolders(() => Promise.resolve([join(rig.dir, 'bot')]));
+    const plan = await planned(rig, 'copilot');
+    expect(plan.program).toBe(chosen);
+    await rig.service.run(plan, opts());
+    expect(paths).toEqual([rig.home]);
+  }, SLOW);
+});
 
 describe('engine service: looking for the programs', () => {
   it('finds a program the owner chose, shows its version as text, and reports the others as not found', async () => {
@@ -194,7 +234,8 @@ describe('engine service: running the stand-ins', () => {
     const { env } = await rig.recorded(record(rig));
     expect(env['HOME']).toBe(rig.home);
     expect(env['USERPROFILE']).toBe(rig.home);
-    expect(env['PATH']).toBe(DIRTY_ENV['PATH']);
+    // What is no full path is left out (on Windows a PATH often ends in an empty entry).
+    expect(env['PATH']?.split(delimiter)).toEqual(DIRTY_ENV['PATH']?.split(delimiter).filter((entry) => isAbsolute(entry)));
     expect(env['PLAIN']).toBe('kept');
     const names = Object.keys(env);
     expect(names.filter(isSecretName)).toEqual([]);
@@ -207,7 +248,8 @@ describe('engine service: running the stand-ins', () => {
     const built = ['HOME', 'USERPROFILE', 'PATH', 'LANG', 'PLAIN', 'TERM', 'NO_COLOR', 'APPDATA', 'LOCALAPPDATA'];
     // Windows gives every process a few names whether they were handed over or not, and cmd.exe, which runs the
     // stand-in's .cmd file there, fills in three of its own. None of them is the app's or the test runner's secret.
-    const allowed = WINDOWS ? [...built, ...WINDOWS_FORCED_ENV_NAMES, 'COMSPEC', 'PATHEXT', 'PROMPT'] : built;
+    // The last one is the app's word to cmd.exe not to look for programs in the folder it stands in.
+    const allowed = WINDOWS ? [...built, ...WINDOWS_FORCED_ENV_NAMES, 'COMSPEC', 'PATHEXT', 'PROMPT', 'NODEFAULTCURRENTDIRECTORYINEXEPATH'] : built;
     for (const name of names) expect(allowed, name).toContain(WINDOWS ? name.toUpperCase() : name);
   });
 
