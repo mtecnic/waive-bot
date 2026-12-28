@@ -60,6 +60,11 @@ export interface ApprovalInboxDeps {
    * then does a level let a command run by itself. Absent means the same answer as `commandsContained`.
    */
   commandsFullyContained?(): boolean;
+  /**
+   * Whether that sandbox keeps in a program nobody has looked at (`holdsAnyProgram`). Only then does "Full auto"
+   * let a script or a delete by command run by itself. Absent means it does not.
+   */
+  programsHeld?(): boolean;
   /** What this computer was measured to do, for SEC5 (shared/trifecta.ts). Absent means nothing was measured: the strict answer. */
   trifectaFacts?(): TrifectaFacts;
   now(): Date;
@@ -397,6 +402,7 @@ export class ApprovalInbox {
         request,
         commandsContained: this.deps.commandsContained(),
         ...(this.deps.commandsFullyContained !== undefined ? { commandsFullyContained: this.deps.commandsContained() && this.deps.commandsFullyContained() } : {}),
+        programsHeld: this.deps.programsHeld?.() === true,
         messaging,
         // A strictly held request can be let through only by a yes to this exact payload.
         // The same for the owner's home when other people on a messaging platform ask: "always" was said to the bot, not to them.

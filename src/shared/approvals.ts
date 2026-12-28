@@ -107,6 +107,15 @@ export const ApprovalRequestInput = z.object({
        */
       folderQuiet: z.boolean().optional(),
       /**
+       * Set by the command tool for a command in the protective container whose every warning sign comes from
+       * running a Python or Node script or from deleting files at known places in the bot's own folder (never the
+       * folder as a whole). `held`: the container also keeps such a script in, because the bot's commands have no
+       * internet and no other folder is open to them to change; "Full auto" runs that without asking, where the
+       * main process knows the container to be in force. `internet` and `folders`: it asks at every level, and
+       * which of the two is the reason. Left out for every other command.
+       */
+      folderWork: z.enum(['held', 'internet', 'folders']).optional(),
+      /**
        * Set by the main process, never by the asker: the request would have run without asking at this bot's
        * level, and is put to the owner only because the rule on risky combinations holds the bot back (SEC5).
        * The card says so. Whatever the asker sent here is dropped.

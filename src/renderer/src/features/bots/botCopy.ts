@@ -17,7 +17,7 @@ export const TOOL_COPY: Record<BuiltinToolName, { label: string; hint: string }>
   write_file: { label: 'Create and replace files', hint: 'Write new files in its folder. Earlier versions are kept so a change can be undone.' },
   edit_file: { label: 'Change parts of a file', hint: 'Make exact changes inside a file it has read.' },
   delete_file: { label: 'Delete files', hint: 'Move files from its folder to Recently deleted, where you can get them back.' },
-  run_command: { label: 'Run commands', hint: 'Run a program or script on this PC. This is the most powerful permission: it asks first, unless the level you choose below lets a command with no warning sign run inside the protective container.' },
+  run_command: { label: 'Run commands', hint: 'Run a program or script on this PC. This is the most powerful permission: it asks first, unless the level you choose below lets a command run inside the protective container: one with no warning sign, and at Full auto also a Python or Node script and a delete in its own folder.' },
   web_fetch: { label: 'Open web pages', hint: 'Read a page from the internet. Only works when internet access is on below.' },
   manage_todos: { label: 'Keep a task list', hint: 'Track the steps of a longer job; you see it as a progress card.' },
   notes: { label: 'Keep working notes', hint: 'Jot things down during one conversation so it does not lose track.' },
@@ -113,7 +113,7 @@ export const PRESET_COPY: Record<PermissionPreset, { label: string; hint: string
   },
   full: {
     label: 'Full auto',
-    hint: 'Without asking, it does everything in "Trusted" and also changes things through the connections and databases you gave it write access to, fills in web pages, starts coding programs, works in your other apps and invites people to calendar entries; it still asks before it sends a mail or a message, works a lock, a door, the alarm, a plug or the heating of your home or runs Git outside the protective container, and before the few things that always ask, such as a delete that cannot be undone or a command with a warning sign.',
+    hint: 'Without asking, it does everything in "Trusted" and also changes things through the connections and databases you gave it write access to, fills in web pages, starts coding programs, works in your other apps, invites people to calendar entries, and in its own folder runs Python and Node scripts and deletes files by command, inside the protective container and while its commands have no internet; it still asks before it sends a mail or a message, works a lock, a door, the alarm, a plug or the heating of your home or runs Git outside the protective container, and before the few things that always ask, such as deleting its whole folder or a command with another warning sign (one that downloads, installs or sends something, above all).',
   },
 };
 
@@ -140,7 +140,7 @@ export const TRUST_CONFIRM_COPY: Record<ConfirmedLevel, { question(name: string)
   },
   full: {
     question: (name) =>
-      `Set ${name} to Full auto? It will also change things through its connections and databases, fill in web pages and start coding programs without asking you first. Only sending mail or messages, the locks, doors, alarm, plugs and heating of a smart home, Git outside the protective container and the few things that can never be taken back still ask.`,
+      `Set ${name} to Full auto? It will also change things through its connections and databases, fill in web pages and start coding programs without asking you first. It will also run Python and Node scripts of its own in its folder: what a script or a command deletes or overwrites there does not go to Recently deleted. Only sending mail or messages, the locks, doors, alarm, plugs and heating of a smart home, Git outside the protective container and the few things that can never be taken back still ask.`,
     yes: 'Yes, use Full auto',
     no: 'No, leave it as it was',
   },

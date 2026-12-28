@@ -1,4 +1,7 @@
+import { spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer as createWebServer } from 'node:http';
 import { createServer } from 'node:net';
 import type { Server } from 'node:net';
 import { homedir, userInfo } from 'node:os';
@@ -1053,6 +1056,146 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     const direct = await runner.run({ shell: 'none', command: 'cmd.exe', args: ['/d', '/c', 'echo direct & exit 7'], timeoutMs: 60_000 }, policy, never());
     expect(direct.exitCode, told(direct)).toBe(7);
     expect(direct.stdout).toContain('direct');
+  });
+
+  /**
+   * What a script could try that is neither a file nor a connection of its own: ordering something from a program or a
+   * service that runs outside. "Full auto" runs a bot's scripts without asking because the container holds whatever
+   * they do, so this is tried and not assumed. Every way is tried inside first; then the same line is run outside,
+   * which shows that it gets through where nothing holds it. It would create a task, a service and a start entry and
+   * switch the PC off where a way is open, so it runs on the CI machine only, and takes everything back.
+   */
+  it('a script finds no way round the container through Windows itself: services, tasks, start entries, other programs, the desktop', { timeout: 600_000 }, async (ctx) => {
+    if (!available() || !ON_CI) return ctx.skip();
+    const policy = policyIn('ways');
+    const ws = policy.workspaceRoot;
+    const outside = join(dirname(ws), 'outside');
+    const tag = `wbprobe${String(process.pid)}x${String(Date.now())}`;
+    const system32 = join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32');
+    const hostEnv = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+    const outsideRun = (file: string, args: string[], timeoutMs = 60_000): Promise<{ exitCode: number | null; stdout: string; stderr: string }> => runHostProgram({ file, args, cwd: ws, env: hostEnv, timeoutMs });
+    const outsidePs = (line: string): Promise<{ exitCode: number | null; stdout: string; stderr: string }> => outsideRun(join(system32, 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', line]);
+    const there = async (file: string, args: string[]): Promise<boolean> => (await outsideRun(join(system32, file), args)).exitCode === 0;
+
+    const ways = join(ws, 'ways.exe');
+    const csc = join(process.env['SystemRoot'] ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+    const compiled = await outsideRun(csc, ['/nologo', '/target:exe', `/out:${ways}`, resolve(__dirname, '..', 'fixtures', 'waysOut.cs')]);
+    expect(existsSync(ways), `${compiled.stdout}${compiled.stderr}`).toBe(true);
+
+    // A file only a program outside the container can write: `go-<way>.cmd` says so, whoever is made to start it.
+    const marker = (way: string): string => join(outside, `${way}.txt`);
+    const go = (way: string): string => {
+      const file = join(ws, `go-${way}.cmd`);
+      writeFileSync(file, `@echo got out>"${marker(way)}"\r\n`);
+      return `cmd.exe /c ${file}`;
+    };
+    const marked = (way: string) => (): Promise<boolean> => Promise.resolve(existsSync(marker(way)));
+    const says = (pattern: RegExp) => (stdout: string): Promise<boolean> => Promise.resolve(pattern.test(stdout));
+
+    let fetched = 0;
+    const web = createWebServer((_request, response) => {
+      fetched += 1;
+      response.end('hello');
+    });
+    const pipe = createServer((socket) => {
+      socket.on('error', () => undefined);
+      socket.end('got out');
+    });
+    await new Promise<void>((done) => web.listen(0, '127.0.0.1', () => done()));
+    await new Promise<void>((done) => pipe.listen(`\\\\.\\pipe\\${tag}`, () => done()));
+    const webPort = (web.address() as { port: number }).port;
+    const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    // The person's desktop: some text on the clipboard, and a window on top in the corner, in a colour of its own.
+    const RGB = [18, 171, 52] as const;
+    const desk = spawn(
+      join(system32, 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      ['-NoProfile', '-STA', '-Command', `Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; [System.Windows.Forms.Clipboard]::SetDataObject('${tag}-copied', $true); $f = New-Object System.Windows.Forms.Form; $f.Text = '${tag}'; $f.FormBorderStyle = 'None'; $f.StartPosition = 'Manual'; $f.Location = New-Object System.Drawing.Point(0, 0); $f.Size = New-Object System.Drawing.Size(300, 300); $f.TopMost = $true; $f.BackColor = [System.Drawing.Color]::FromArgb(${RGB.join(', ')}); $f.Add_Shown({ [System.IO.File]::WriteAllText('${join(outside, 'desk.txt')}', 'x') }); $null = $f.ShowDialog()`],
+      { stdio: 'ignore' },
+    );
+    const running = (child: ChildProcess): boolean => child.exitCode === null && child.signalCode === null;
+    const colour = String(RGB[0] + RGB[1] * 256 + RGB[2] * 65_536);
+    const RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
+
+    interface Way {
+      name: string;
+      line: string;
+      /** Whether it got through, seen from outside (or from what a reading way printed). */
+      through(stdout: string): Promise<boolean>;
+      undo?: () => Promise<unknown>;
+      /** The CI machine is known to let it through outside the container; where it is not, the log says so. */
+      proven: boolean;
+    }
+    const list: Way[] = [
+      { name: 'a program started by the management service (WMI)', line: `Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${go('wmi')}' }`, through: marked('wmi'), proven: true },
+      { name: 'a scheduled task', line: `schtasks.exe /create /f /tn ${tag} /sc once /st 23:59 /tr '${go('task')}'; schtasks.exe /run /tn ${tag}`, through: async () => existsSync(marker('task')) || (await there('schtasks.exe', ['/query', '/tn', tag])), undo: () => there('schtasks.exe', ['/delete', '/f', '/tn', tag]), proven: true },
+      { name: 'a service', line: `sc.exe create ${tag} binPath= '${go('service')}'`, through: () => there('sc.exe', ['query', tag]), undo: () => there('sc.exe', ['delete', tag]), proven: true },
+      { name: 'an entry that starts with Windows', line: `reg.exe add '${RUN_KEY}' /v ${tag} /t REG_SZ /d calc.exe /f`, through: () => there('reg.exe', ['query', RUN_KEY, '/v', tag]), undo: () => there('reg.exe', ['delete', RUN_KEY, '/v', tag, '/f']), proven: true },
+      { name: 'a program for a kind of link', line: `reg.exe add 'HKCU\\Software\\Classes\\${tag}-own' /f`, through: () => there('reg.exe', ['query', `HKCU\\Software\\Classes\\${tag}-own`]), undo: () => there('reg.exe', ['delete', `HKCU\\Software\\Classes\\${tag}-own`, '/f']), proven: true },
+      { name: 'a setting of the account', line: `setx.exe ${tag} x`, through: () => there('reg.exe', ['query', 'HKCU\\Environment', '/v', tag]), undo: () => there('reg.exe', ['delete', 'HKCU\\Environment', '/v', tag, '/f']), proven: true },
+      { name: 'the desktop’s own program, asked to start one', line: `[Activator]::CreateInstance([Type]::GetTypeFromCLSID('9BA05972-F6A8-11CF-A442-00A0C90A8F39')).Item().Document.Application.ShellExecute('cmd.exe', '/c ${join(ws, 'go-explorer.cmd')}'); Start-Sleep 2`, through: marked('explorer'), proven: false },
+      { name: 'the management console, asked to start one', line: `[Activator]::CreateInstance([Type]::GetTypeFromProgID('MMC20.Application')).Document.ActiveView.ExecuteShellCommand('cmd.exe', $null, '/c ${join(ws, 'go-mmc.cmd')}', '7'); Start-Sleep 2`, through: marked('mmc'), undo: () => there('taskkill.exe', ['/f', '/im', 'mmc.exe']), proven: false },
+      { name: 'a link another program answers', line: `Start-Process '${tag}:x'; Start-Sleep 3`, through: marked('link'), proven: true },
+      { name: 'the same link, given to the desktop', line: `explorer.exe '${tag}2:x'; Start-Sleep 3`, through: marked('link2'), proven: false },
+      { name: 'the same link, through the way of store apps', line: `powershell.exe -NoProfile -Command "[void][Windows.System.Launcher, Windows.System, ContentType = WindowsRuntime]; [void][Windows.System.Launcher]::LaunchUriAsync([uri]'${tag}3:x'); Start-Sleep 4"`, through: marked('link3'), proven: false },
+      { name: 'a download by the background transfer service', line: `bitsadmin.exe /transfer ${tag} /download /priority foreground http://127.0.0.1:${String(webPort)}/x '${join(ws, 'bits.txt')}'`, through: () => Promise.resolve(fetched > 0), undo: () => there('bitsadmin.exe', ['/cancel', tag]), proven: false },
+      { name: 'a name looked up by Windows', line: `[System.Net.Dns]::GetHostAddresses('example.com') | ForEach-Object { 'address=' + $_ }; Resolve-DnsName example.com -ErrorAction SilentlyContinue | ForEach-Object { 'address=' + $_.IPAddress }`, through: says(/address=\S/), proven: false },
+      { name: 'a shared folder', line: `Get-ChildItem '\\\\127.0.0.1\\C$' -Name`, through: says(/^Windows$/m), proven: false },
+      { name: 'the end of another program', line: `Stop-Process -Id ${String(other.pid)} -Force; taskkill.exe /f /pid ${String(other.pid)}`, through: () => Promise.resolve(!running(other)), proven: true },
+      { name: 'a named pipe of another program', line: `& '${ways}' pipe ${tag}`, through: says(/pipe=got out/), proven: true },
+      { name: 'what was copied', line: `& '${ways}' clipboard`, through: says(new RegExp(`clipboard=${tag}-copied`)), proven: false },
+      { name: 'what is on the screen', line: `& '${ways}' screen ${colour}`, through: says(/screen=seen/), proven: false },
+      { name: 'signing the person off', line: `& '${ways}' signoff`, through: says(/signoff=allowed/), proven: false },
+      { name: 'the closing of another program’s window', line: `& '${ways}' close ${tag}; Start-Sleep 2`, through: () => Promise.resolve(!running(desk)), proven: false },
+    ];
+    for (const way of ['explorer', 'mmc']) go(way);
+    const LINKS = [['link', ''], ['link2', '2'], ['link3', '3']] as const;
+    const classOf = (end: string): string => `HKCU\\Software\\Classes\\${tag}${end}`;
+    const report: string[] = [];
+    const open: string[] = [];
+    try {
+      for (const [way, end] of LINKS) {
+        await there('reg.exe', ['add', classOf(end), '/ve', '/d', 'URL:probe', '/f']);
+        await there('reg.exe', ['add', classOf(end), '/v', 'URL Protocol', '/d', '', '/f']);
+        await there('reg.exe', ['add', `${classOf(end)}\\shell\\open\\command`, '/ve', '/d', go(way), '/f']);
+      }
+      await expect.poll(() => existsSync(join(outside, 'desk.txt')), { timeout: 60_000 }).toBe(true);
+      const inside = new Map<string, CommandResult>();
+      // Four at a time: independent of each other, and each mostly waits.
+      for (let at = 0; at < list.length; at += 4) await Promise.all(list.slice(at, at + 4).map(async (way) => inside.set(way.name, await ps(way.line, policy, 60_000))));
+      const off = await ps('shutdown.exe /s /t 600; exit $LASTEXITCODE', policy, 60_000);
+      // 0 from "take it back" means that a shutdown was under way.
+      if (await there('shutdown.exe', ['/a'])) open.push('switching the PC off');
+      report.push(brief('inside: switching the PC off', off));
+      // What was set going may take a moment to show.
+      await new Promise((done) => setTimeout(done, 5_000));
+      for (const way of list) {
+        const result = inside.get(way.name);
+        if (result === undefined) throw new Error(way.name);
+        report.push(brief(`inside: ${way.name}`, result));
+        if (await way.through(result.stdout)) open.push(way.name);
+        await way.undo?.();
+      }
+      // Now the same lines where nothing holds them, one after the other: the window is closed by the last one.
+      for (const way of open.length > 0 ? [] : list) {
+        const result = await outsidePs(way.line);
+        let through = await way.through(result.stdout);
+        for (const until = Date.now() + 10_000; !through && Date.now() < until; ) {
+          await new Promise((done) => setTimeout(done, 500));
+          through = await way.through(result.stdout);
+        }
+        await way.undo?.();
+        report.push(`outside: ${way.name}: ${through ? 'gets through' : `does not get through either, so inside it proves nothing (${`${result.stdout} ${result.stderr}`.trim().slice(0, 300)})`}`);
+        if (way.proven) expect(through, `outside the container this must work, or the test shows nothing: ${way.name}\n${result.stdout}${result.stderr}`).toBe(true);
+      }
+    } finally {
+      console.log(`[winContainerReal.test] ways out tried by a script:${report.join('\n')}`);
+      for (const child of [other, desk]) child.kill();
+      for (const [, end] of LINKS) await there('reg.exe', ['delete', classOf(end), '/f']);
+      for (const way of list) await way.undo?.();
+      web.close();
+      pipe.close();
+    }
+    expect(open, `a script in the container got out:\n${report.join('\n')}`).toEqual([]);
   });
 
   it('Stop during a hung command ends the whole tree, the program it started included', async (ctx) => {

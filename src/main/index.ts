@@ -10,7 +10,7 @@ import type { DavCheckResult } from '../shared/dav';
 import { isAllowedExternalUrl } from '../shared/externalLinks';
 import { IPC } from '../shared/ipc';
 import type { FireResult, Routine, SchedulerStatus } from '../shared/routines';
-import { commandsAreContained, commandsFullyContained, programsHeldOffline, RunnerCapabilities } from '../shared/sandbox';
+import { commandsAreContained, commandsFullyContained, holdsAnyProgram, programsHeldOffline, RunnerCapabilities } from '../shared/sandbox';
 import type { TrifectaFacts } from '../shared/trifecta';
 import { grantFor } from '../shared/mail';
 import { BACKUP_EXTENSION, BACKUP_WINDOWS, RESTORE_ASK, RESTORE_STUCK } from '../shared/backup';
@@ -188,6 +188,8 @@ async function main(): Promise<void> {
   let commandsContained = false;
   /** The same, and the container also keeps a command from reading protected places: what a level relies on. */
   let commandsHeld = false;
+  /** And it keeps in whatever a script tries: what "Full auto" relies on when it runs one without asking. */
+  let anyProgramHeld = false;
   /**
    * What the runner reported, for SEC5: whether a program started here with its network off is really kept
    * offline (the Linux namespace container or the Windows AppContainer, tried on this computer). Unknown, and
@@ -319,6 +321,7 @@ async function main(): Promise<void> {
     // ever run against a stand-in for Docker, so each of them asks.
     commandsContained: () => commandsContained && store.get().agent.executionBackend === 'local',
     commandsFullyContained: () => commandsHeld && store.get().agent.executionBackend === 'local',
+    programsHeld: () => anyProgramHeld && store.get().agent.executionBackend === 'local',
     trifectaFacts,
     now: () => new Date(),
     // The standing send rules are judged here, in the main process, on the exact message about to leave.
@@ -807,6 +810,7 @@ async function main(): Promise<void> {
     onHostState: (state) => {
       commandsContained = false;
       commandsHeld = false;
+      anyProgramHeld = false;
       heldOffline = false;
       runnerAsked += 1;
       if (state !== 'ready') return;
@@ -821,6 +825,7 @@ async function main(): Promise<void> {
     onRunnerChanged: () => {
       commandsContained = false;
       commandsHeld = false;
+      anyProgramHeld = false;
       heldOffline = false;
       askRunner();
     },
@@ -836,12 +841,14 @@ async function main(): Promise<void> {
         // being checked the answer claims nothing, and the host says so again when the check has ended.
         commandsContained = parsed.success && commandsAreContained(parsed.data);
         commandsHeld = parsed.success && commandsFullyContained(parsed.data);
+        anyProgramHeld = parsed.success && holdsAnyProgram(parsed.data);
         heldOffline = parsed.success && programsHeldOffline(parsed.data);
       },
       () => {
         if (asked !== runnerAsked) return;
         commandsContained = false;
         commandsHeld = false;
+        anyProgramHeld = false;
         heldOffline = false;
       },
     );

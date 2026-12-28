@@ -104,8 +104,8 @@ describe('the five levels: the words', () => {
     for (const words of [/sends a message/, /connection or a database/, /types into a web page/, /controls another app/, /coding program/, /invites people/]) expect(says('trusted', words), String(words)).toEqual({ runs: false, asks: true });
     // "Full auto": those changes run; a message and Git outside the container ask.
     expect(PRESET_RULES.full).toMatchObject({ 'connector-write': 'allow', 'db-write': 'allow', 'browser-act': 'allow', 'engine-run': 'allow', 'desktop-act': 'allow', 'calendar-write': 'allow', send: 'ask' });
-    for (const words of [/connections and databases you gave it write access to/, /fills in web pages/, /coding programs/, /your other apps/, /invites people/]) expect(says('full', words), String(words)).toEqual({ runs: true, asks: false });
-    for (const words of [/sends a mail or a message/, /Git outside the protective container/, /cannot be undone/, /warning sign/]) expect(says('full', words), String(words)).toEqual({ runs: false, asks: true });
+    for (const words of [/connections and databases you gave it write access to/, /fills in web pages/, /coding programs/, /your other apps/, /invites people/, /runs Python and Node scripts/, /deletes files by command/, /inside the protective container and while its commands have no internet/]) expect(says('full', words), String(words)).toEqual({ runs: true, asks: false });
+    for (const words of [/sends a mail or a message/, /Git outside the protective container/, /deleting its whole folder/, /another warning sign/, /downloads, installs or sends/]) expect(says('full', words), String(words)).toEqual({ runs: false, asks: true });
   });
 
   it('asks once per bot before "Trusted" and before "Full auto", and for no other level', () => {

@@ -1678,3 +1678,28 @@ The owner reported that the levels did not change from the drop-down. In a chat 
 **What stays as it was.** A level chosen in a chat is for that chat; a new chat starts at its bot's level. A helper a bot starts works at its own level. A mail waiting to be sent asks whatever the level is. Where a yes by a rule was on its way when another level was chosen, or one by an earlier permission when "Read only" was, the activity log has both lines: allowed, then judged by the new level. The action did not run on the first. A permission for "next time" that meets "Read only" in that moment is used up without anything having run, and the bot asks again. A level that was picked under a group chat before this version was kept and had no effect; it counts now, as the drop-down there has shown all along.
 
 **Tests.** `currentLevel.test.ts` over the real link and the real inbox (looser, stricter, a warning sign at every level, the Bots page, a stop, and answers that cross with a change), `agentLoop.test.ts` (a plan, an action of the running step, a task of a goal), `fleet/group.test.ts`, `toolExecutor.test.ts` (asked anew is still one question), `telegramApprovals.test.ts` (and one wait), `trustLevels.spec.ts` in the running app, with a group chat. One expectation changed on purpose: `trustLevels.test.ts` had the picker of a read-only bot without a word beside it.
+
+## "Full auto" runs scripts and deletes by command (2026-12-28)
+
+Until now a command with a warning sign asked at every level. The owner was asked whether "Full auto" should run scripts and deletes in the bot's own folder without asking, was told what that gives up, and said yes, for that level only.
+
+**What runs without asking at "Full auto".** A Python or Node script (`python`, `py`, `node`, and `npm`, `pnpm` or `yarn` with `run`, `test`, `start`, `stop` or `restart`), and a delete of files or folders that are written in the command and lie in the bot's own folder. Both only inside the protective container of Windows.
+
+**What goes on asking there.**
+
+- Installing and downloading (`pip`, `python -m pip`, `npm install`, `npx` and everything that fetches), and Git. That was part of the question.
+- A delete of the whole folder or of everything in it, of `.git`, through a pipe, at a place held in a variable, or in a line that goes to another folder first. In all of these the command does not say for certain what goes.
+- PowerShell script files, programs that lie in the folder (the Python of a virtual environment there is one), other languages, and every line that is not known for certain.
+- A script while the bot may open any website. Its commands then have the internet, so a script could download or send without anybody seeing it, and that was to go on asking. With the internet off, or limited to listed sites, commands have none. The card says so.
+- Both, while the bot may also change files in another folder than its own.
+- Both on Linux. A try on Linux showed that a script in the container there can talk to a program outside through that program's socket, a file it may read. The Windows container closes this.
+
+**Why no other level and no remembered yes.** The rest of the table is as it was. The two kinds are decided anew each time from the command and the container; no "always" and no "for this task" exists for them, and people on a messaging platform get none of it.
+
+**Why the rule on risky combinations does not take it back.** That rule holds back what leaves the PC. A script that may run here has no way out.
+
+**What is left as a risk.** A faulty script, or one a bot writes because of a text it read, can change or delete anything in the bot's folder, for good: what a command deletes or overwrites is not in "Recently deleted" and has no earlier version. It counts in scheduled tasks too. The confirmation of the level, the level's sentence and the card say it. The bot is told to delete with its file tool, which can be undone.
+
+**Requirement whose status changed:** SEC7 is as it was (rules in code, no model in the decision). The sentence "any command with a label asks at every level" has this one exception.
+
+**Tests.** `folderWork.test.ts` (which commands count, which container, the decision at every level, and the way from the command tool through the real inbox), `winContainerReal.test.ts` (what a script could try to get out of the real container through Windows itself; each way is also run outside to show that it works there), `trustLevels.spec.ts` in the running app. Changed on purpose: `currentLevel.test.ts` and `trustLevels.test.ts` name the sentences of the card and of the level.

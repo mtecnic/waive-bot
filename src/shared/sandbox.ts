@@ -202,6 +202,18 @@ export function commandsFullyContained(capabilities: RunnerCapabilities | null |
   return commandsAreContained(capabilities) && capabilities?.fsReadDenied === true;
 }
 
+/**
+ * Whether the container keeps in a program nobody has looked at, a script above all: what it can change, what it
+ * can read, the network, and what it could ask another program outside to do for it. "Full auto" runs a script
+ * without asking only then. The Windows AppContainer closes everything that was not opened for it by name, other
+ * programs' pipes and Windows' own services included, and was tried against these ways out. The Linux container
+ * leaves other files readable, and with them the sockets through which programs outside take orders (a desktop's
+ * message bus, Docker), so it does not count here.
+ */
+export function holdsAnyProgram(capabilities: RunnerCapabilities | null | undefined): boolean {
+  return commandsFullyContained(capabilities) && programsHeldOffline(capabilities) && capabilities?.kind === 'windows-sandbox';
+}
+
 /** What every child process may see of the host's environment, before a policy adds to it. */
 export const BASE_ENV_NAMES: readonly string[] = ['PATH', 'SystemRoot', 'ComSpec', 'PATHEXT', 'LANG', 'LC_ALL', 'TERM', 'TZ'];
 

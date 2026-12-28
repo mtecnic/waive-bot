@@ -2,6 +2,8 @@ import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { holdsAnyProgram } from '../../src/shared/sandbox';
+import type { RunnerCapabilities } from '../../src/shared/sandbox';
 import { shopConnectorFor, startMockApi } from '../fixtures/mockApi';
 import { startMockWeb } from '../fixtures/mockWeb';
 import { closeCurrent, launch, onClose } from './harness';
@@ -247,6 +249,46 @@ test('Full auto: a change through a connection runs without asking, and a comman
   await done(page, 0, 'Ordered two chairs; the build folder was left alone.');
   expect(answers(dir, 'connector-write')).toEqual(['allowed-by-rule']);
   expect(answers(dir, 'shell')).toEqual(['asked', 'denied-by-user']);
+});
+
+test('Full auto: a script and a delete by command run without asking where the container holds any program, and an install and the whole folder still ask', async () => {
+  const win = process.platform === 'win32';
+  const commands = win ? ['node make.js', 'Remove-Item old.txt', 'npm install', 'Remove-Item * -Recurse'] : ['node make.js', 'rm old.txt', 'npm install', 'rm -rf *'];
+  const { page, dir, workspaceDir } = await launch({
+    bot: { preset: 'full', tools: ['run_command'], memoryScope: 'none' },
+    server: { script: [...commands.map((command) => ({ toolCalls: [{ name: 'run_command', args: { command } }] })), { text: 'That is all.' }] },
+  });
+  writeFileSync(join(workspaceDir, 'make.js'), "require('fs').writeFileSync('made.txt', 'by the script');\n");
+  writeFileSync(join(workspaceDir, 'old.txt'), 'no longer needed\n');
+  await waitForPicker(page, 'mock/mock-model');
+  const caps = (await page.evaluate('window.waivebot.exec.status()')) as RunnerCapabilities;
+  test.skip(!caps.available, `commands cannot be run on this machine (${caps.kind}): ${caps.note}`);
+  // Only the Windows container counts. Everywhere else this test says the opposite: all four ask, at this level too.
+  const held = holdsAnyProgram(caps);
+  console.log(`[trustLevels.spec] scripts and deletes by command at Full auto on this machine: ${held ? 'run without asking' : 'ask'} (${JSON.stringify(caps)})`);
+  // The CI machine must show the first of the two.
+  if (win && process.env['CI']) expect(held, caps.note).toBe(true);
+  await send(page, 'Make the file, clear up and install what is missing');
+
+  for (const command of held ? commands.slice(2) : commands) {
+    await expect(page.getByTestId('approvals-badge')).toHaveText('1', { timeout: 60_000 });
+    await openPlace(page, 'approvals');
+    const item = page.getByTestId('approval-item').filter({ hasText: command });
+    await expect(item.getByTestId('approval-payload')).toContainText(command);
+    await expect(item.getByTestId('approval-every-level')).toContainText('No level lets a command like this run without asking you');
+    if (held) {
+      expect(readWorkspaceFile(workspaceDir, 'made.txt')).toBe('by the script');
+      expect(existsSync(join(workspaceDir, 'old.txt'))).toBe(false);
+    }
+    await openPlace(page, 'chat');
+    await answerApproval(page, 'deny');
+    await expect(page.getByTestId('approval-item').filter({ hasText: command })).toHaveCount(0);
+  }
+  await done(page, 0, 'That is all.');
+  const no = ['asked', 'denied-by-user'];
+  expect(answers(dir, 'shell')).toEqual(held ? ['allowed-by-rule', 'allowed-by-rule', ...no, ...no] : [...no, ...no, ...no, ...no]);
+  expect(existsSync(join(workspaceDir, 'make.js'))).toBe(true);
+  expect(existsSync(join(workspaceDir, 'old.txt'))).toBe(!held);
 });
 
 test('the safety rule stays on at Trusted: a bot with mail and the web is still asked about every page, the card says why, and what stays on this PC runs', async () => {
