@@ -40,7 +40,7 @@ Every line below is built. What kind of test stands behind it, and on which mach
 - The answers are allow once, allow for this task, always allow and don't allow; a request shows only those that suit it.
 - Each bot has one of five levels that say how much it does without asking: Read only, Ask for everything, Auto inside its folder, Trusted and Full auto.
 - A level can also be chosen for one conversation, and Trusted and Full auto ask once whether you mean it.
-- On Windows a bot at Full auto runs Python and Node scripts, and deletes by command, without asking: in its own folder only, inside the protective container, and while its commands have no internet. Installs, downloads and Git go on asking. What is deleted this way does not go to Recently deleted.
+- On Windows a bot at Full auto runs Python and Node scripts, and deletes by command, without asking: in its own folder only, inside the protective container, and while its commands have no internet. What the app recognises as an install or a download, and Git, go on asking. What is deleted this way does not go to Recently deleted.
 - What a bot does while nobody is there is never answered by an "Allow for this task" and never runs at a looser level chosen in the chat.
 - After three allows in a row for the same narrow kind of mail, the next request offers to stop asking for exactly that.
 - The same is offered for one kind of Git command in one folder on Windows, while you are at the app.

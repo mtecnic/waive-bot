@@ -920,23 +920,39 @@ const onlyAsksVersion = (args: string[]): boolean => args.length === 1 && ['--ve
 const interpreter: Rule = { runsCode: true, extra: (args) => (onlyAsksVersion(args) ? NONE : OPAQUE) };
 /** Python's modules that fetch packages: `python -m pip install x` is `pip install x`. */
 const PYTHON_FETCHERS = /^(?:pip|pip3|pipx|uv|poetry|pipenv|conda|twine|easy_install|ensurepip)(?:\.|$)/i;
-/** The module `python -m name` starts, also where it is glued to the option or shares it with others (`-mpip`, `-Im pip`). */
-function pythonModule(args: string[]): string | undefined {
+/** Python's options that stand alone, and may share one dash (`-Iu`). */
+const PYTHON_SWITCHES = 'bBdEhiIOPqRsSuvVx?';
+/**
+ * What Python's own words say it starts: they end at the script, at `-c` and at `-m`, also where these are glued to
+ * others (`-mpip`, `-Im pip`). `at` is the last word that says so. `unknown` for an option this list does not have:
+ * whether the next word is its value or the script cannot be said then.
+ */
+function pythonStart(args: readonly string[]): { kind: 'script' | 'code' | 'module' | 'nothing' | 'unknown'; at: number; module?: string } {
   for (let at = 0; at < args.length; at += 1) {
     const arg = args[at] as string;
-    // Python's own options end at the script, at `-c` and at `-m`.
-    if (!arg.startsWith('-') || /^-[A-Za-z]*c/.test(arg)) return undefined;
-    // `-X dev`, `-W error`: the next word is the option's value.
-    if (arg === '-X' || arg === '-W') {
+    if (!arg.startsWith('-')) return { kind: 'script', at };
+    // The launcher's choice of a version: `py -3.12`, `py -V:3.12`.
+    if (/^-\d(?:\.\d+)?(?:-\d+)?$/.test(arg) || /^-V:[\w./-]+$/.test(arg)) continue;
+    if (arg === '--check-hash-based-pycs') {
       at += 1;
       continue;
     }
-    const glued = /^-(?!-)[A-Za-ln-z]*m(.*)$/s.exec(arg)?.[1];
-    if (glued !== undefined) return glued !== '' ? glued : args[at + 1];
+    if (arg === '-' || arg.startsWith('--')) return { kind: 'unknown', at };
+    for (let i = 1; i < arg.length; i += 1) {
+      const letter = arg[i] as string;
+      if (letter === 'c') return { kind: 'code', at };
+      if (letter === 'm') return i + 1 < arg.length ? { kind: 'module', at, module: arg.slice(i + 1) } : { kind: 'module', at: at + 1, module: args[at + 1] ?? '' };
+      if (letter === 'X' || letter === 'W') {
+        // `-X dev`, `-Wignore`: the rest of the word is the option's value, or the next word is.
+        if (i + 1 === arg.length) at += 1;
+        break;
+      }
+      if (!PYTHON_SWITCHES.includes(letter)) return { kind: 'unknown', at };
+    }
   }
-  return undefined;
+  return { kind: 'nothing', at: args.length - 1 };
 }
-const python: Rule = { runsCode: true, extra: (args) => (onlyAsksVersion(args) ? NONE : PYTHON_FETCHERS.test(pythonModule(args) ?? '') ? ['opaque-shell', 'network'] : OPAQUE) };
+const python: Rule = { runsCode: true, extra: (args) => (onlyAsksVersion(args) ? NONE : PYTHON_FETCHERS.test(pythonStart(args).module ?? '') ? ['opaque-shell', 'network'] : OPAQUE) };
 const shell: Rule = { runsCode: true, always: OPAQUE };
 const packageRunner: Rule = { always: ['fetches-and-executes', 'network'] };
 
@@ -2081,51 +2097,90 @@ function programName(raw: string): { name: string; runsFile: boolean } | null {
   return { name, runsFile };
 }
 
-/** Programs that run a Python or Node script and do nothing else. */
-const SCRIPT_PROGRAMS: ReadonlySet<string> = new Set(['python', 'python3', 'py', 'node']);
+/** Programs that run a Python script and do nothing else. */
+const PYTHON_PROGRAMS: ReadonlySet<string> = new Set(['python', 'python3', 'py']);
 /** Package managers of Node, and which of their words start a script of the project. */
 const PACKAGE_PROGRAMS: ReadonlySet<string> = new Set(['npm', 'pnpm', 'yarn']);
 const PACKAGE_SCRIPTS: ReadonlySet<string> = new Set(['run', 'run-script', 'test', 't', 'start', 'stop', 'restart']);
 /** What deletes files and does nothing else, per shell. PowerShell's short names (`del`, `rm`, `rd`) have been resolved by then. */
 const DELETE_PROGRAMS: Readonly<Record<Dialect, ReadonlySet<string>>> = { sh: new Set(['rm', 'rmdir', 'unlink']), powershell: new Set(['remove-item']) };
 const FOLDER_CHANGES: ReadonlySet<string> = new Set(['cd', 'chdir', 'pushd', 'popd', 'set-location', 'push-location', 'pop-location']);
+const PATTERN = /[*?[\]]/;
+
+/** Whether a pattern may take the folder Git keeps its history in, by its name or by the short one Windows gives it. */
+function mayTakeGit(pattern: string): boolean {
+  // What stands in brackets is taken for any letter; a bracket without its partner, for anything.
+  const plainer = pattern.replace(/\[[^\]]*\]/g, '?').replace(/\*+/g, '*');
+  if (/[[\]]/.test(plainer) || plainer.length > 260) return true;
+  const like = new RegExp(`^${plainer.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'is');
+  return like.test('.git') || like.test('git~1');
+}
 
 /**
  * Whether a delete at this place is one of some files in the bot's folder: not of the folder as a whole (itself, a
- * folder above it, or a pattern that takes everything in it) and not of the history Git keeps in it.
+ * folder above it, or a pattern that takes everything in it) and not of the history Git keeps in it. A name that
+ * Windows reads as another one than it looks to be is none.
  */
 function takesSome(place: string, scope: Scope): boolean {
   const dialect = scope.dialect;
   const paths = pathsOf(dialect);
   const root = dialect === 'powershell' ? scope.context.workspaceRoot.replace(/\//g, '\\') : scope.context.workspaceRoot;
-  // Another provider's place, or a file's second stream (`x.txt:name`), is not a file in the folder.
-  if (dialect === 'powershell' && /:/.test(place.replace(/^[a-z]:(?=[\\/])/i, ''))) return false;
+  if (place.trim() === '') return false;
+  if (dialect === 'powershell') {
+    // Another provider's place, or a file's second stream (`x.txt:name`), is not a file in the folder.
+    if (place.replace(/^[a-z]:(?=[\\/])/i, '').includes(':')) return false;
+    // `GIT~1` is another name of `.git`, and Windows drops dots and spaces from the end of a name: `.\ ` is the folder itself.
+    if (/~\d/.test(place) || place.split(/[\\/]/).some((step) => step !== '.' && step !== '..' && /[.\s]$/.test(step))) return false;
+  }
   // A list the shell takes apart itself (`{old,*}`).
   if (dialect === 'sh' && place.includes('{')) return false;
   const abs = resolveWord(place, scope);
   if (abs === null || !within(root, abs, dialect)) return false;
   const steps = paths.relative(norm(root, dialect), norm(abs, dialect)).split(/[\\/]/).filter((step) => step !== '');
-  if (steps.length === 0 || steps.some((step) => /^\.git\.*\s*$/i.test(step))) return false;
+  if (steps.length === 0 || steps.some((step) => /^\.git$/i.test(step))) return false;
+  // Further in, `*` is what naming the folder it stands in would take as well.
+  if (steps.some((step, at) => PATTERN.test(step) && (at === 0 || step !== '*') && mayTakeGit(step))) return false;
   // `*`, `*.*`, `.*`, `[a-z]*`, and the same in every folder below (`*/*`).
   return !steps.every((step) => /^[*?.]*$/.test(step.replace(/\[[^\]]*\]/g, '')));
 }
 
+/**
+ * Whether these words start a script and nothing else. `python -m pip install x` and `npm install` have a label of
+ * their own; here it is about words that may be read as another command than they look to be.
+ */
+function startsScript(program: string, args: Word[]): boolean {
+  if (program === 'node') return true;
+  // Not empty, no quote, comma or backslash that could make the program see other words than are written here.
+  const settled = (word: Word | undefined): boolean => word !== undefined && !word.dynamic && !word.variable && word.text !== '' && !/[",`]|\\$/.test(word.text);
+  if (PYTHON_PROGRAMS.has(program)) {
+    const start = pythonStart(args.map((word) => word.text));
+    return start.kind !== 'unknown' && start.kind !== 'nothing' && args.slice(0, start.at + 1).every(settled) && args[start.at] !== undefined;
+  }
+  // The script's word comes first: before it, an option's value could be taken for it (`npm --prefix run install x`).
+  // And the option that names another program to run the script with is left to the owner.
+  return PACKAGE_PROGRAMS.has(program) && settled(args[0]) && PACKAGE_SCRIPTS.has((args[0] as Word).text) && !args.some((word) => /^--?(?:scr|node[-_]o)/i.test(word.text));
+}
+
 /** What `CommandPart.folderWork` says, for a part whose labels are known. Anything that leaves room for doubt is left out. */
-function folderWorkOf(segment: Segment, program: string, subcommand: string | undefined, findings: readonly ShellFinding[], args: Word[], use: CommandUse, scope: Scope): CommandPart['folderWork'] {
+function folderWorkOf(segment: Segment, program: string, head: string, findings: readonly ShellFinding[], args: Word[], use: CommandUse, scope: Scope): CommandPart['folderWork'] {
   // One label and no other: a script fed by a download, or a delete at a place that is not known, has a second one.
   if (findings.length !== 1) return undefined;
   // In PowerShell only a line of which every form is known says for certain what runs.
   if (scope.dialect === 'powershell' && segment.known !== true) return undefined;
-  if (findings[0] === 'opaque-shell') return SCRIPT_PROGRAMS.has(program) || (PACKAGE_PROGRAMS.has(program) && subcommand !== undefined && PACKAGE_SCRIPTS.has(subcommand)) ? 'script' : undefined;
+  // A program that lies at a written-out place is that file, whatever it is called.
+  if (/[\\/:]/.test(head)) return undefined;
+  if (findings[0] === 'opaque-shell') return startsScript(program, args) ? 'script' : undefined;
   if (findings[0] !== 'destructive' || !DELETE_PROGRAMS[scope.dialect].has(program)) return undefined;
   // Through a pipe, or handed over by another program (`xargs rm`), come places that are not in the line.
-  if (segment.piped || segment.excerpt === true) return undefined;
+  if (segment.piped || segment.excerpt === true || use.picks === true) return undefined;
   let places: string[];
   if (scope.dialect === 'powershell') places = (use.writes ?? []).flatMap((word) => (word.dynamic ? [''] : word.text.split(',')));
   else {
     const end = args.findIndex((word) => word.text === '--' && !word.quoted);
     places = args.filter((word, at) => (end >= 0 && at > end) || !isFlag(word, scope.dialect)).map((word) => (word.dynamic || word.variable ? '' : word.text));
   }
+  // Of several patterns nobody can say that they leave anything (`*a*, *e*, *i*`).
+  if (places.filter((place) => PATTERN.test(place)).length > 1) return undefined;
   return places.length > 0 && places.every((place) => takesSome(place, scope)) ? 'delete' : undefined;
 }
 
@@ -2536,7 +2591,7 @@ function classifySegment(segment: Segment, raw: string, scope: Scope, depth: num
     readOnly.unsafe?.(argTexts) !== true;
 
   const findings = unique(labels);
-  const folderWork = folderWorkOf(segment, program, subcommand, findings, args, use, scope);
+  const folderWork = folderWorkOf(segment, program, head.text, findings, args, use, scope);
   if (FOLDER_CHANGES.has(program) && movesAway(args, scope)) scope.moves = true;
   addPart(
     scope,

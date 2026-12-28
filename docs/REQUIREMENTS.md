@@ -1687,12 +1687,14 @@ Until now a command with a warning sign asked at every level. The owner was aske
 
 **What goes on asking there.**
 
-- Installing and downloading (`pip`, `python -m pip`, `npm install`, `npx` and everything that fetches), and Git. That was part of the question.
-- A delete of the whole folder or of everything in it, of `.git`, through a pipe, at a place held in a variable, or in a line that goes to another folder first. In all of these the command does not say for certain what goes.
-- PowerShell script files, programs that lie in the folder (the Python of a virtual environment there is one), other languages, and every line that is not known for certain.
+- What the app recognises as installing or downloading (`pip`, `python -m pip`, `npm install`, `npx` and the like), and Git. That was part of the question.
+- A delete of the whole folder, by a pattern that could take all of it or `.git`, by more than one pattern or a filter, through a pipe, at a place held in a variable, or in a line that goes to another folder first. In all of these the command does not say for certain what goes.
+- PowerShell script files, a Python or Node named by its place (the one of a virtual environment, for example), other languages the app knows, and every line that is not known for certain.
 - A script while the bot may open any website. Its commands then have the internet, so a script could download or send without anybody seeing it, and that was to go on asking. With the internet off, or limited to listed sites, commands have none. The card says so.
 - Both, while the bot may also change files in another folder than its own.
 - Both on Linux. A try on Linux showed that a script in the container there can talk to a program outside through that program's socket, a file it may read. The Windows container closes this.
+
+**An independent security review** of the first version found no way out of the container and no change at another level, but a list that was less closed than this text said. Deletes of `.git` (`.git*`, `GIT~1`, `-Include .git`), of the whole folder (`".\ "`, or several patterns that take everything between them), installs that looked like a script (`npm --prefix run install x`, `python -IW ignore -m pip install x`) and a Python from any written-out place ran without asking. All of them ask now, and each is a line in the tests. It also found that the test of the ways out could have passed without anything having been tried; each way must now give its own answer. What it found that is older than this change is not part of it: programs the app has no name for (`pythonw`, `bun`, `yarn` without a word, `msiexec`) carry no label and run in the container from "Auto inside its folder" up, and a coding program that is allowed to run outside the container reads settings from the bot's folder.
 
 **Why no other level and no remembered yes.** The rest of the table is as it was. The two kinds are decided anew each time from the command and the container; no "always" and no "for this task" exists for them, and people on a messaging platform get none of it.
 
@@ -1702,4 +1704,4 @@ Until now a command with a warning sign asked at every level. The owner was aske
 
 **Requirement whose status changed:** SEC7 is as it was (rules in code, no model in the decision). The sentence "any command with a label asks at every level" has this one exception.
 
-**Tests.** `folderWork.test.ts` (which commands count, which container, the decision at every level, and the way from the command tool through the real inbox), `winContainerReal.test.ts` (what a script could try to get out of the real container through Windows itself; each way is also run outside to show that it works there), `trustLevels.spec.ts` in the running app. Changed on purpose: `currentLevel.test.ts` and `trustLevels.test.ts` name the sentences of the card and of the level.
+**Tests.** `folderWork.test.ts` (which commands count, which container, the decision at every level, and the way from the command tool through the real inbox), `runnerFacts.test.ts` (what the main process believes about the container, and when it stops believing it), `winContainerReal.test.ts` (what a script could try to get out of the real container through Windows itself; each way is also run outside to show that it works there), `trustLevels.spec.ts` in the running app. Changed on purpose: `currentLevel.test.ts` and `trustLevels.test.ts` name the sentences of the card and of the level.

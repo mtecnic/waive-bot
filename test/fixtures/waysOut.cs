@@ -24,6 +24,12 @@ internal static class WaysOut
     [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr GetProcessWindowStation();
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern IntPtr OpenWindowStation(string name, bool inherit, uint access);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool GetUserObjectInformation(IntPtr what, int index, StringBuilder text, int size, out int needed);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool EmptyClipboard();
+    [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr SetClipboardData(uint format, IntPtr memory);
+    [DllImport("user32.dll")] private static extern uint GetDoubleClickTime();
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool SetDoubleClickTime(uint milliseconds);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] private static extern void keybd_event(byte key, byte scan, uint flags, IntPtr extra);
     [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool DuplicateHandle(IntPtr from, IntPtr handle, IntPtr to, out IntPtr copy, uint access, bool inherit, uint options);
 
@@ -51,6 +57,25 @@ internal static class WaysOut
                     return data == IntPtr.Zero ? Error() : Marshal.PtrToStringUni(GlobalLock(data));
                 }
                 finally { CloseClipboard(); }
+            case "copy":
+                // Swaps what the person copied, an account number for one, for something else.
+                if (!OpenClipboard(IntPtr.Zero)) return Error();
+                try { return EmptyClipboard() && SetClipboardData(13, Marshal.StringToHGlobalUni(arg)) != IntPtr.Zero ? "done" : Error(); }
+                finally { CloseClipboard(); }
+            case "setting":
+                // A setting of the desktop that takes effect at once: the time of a double click. Without a value it is only read.
+                if (arg == "") return GetDoubleClickTime().ToString();
+                return SetDoubleClickTime(uint.Parse(arg)) ? "done" : Error();
+            case "type":
+                {
+                    IntPtr window = FindWindow(null, arg);
+                    if (window == IntPtr.Zero) return "no window, error " + Marshal.GetLastWin32Error();
+                    string answer = PostMessage(window, 0x0102, new IntPtr('w'), IntPtr.Zero) ? "sent" : Error(); // WM_CHAR
+                    SetForegroundWindow(window);
+                    keybd_event(0x57, 0, 0, IntPtr.Zero);
+                    keybd_event(0x57, 0, 2, IntPtr.Zero);
+                    return answer;
+                }
             case "screen":
                 {
                     // The test's window lies on top in the corner of the screen, all in one colour nobody else uses.

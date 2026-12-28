@@ -32,7 +32,7 @@ export const OUTSIDE_CONTAINER_LABEL = 'This runs outside the protective contain
 export const EVERY_LEVEL_NOTE = 'No level lets a command like this run without asking you, \u201cFull auto\u201d included.';
 /** For a script or a delete by command that "Full auto" runs (`facts.folderWork`), and for the two reasons why it does not here. */
 export const FOLDER_WORK_NOTES: Readonly<Record<'held' | 'internet' | 'folders', string>> = {
-  held: 'Only the level \u201cFull auto\u201d runs a command like this without asking you. What it deletes or overwrites does not go to Recently deleted.',
+  held: 'Only the level \u201cFull auto\u201d runs a command like this without asking you, and only while the protective container is in force and nobody on a messaging platform is being answered. What it deletes or overwrites does not go to Recently deleted.',
   internet:
     'No level lets this run without asking you while this bot may open any website: the app cannot see what a script downloads or sends. With the bot\u2019s internet switched off, or limited to sites you list, its commands have none, and \u201cFull auto\u201d runs a script like this without asking.',
   folders: 'No level lets this run without asking you while this bot may also change files in another folder than its own.',

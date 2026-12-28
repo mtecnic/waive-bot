@@ -39,12 +39,12 @@ const ROOT = WINDOWS_CONTEXT.workspaceRoot;
 
 describe('which commands count as work in the bot\'s own folder', () => {
   it('a Python or Node script, by whatever way it is started', () => {
-    all(['python report.py', 'python tools\\report.py --month 5', 'python3 -c "print(1)"', 'py -3 report.py', 'python -m unittest', 'python -X dev -m unittest', 'node app.js', 'node -e "1"', 'npm test', 'npm run build', 'pnpm run lint', 'yarn test', 'cd reports; python x.py', 'python x.py > out.txt', 'Get-Content in.txt | python x.py', 'if (Test-Path x.py) { python x.py }'], 'powershell', 'script');
+    all(['python report.py', 'python tools\\report.py --month 5', 'python3 -c "print(1)"', 'py -3 report.py', 'python -m unittest', 'python -X dev -m unittest', 'node app.js', 'node -e "1"', 'npm test', 'npm run build', 'pnpm run lint', 'yarn test', 'cd reports; python x.py', 'python x.py > out.txt', 'python -W ignore -X dev x.py', 'python -IWignore x.py', 'python -Bum unittest', 'py -3.12 x.py', 'py -V:3.12 x.py', 'python -c "$code"', 'python x.py $month -m pip', 'npm run build -- install', 'npm run x --prefix sub', 'Get-Content in.txt | python x.py', 'if (Test-Path x.py) { python x.py }'], 'powershell', 'script');
     all(['python3 report.py', 'node app.js | tee out.txt', 'npm test && npm run build', 'cd reports && python3 x.py', 'time node app.js'], 'sh', 'script');
   });
 
   it('a delete at places in the folder that are written in the line', () => {
-    all(['Remove-Item notes.txt', 'del old.txt', 'rm build -Recurse -Force', 'rd build -Recurse', 'Remove-Item a.txt, b.txt', 'Remove-Item *.tmp', 'Remove-Item build\\*', 'Remove-Item */node_modules -Recurse', `Remove-Item "${ROOT}\\old.txt"`, 'Remove-Item -LiteralPath "a [1].txt"', 'if (Test-Path build) { Remove-Item build -Recurse }', `cd "${ROOT}"; Remove-Item old.txt`], 'powershell', 'delete');
+    all(['Remove-Item notes.txt', 'del old.txt', 'rm build -Recurse -Force', 'rd build -Recurse', 'Remove-Item a.txt, b.txt', 'Remove-Item *.tmp', 'Remove-Item build\\*', 'Remove-Item build\\*.o, notes.txt', 'Remove-Item .gitignore', 'Remove-Item .github -Recurse', `Remove-Item "${ROOT}\\old.txt"`, 'Remove-Item -LiteralPath "a [1].txt"', 'if (Test-Path build) { Remove-Item build -Recurse }', `cd "${ROOT}"; Remove-Item old.txt`], 'powershell', 'delete');
     all(['rm notes.txt', 'rm -rf build dist', 'rm -f *.tmp', 'rm -- -odd', 'rmdir empty', 'unlink a.txt', 'cd . && rm x'], 'sh', 'delete');
     all(['python x.py; Remove-Item out.txt'], 'powershell', 'delete+script');
   });
@@ -57,6 +57,34 @@ describe('which commands count as work in the bot\'s own folder', () => {
       'asks',
     );
     all(['rm -rf *', 'rm -rf .', 'rm -rf ./*', 'rm -rf .*', 'rm -rf {old,*}', `rm -rf ${POSIX_CONTEXT.workspaceRoot}`, 'rm -rf .git', 'rm -rf x/../*', 'rm "$x"', 'ls | xargs rm', 'ls | xargs rm -f x', 'cd build && rm -rf x', 'rm ../x', 'rm /etc/x', 'rm', 'find . -name x -delete', 'find . -exec rm {} +'], 'sh', 'asks');
+  });
+
+  it('not at a name that Windows reads as another one, or that may take .git or everything (the review of 2026-12-28)', () => {
+    all(
+      ['Remove-Item .git* -Recurse -Force', 'Remove-Item .gi? -Recurse', 'Remove-Item .g* -Recurse', 'Remove-Item *git -Recurse', 'Remove-Item ?git', 'Remove-Item .[g]it', 'Remove-Item .[g]i*', 'Remove-Item .git*\\hooks -Recurse', 'Remove-Item */node_modules -Recurse', 'Remove-Item g*', 'Remove-Item sub\\.g*',
+        'Remove-Item GIT~1 -Recurse -Force', "Remove-Item '.git ' -Recurse", "Remove-Item '.git .'", "Remove-Item '.git. .'", "Remove-Item '.git.'", "Remove-Item 'build .'", "Remove-Item 'sub\\.git '",
+        'Remove-Item sub -Include .git -Recurse -Force', 'Remove-Item sub -Filter .git -Recurse', 'Remove-Item sub -Exclude x -Recurse', 'Remove-Item x.txt -Stream hidden', 'Remove-Item x.txt:hidden', 'Remove-Item FileSystem::x',
+        'Remove-Item " " -Recurse -Force', 'Remove-Item ".\\ " -Recurse -Force', 'Remove-Item ". "', "Remove-Item 'x, '", 'Remove-Item ...', 'Remove-Item *a*,*e*,*i*,*o*,*u* -Recurse', 'Remove-Item *.txt, *.md', 'Remove-Item -Path a*,b*'],
+      'powershell',
+      'asks',
+    );
+    all(['rm -rf .gi*', 'rm -rf .g?t', 'rm -rf ""', 'rm *a* *e*'], 'sh', 'asks');
+    // With something handed over through the pipe, or by another program, the places in the line are not all.
+    all(['$l | Remove-Item a.txt', 'Get-ChildItem | Remove-Item a.txt -Recurse'], 'powershell', 'asks');
+    all(['ls | rm x', 'xargs rm x < list', 'timeout 5 rm x', 'watch rm x'], 'sh', 'asks');
+  });
+
+  it('not words that another command can hide behind, and not a program from a written-out place (the same review)', () => {
+    all(
+      ['npm --prefix run install .\\x.tgz', 'npm --prefix test install left-pad', 'npm -w run install x', 'npm --loglevel run install x', 'pnpm -C run add x', 'yarn --cwd run add x', 'npm $word', 'npm "$word" install', "npm '' install x", 'npm run x --script-shell .\\evil.exe', 'npm test --script-sh .\\evil.exe', 'npm run x --node-options=--require=./a.js',
+        'python -IW ignore -m pip install x', 'python -BX dev -m pip install x', 'python -Wignore -m pip install x', 'python --check-hash-based-pycs always -m pip install x', 'python -m $x install y', 'python $x -m pip', "python '' -m pip install x", 'python -W $x x.py', 'python --unknown x.py', 'python -Z x.py', 'python -W,ignore,-m,pip,install,x', "python -W 'a \\' x.py", 'python', 'python -', 'Get-Content x.txt | python -', 'python -m pip`_x install y',
+        `${ROOT}\\venv\\Scripts\\python.exe x.py`, 'C:\\Users\\owner\\Desktop\\python.exe x.py', '\\\\server\\share\\python.exe x.py', '.\\node.exe x.js', '.\\npm.cmd test'],
+      'powershell',
+      'asks',
+    );
+    // A form of the language that is not known for certain: what stands in it is not either.
+    all(['trap { python x.py }', 'data { node x.js }', 'workflow w { npm test }; w', '$PSDefaultParameterValues["x"]="y"; python x.py'], 'powershell', 'asks');
+    all(['./venv/bin/python x.py', '/tmp/python3 x.py', 'npm --prefix run install x'], 'sh', 'asks');
   });
 
   it('not what downloads, installs, sends, ends programs or changes how the PC is set up, also not beside a script', () => {
