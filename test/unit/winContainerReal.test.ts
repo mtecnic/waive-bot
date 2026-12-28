@@ -9,7 +9,7 @@ import { buildChildEnv } from '../../src/agent-host/sandbox/env';
 import { runHostProgram } from '../../src/agent-host/sandbox/hostProgram';
 import { containedDiagnosticLines, containedPowershellDiagnostics, namesPython } from '../../src/agent-host/sandbox/interpreters';
 import { spawnBounded } from '../../src/agent-host/sandbox/proc';
-import { closedToolNote, commandGrants, createCommandRunner, createHostProbe, createHostWindowsContainer, restrictedProcessRunner, windowsSandboxRunner } from '../../src/agent-host/sandbox/runner';
+import { closedToolNote, commandGrants, createCommandRunner, createHostProbe, createHostWindowsContainer, HOST_TOOLS, restrictedProcessRunner, windowsSandboxRunner } from '../../src/agent-host/sandbox/runner';
 import type { CurrentRules, GrantInput, WindowsContainer } from '../../src/agent-host/sandbox/winContainer';
 import { REAL_WIN_TREE_OPS } from '../../src/agent-host/sandbox/winTree';
 import { botWritableRoots, commandUsesGit } from '../../src/agent-host/tools/builtin/gitRoute';
@@ -939,6 +939,36 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     const wrote = await ps("python -c 'import sys, pathlib; (pathlib.Path(sys.base_prefix) / \"Lib\" / \"wb-probe.txt\").write_text(\"x\")'; exit $LASTEXITCODE", policy);
     expect(wrote.exitCode, told(wrote)).not.toBe(0);
     expect(wrote.stderr, told(wrote)).toContain('PermissionError');
+  });
+
+  it('Python is found through the launcher alone; one in a folder a bot can change is not used, and used when the folder is nobody’s', { timeout: 120_000 }, async (ctx) => {
+    const probe = createHostProbe('win32');
+    const [python, py] = [await probe('python'), await probe('py')];
+    if (ON_CI) expect([python, py]).not.toContain(null);
+    if (python === null || py === null) return ctx.skip();
+    const system = join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32');
+    const [mine, elsewhere] = [join(base, 'py-bot'), join(base, 'py-elsewhere')];
+    mkdirSync(mine);
+    mkdirSync(elsewhere);
+    // An environment as a bot makes one for a project: its python.exe is real and answers with the real folder.
+    const made = await runHostProgram({ file: python, args: ['-m', 'venv', '--without-pip', join(mine, '.venv')], cwd: base, env: hostEnvForTools, timeoutMs: 60_000 });
+    expect(made.exitCode, `${made.stdout}${made.stderr}`).toBe(0);
+    const before = process.env['PATH'];
+    try {
+      process.env['PATH'] = [join(mine, '.venv', 'Scripts'), system].join(';');
+      expect(await HOST_TOOLS.pythonHomes([mine])).toEqual([]);
+      const open = await HOST_TOOLS.pythonHomes([elsewhere]);
+      expect(open).toHaveLength(1);
+      process.env['PATH'] = [dirname(py), system].join(';');
+      const listed = await runHostProgram({ file: py, args: ['-0p'], cwd: base, env: hostEnvForTools, timeoutMs: 60_000 });
+      const homes = await HOST_TOOLS.pythonHomes([mine]);
+      console.log(`[winContainerReal.test] ${py} -0p: exit ${String(listed.exitCode)}\n${listed.stdout}${listed.stderr}\nfound through it: ${homes.join(' | ')}`);
+      expect(homes).toHaveLength(1);
+      // The same launcher, when the Python it would start lies in a bot's folder.
+      expect(await HOST_TOOLS.pythonHomes([homes[0] ?? '', mine])).toEqual([]);
+    } finally {
+      process.env['PATH'] = before;
+    }
   });
 
   it('a protected place inside the folder of a program is closed, and stays closed when the next command does not use that program', { timeout: 180_000 }, async (ctx) => {

@@ -8,8 +8,8 @@ import type { CommandRunner, Log } from '../contracts';
 import { dockerCommandRunner } from './dockerBackend';
 import { baseHostEnv, buildChildEnv } from './env';
 import { gitHardeningConfigEnv } from './hostProgram';
-import { containedCwdMarker, containedPowershellPrelude, createProbe, detectTools, findPythonHomes, findShell, hostAsk, namesPython, POWERSHELL_NAMES, powershellAt } from './interpreters';
-import type { Ask, FoundShell, Probe } from './interpreters';
+import { containedCwdMarker, containedPowershellPrelude, createProbe, createPythonFinder, detectTools, findShell, hostAsk, namesPython, POWERSHELL_NAMES, powershellAt } from './interpreters';
+import type { FoundShell, Probe } from './interpreters';
 import { DEFAULT_MAX_STDERR_BYTES, DEFAULT_MAX_STDOUT_BYTES, HARD_MAX_TIMEOUT_MS, spawnBounded } from './proc';
 import type { SpawnSpec } from './proc';
 import { CmdLineError } from './winCommand';
@@ -634,7 +634,7 @@ export function createHostWindowsContainer(options: WindowsContainerOptions, nam
 }
 
 let windowsTools: Promise<string[]> | undefined;
-const pythonsAsked = new Map<string, ReturnType<Ask>>();
+let pythonFinder: ReturnType<typeof createPythonFinder> | undefined;
 
 /** The tools whose folders every contained start may read, beside the shell and the program being started. */
 const CONTAINER_TOOLS: readonly string[] = ['git', 'node'];
@@ -663,8 +663,8 @@ export async function liesOutside(path: string, dirs: readonly string[]): Promis
 }
 
 /**
- * The installation folders of Python on this PC. Each Python is asked once in a run of the app; `changeable` (the
- * folders a bot can change) is looked at every time, because what a bot may use can change in between.
+ * The installation folders of Python on this PC, as long as they lie in none of `changeable`, the folders a bot can
+ * change (see `findPythonHomes`).
  *
  * Opening a folder to a container means writing an access entry on every file in it, once per container, and a
  * Python with its packages is thousands of files (about two seconds for a plain one on the CI machine, longer
@@ -672,18 +672,17 @@ export async function liesOutside(path: string, dirs: readonly string[]): Promis
  * though: a protected place inside is closed whether or not this one names Python (`ContainedStart.open`).
  */
 function windowsPythonHomes(changeable: readonly string[]): Promise<string[]> {
-  const ask = hostAsk(process.env);
-  const once: Ask = (file, args) => {
-    const known = pythonsAsked.get(file) ?? ask(file, args);
-    pythonsAsked.set(file, known);
-    return known;
-  };
-  const isFile = (path: string): Promise<boolean> =>
-    stat(path).then(
-      (info) => info.isFile(),
-      () => false,
-    );
-  return findPythonHomes(createHostProbe('win32'), once, isFile, (path) => liesOutside(path, changeable)).catch(() => []);
+  pythonFinder ??= createPythonFinder({
+    env: process.env,
+    ask: hostAsk(process.env),
+    isFile: (path) =>
+      stat(path).then(
+        (info) => info.isFile(),
+        () => false,
+      ),
+    outside: liesOutside,
+  });
+  return pythonFinder(changeable).catch(() => []);
 }
 
 /** What a contained start may read beside its own folders. Another one is given only by a test. */
@@ -692,6 +691,9 @@ export interface ContainerTools {
   /** `changeable`: the folders a bot can change. Nothing in them is started or believed. */
   pythonHomes(changeable: readonly string[]): Promise<string[]>;
 }
+
+/** What was found on this computer. */
+export const HOST_TOOLS: ContainerTools = { files: windowsToolFiles, pythonHomes: windowsPythonHomes };
 
 /** The folders a bot can change, or must not see, as one command knows them: its own, and those of the other bots. */
 async function changeableFolders(grants: GrantInput, container: WindowsContainer): Promise<string[]> {
@@ -717,7 +719,7 @@ export function withPathDirs(env: Record<string, string>, dirs: readonly string[
 export function closedToolNote(tool: string, folder: string): CommandNote {
   const plain = /^[A-Za-z]:\\[\p{L}\p{M}\p{N} ._+()\\-]+$/u.test(folder);
   return {
-    bot: `${tool} does not start in commands on this computer: the app could not open its folder to them. Do not look for a way around it. The app shows the user what they can do about it, on the card of this command: tell them to look there, and do not give them a command for it yourself.`,
+    bot: `${tool} does not start in commands on this computer: the app could not open its folder to them. Do not look for a way around it. The app shows the user what they can do about it, on the card of this command in the chat: tell them to look there, and do not give them a command for it yourself. (A command of a helper bot has no such card. The user sees one when a bot they chat with runs a command with ${tool}.)`,
     owner: `${tool} does not start in the commands of your bots. It is in ${folder}, and the app may not open that folder to them, usually because an administrator installed it. Installing ${tool} again for all users, into Program Files, settles it.${plain ? " So does running this line once, in a PowerShell window opened as administrator. It lets programs in Windows' app containers read that folder, as they can read Program Files already; nothing can be changed through it." : ''}`,
     ...(plain ? { line: `icacls "${folder}" /grant "*S-1-15-2-1:(OI)(CI)RX"` } : {}),
   };
@@ -777,7 +779,7 @@ async function grantsFor(policy: SandboxPolicy, workspaceRoot: string, scratchDi
  * but not reading or the network) could be added beside this one: everything specific to the AppContainer is
  * behind `WindowsContainer`, and this function only asks it for a launch.
  */
-export function windowsSandboxRunner(log: Log, container: WindowsContainer | null = windowsContainer(), found: ContainerTools = { files: windowsToolFiles, pythonHomes: windowsPythonHomes }): CommandRunner {
+export function windowsSandboxRunner(log: Log, container: WindowsContainer | null = windowsContainer(), found: ContainerTools = HOST_TOOLS): CommandRunner {
   if (container === null) return unavailable('windows-sandbox', CONTAINER_NOTES.noHelper);
   const outer = createHost('win32');
   // The shell commands run in is the one that was seen to run inside the container, not merely the newest
@@ -1032,7 +1034,7 @@ let serviceProbe: Promise<RunnerCapabilities> | undefined;
 export async function prepareServiceLaunch(
   spec: { command: string; args: readonly string[] },
   policy: SandboxPolicy,
-  options: { platform: NodeJS.Platform; log: Log; uncontained?: boolean; windowsContainer?: WindowsContainer | null },
+  options: { platform: NodeJS.Platform; log: Log; uncontained?: boolean; windowsContainer?: WindowsContainer | null; found?: ContainerTools },
 ): Promise<ServiceLaunchResult> {
   let workspaceRoot: string;
   let scratchDir: string;
@@ -1069,10 +1071,11 @@ export async function prepareServiceLaunch(
     let launch: ContainedLaunch;
     try {
       const grants = await grantsFor(policy, workspaceRoot, scratchDir, named);
-      const homes = await windowsPythonHomes(await changeableFolders(grants, container));
+      const found = options.found ?? HOST_TOOLS;
+      const homes = await found.pythonHomes(await changeableFolders(grants, container));
       launch = await container.prepare(
         { owner: policy.botId, file: spec.command, args: spec.args, cwd: workspaceRoot, env, grants, open: homes, network: policy.network.mode, timeoutMs: 0, announceReady: true },
-        [...(await windowsToolFiles()), ...(namesPython(spec) ? homes : []).map((home) => win32.join(home, 'python.exe'))],
+        [...(await found.files()), ...(namesPython(spec) ? homes : []).map((home) => win32.join(home, 'python.exe'))],
       );
     } catch (err) {
       options.log('add-on program: it could not be prepared for the container', err);

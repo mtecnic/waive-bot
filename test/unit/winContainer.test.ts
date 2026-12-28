@@ -206,6 +206,13 @@ describe('what one start may reach', () => {
     const d = disk([WORKSPACE, SCRATCH, tools, `${tools}\\Scripts`, 'D:\\Shared\\In', bin, `${tools}\\keys`, 'C:\\Users\\Sam\\.ssh']);
     const planned = planGrants(grants({ readablePaths: ['D:\\Shared\\In'], toolDirs: [`${tools}\\Scripts`, tools, bin, `${WORKSPACE}\\tool`, 'C:\\Users\\Sam\\.ssh'], deniedPaths: [`${tools}\\keys`, 'C:\\Users\\Sam\\.ssh'] }), FOLDERS, d);
     expect(planned).toEqual({ ok: true, plan: { readWrite: [WORKSPACE, SCRATCH], readOnly: ['D:\\Shared\\In'], readTools: [`${tools}\\Scripts`, tools], denyAll: [`${tools}\\keys`], denyWrite: [] } });
+    // Another bot's folder in it that holds this bot's own cannot be closed without closing that too: so the
+    // program's folder stays closed, or what is the other bot's could be read through it.
+    const around = 'D:\\Big\\work';
+    const place = [`${around}\\a`, SCRATCH, 'C:\\Git', 'D:\\Big', around];
+    const inside = (deniedPaths: string[]): unknown => planGrants(grants({ workspaceRoot: `${around}\\a`, toolDirs: ['D:\\Big', 'C:\\Git'], deniedPaths }), FOLDERS, disk(place));
+    expect(inside([around])).toMatchObject({ ok: true, plan: { readTools: ['C:\\Git'], denyAll: [] } });
+    expect(inside([])).toMatchObject({ ok: true, plan: { readTools: ['D:\\Big', 'C:\\Git'], denyAll: [] } });
   });
 
   it('refuses the start when the bot’s own folder cannot be opened to a container', () => {
@@ -716,12 +723,17 @@ describe('add-on programs and other programs through the container', { timeout: 
     const container = fakeContainer(WINDOWS_OK, helperLaunch);
     const policy = policyIn('service', { botId: 'mcp-files', network: { mode: 'unrestricted' } });
     const script = join(base, 'service', 'workspace', 'server.mjs');
-    const prepared = await prepareServiceLaunch({ command: 'node', args: [script, '--flag', join(base, 'service', 'workspace')] }, policy, { platform: 'win32', log, windowsContainer: container });
+    const changeable: string[][] = [];
+    const found = { files: () => Promise.resolve(['C:\\Git\\cmd\\git.exe']), pythonHomes: (dirs: readonly string[]) => Promise.resolve((changeable.push([...dirs]), ['C:\\Python313'])) };
+    const prepared = await prepareServiceLaunch({ command: 'node', args: [script, '--flag', join(base, 'service', 'workspace')] }, policy, { platform: 'win32', log, windowsContainer: container, found });
     expect(prepared).toMatchObject({ ok: true, launch: { file: 'C:\\app\\waivebot-run.exe', args: ['C:\\data\\req.json'], contained: true, markers: { ready: 'waivebot-run:ab12cd34ef56:ready', failed: 'waivebot-run:ab12cd34ef56:' }, failureText: SERVICE_TEXTS.containerFailed } });
     expect(container.starts).toHaveLength(1);
     const start = container.starts[0] as ContainedStart;
     expect(start).toMatchObject({ owner: 'mcp-files', file: 'node', network: 'unrestricted', timeoutMs: 0, announceReady: true });
     expect(start.grants.workspaceRoot).toBe(join(base, 'service', 'workspace'));
+    // As for a command: Python's folder is known to the container whatever the program is, and no Python of a bot's is used.
+    expect(start.open).toEqual(['C:\\Python313']);
+    expect(changeable).toEqual([expect.arrayContaining([join(base, 'service', 'workspace'), 'C:\\Bots\\other'])]);
     // A folder named as an argument is readable; an argument that names nothing on the disk is just an argument.
     expect(start.grants.readablePaths).toEqual([join(base, 'service', 'workspace')]);
     // The helper is started with its own small environment; the program's (private home, no secrets) is what the
@@ -927,6 +939,17 @@ describe('the check that is remembered between starts', () => {
       await rig.make().reconcile(by(rules()));
       expect(rig.asked()).toMatchObject([{ container: launch.container, paths: [WORKSPACE, SCRATCH, shop] }]);
       expect(rig.left()).toEqual([]);
+    });
+
+    it('the folders a bot can change are known: of the bots of now, further folders included, and of every container in the record', async () => {
+      const rig = tidyRig('all-folders');
+      const container = rig.make();
+      expect(await container.botFolders()).toEqual([]);
+      await (await rig.start(container, { writablePaths: [shop] })).dispose();
+      expect(await rig.make().botFolders()).toEqual([WORKSPACE, shop]);
+      const other = { ...grants({ writablePaths: ['D:\\Other'] }), workspaceRoot: 'C:\\Bots\\b', scratchDir: 'C:\\Bots\\b-scratch' };
+      await container.reconcile(by(new Map([['a', grants({ writablePaths: [shop] })], ['b', other]]), ['a', 'b']));
+      expect(await container.botFolders()).toEqual([WORKSPACE, shop, SCRATCH, 'C:\\Bots\\b', 'C:\\Bots\\b-scratch', 'D:\\Other']);
     });
 
     it('a folder on a disk that is not connected stays in the record, so that its rights go when it is back', async () => {

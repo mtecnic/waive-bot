@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CONTAINED_CWD_EXIT, CONTAINED_SHELL_TROUBLE, MODULE_CHECK_BUDGET_MS, MODULE_CHECK_MAX_FOLDERS, containedCwdMarker, containedDiagnosticLines, containedPowershellDiagnostics, containedPowershellPrelude, createProbe, detectTools, findShell, isStorePlaceholder, isWslLauncher, NOT_REALLY_THERE_EXIT, POWERSHELL_UTF8_PRELUDE, psQuote, findPythonHomes, hostAsk, namesPython, WORK_DRIVE_COMMANDS } from '../../src/agent-host/sandbox/interpreters';
+import { CONTAINED_CWD_EXIT, CONTAINED_SHELL_TROUBLE, MODULE_CHECK_BUDGET_MS, MODULE_CHECK_MAX_FOLDERS, containedCwdMarker, containedDiagnosticLines, containedPowershellDiagnostics, containedPowershellPrelude, createProbe, createPythonFinder, detectTools, findShell, isStorePlaceholder, isWslLauncher, NOT_REALLY_THERE_EXIT, POWERSHELL_UTF8_PRELUDE, psQuote, findPythonHomes, hostAsk, launcherStarts, LOOK_AGAIN_MS, namesPython, WORK_DRIVE_COMMANDS } from '../../src/agent-host/sandbox/interpreters';
 import type { Probe } from '../../src/agent-host/sandbox/interpreters';
 
 const fakeProbe = (found: Record<string, string>): Probe => (name) => Promise.resolve(found[name] ?? null);
@@ -120,51 +120,110 @@ describe('Python on Windows', () => {
     expect(namesPython({ command: 'cmd', args: ['/c', 'server.py'] })).toBe(true);
   });
 
-  const rig = (programs: Record<string, string>, says: Record<string, string>, files: string[], changeable: string[] = []) => {
+  const PY = 'C:\\Windows\\py.exe';
+  const HOME = ['-X', 'utf8', '-I', '-S', '-c', 'import sys; print(sys.base_prefix)'];
+  /** A PC with these program files on PATH, in this order, and what each says when it is asked where its files are. */
+  const rig = (programs: string[], says: Record<string, string>, files: string[], over: { changeable?: string[]; listed?: string } = {}) => {
     const asked: string[][] = [];
-    const homes = findPythonHomes(
-      (name) => Promise.resolve(programs[name] ?? null),
-      (file, args) => {
+    const isFile = (path: string): Promise<boolean> => Promise.resolve([...programs, ...files].some((file) => file.toLowerCase() === path.toLowerCase()));
+    const outside = (path: string, dirs: readonly string[]): Promise<boolean> => Promise.resolve(!dirs.some((dir) => path.toLowerCase().startsWith(dir.toLowerCase())));
+    const search = {
+      env: { PATH: programs.map((file) => file.slice(0, file.lastIndexOf('\\'))).join(';'), PATHEXT: '.exe;.bat' },
+      isFile,
+      ask: (file: string, args: readonly string[]) => {
         asked.push([file, ...args]);
+        if (args[0] === '-0p') return Promise.resolve(over.listed === undefined ? { exitCode: 1, stdout: '' } : { exitCode: 0, stdout: over.listed });
         return Promise.resolve(file in says ? { exitCode: 0, stdout: says[file] ?? '' } : { exitCode: 1, stdout: 'C:\\Python313\r\n' });
       },
-      (path) => Promise.resolve(files.includes(path)),
-      (path) => Promise.resolve(!changeable.some((dir) => path.toLowerCase().startsWith(dir.toLowerCase()))),
-    );
-    return { asked, homes };
+    };
+    return { asked, search, outside, homes: () => findPythonHomes({ ...search, trusted: (path) => outside(path, over.changeable ?? []) }) };
   };
+  const LISTED = ' -V:3.13 *        C:\\Python313\\python.exe\r\n -V:3.9          C:\\Work\\project\\py39\\python.exe\r\n';
 
   it('finds the folder behind the launcher, which lies in the Windows folder and says nothing of it', async () => {
-    const r = rig({ py: 'C:\\Windows\\py.exe' }, { 'C:\\Windows\\py.exe': 'C:\\Python313\r\n' }, ['C:\\Python313\\Lib\\os.py']);
-    expect(await r.homes).toEqual(['C:\\Python313']);
-    // Nothing of the owner's or the PC's own settings for Python takes part, and nothing of the site's.
-    expect(r.asked).toEqual([['C:\\Windows\\py.exe', '-X', 'utf8', '-I', '-S', '-c', 'import sys; print(sys.base_prefix)']]);
+    const r = rig([PY], { [PY]: 'C:\\Python313\r\n' }, ['C:\\Python313\\Lib\\os.py'], { listed: LISTED });
+    expect(await r.homes()).toEqual(['C:\\Python313']);
+    // Which Python it starts is known before one is started. Nothing of the owner's or the PC's own settings for
+    // Python takes part, and nothing of the site's.
+    expect(r.asked).toEqual([
+      [PY, '-0p'],
+      [PY, ...HOME],
+    ]);
+  });
+
+  it('reads the launcher’s list in both forms: the one marked is the one it starts, and without a mark it may be any', () => {
+    expect(launcherStarts(LISTED)).toEqual(['C:\\Python313\\python.exe']);
+    expect(launcherStarts('Installed Pythons found by C:\\Windows\\py.exe Launcher for Windows\r\n -3.9-64 "C:\\Program Files\\Python39\\python.exe" *\r\n -3.8-32\tC:\\Py thon38\\python.exe\r\n')).toEqual(['C:\\Program Files\\Python39\\python.exe']);
+    expect(launcherStarts(' -V:Org/X-1   D:\\x\\python.exe\n -V:3.8   C:\\Py thon38\\python.exe\n')).toEqual(['D:\\x\\python.exe', 'C:\\Py thon38\\python.exe']);
+    expect(launcherStarts('No installed Pythons found!')).toEqual([]);
   });
 
   it('names both when two names start two Pythons, and one once', async () => {
-    const programs = { python3: 'C:\\A\\python3.exe', python: 'C:\\A\\python.exe', py: 'C:\\Windows\\py.exe' };
+    const programs = ['C:\\A\\python3.exe', 'C:\\A\\python.exe', PY];
     const files = ['C:\\A\\Lib\\os.py', 'C:\\B\\Lib\\os.py'];
-    expect(await rig(programs, { [programs.python3]: 'C:\\A', [programs.python]: 'c:\\a\\', [programs.py]: 'C:/B' }, files).homes).toEqual(['C:\\A', 'C:\\B']);
+    const says = { 'C:\\A\\python3.exe': 'C:\\A', 'C:\\A\\python.exe': 'c:\\a\\', [PY]: 'C:/B' };
+    expect(await rig(programs, says, files, { listed: ' -V:3.13 * C:\\B\\python.exe' }).homes()).toEqual(['C:\\A', 'C:\\B']);
   });
 
   it('believes no answer that is not the folder of a Python: it would be opened to the container', async () => {
     const python = 'C:\\Users\\Sam\\Downloads\\python.exe';
     const files = ['C:\\Python313\\Lib\\os.py'];
-    for (const says of ['C:\\Users\\Sam\\Downloads', 'relative\\folder', '\\\\server\\share', 'C:', '', 'C:\\Python313\r\nC:\\More']) expect(await rig({ python }, { [python]: says }, files).homes, says).toEqual([]);
+    for (const says of ['C:\\Users\\Sam\\Downloads', 'relative\\folder', '\\\\server\\share', 'C:', '', 'C:\\Python313\r\nC:\\More']) expect(await rig([python], { [python]: says }, files).homes(), says).toEqual([]);
     // One that names a real folder and fails all the same, and a PC without any.
-    expect(await rig({ python }, {}, files).homes).toEqual([]);
-    expect(await rig({}, {}, files).homes).toEqual([]);
+    expect(await rig([python], {}, files).homes()).toEqual([]);
+    expect(await rig([], {}, files).homes()).toEqual([]);
+    // The next one on PATH is asked then.
+    const real = 'C:\\Python313\\python.exe';
+    expect(await rig([python, real], { [python]: '', [real]: 'C:\\Python313' }, files).homes()).toEqual(['C:\\Python313']);
   });
 
-  it('starts no Python that lies where a bot can change files, and believes none that names such a folder', async () => {
-    const python = 'C:\\Work\\project\\.venv\\Scripts\\python.exe';
-    const files = ['C:\\Python313\\Lib\\os.py', 'C:\\Work\\project\\py\\Lib\\os.py'];
-    const planted = rig({ python }, { [python]: 'C:\\Python313' }, files, ['C:\\Work\\project']);
-    expect(await planted.homes).toEqual([]);
-    // It is started outside the container, as the owner: that alone would be too much.
-    expect(planted.asked).toEqual([]);
-    const pointing = rig({ py: 'C:\\Windows\\py.exe' }, { 'C:\\Windows\\py.exe': 'C:\\Work\\project\\py' }, files, ['C:\\Work\\project']);
-    expect(await pointing.homes).toEqual([]);
+  it('starts nothing that lies where a bot can change files, not even to see whether it starts, and takes the next one', async () => {
+    const [work, real] = ['C:\\Work\\project', 'C:\\Python313\\python.exe'];
+    const planted = [`${work}\\.venv\\Scripts\\python.exe`, `${work}\\.venv\\Scripts\\python3.bat`];
+    const files = ['C:\\Python313\\Lib\\os.py', `${work}\\py39\\Lib\\os.py`];
+    const says = Object.fromEntries([...planted, real, PY].map((file) => [file, 'C:\\Python313']));
+    const r = rig([...planted, real], says, files, { changeable: [work] });
+    expect(await r.homes()).toEqual(['C:\\Python313']);
+    expect(r.asked).toEqual([[real, ...HOME]]);
+    // The launcher itself lies in the Windows folder; the Python it would start does not, or it does not say which.
+    for (const listed of [` -V:3.9 * ${work}\\py39\\python.exe`, ` -V:3.13 C:\\Python313\\python.exe\n -V:3.9 ${work}\\py39\\python.exe`, '', undefined]) {
+      const launcher = rig([PY], says, files, { changeable: [work], ...(listed !== undefined ? { listed } : {}) });
+      expect(await launcher.homes(), listed).toEqual([]);
+      expect(launcher.asked, listed).toEqual([[PY, '-0p']]);
+    }
+    // One in a good place that names a folder a bot can change.
+    expect(await rig([real], { [real]: `${work}\\py39` }, files, { changeable: [work] }).homes()).toEqual([]);
+  });
+
+  it('command after command: a good answer is asked for once, a failed one again after some minutes, and a place that became a bot’s counts at once', async () => {
+    const real = 'C:\\Python313\\python.exe';
+    const says: Record<string, string> = {};
+    const r = rig([real], says, ['C:\\Python313\\Lib\\os.py']);
+    let time = 0;
+    const find = createPythonFinder({ ...r.search, outside: r.outside, now: () => time });
+    // It does not answer: a slow first start, say. That is not asked again with every command.
+    expect(await find(['D:\\Bots\\a'])).toEqual([]);
+    says[real] = 'C:\\Python313';
+    time += LOOK_AGAIN_MS - 1;
+    expect(await find(['D:\\Bots\\a'])).toEqual([]);
+    expect(await find(['D:\\Bots\\b'])).toEqual([]);
+    expect(r.asked).toHaveLength(1);
+    time += 1;
+    expect(await find(['D:\\Bots\\a'])).toEqual(['C:\\Python313']);
+    time += LOOK_AGAIN_MS * 3;
+    expect(await find(['D:\\Bots\\b'])).toEqual(['C:\\Python313']);
+    expect(r.asked).toHaveLength(2);
+    expect(await find(['C:\\Python313'])).toEqual([]);
+    // Nor does what was found along another PATH.
+    r.search.env.PATH = 'C:\\Windows';
+    expect(await find(['D:\\Bots\\b'])).toEqual([]);
+    r.search.env.PATH = 'C:\\Python313';
+    // The answer of a moment ago is not enough by itself.
+    let open = true;
+    const moving = createPythonFinder({ ...r.search, outside: () => Promise.resolve(open), now: () => time });
+    expect(await moving([])).toEqual(['C:\\Python313']);
+    open = false;
+    expect(await moving([])).toEqual([]);
   });
 
   it('asks a program in its own folder, with nothing of the environment but where programs are', async () => {

@@ -411,7 +411,12 @@ export function planGrants(input: GrantInput, folders: WindowsFolders, disk: Dis
   };
   const ro = toRead(more.read, rw);
   // A program's folder inside another program's is kept: the outer one may stay closed where the inner one need not.
-  const tools = wantedFrom(written(input.toolDirs), [...rw, ...ro]);
+  // One with a protected place inside that holds a folder of this start (this bot works in a corner of another bot's
+  // folder, which lies in Python's) stays closed: that place could not be closed without closing the corner too, and
+  // a program is not worth what lies in it.
+  const tools = wantedFrom(written(input.toolDirs), [...rw, ...ro]).filter(
+    (tool) => !denied.some((path) => disk.exists(path) && isInsideWin(path, tool) && [...rw, ...ro].some((root) => isInsideWin(root, path))),
+  );
   const listed = [...rw, ...ro, ...tools];
 
   const strictlyInside = (path: string, roots: readonly string[]): boolean => roots.some((root) => lower(root) !== lower(path) && isInsideWin(path, root));
