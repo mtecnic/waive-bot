@@ -12,10 +12,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - part: whole
-            args: test/unit/winContainerReal.test.ts -t "deleting, moving|Windows PowerShell 5.1, the one"
           - part: none
-            args: test/unit/winContainerReal.test.ts -t "deleting, moving|Windows PowerShell 5.1, the one"
+            args: test/unit/cutProbe.test.ts
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
