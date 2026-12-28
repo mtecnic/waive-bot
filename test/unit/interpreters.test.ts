@@ -126,7 +126,7 @@ describe('Python on Windows', () => {
       (name) => Promise.resolve(programs[name] ?? null),
       (file, args) => {
         asked.push([file, ...args]);
-        return Promise.resolve(file in says ? { exitCode: 0, stdout: says[file] ?? '' } : { exitCode: 1, stdout: 'C:\\Wrong\r\n' });
+        return Promise.resolve(file in says ? { exitCode: 0, stdout: says[file] ?? '' } : { exitCode: 1, stdout: 'C:\\Python315\r\n' });
       },
       (path) => Promise.resolve(files.includes(path)),
     );
@@ -150,6 +150,7 @@ describe('Python on Windows', () => {
     const python = 'C:\\Users\\Sam\\Downloads\\python.exe';
     const files = ['C:\\Python315\\Lib\\os.py'];
     for (const says of ['C:\\Users\\Sam\\Downloads', 'relative\\folder', '\\\\server\\share', 'C:', '', 'C:\\Python315\r\nC:\\More']) expect(await rig({ python }, { [python]: says }, files).homes, says).toEqual([]);
+    // One that names a real folder and fails all the same, and a PC without any.
     expect(await rig({ python }, {}, files).homes).toEqual([]);
     expect(await rig({}, {}, files).homes).toEqual([]);
   });

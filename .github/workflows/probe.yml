@@ -12,8 +12,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - part: shut
+          - part: closed
             args: test/unit/winContainerReal.test.ts -t "may not open to a container"
+          - part: packages
+            args: test/unit/winContainerReal.test.ts -t "may not open to a container"
+          - part: root
+            args: test/unit/winContainerReal.test.ts -t "deleting, moving"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -21,5 +25,6 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node probe/mutate.mjs ${{ matrix.part }}
       - run: npm run build:helper
       - run: npx vitest run ${{ matrix.args }}
