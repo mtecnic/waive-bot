@@ -1699,6 +1699,6 @@ The owner reported that the levels did not change from the drop-down. In a chat 
 
 **Requirement whose status changed:** none. A failed set-up still ends the start; nothing runs without the container.
 
-**Tests.** `winContainerReal.test.ts`, on the Windows CI machine only: eight commands at once, in ten containers one after the other that are new, in one that is there (in a row and after a pause), and in eight new ones side by side. The first form of it, with five new containers, failed before the change.
+**Tests.** `winContainerReal.test.ts`, on the Windows CI machine only: eight commands at once, in ten containers one after the other that are new, in one that is there (in a row and after a pause), and in eight new ones side by side. The first form of it, with five new containers, failed before the change. So many programs at once keep the CI machine busy, and that made a test of finding by meaning fail that measured real time (`memoryMeaning/search.test.ts`, "a question waits no longer than its time"); it now moves its own clock, as its neighbours do, and checks the limit to ten milliseconds instead of to a second.
 
 **An independent review** found no way for the change to run a command without its container or in the wrong one. It found that one turn for all containers would have let the slow removal of one hold up the commands of every bot, and the container's check when the app starts. Hence a turn for each container.
