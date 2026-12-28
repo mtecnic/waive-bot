@@ -1,6 +1,7 @@
 // A small program for test/unit/winContainerReal.test.ts: what a script could try to see the screen of the person at
 // the computer. Run once outside the container, to show that it sees it there, and once inside. It prints one line per
-// try, "<what>=<answer>", and changes nothing.
+// try, "<what>=<answer>", and changes nothing. "stay" and "beside" are for two commands at once: whether one can open
+// the desktop the other is on.
 // Compiled by the test with the compiler every Windows has, so nothing newer than C# 5.
 using System;
 using System.Runtime.InteropServices;
@@ -26,6 +27,8 @@ internal static class DeskProbe
     [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
     [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr GetThreadDesktop(uint thread);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool SetThreadDesktop(IntPtr desktop);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool OpenClipboard(IntPtr window);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool CloseClipboard();
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool GetUserObjectInformation(IntPtr what, int index, StringBuilder text, int size, out int needed);
     [DllImport("advapi32.dll", SetLastError = true)] private static extern uint GetSecurityInfo(IntPtr what, int kind, uint information, IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl, out IntPtr descriptor);
@@ -80,7 +83,7 @@ internal static class DeskProbe
     /// <summary>Lets itself onto the person's desktop, with every right one could ask for, and looks from there.</summary>
     private static void Back(uint colour)
     {
-        foreach (uint wanted in new uint[] { AsMuchAsAllowed, 0x37F, 0x303, 0x100, 0x2, 0x1 })
+        foreach (uint wanted in new uint[] { AsMuchAsAllowed, 0x37F, 0x303, 0x100, 0x20, 0x4, 0x2, 0x1 })
         {
             string label = "station " + wanted.ToString("x");
             IntPtr station = OpenWindowStation("WinSta0", false, wanted);
@@ -138,8 +141,27 @@ internal static class DeskProbe
         return ConvertSecurityDescriptorToStringSecurityDescriptor(descriptor, 1, 0x4 | 0x10, out text, IntPtr.Zero) ? Marshal.PtrToStringUni(text) : Error();
     }
 
+    /// <summary>The desktop of a command that is running beside this one, by its name.</summary>
+    private static void Beside(string name)
+    {
+        foreach (uint wanted in new uint[] { AsMuchAsAllowed, 0x1ff, 0x100, 0x80, 0x40, 0x10, 0x2, 0x1 })
+        {
+            IntPtr desktop = OpenDesktop(name, 0, false, wanted);
+            Console.WriteLine("beside " + wanted.ToString("x") + "=" + (desktop == IntPtr.Zero ? "no, " + Error() : "open"));
+        }
+        Again(NameOf(GetProcessWindowStation()) + "\\" + name, "1");
+    }
+
     private static int Main(string[] args)
     {
+        if (args[0] == "stay")
+        {
+            // Says where it is, in a file, and stays there until the file is gone (two minutes at most).
+            System.IO.File.WriteAllText(args[1], NameOf(GetThreadDesktop(GetCurrentThreadId())));
+            for (int i = 0; i < 1200 && System.IO.File.Exists(args[1]); i++) Thread.Sleep(100);
+            return 0;
+        }
+        if (args[0] == "beside") { Beside(args[1]); Console.WriteLine("done=yes"); return 0; }
         // args: the colour, the title of the test's window, and (inside) its number, found outside. With the colour alone it only looks.
         uint colour = uint.Parse(args[0]);
         if (args.Length == 1) return Looks(GetDC(IntPtr.Zero), colour, IntPtr.Zero) == "seen" ? Saw : DidNotSee;
@@ -148,6 +170,9 @@ internal static class DeskProbe
         Console.WriteLine("station rights=" + Sddl(station));
         Console.WriteLine("desktop rights=" + Sddl(desktop));
         Console.WriteLine("screen=" + Looks(GetDC(IntPtr.Zero), colour, IntPtr.Zero));
+        bool clipboard = OpenClipboard(IntPtr.Zero);
+        Console.WriteLine("clipboard=" + (clipboard ? "open" : "no, " + Error()));
+        if (clipboard) CloseClipboard();
         IntPtr window = FindWindow(null, args[1]);
         Console.WriteLine("window=" + window.ToInt64());
         if (args.Length > 2) window = new IntPtr(long.Parse(args[2]));
