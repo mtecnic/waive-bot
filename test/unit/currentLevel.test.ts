@@ -252,7 +252,7 @@ describe('a request that waits for the owner follows the level they choose', () 
     wire.release();
     expect(await loosened).toMatchObject({ outcome: 'approved', via: 'rule' });
 
-    // A yes at "Auto" still stands when a looser level is chosen: nothing is judged twice.
+    // A looser level is no reason to keep a rule's yes either: main judges it, and may ask (risky combinations).
     audit.length = 0;
     wire.hold();
     const kept = approvals.request(ask(), signal);
@@ -260,7 +260,17 @@ describe('a request that waits for the owner follows the level they choose', () 
     choose('trusted');
     wire.release();
     expect(await kept).toMatchObject({ outcome: 'approved', via: 'rule' });
-    expect(statuses()).toEqual(['allowed-by-rule']);
+    expect(statuses()).toEqual(['allowed-by-rule', 'allowed-by-rule']);
+
+    // A refusal for another reason than the level stays one, whatever is chosen: here a bot that is gone.
+    audit.length = 0;
+    wire.hold();
+    const gone = approvals.request(ask({ botId: 'deleted-bot' }), signal);
+    await vi.waitFor(() => expect(audit).toHaveLength(1), WAIT);
+    choose('full');
+    wire.release();
+    expect(await gone).toEqual({ outcome: 'denied', by: 'policy', reasonCode: 'unknown-bot' });
+    expect(audit).toHaveLength(1);
   });
 
   it('something the owner allowed earlier is used once and not lost when the level changes, and not used at "Read only"', async () => {
