@@ -1078,6 +1078,11 @@ describe.skipIf(!HAVE_HELPER)('the Windows command container, for real (Windows 
     }
     const known = policyIn('at-once-0');
     for (let at = 0; at < 15; at += 1) await together(known, `known${String(at)}`, small(known));
+    // After a pause, too: Windows has put the container away by then.
+    for (let at = 0; at < 2; at += 1) {
+      await new Promise((done) => setTimeout(done, 20_000));
+      await together(known, `later${String(at)}`, small(known));
+    }
     for (let at = 0; at < 2; at += 1) await together(known, `shell${String(at)}`, (what) => ps(`Write-Output '${what}'`, known));
     expect(lost.length, `${String(ran)} ran, ${String(lost.length)} did not:${lost.slice(0, 12).join('\n')}\n--- app log ---\n${logged.slice(before).slice(0, 80).join('\n')}`).toBe(0);
     for (let at = 0; at < 5; at += 1) await container.revokeOwner(policyIn(`at-once-${String(at)}`).botId);

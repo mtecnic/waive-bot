@@ -1678,3 +1678,13 @@ The owner reported that the levels did not change from the drop-down. In a chat 
 **What stays as it was.** A level chosen in a chat is for that chat; a new chat starts at its bot's level. A helper a bot starts works at its own level. A mail waiting to be sent asks whatever the level is. Where a yes by a rule was on its way when another level was chosen, or one by an earlier permission when "Read only" was, the activity log has both lines: allowed, then judged by the new level. The action did not run on the first. A permission for "next time" that meets "Read only" in that moment is used up without anything having run, and the bot asks again. A level that was picked under a group chat before this version was kept and had no effect; it counts now, as the drop-down there has shown all along.
 
 **Tests.** `currentLevel.test.ts` over the real link and the real inbox (looser, stricter, a warning sign at every level, the Bots page, a stop, and answers that cross with a change), `agentLoop.test.ts` (a plan, an action of the running step, a task of a goal), `fleet/group.test.ts`, `toolExecutor.test.ts` (asked anew is still one question), `telegramApprovals.test.ts` (and one wait), `trustLevels.spec.ts` in the running app, with a group chat. One expectation changed on purpose: `trustLevels.test.ts` had the picker of a read-only bot without a word beside it.
+
+## Commands that start at the same moment (2026-12-28)
+
+**What was wrong.** On Windows a command could be refused with "The command was not run: the protective container around it could not be set up" when others of the same bot started at the same moment, as they do when a bot works with copies of itself. Nothing ran without its container; work was not done. The helper asked Windows for the container on every start, and Windows' own function for that is not safe against itself: of 176 commands started eight at a time on the CI machine two failed, with 0x8000FFFF and 0x80070003, and in another run three of four.
+
+**What it does now.** The helper (`native/waivebot-run`) looks whether the container is there and asks Windows to make it only when it is not. Making and removing one is done by one helper at a time, in a turn of its own that has nothing to do with the one for access rights.
+
+**Requirement whose status changed:** none. A failed set-up still ends the start; nothing runs without the container.
+
+**Tests.** `winContainerReal.test.ts`, on the Windows CI machine only: eight commands at once in five containers that are new and in one that is there, in a row and after a pause. It failed before the change.
