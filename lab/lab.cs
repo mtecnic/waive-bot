@@ -206,6 +206,9 @@ internal static class Lab
         Box("waivebot.lab");
         try
         {
+            foreach (string both in new[] { "person own", "own-narrow LADE" }) foreach (uint limits in new uint[] { 0, 0x20, 0xFE })
+            foreach (string line in new[] { "node.exe -e \"console.log(6*7)\"", "node.exe -e \"console.log(require('child_process').execSync('echo inner').toString())\"", "node.exe -e \"console.log(require('child_process').spawnSync(process.execPath,['-p','6*7']).stdout.toString())\"" })
+                One("limits " + limits.ToString("x") + ", " + both + ": " + line, both.Split(' ')[0], both.Split(' ')[1], limits, true, line);
             foreach (string browser in new[] { @"C:\Program Files\Google\Chrome\Application\chrome.exe", @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" })
             foreach (string both in new[] { "person own", "own-narrow LADE" })
             foreach (uint limits in new uint[] { 0, 0x20, 0xFE })
