@@ -73,13 +73,21 @@ internal static class Lab
             if ((isLogon && kind.Contains("L")) || (s == "S-1-5-32-544" && kind.Contains("A"))) { g.Attributes = 0; Marshal.StructureToPtr(g, new IntPtr(off.ToInt64() + (long)found * entry), false); found++; }
         }
         if (kind == "list") return IntPtr.Zero;
-        if (!CreateRestrictedToken(own, 0, found, off, 0, IntPtr.Zero, 0, IntPtr.Zero, out token)) throw new Exception("CreateRestrictedToken " + Err());
+        if (!CreateRestrictedToken(own, kind.Contains("M") ? 4u : 0u, found, off, 0, IntPtr.Zero, 0, IntPtr.Zero, out token)) throw new Exception("CreateRestrictedToken " + Err());
         if (kind.Contains("D") || kind.Contains("E"))
         {
             // What this token's own objects allow: the person and the system (and, E, the container).
             var sa = Allow("D:(A;;GA;;;" + me + ")(A;;GA;;;SY)" + (kind.Contains("E") ? "(A;;GA;;;" + box + ")" : "")); bool p, d; IntPtr dacl; GetSecurityDescriptorDacl(sa.sd, out p, out dacl, out d);
             IntPtr v = Marshal.AllocHGlobal(IntPtr.Size); Marshal.WriteIntPtr(v, dacl);
             if (!SetTokenInformation(token, 6, v, IntPtr.Size)) Console.WriteLine("  default dacl: " + Err());
+        }
+        if (kind.Contains("M"))
+        {
+            var sid = new SecurityIdentifier("S-1-16-8192"); var b = new byte[sid.BinaryLength]; sid.GetBinaryForm(b, 0); IntPtr m = Marshal.AllocHGlobal(b.Length); Marshal.Copy(b, 0, m, b.Length);
+            var label = new SIDATTR(); label.Sid = m; label.Attributes = 0x20; IntPtr v = Marshal.AllocHGlobal(entry); Marshal.StructureToPtr(label, v, false);
+            if (!SetTokenInformation(token, 25, v, entry + b.Length)) Console.WriteLine("  level: " + Err());
+            var sa = Allow("D:(A;;GA;;;" + me + ")(A;;GA;;;SY)"); bool p, d; IntPtr dacl; GetSecurityDescriptorDacl(sa.sd, out p, out dacl, out d);
+            IntPtr w = Marshal.AllocHGlobal(IntPtr.Size); Marshal.WriteIntPtr(w, dacl); if (!SetTokenInformation(token, 6, w, IntPtr.Size)) Console.WriteLine("  default dacl: " + Err());
         }
         if (kind.Contains("O"))
         {
@@ -173,13 +181,12 @@ internal static class Lab
     static void One(string title, string desk, string token, uint limits, bool contained, string command)
     {
         string said; limitsOf = limits;
-        try { Console.WriteLine("== " + title + ": " + Say(Start(token, contained ? Desk(desk) : null, command, limits != 0, contained, out said, 100000), said)); }
+        try { Console.WriteLine("== " + title + ": " + Say(Start(token, contained ? Desk(desk) : null, command, limits != 0, contained, out said, 25000), said.Length > 700 ? said.Substring(0, 700) : said)); }
         catch (Exception e) { Console.WriteLine("== " + title + ": " + e.Message); }
         finally { LetGo(); }
     }
     static int Main(string[] args)
     {
-        const string tool = @"C:\lab\capture.exe ";
         if (args[0] == "outer") // this program itself in a job, as an app started by something that uses one
         {
             IntPtr job = CreateJobObjectW(IntPtr.Zero, null); uint none = uint.Parse(args[1]); string how = "";
@@ -189,33 +196,25 @@ internal static class Lab
             foreach (uint limits in new uint[] { 0, 0xFE }) One("in an outer job, limits " + limits.ToString("x"), "own-narrow", "LADE", limits, true, "cmd.exe /d /c exit 7");
             DeleteAppContainerProfile("waivebot.lab"); return 0;
         }
-        Token("list"); string word = "wb" + Guid.NewGuid().ToString("N"), said;
-        Box("waivebot.lab2"); IntPtr sid2 = boxSid; string box2 = box; Box("waivebot.lab"); IntPtr sid1 = boxSid; string box1 = box;
+        Token("list"); string said;
+        if (args[0] == "ordinary")
+        {
+            Console.WriteLine("== who: " + Say(Start("M", null, "whoami.exe /groups /fo list", false, false, out said, 30000), said.Contains("S-1-16-8192") ? "medium" : said));
+            foreach (string desk in new[] { "own", "person" }) Console.WriteLine("== helper, ordinary account, desk " + desk + ": " + Say(Start("M", null, @"C:\lab\helper.exe --selftest C:\ordinary\" + desk + " --container waivebot.ordinary-" + desk + @" --outside C:\ordinary\outside --canary C:\ordinary\canary.txt --port 9 --desk " + desk, false, false, out said, 60000), said));
+            return 0;
+        }
+        Box("waivebot.lab");
         try
         {
+            foreach (string browser in new[] { @"C:\Program Files\Google\Chrome\Application\chrome.exe", @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" })
             foreach (string both in new[] { "person own", "own-narrow LADE" })
+            foreach (uint limits in new uint[] { 0, 0x20, 0xFE })
+            foreach (string extra in new[] { "", "--no-sandbox " })
             {
-                string desk = both.Split(' ')[0], token = both.Split(' ')[1];
-                One("seeing, " + desk, desk, token, 0, true, tool + "see " + string.Join(" ", args));
-                One("seeing, " + desk + ", with limits", desk, token, 0xFE, true, tool + "see " + string.Join(" ", args));
-                foreach (uint limits in new uint[] { 0, 0xFE })
-                {
-                    One("jobs, " + desk + ", limits " + limits.ToString("x"), desk, token, limits, true, tool + "job");
-                    // Another container puts, this one looks.
-                    string w = word + desk.Length + limits, putSaid = "", putHow = ""; boxSid = sid2; box = box2; limitsOf = limits;
-                    string place = Desk(desk); var t = new System.Threading.Thread(() => { putHow = Start(token, place, tool + "put " + w + " 8", limits != 0, true, out putSaid, 30000); }); t.Start(); System.Threading.Thread.Sleep(3500);
-                    boxSid = sid1; box = box1; place = Desk(desk); string getHow = Start(token, place, tool + "get " + w, limits != 0, true, out said, 30000); t.Join();
-                    Console.WriteLine("== from one container to another, " + desk + ", limits " + limits.ToString("x") + ": put " + Say(putHow, putSaid) + "\n  get " + Say(getHow, said)); LetGo();
-                    // The person puts, this one looks.
-                    putHow = Start("own", null, tool + "put " + w + "p 0", false, false, out putSaid, 30000);
-                    One("from the person to a container, " + desk + ", limits " + limits.ToString("x") + " (put: " + putSaid.Replace("\r\n", " ").Trim() + ")", desk, token, limits, true, tool + "get " + w + "p");
-                }
+                string made = @"C:\lab\tmp\page.pdf"; File.Delete(made); string data = @"C:\lab\tmp\" + Guid.NewGuid().ToString("N");
+                One(Path.GetFileName(browser) + ", " + both + ", limits " + limits.ToString("x") + ", " + extra, both.Split(' ')[0], both.Split(' ')[1], limits, true, "\"" + browser + "\" --headless=new --disable-gpu " + extra + "--user-data-dir=" + data + " --print-to-pdf=" + made + " \"data:text/html,<h1>hello</h1>\"");
+                Console.WriteLine("    page made: " + File.Exists(made));
             }
-            foreach (uint kb in new uint[] { 0, 4096, 20480 }) foreach (string kind in new[] { "each", "one" }) { heap = kb; One("room " + kb + " KB", "own-narrow", "LADE", 0xFE, true, tool + "many 230 " + kind); }
-            heap = 4096; int made = 0; string stop = ""; try { for (; made < 60; made++) Desk("own-narrow"); } catch (Exception e) { stop = e.Message; } Console.WriteLine("== desktops of 4096 KB at once: " + made + " " + stop); LetGo(); heap = 0;
-            One("PowerShell with limits", "own-narrow", "LADE", 0xFE, true, "powershell.exe -NoProfile -Command \"'hello ' + $PSVersionTable.PSVersion; cmd /c echo inner; Add-Type -TypeDefinition 'public class A { public static int B = 6; }'; [A]::B\"");
-            One("Python with limits", "own-narrow", "LADE", 0xFE, true, "python.exe -c \"import subprocess,sys,multiprocessing; print(subprocess.run([sys.executable,'-c','print(6*7)'],capture_output=True,text=True))\"");
-            One("Node with limits", "own-narrow", "LADE", 0xFE, true, "node.exe -e \"console.log(require('child_process').execSync('echo inner').toString())\"");
         }
         finally { DeleteAppContainerProfile("waivebot.lab"); DeleteAppContainerProfile("waivebot.lab2"); }
         return 0;

@@ -10,26 +10,12 @@ $window = Start-Process powershell -PassThru -ArgumentList '-NoProfile', '-STA',
 for ($i = 0; $i -lt 60 -and -not (Test-Path C:\lab\shown.txt); $i++) { Start-Sleep -Milliseconds 500 }
 "window shown: $(Test-Path C:\lab\shown.txt)"
 $colour = 18 + 171 * 256 + 52 * 65536
-'== outside'
-$said = C:\lab\capture.exe see $colour $title; $said
-$monitor = ($said | Select-String '^monitor=(\d+)').Matches[0].Groups[1].Value
-$number = ($said | Select-String '^window=(\d+)').Matches[0].Groups[1].Value
-'== outside, jobs and many'; C:\lab\capture.exe job; C:\lab\capture.exe many 230 each
-'== the helper as an ordinary account'
-New-Item C:\lab\ordinary\outside -ItemType Directory -Force | Out-Null; 'x' | Set-Content C:\lab\ordinary\canary.txt
-@'
-whoami /groups | Select-String 'S-1-5-32-544|S-1-16-' | Out-File C:\lab\ordinary\who.txt
-foreach ($desk in 'own', 'person') { & C:\lab\helper.exe --selftest C:\lab\ordinary\$desk --container waivebot.ordinary-$desk --outside C:\lab\ordinary\outside --canary C:\lab\ordinary\canary.txt --port 9 --desk $desk *>&1 | Out-File C:\lab\ordinary\$desk.txt; "exit $LASTEXITCODE" | Out-File -Append C:\lab\ordinary\$desk.txt }
-'x' | Set-Content C:\lab\ordinary\done.txt
-'@ | Set-Content C:\lab\ordinary.ps1
-foreach ($desk in 'own', 'person') { New-Item C:\lab\ordinary\$desk -ItemType Directory -Force | Out-Null }
-runas /trustlevel:0x20000 "powershell -NoProfile -ExecutionPolicy Bypass -File C:\lab\ordinary.ps1"
-for ($i = 0; $i -lt 90 -and -not (Test-Path C:\lab\ordinary\done.txt); $i++) { Start-Sleep -Milliseconds 1000 }
-foreach ($f in 'who', 'own', 'person') { "-- $f"; Get-Content C:\lab\ordinary\$f.txt -ErrorAction Continue }
+New-Item C:\ordinary\outside -ItemType Directory -Force | Out-Null; 'x' | Set-Content C:\ordinary\canary.txt
+foreach ($desk in 'own', 'person') { New-Item C:\ordinary\$desk -ItemType Directory -Force | Out-Null }
+icacls C:\ordinary /inheritance:r /grant "${env:USERNAME}:(OI)(CI)F" /t /q
+C:\lab\lab.exe ordinary
 # What the app gives a command: folders of its own, and nothing of the person's.
 foreach ($d in 'home', 'tmp', 'home\AppData\Local', 'home\AppData\Roaming') { New-Item "C:\lab\$d" -ItemType Directory -Force | Out-Null }
 $env:USERPROFILE = 'C:\lab\home'; $env:LOCALAPPDATA = 'C:\lab\home\AppData\Local'; $env:APPDATA = 'C:\lab\home\AppData\Roaming'; $env:TEMP = 'C:\lab\tmp'; $env:TMP = 'C:\lab\tmp'
-C:\lab\lab.exe outer 0
-C:\lab\lab.exe outer 254
-C:\lab\lab.exe $colour $title $monitor $number
+C:\lab\lab.exe browsers
 Stop-Process -Id $window.Id
