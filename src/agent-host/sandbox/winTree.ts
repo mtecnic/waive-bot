@@ -214,8 +214,8 @@ export function survivorsSentence(report: TreeKillReport): string {
   return `${count === 1 ? 'One program' : `${String(count)} programs`} this command started could not be stopped and may still be running (${which}).${why}`;
 }
 
-/** A program that ships with Windows, by its full path, so that an unusual PATH cannot hide it. */
-function systemProgram(...parts: string[]): string {
+/** A program that ships with Windows, by its full path, so that an unusual PATH cannot hide it, nor a file of a bot stand in for it. */
+export function systemProgram(...parts: string[]): string {
   const root = process.env['SystemRoot'] ?? process.env['windir'];
   return root === undefined || root === '' ? (parts[parts.length - 1] as string) : win32.join(root, 'System32', ...parts);
 }

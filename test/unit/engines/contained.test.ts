@@ -87,6 +87,17 @@ describe('engine service: the container for programs', () => {
     expect(started).toHaveLength(0);
   });
 
+  it('while it is not known yet whether there is a container, the program is not started, and nobody is told to switch it off', async () => {
+    const started: HostProgramSpec[] = [];
+    rig = await createRig({ codex: { enabled: true, command: FAKE.codex } }, { runProgram: recording(started), contain: wrap([], () => ({ ok: false, reason: 'still being checked', later: true })) });
+    await rig.service.status();
+    const result = await rig.service.run(await planned(rig), opts());
+    expect(result).toMatchObject({ ok: false, exitCode: null });
+    expect(result.text).toBe(ENGINE_TEXTS.notYet('Codex CLI'));
+    expect(result.text).not.toContain('Run without the container');
+    expect(started).toHaveLength(0);
+  });
+
   it('the helper failing is reported as the container failing, not as the program’s answer', async () => {
     const started: HostProgramSpec[] = [];
     const disposed = { count: 0 };

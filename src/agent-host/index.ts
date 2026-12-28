@@ -152,7 +152,9 @@ import { createSearchService } from './web/search/index';
 import { createTurnStateStore } from './runs/turnState';
 import { detectTools } from './sandbox/interpreters';
 import { botWritableRoots, commandLineUsesGit, GIT_CHECK_REFUSED, gitNeedsOutside } from './tools/builtin/gitRoute';
-import { commandGrants, containProgram, createCommandRunner, createHostProbe, createHostWindowsContainer, RUNNER_TEXTS } from './sandbox/runner';
+import { createBotFolders, setBotFolders } from './sandbox/botFolders';
+import { createHostProbe } from './sandbox/hostProbe';
+import { commandGrants, containProgram, createCommandRunner, createHostWindowsContainer, RUNNER_TEXTS } from './sandbox/runner';
 import { containerOwners, setWindowsContainer, windowsContainer } from './sandbox/winContainer';
 import type { CurrentRules, GrantInput } from './sandbox/winContainer';
 import { createScheduler } from './scheduler/engine';
@@ -587,6 +589,17 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         }
         settings = withTestEndpoints(init.settings);
         userDataDir = init.userDataDir;
+        // Before anything looks for a program: what lies in a bot's folder is not started outside a container, and
+        // the first look (the shells of the container below) comes before main has said which folders those are.
+        setBotFolders(
+          createBotFolders({
+            settings: () => settings,
+            policy: (botId) => link.sandboxPolicy(botId, { look: true }),
+            dataDir: init.userDataDir,
+            homeDir: homedir(),
+            recorded: async () => (await windowsContainer()?.botFolders()) ?? [],
+          }),
+        );
         // The command container on Windows (sandbox/winContainer.ts). It exists only where main named its helper
         // and the file is really there; whether it is then USED is decided by its own self-test, which the
         // command runner awaits before it answers anything. Set before the parts are built: the runner, the
@@ -803,17 +816,11 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
       gitNoHooksDir: join(dir, 'git-no-hooks'),
       log,
     });
-    // Programs the host starts itself are looked up once and then named by their full path.
-    const programs = new Map<string, Promise<string | null>>();
+    // Programs the host starts itself are named by their full path. Asked before each use: the probe remembers
+    // what it found, and looks again once that lies in a bot's folder.
     const programPath = (name: 'git' | 'docker'): Promise<string | null> => {
       const fixed = testOverrides.programPaths?.[name];
-      if (fixed !== undefined) return Promise.resolve(fixed);
-      let found = programs.get(name);
-      if (found === undefined) {
-        found = findProgram(name).catch(() => null);
-        programs.set(name, found);
-      }
-      return found;
+      return fixed !== undefined ? Promise.resolve(fixed) : createHostProbe(process.platform)(name).catch(() => null);
     };
     /** One container runner per image, made the first time the owner's setting asks for it. */
     const dockerRunners = new Map<string, CommandRunner>();
@@ -856,8 +863,10 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
     // Main keeps its own copy of what the runner can do and decides by it whether a command must ask. It is told
     // in the very moment that changes, before any request of the host that follows.
     localRunner.onChange?.(() => link.reportRunnerChanged());
-    let gitRunner: Promise<GitRunner | null> | null = null;
-    const git = (): Promise<GitRunner | null> => (gitRunner ??= programPath('git').then((gitPath) => (gitPath === null ? null : createGitRunner({ gitPath, baseEnv: baseHostEnv(), emptyDir: join(dir, 'git-no-hooks') }))));
+    const git = async (): Promise<GitRunner | null> => {
+      const gitPath = await programPath('git');
+      return gitPath === null ? null : createGitRunner({ gitPath, baseEnv: baseHostEnv(), emptyDir: join(dir, 'git-no-hooks') });
+    };
     setCommandTiming({ file: join(dir, 'timing', 'commands.json'), enabled: () => getSettings().agent.learnedTimeouts, now, log });
     const spill = createSpillStore(join(dir, 'scratch'), STANDARD_PROFILE.results);
     setWebArchiveDir(join(dir, 'web-archive'));
@@ -1486,8 +1495,6 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
     const tokenCounters = new Map<string, TokenCounter>();
 
     const turnStates = createTurnStateStore(join(dir, 'sessions'));
-    // Looked for once: which shell and which common programs really run on this machine.
-    let toolsFound: Promise<string[]> | null = null;
     const windows = new Map<string, { at: number; value: Promise<{ window?: number; source: WindowSource; maxOutput?: number }> }>();
     /** Windows a server stated itself, by provider, address and model. They outlive the short listing cache. */
     const statedWindows = new Map<string, { window: number; at: number }>();
@@ -1650,7 +1657,8 @@ export function startAgentHost(parentPort: ParentPortLike, options: { exit?: () 
         },
         async promptExtras({ bot, sessionId, runKind, depth, policy, plan, windowTokens, goalTools, level }) {
           const { learning } = getSettings().approvals;
-          toolsFound ??= detectTools(createHostProbe(process.platform)).then(
+          // Which common programs really run on this machine. Each is started once; the probe remembers it.
+          const toolsFound = detectTools(createHostProbe(process.platform)).then(
             (found) => Object.keys(found).sort(),
             () => [],
           );

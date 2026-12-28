@@ -1,6 +1,6 @@
 import { constants as fsConstants } from 'node:fs';
 import { access, stat } from 'node:fs/promises';
-import { dirname, posix, win32 } from 'node:path';
+import { posix, win32 } from 'node:path';
 import type { CommandRequest } from '../../shared/sandbox';
 import { spawnBounded } from './proc';
 
@@ -468,8 +468,13 @@ export interface ProbeOptions {
   /** Runs a candidate with harmless arguments and reports how it ended. Injected so the Windows rules can be tested anywhere. */
   run?: (file: string, args: string[]) => Promise<{ exitCode: number | null }>;
   isFile?: (file: string) => Promise<boolean>;
-  /** Asked before a candidate is started. One it says no to is passed over for the next on PATH. */
+  /**
+   * Asked before a candidate is started, and again before an answer from earlier is given once more. One it says no
+   * to is passed over for the next on PATH.
+   */
   trusted?: (file: string) => Promise<boolean>;
+  /** Made of the environment a candidate would get: the one it gets. Not used with a `run` of one's own. */
+  startEnv?: (env: Record<string, string>) => Promise<Record<string, string>>;
 }
 
 /** What to run to find out whether a program really works. It must do nothing and end at once. */
@@ -494,10 +499,19 @@ function scrubbedEnv(env: Record<string, string | undefined>): Record<string, st
   return scrubbed;
 }
 
-/** `Ask` over this computer. The program stands in its own folder: never in a bot's, where a file could be found in place of one of its own. */
-export function hostAsk(env: Record<string, string | undefined>): Ask {
+/**
+ * Where a program stands while it is tried: in its own folder, never in a bot's, where a file could be found in
+ * place of one of its own. cmd.exe cannot stand on a network share (winCommand.ts), so for one there it is Windows' own.
+ */
+function standsIn(file: string, platform: NodeJS.Platform, env: Record<string, string | undefined>): string {
+  const own = (platform === 'win32' ? win32 : posix).dirname(file);
+  return platform === 'win32' && /^[\\/]{2}/.test(own) ? (env['SystemRoot'] ?? env['windir'] ?? 'C:\\Windows') : own;
+}
+
+/** `Ask` over this computer. */
+export function hostAsk(env: Record<string, string | undefined>, startEnv: NonNullable<ProbeOptions['startEnv']> = (own) => Promise.resolve(own)): Ask {
   return async (file, args) => {
-    const result = await spawnBounded({ file, args: [...args], cwd: dirname(file), env: scrubbedEnv(env), timeoutMs: 15_000, maxStdoutBytes: 8192, maxStderrBytes: 4096 }, new AbortController().signal);
+    const result = await spawnBounded({ file, args: [...args], cwd: standsIn(file, process.platform, env), env: await startEnv(scrubbedEnv(env)), timeoutMs: 15_000, maxStdoutBytes: 8192, maxStderrBytes: 4096 }, new AbortController().signal);
     return { exitCode: result.exitCode, stdout: result.stdout };
   };
 }
@@ -518,6 +532,10 @@ async function isExecutableFile(file: string, platform: NodeJS.Platform): Promis
  * "Python was not found" and exits 9009, and `bash` is often the WSL
  * launcher. Each candidate on PATH is run with arguments that do nothing, and
  * the first that ends with exit code 0 wins.
+ *
+ * Each file is run once, and an answer holds as long as the probe does, but
+ * only while its place is still `trusted`: a place can become a bot's in
+ * between. "Nothing found" is looked up again when a file was passed over.
  */
 export function createProbe(options: ProbeOptions): Probe {
   const { platform, env } = options;
@@ -532,36 +550,61 @@ export function createProbe(options: ProbeOptions): Probe {
     options.run ??
     (async (file: string, args: string[]) => {
       const result = await spawnBounded(
-        { file, args, cwd: dirs[0] ?? '/', env: scrubbedEnv(env), timeoutMs: 15_000, maxStdoutBytes: 4096, maxStderrBytes: 4096 },
+        { file, args, cwd: standsIn(file, platform, env), env: options.startEnv === undefined ? scrubbedEnv(env) : await options.startEnv(scrubbedEnv(env)), timeoutMs: 15_000, maxStdoutBytes: 4096, maxStderrBytes: 4096 },
         new AbortController().signal,
       );
       return { exitCode: result.exitCode };
     });
-  const cache = new Map<string, Promise<string | null>>();
+  interface Look {
+    file: string | null;
+    /** A file was left out because of where it lies: another look may end otherwise. */
+    passedOver: boolean;
+  }
+  const looks = new Map<string, Promise<Look>>();
+  const runs = new Map<string, Promise<{ exitCode: number | null }>>();
+  const trusted = async (file: string): Promise<boolean> => options.trusted === undefined || (await options.trusted(file));
 
-  const look = async (name: string): Promise<string | null> => {
+  const look = async (name: string): Promise<Look> => {
+    let passedOver = false;
     // A name is a bare program name. Anything with a path in it is not looked up: the caller decides what runs.
-    if (name === '' || /[\\/]/.test(name)) return null;
+    if (name === '' || /[\\/]/.test(name)) return { file: null, passedOver };
     for (const dir of dirs) {
       for (const ext of extensions) {
         const candidate = paths.join(dir, name.toLowerCase().endsWith(ext.toLowerCase()) ? name : `${name}${ext}`);
         if (isWslLauncher(candidate) || isStorePlaceholder(candidate)) continue;
         if (!(await isFile(candidate))) continue;
-        if (options.trusted !== undefined && !(await options.trusted(candidate))) continue;
-        const { exitCode } = await run(candidate, noopArgs(name));
-        if (exitCode === 0) return candidate;
+        if (!(await trusted(candidate))) {
+          passedOver = true;
+          continue;
+        }
+        let ran = runs.get(candidate);
+        if (ran === undefined) {
+          ran = run(candidate, noopArgs(name));
+          runs.set(candidate, ran);
+        }
+        if ((await ran).exitCode === 0) return { file: candidate, passedOver };
         // 9009 and every other failure: the file is there, the program is not.
       }
     }
-    return null;
+    return { file: null, passedOver };
   };
 
-  return (name) => {
-    let pending = cache.get(name);
-    if (pending === undefined) {
-      pending = look(name);
-      cache.set(name, pending);
+  return async (name) => {
+    // Another look passes over what this one no longer trusts, so the second is the last but for a place that
+    // changes hands while it is looked at.
+    for (let left = 5; left > 0; left -= 1) {
+      let pending = looks.get(name);
+      const joined = pending !== undefined;
+      if (pending === undefined) {
+        pending = look(name);
+        looks.set(name, pending);
+      }
+      const { file, passedOver } = await pending;
+      if (file !== null ? await trusted(file) : !passedOver) return file;
+      if (looks.get(name) === pending) looks.delete(name);
+      // Another caller's look may have passed a file over for a reason that was gone before this caller came.
+      if (file === null && !joined) return null;
     }
-    return pending;
+    return null;
   };
 }

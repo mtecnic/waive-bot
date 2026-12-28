@@ -2,6 +2,7 @@ import { mkdir, readdir } from 'node:fs/promises';
 import { isAbsolute, join, sep } from 'node:path';
 import type { CommandResult } from '../../shared/sandbox';
 import { isSecretName } from './env';
+import { outsideBotFolders, withoutBotFolders } from './hostProbe';
 import { createProbe } from './interpreters';
 import { DEFAULT_MAX_STDERR_BYTES, DEFAULT_MAX_STDOUT_BYTES, spawnBounded } from './proc';
 
@@ -28,7 +29,10 @@ export interface HostProgramSpec {
   args: readonly string[];
   /** Absolute path of an existing folder. */
   cwd: string;
-  /** The complete environment. Nothing is inherited beyond it. */
+  /**
+   * The complete environment. Nothing is inherited beyond it. The folders of the bots are taken off its PATH: what
+   * the program looks up there itself (the `node` of a script npm installed) must not be a file of theirs.
+   */
   env: Record<string, string>;
   /** Written to the program's standard input, which is then closed. */
   stdin?: string;
@@ -49,10 +53,10 @@ export type HostProgramResult = CommandResult;
 const refused = (stderr: string): HostProgramResult => ({ exitCode: null, stdout: '', stderr, truncated: false, timedOut: false, cancelled: false, durationMs: 0 });
 
 /** Runs one program to its end. Never rejects. */
-export function runHostProgram(spec: HostProgramSpec): Promise<HostProgramResult> {
-  if (!isAbsolute(spec.file)) return Promise.resolve(refused('The program was not started: it was not named by its full path.'));
-  if (!isAbsolute(spec.cwd)) return Promise.resolve(refused('The program was not started: its folder was not named by its full path.'));
-  if (spec.file.includes('\0') || spec.cwd.includes('\0') || spec.args.some((arg) => arg.includes('\0'))) return Promise.resolve(refused('The program was not started: one of its arguments cannot be passed on.'));
+export async function runHostProgram(spec: HostProgramSpec): Promise<HostProgramResult> {
+  if (!isAbsolute(spec.file)) return refused('The program was not started: it was not named by its full path.');
+  if (!isAbsolute(spec.cwd)) return refused('The program was not started: its folder was not named by its full path.');
+  if (spec.file.includes('\0') || spec.cwd.includes('\0') || spec.args.some((arg) => arg.includes('\0'))) return refused('The program was not started: one of its arguments cannot be passed on.');
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(spec.env)) if (!value.includes('\0') && !name.includes('=') && name !== '') env[name] = value;
   const onStdout = spec.onStdout;
@@ -61,7 +65,7 @@ export function runHostProgram(spec: HostProgramSpec): Promise<HostProgramResult
       file: spec.file,
       args: [...spec.args],
       cwd: spec.cwd,
-      env,
+      env: await withoutBotFolders(env),
       ...(spec.stdin !== undefined ? { stdin: spec.stdin } : {}),
       timeoutMs: spec.timeoutMs,
       maxStdoutBytes: spec.maxStdoutBytes ?? DEFAULT_MAX_STDOUT_BYTES,
@@ -79,12 +83,14 @@ export function runHostProgram(spec: HostProgramSpec): Promise<HostProgramResult
 /**
  * The absolute path of a program on the host's own PATH, or null. Looked up
  * here, once, so that what is started is a file somebody can be shown, not
- * whatever a name resolves to at the moment of the spawn.
+ * whatever a name resolves to at the moment of the spawn. A file in a bot's folder is passed over for the next on
+ * PATH. Every call looks afresh; `createHostProbe` is the look that remembers.
  */
 export function findProgram(name: string, options: { platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv } = {}): Promise<string | null> {
   // One file name, never a path: a caller that has a path does not need a lookup.
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) return Promise.resolve(null);
-  return createProbe({ platform: options.platform ?? process.platform, env: options.env ?? process.env })(name);
+  const platform = options.platform ?? process.platform;
+  return createProbe({ platform, env: options.env ?? process.env, trusted: (file) => outsideBotFolders(file, platform), startEnv: (env) => withoutBotFolders(env, platform) })(name);
 }
 
 // ---------------------------------------------------------------------------

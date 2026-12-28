@@ -790,6 +790,12 @@ const PROOFS: readonly { name: string; missing: string }[] = [
 ];
 
 /**
+ * The answer once nobody waits for the check any longer, while it goes on (`CHECK_WAIT_MS`). Commands ask then. What
+ * nobody is asked about must not take it for "this PC has no container": it is told apart by being this very object.
+ */
+export const CONTAINER_LATE: RunnerCapabilities = containerOff(CONTAINER_NOTES.slow);
+
+/**
  * The capabilities the Windows container reports, from what the self-test measured. Each claim is true only when
  * its own proof passed; `available` (and with it "commands need not ask") only when every one of them did and a
  * shell ran inside. With any proof missing the note says which, and the app falls back to asking for every
@@ -1841,7 +1847,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
     if (first !== 'late') return first;
     log(`windows container: the check has not finished after ${String(CHECK_WAIT_MS / 1000)} seconds; commands ask until it has`);
     // Nobody waits any longer. The test is not given up: `adopt` above replaces this answer when it ends.
-    const notYet: ContainerAnswer = { capabilities: containerOff(CONTAINER_NOTES.slow), shell: null, aboveVisible: false, desk: 'own' };
+    const notYet: ContainerAnswer = { capabilities: CONTAINER_LATE, shell: null, aboveVisible: false, desk: 'own' };
     if (inForce === null) adopt(notYet, 'the wait for the check');
     return inForce ?? notYet;
   };

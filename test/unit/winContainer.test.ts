@@ -1,20 +1,23 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { OfferCtx } from '../../src/agent-host/contracts';
-import { closedToolNote, containProgram, createCommandRunner, RUNNER_TEXTS, liesOutside, prepareServiceLaunch, SERVICE_TEXTS, windowsSandboxRunner, withPathDirs } from '../../src/agent-host/sandbox/runner';
+import { liesOutside } from '../../src/agent-host/sandbox/hostProbe';
+import { closedToolNote, containProgram, createCommandRunner, RUNNER_TEXTS, prepareServiceLaunch, SERVICE_TEXTS, windowsSandboxRunner, withPathDirs } from '../../src/agent-host/sandbox/runner';
 import { resolveSpawn } from '../../src/agent-host/sandbox/winCommand';
 import type { SpawnLookup } from '../../src/agent-host/sandbox/winCommand';
 import {
   alreadyReadable,
   buildHelperRequest,
   capabilitiesFromSelfTest,
+  CHECK_WAIT_MS,
   closedInOpenFolders,
   collectToolDirs,
   containedEnv,
   containedFailure,
   CONTAINER_CHECKING,
+  CONTAINER_LATE,
   CONTAINER_NOTES,
   containerNameFor,
   containerOwners,
@@ -972,6 +975,26 @@ describe('the check that is remembered between starts', () => {
       createWindowsContainer({ helperPath, dataDir: join(dir, 'data'), homeDir: join(dir, 'home'), env: { SystemRoot: 'C:\\Windows' }, appVersion: '0.1.0', windowsBuild: '10.0.26100', rememberedFile, ...over, log: (message) => void logged.push(message) }, []);
     return { dir, helperPath, rememberedFile, logged, make };
   };
+  it('a check that takes too long is no "there is no container": commands ask, and what nobody is asked about waits', async () => {
+    const rig = containerIn('late');
+    // The look for a shell does not end, as while main has not said which folders are the bots'.
+    const container = createWindowsContainer({ helperPath: rig.helperPath, dataDir: join(rig.dir, 'data'), homeDir: join(rig.dir, 'home'), env: { SystemRoot: 'C:\\Windows' }, log: (message) => void rig.logged.push(message) }, [() => new Promise(() => undefined)]);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let answer: Awaited<ReturnType<WindowsContainer['probe']>> | undefined;
+      void container.probe().then((now) => (answer = now));
+      while (answer === undefined) {
+        await vi.advanceTimersByTimeAsync(CHECK_WAIT_MS);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      expect(answer).toBe(CONTAINER_LATE);
+      expect(answer).toMatchObject({ available: false, note: CONTAINER_NOTES.slow });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await prepareServiceLaunch({ command: 'node', args: [] }, policyIn('late-add-on'), { platform: 'win32', log: () => undefined, windowsContainer: container })).toEqual({ ok: false, message: SERVICE_TEXTS.notYet });
+  });
+
   // The stand-in is a shell script, which Windows cannot start; there the real helper is asked (winContainerReal.test.ts).
   describe.runIf(process.platform !== 'win32')('taking rights off the disk again', () => {
     const [shop, books] = ['D:\\Shop', 'D:\\Books'];
