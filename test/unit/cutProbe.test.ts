@@ -32,7 +32,7 @@ it('cut probe', async () => {
     }
     const root = join(base, `w${String(limit)}`);
     mkdirSync(join(root, 'workspace'), { recursive: true });
-    const policy = { botId: `b${String(limit)}`, workspaceRoot: join(root, 'workspace'), scratchDir: join(dataDir, 'scratch', `b${String(limit)}`), writablePaths: [], readablePaths: [], deniedPaths: [dataDir], readOnlyPaths: [], network: { mode: 'none' }, envAllowlist: [] } as unknown as SandboxPolicy;
+    const policy = { botId: `b${String(limit)}`, workspaceRoot: join(root, 'workspace'), scratchDir: join(dataDir, 'scratch', `b${String(limit)}`), writablePaths: [], readablePaths: [], deniedPaths: [dataDir], readOnlyPaths: [], stateDir: join(dataDir, 'state'), network: { mode: 'off' }, envAllowlist: [], limits: { defaultTimeoutMs: 60_000, shellTimeoutMs: 120_000, maxTimeoutMs: 600_000, maxStdoutBytes: 1024 * 1024, maxStderrBytes: 1024 * 1024 }, preset: 'ask' };
     mkdirSync(policy.scratchDir, { recursive: true });
     const runner = windowsSandboxRunner(() => undefined, container, { files: () => Promise.resolve([]), pythonHomes: () => Promise.resolve([big]) });
     const count = (): string => {
@@ -48,7 +48,7 @@ it('cut probe', async () => {
     const cut = await runner.run({ shell: 'powershell', command: "'python'", timeoutMs: limit }, policy, new AbortController().signal);
     console.log(`CUT limit=${String(limit)} timedOut=${String(cut.timedOut)} ms=${String(cut.durationMs)} ${count()}`);
     const again = await runner.run({ shell: 'powershell', command: "'python'", timeoutMs: 100_000 }, policy, new AbortController().signal);
-    console.log(`CUT again exit=${String(again.exitCode)} ms=${String(again.durationMs)} ${count()}`);
+    console.log(`CUT again exit=${String(again.exitCode)} said=${(again.stdout + again.stderr).trim().slice(0, 200)} ms=${String(again.durationMs)} ${count()}`);
     const sid = /S-1-15-2-\d+(?:-\d+)+/.exec(icacls([big]))?.[0];
     if (sid !== undefined) {
       const script = `$ErrorActionPreference='Stop'; $t=[Diagnostics.Stopwatch]::StartNew(); $s=[IO.Directory]::GetAccessControl('${big}','Access'); $s.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('${sid}'),'ReadAndExecute','ContainerInherit, ObjectInherit','None','Allow')); [IO.Directory]::SetAccessControl('${big}',$s); 'same entry set again in ' + $t.ElapsedMilliseconds`;
