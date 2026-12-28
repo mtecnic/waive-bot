@@ -392,6 +392,7 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
         command: payload.command,
         cwd: payload.cwd,
         ...(payload.stdin !== null ? { stdin: payload.stdin } : {}),
+        ...(prepared.descriptor.facts?.folderWork !== undefined ? { onlyHeld: true } : {}),
         // Everything else that writes in this folder waits for such a command, and an approval lasts five minutes.
         timeoutMs: ctx.allowed?.repository !== undefined ? Math.min(payload.timeoutMs, RULE_GIT_TIMEOUT_MS) : payload.timeoutMs,
       };

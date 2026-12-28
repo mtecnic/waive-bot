@@ -104,6 +104,8 @@ export interface CommandRequest {
   cwd?: string;
   stdin?: string;
   timeoutMs?: number;
+  /** It was allowed without a question because the container holds any program (`holdsAnyProgram`). A runner of which that is not true refuses it. */
+  onlyHeld?: boolean;
 }
 
 /** What the app says about a run: to the bot, and to the owner on the card of the command. What only the owner should act on is not in the bot's part. */

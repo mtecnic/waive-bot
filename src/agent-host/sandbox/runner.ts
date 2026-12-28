@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep, win32 } from 'node:path';
 import type { CommandNote, CommandRequest, CommandResult, RunnerCapabilities, RunnerKind, SandboxPolicy } from '../../shared/sandbox';
+import { holdsAnyProgram } from '../../shared/sandbox';
 import type { CommandRunner, Log } from '../contracts';
 import { dockerCommandRunner } from './dockerBackend';
 import { baseHostEnv, buildChildEnv } from './env';
@@ -54,6 +55,7 @@ export const RUNNER_TEXTS = {
   cwdMissing: 'The command was not run: its working folder does not exist.',
   tooLong: 'The command was not run: it is too long to pass together with input. Put the long part in a file and run that instead.',
   notContained: 'The command was not run: the protective container around it could not be set up, and commands are never run without it here.',
+  notHeld: 'The command was not run: the protective container it was allowed for is no longer in force on this computer. Sent again, it may be asked about first.',
   notStarted: 'The command was not run: the app could not prepare a place to run it.',
   rulesChanged: 'The command was not run: the folders this bot may use were changed while it was at work on this answer. Its commands run again from its next answer on.',
   badPath: 'The command was not run: one of the folders in this bot’s settings has a name the container cannot handle.',
@@ -925,7 +927,12 @@ export function createCommandRunner(options: CommandRunnerOptions): CommandRunne
       return (await selected()).capabilities;
     },
     onChange: (listener) => contained?.onChange?.(listener) ?? (() => undefined),
-    run: async (request, policy, signal, onOutput) => (await selected()).runner.run(request, policy, signal, onOutput),
+    async run(request, policy, signal, onOutput) {
+      const { runner, capabilities } = await selected();
+      // Whoever sends it has looked as well. But the answer can change between that look and this moment.
+      if (request.onlyHeld === true && !holdsAnyProgram(capabilities)) return failure(RUNNER_TEXTS.notHeld);
+      return runner.run(request, policy, signal, onOutput);
+    },
     /**
      * The one way around the container, for a Git command on Windows that the owner allowed (see the contract).
      * Whoever calls this has the owner's yes for the exact command; what is checked here is that the case is

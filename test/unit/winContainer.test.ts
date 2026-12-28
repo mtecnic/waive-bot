@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { OfferCtx } from '../../src/agent-host/contracts';
-import { closedToolNote, containProgram, createCommandRunner, liesOutside, prepareServiceLaunch, SERVICE_TEXTS, windowsSandboxRunner, withPathDirs } from '../../src/agent-host/sandbox/runner';
+import { closedToolNote, containProgram, createCommandRunner, RUNNER_TEXTS, liesOutside, prepareServiceLaunch, SERVICE_TEXTS, windowsSandboxRunner, withPathDirs } from '../../src/agent-host/sandbox/runner';
 import { resolveSpawn } from '../../src/agent-host/sandbox/winCommand';
 import type { SpawnLookup } from '../../src/agent-host/sandbox/winCommand';
 import {
@@ -626,6 +626,23 @@ describe('choosing the runner on Windows (the platform is passed in; nothing her
     expect(describeContainment(onWindows)).toMatch(/not held inside a sandbox/);
     expect(describeContainment(onWindows)).toMatch(/still running after it was stopped/);
     expect(describeContainment(WINDOWS_OK)).toMatch(/can only change files in the bot's own folder, cannot open protected places/);
+  });
+
+  it('a command that was allowed only because the container holds is started by no runner of which that is not true', async () => {
+    const line = { shell: 'powershell' as const, command: 'python x.py' };
+    const passed = { ok: false as const, reason: 'it came as far as the container' };
+    // The answer at the time of the look, and the one at the time of the start (another check of the container came in between).
+    for (const now of [WINDOWS_FAILED, { ...WINDOWS_OK, networkOff: false }]) {
+      let measured: RunnerCapabilities = WINDOWS_OK;
+      const container = { ...fakeContainer(WINDOWS_OK, () => passed), probe: () => Promise.resolve(measured), peek: () => Promise.resolve(measured) };
+      const runner = createCommandRunner({ platform: 'win32', log, windowsContainer: container });
+      expect((await runner.capabilities()).networkOff).toBe(true);
+      expect((await runner.run({ ...line, onlyHeld: true }, policyIn('held'), new AbortController().signal)).stderr).not.toBe(RUNNER_TEXTS.notHeld);
+      measured = now;
+      expect(await runner.run({ ...line, onlyHeld: true }, policyIn('held'), new AbortController().signal)).toMatchObject({ exitCode: null, stdout: '', stderr: RUNNER_TEXTS.notHeld });
+      // Any other command goes where the choice sends it, as before.
+      expect((await runner.run(line, policyIn('held'), new AbortController().signal)).stderr).not.toBe(RUNNER_TEXTS.notHeld);
+    }
   });
 
   it('falls back when there is no helper at all', async () => {

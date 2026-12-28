@@ -918,8 +918,13 @@ const hasPrefix = (args: string[], ...prefixes: string[]): boolean => args.some(
 const onlyAsksVersion = (args: string[]): boolean => args.length === 1 && ['--version', '-v', '-version', '--help', '-h', '-V'].includes(args[0] as string);
 
 const interpreter: Rule = { runsCode: true, extra: (args) => (onlyAsksVersion(args) ? NONE : OPAQUE) };
+/** Python takes `-v` for "say more", and `-version` for several options: then it runs what it is handed. */
+const pythonAsksVersion = (args: string[]): boolean => args.length === 1 && ['--version', '-V', '-VV', '--help', '-h'].includes(args[0] as string);
 /** Python's modules that fetch packages: `python -m pip install x` is `pip install x`. */
-const PYTHON_FETCHERS = /^(?:pip|pip3|pipx|uv|poetry|pipenv|conda|twine|easy_install|ensurepip)(?:\.|$)/i;
+const PYTHON_FETCHERS = /^(?:pip[\d.]*|pipx|piptools|uvx?|poetry|pdm|pipenv|conda|mamba|twine|playwright|easy_install|ensurepip)(?:\.|$)/i;
+/** The same programs, and those of Node, by the name of the file or folder their code lies in. */
+const FETCHER_FILES = /^(?:get-pip|pip[\d.]*|pipx|uv|poetry|npm|npm-cli|npx-cli|pnpm|yarn(?:-[\d.]+)?|corepack)(?:\.(?:py|pyz|[cm]?js))?$/i;
+const fetcherFile = (script: string | undefined): boolean => script?.split(/[\\/]/).some((step) => FETCHER_FILES.test(step)) === true;
 /** Python's options that stand alone, and may share one dash (`-Iu`). */
 const PYTHON_SWITCHES = 'bBdEhiIOPqRsSuvVx?';
 /**
@@ -952,7 +957,18 @@ function pythonStart(args: readonly string[]): { kind: 'script' | 'code' | 'modu
   }
   return { kind: 'nothing', at: args.length - 1 };
 }
-const python: Rule = { runsCode: true, extra: (args) => (onlyAsksVersion(args) ? NONE : PYTHON_FETCHERS.test(pythonStart(args).module ?? '') ? ['opaque-shell', 'network'] : OPAQUE) };
+const FETCHING: Labels = ['opaque-shell', 'network'];
+function pythonFetches(args: readonly string[]): boolean {
+  const start = pythonStart(args);
+  if (start.kind === 'script') return fetcherFile(args[start.at]);
+  // A module may start another one: `python -m cProfile -m pip install x`, `python -m runpy pip install x`.
+  return start.kind === 'module' && [start.module ?? '', ...args.slice(start.at + 1)].some((word) => PYTHON_FETCHERS.test(word));
+}
+const python: Rule = { runsCode: true, extra: (args) => (pythonAsksVersion(args) ? NONE : pythonFetches(args) ? FETCHING : OPAQUE) };
+/** The launcher of newer Pythons has words of its own, for the versions of Python on the computer: `py install 3.14`. */
+const PY_OWN_WORDS: ReadonlySet<string> = new Set(['install', 'uninstall', 'list', 'exec', 'help']);
+const pythonLauncher: Rule = { runsCode: true, extra: (args) => (PY_OWN_WORDS.has(args[0]?.toLowerCase() ?? '') ? FETCHING : (python.extra?.(args, undefined) ?? OPAQUE)) };
+const node: Rule = { runsCode: true, extra: (args) => (onlyAsksVersion(args) ? NONE : args.some((arg) => !arg.startsWith('-') && fetcherFile(arg)) ? FETCHING : OPAQUE) };
 const shell: Rule = { runsCode: true, always: OPAQUE };
 const packageRunner: Rule = { always: ['fetches-and-executes', 'network'] };
 
@@ -1226,8 +1242,8 @@ const PROGRAMS: Record<string, Rule> = {
   '.': shell,
   python,
   python3: python,
-  py: python,
-  node: interpreter,
+  py: pythonLauncher,
+  node,
   deno: interpreter,
   ruby: interpreter,
   perl: interpreter,
@@ -1821,6 +1837,8 @@ interface Scope {
   traits: { fetcher: boolean; runsCode: boolean; pipeline: string }[];
   /** The line goes to another folder, or may: from there a place written without its folder is not where it looks to be. */
   moves?: boolean;
+  /** How many patterns the deletes of the line hold. */
+  patterns?: number;
 }
 
 function unique(labels: Iterable<ShellFinding>): ShellFinding[] {
@@ -2080,6 +2098,8 @@ function exactArgs(segment: Segment, head: Word, args: Word[], dialect: Dialect)
 
 function isFlag(word: Word, dialect: Dialect): boolean {
   if (word.quoted) return false;
+  // `$PWD-old/`: what `text` begins with is not what the word begins with.
+  if (word.dynamic && word.marks?.[0] === 0) return false;
   if (word.text.startsWith('-') && word.text.length > 1) return true;
   // Windows programs take /flags; a path there starts with a drive or a backslash.
   return dialect === 'powershell' && /^\/[a-z?]{1,12}(:.*)?$/i.test(word.text);
@@ -2104,16 +2124,20 @@ const PACKAGE_PROGRAMS: ReadonlySet<string> = new Set(['npm', 'pnpm', 'yarn']);
 const PACKAGE_SCRIPTS: ReadonlySet<string> = new Set(['run', 'run-script', 'test', 't', 'start', 'stop', 'restart']);
 /** What deletes files and does nothing else, per shell. PowerShell's short names (`del`, `rm`, `rd`) have been resolved by then. */
 const DELETE_PROGRAMS: Readonly<Record<Dialect, ReadonlySet<string>>> = { sh: new Set(['rm', 'rmdir', 'unlink']), powershell: new Set(['remove-item']) };
+/** What gives a file or folder another name, or a second one, so that a place later in the line is not what it looks to be. */
+const RENAMES: ReadonlySet<string> = new Set(['mv', 'move-item', 'rename', 'rename-item', 'ln', 'robocopy']);
 const FOLDER_CHANGES: ReadonlySet<string> = new Set(['cd', 'chdir', 'pushd', 'popd', 'set-location', 'push-location', 'pop-location']);
 const PATTERN = /[*?[\]]/;
 
 /** Whether a pattern may take the folder Git keeps its history in, by its name or by the short one Windows gives it. */
-function mayTakeGit(pattern: string): boolean {
+const mayTakeGit = (pattern: string): boolean => mayStandFor(pattern, ['.git', 'git~1']);
+
+function mayStandFor(pattern: string, names: readonly string[]): boolean {
   // What stands in brackets is taken for any letter; a bracket without its partner, for anything.
   const plainer = pattern.replace(/\[[^\]]*\]/g, '?').replace(/\*+/g, '*');
   if (/[[\]]/.test(plainer) || plainer.length > 260) return true;
   const like = new RegExp(`^${plainer.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'is');
-  return like.test('.git') || like.test('git~1');
+  return names.some((name) => like.test(name));
 }
 
 /**
@@ -2132,12 +2156,16 @@ function takesSome(place: string, scope: Scope): boolean {
     // `GIT~1` is another name of `.git`, and Windows drops dots and spaces from the end of a name: `.\ ` is the folder itself.
     if (/~\d/.test(place) || place.split(/[\\/]/).some((step) => step !== '.' && step !== '..' && /[.\s]$/.test(step))) return false;
   }
-  // A list the shell takes apart itself (`{old,*}`).
-  if (dialect === 'sh' && place.includes('{')) return false;
+  // In PowerShell a backtick that is still there is read once more by the command: '.g`i*' is `.gi*`.
+  if (dialect === 'powershell' && place.includes('`')) return false;
+  // A list the shell takes apart itself (`{old,*}`), and quotes only some shells know (`$'.git'`).
+  if (dialect === 'sh' && /[{$\\]/.test(place)) return false;
   const abs = resolveWord(place, scope);
   if (abs === null || !within(root, abs, dialect)) return false;
   const steps = paths.relative(norm(root, dialect), norm(abs, dialect)).split(/[\\/]/).filter((step) => step !== '');
   if (steps.length === 0 || steps.some((step) => /^\.git$/i.test(step))) return false;
+  // Some shells let a pattern that begins with a dot stand for the folder above (`docs/..*/x`).
+  if (dialect === 'sh' && place.split('/').some((step) => step.startsWith('.') && PATTERN.test(step) && mayStandFor(step, ['..']))) return false;
   // Further in, `*` is what naming the folder it stands in would take as well.
   if (steps.some((step, at) => PATTERN.test(step) && (at === 0 || step !== '*') && mayTakeGit(step))) return false;
   // `*`, `*.*`, `.*`, `[a-z]*`, and the same in every folder below (`*/*`).
@@ -2157,8 +2185,12 @@ function startsScript(program: string, args: Word[]): boolean {
     return start.kind !== 'unknown' && start.kind !== 'nothing' && args.slice(0, start.at + 1).every(settled) && args[start.at] !== undefined;
   }
   // The script's word comes first: before it, an option's value could be taken for it (`npm --prefix run install x`).
-  // And the option that names another program to run the script with is left to the owner.
-  return PACKAGE_PROGRAMS.has(program) && settled(args[0]) && PACKAGE_SCRIPTS.has((args[0] as Word).text) && !args.some((word) => /^--?(?:scr|node[-_]o)/i.test(word.text));
+  // The same goes for an option between `run` and the script's name. And an option that names another program to run the
+  // script with, or changes the settings (pnpm installs first when told so), is left to the owner.
+  const [verb, name] = args;
+  if (!PACKAGE_PROGRAMS.has(program) || !settled(verb) || !PACKAGE_SCRIPTS.has((verb as Word).text)) return false;
+  if (/^run/.test((verb as Word).text) && (!settled(name) || (name as Word).text.startsWith('-'))) return false;
+  return !args.some((word) => /^--?(?:scr|node[-_]o|config)/i.test(word.text));
 }
 
 /** What `CommandPart.folderWork` says, for a part whose labels are known. Anything that leaves room for doubt is left out. */
@@ -2179,8 +2211,7 @@ function folderWorkOf(segment: Segment, program: string, head: string, findings:
     const end = args.findIndex((word) => word.text === '--' && !word.quoted);
     places = args.filter((word, at) => (end >= 0 && at > end) || !isFlag(word, scope.dialect)).map((word) => (word.dynamic || word.variable ? '' : word.text));
   }
-  // Of several patterns nobody can say that they leave anything (`*a*, *e*, *i*`).
-  if (places.filter((place) => PATTERN.test(place)).length > 1) return undefined;
+  scope.patterns = (scope.patterns ?? 0) + places.filter((place) => PATTERN.test(place)).length;
   return places.length > 0 && places.every((place) => takesSome(place, scope)) ? 'delete' : undefined;
 }
 
@@ -2593,6 +2624,7 @@ function classifySegment(segment: Segment, raw: string, scope: Scope, depth: num
   const findings = unique(labels);
   const folderWork = folderWorkOf(segment, program, head.text, findings, args, use, scope);
   if (FOLDER_CHANGES.has(program) && movesAway(args, scope)) scope.moves = true;
+  if (RENAMES.has(program) || (program === 'new-item' && args.some((word) => word.dynamic || word.variable || /link|junction/i.test(word.text)))) scope.moves = true;
   addPart(
     scope,
     {
@@ -2745,8 +2777,10 @@ function classify(command: string, shell: CommandRequest['shell'], context: Clas
       if (scope.dialect === 'powershell' && !scope.parts.some((part) => part.findings.includes('opaque-shell'))) opaquePart(scope, command);
     }
   }
-  // Where the line goes to another folder, the places of its deletes were read from the wrong one.
-  if (scope.moves === true) for (const part of scope.parts) if (part.folderWork === 'delete') delete part.folderWork;
+  // Where the line goes to another folder or renames something, the places of its deletes were read from the wrong
+  // one, or are not what they look to be. And of several patterns nobody can say that they leave anything (`*a*`,
+  // then `*e*`, then `*i*`), in one command or in several.
+  if (scope.moves === true || (scope.patterns ?? 0) > 1) for (const part of scope.parts) if (part.folderWork === 'delete') delete part.folderWork;
   const findings = unique(scope.parts.flatMap((part) => part.findings));
   return { parts: scope.parts, findings, opaque: findings.includes('opaque-shell') };
 }

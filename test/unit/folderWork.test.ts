@@ -74,6 +74,36 @@ describe('which commands count as work in the bot\'s own folder', () => {
     all(['ls | rm x', 'xargs rm x < list', 'timeout 5 rm x', 'watch rm x'], 'sh', 'asks');
   });
 
+  it('not after something was renamed in the same line, nor with several patterns in it, nor with a backtick left in the place (the second review)', () => {
+    all(
+      ["Remove-Item '.g`i*' -Recurse -Force", "Remove-Item '.g`i[t]'", "Remove-Item '`.git*'", "Remove-Item '.g`i[t]\\*'", 'Remove-Item "[.]````git"', "Remove-Item 'a`b.txt'",
+        'Move-Item .git x; Remove-Item x -Recurse -Force', 'Rename-Item .git x; Remove-Item x -Recurse', 'ren .git x; del x', 'Move-Item * x; Remove-Item x -Recurse', 'if (Test-Path .git) { mv .git x }; rm x', 'New-Item x -ItemType Junction -Target .git; Remove-Item x\\hooks', 'New-Item x -ItemType $kind -Target .git; Remove-Item x\\hooks', 'robocopy .git x /e; Remove-Item x\\y',
+        'Remove-Item *a* -Recurse; Remove-Item *e* -Recurse', 'Remove-Item *.tmp; Remove-Item *.log', 'if ($x) { Remove-Item *a* } else { Remove-Item *e* }'],
+      'powershell',
+      'asks',
+    );
+    all(['mv .git x && rm -rf x', 'ln -s .git x; rm -rf x/hooks', 'rm *a*; rm *b*', "rm -rf .gi$'t'", "rm -rf $'.git'", 'rm -rf docs/..*/*', 'rm -rf docs/.[.]/a*', 'rm -rf a $PWD-rsrc/', 'rm -rf $PWD-- }', 'rm -rf a $x-f'], 'sh', 'asks');
+    // What has nothing to do with it goes on without a question.
+    all(['Remove-Item dist -Recurse; New-Item dist -ItemType Directory', 'Copy-Item a.txt b.txt; Remove-Item a.txt', 'Remove-Item *.tmp; Remove-Item old.txt'], 'powershell', 'delete');
+    all(['cp a b && rm a', 'rm *.tmp; rm old.txt', 'rm docs/.*.swp'], 'sh', 'delete');
+  });
+
+  it('not an install that is started as a script or by way of another module (the second review)', () => {
+    all(
+      ['py install 3.14', 'py install --update', 'py uninstall 3.12', 'py list --online', 'py exec x', 'pnpm run --config.verify-deps-before-run=install build', 'pnpm test --config.verify-deps-before-run=install', 'npm run --prefix x build', 'npm run', 'npm run $x',
+        'python -m runpy pip install x', 'python -m cProfile -m pip install x', 'python -m coverage run -m pip install x', 'python -m playwright install', 'python -m piptools sync', 'python -m pdm install', 'python -m mamba install x', 'python -m uvx x', 'python -m pip3.12 install x',
+        'python pip.pyz install x', 'python get-pip.py', 'python node_modules/pip install x', 'python lib\\pip\\__main__.py install x', 'node node_modules/npm/bin/npm-cli.js install x', 'node --no-warnings .\\node_modules\\npm\\bin\\npm-cli.js install x', 'node yarn-4.1.0.cjs add x'],
+      'powershell',
+      'asks',
+    );
+    all(['python -m cProfile report.py', 'python -m pytest tests', 'python pipeline.py', 'node npmrc.js', 'py -3 install.py', 'npm run build --if-present'], 'powershell', 'script');
+  });
+
+  it('"python -v" does not ask for the version: it runs what it is handed, so it is labelled at every level', () => {
+    for (const line of ['python -v', 'python3 -v', 'py -v', '"print(1)" | python -v', 'python -version']) expect(classifyCommand(line, 'powershell', WINDOWS_CONTEXT).findings, line).toContain('opaque-shell');
+    for (const line of ['python -V', 'python --version', 'py --version', 'python -h', 'node -v', 'node --version']) expect(classifyCommand(line, 'powershell', WINDOWS_CONTEXT).findings, line).toEqual([]);
+  });
+
   it('not words that another command can hide behind, and not a program from a written-out place (the same review)', () => {
     all(
       ['npm --prefix run install .\\x.tgz', 'npm --prefix test install left-pad', 'npm -w run install x', 'npm --loglevel run install x', 'pnpm -C run add x', 'yarn --cwd run add x', 'npm $word', 'npm "$word" install', "npm '' install x", 'npm run x --script-shell .\\evil.exe', 'npm test --script-sh .\\evil.exe', 'npm run x --node-options=--require=./a.js',
@@ -215,7 +245,7 @@ describe('from the command tool through the real inbox', () => {
   });
 
   const context = (box: () => RunnerCapabilities, ran: string[], network: SandboxPolicy['network'] = { mode: 'off' }): ToolRunContext => {
-    const runner: CommandRunner = { capabilities: () => Promise.resolve(box()), run: (request) => (ran.push(request.command), Promise.resolve(RESULT)) };
+    const runner: CommandRunner = { capabilities: () => Promise.resolve(box()), run: (request) => (ran.push(`${request.onlyHeld === true ? 'only held: ' : ''}${request.command}`), Promise.resolve(RESULT)) };
     const limits = { defaultTimeoutMs: 30_000, shellTimeoutMs: 30_000, maxTimeoutMs: 60_000, maxStdoutBytes: 1_000_000, maxStderrBytes: 1_000_000 };
     const policy = { botId: 'assistant', workspaceRoot: ROOT, readablePaths: [], writablePaths: [], deniedPaths: [], readOnlyPaths: [], scratchDir: 'C:\\scratch', stateDir: 'C:\\state', network, envAllowlist: [], limits, preset: 'full' };
     return { botId: 'assistant', unattended: false, signal: new AbortController().signal, policy, workspace: { root: ROOT, resolve: () => Promise.resolve({ ok: true, abs: ROOT, rel: '', insideWorkspace: true }) }, services: { runner } } as unknown as ToolRunContext;
@@ -275,6 +305,10 @@ describe('from the command tool through the real inbox', () => {
     box = WINDOWS_BOX;
     await tool.approval?.(args, ctx);
     expect(await tool.run(args, ctx)).toMatchObject({ ok: true });
-    expect(ran).toEqual(['python report.py']);
+    // The runner is told what the yes was for, and looks once more at the moment it starts the command.
+    expect(ran).toEqual(['only held: python report.py']);
+    await tool.approval?.({ command: 'Get-ChildItem' }, ctx);
+    await tool.run({ command: 'Get-ChildItem' }, ctx);
+    expect(ran.at(-1)).toBe('Get-ChildItem');
   });
 });
