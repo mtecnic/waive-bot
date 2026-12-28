@@ -269,11 +269,21 @@ describe('when finding by meaning does not work, the words answer', () => {
   it('a question waits no longer than its time, and the request may finish by itself', async () => {
     const r = await open({ files: FILES, model: LOCAL_MODEL, waits: { searchMs: 150 } });
     r.service.behave = () => ({ kind: 'late', ms: 1500 });
-    const begun = performance.now();
-    expect(await r.meaning.search('books', QUESTION)).toEqual(await r.store.search('books', QUESTION));
-    expect(performance.now() - begun).toBeLessThan(1200);
-    expect(r.meaning.status().trouble).toBe('slow');
-    await r.meaning.settled();
+    const before = r.service.calls.length;
+    // Time stands still here unless it is moved on: how busy the computer is, is not part of the question.
+    await withClock(async (pass) => {
+      let found: unknown;
+      const search = r.meaning.search('books', QUESTION).then((lines) => (found = lines));
+      await until(() => r.service.calls.length > before);
+      await pass(140);
+      expect(found).toBeUndefined();
+      await pass(10);
+      await search;
+      expect(found).toEqual(await r.store.search('books', QUESTION));
+      expect(r.meaning.status().trouble).toBe('slow');
+      await pass(1350);
+      await r.meaning.settled();
+    });
     // The answer that came too late is counted, for it was asked for.
     expect(r.used.at(-1)).toMatchObject({ outcome: 'stop', botId: MEANING_USER });
   });

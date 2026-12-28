@@ -1679,6 +1679,18 @@ The owner reported that the levels did not change from the drop-down. In a chat 
 
 **Tests.** `currentLevel.test.ts` over the real link and the real inbox (looser, stricter, a warning sign at every level, the Bots page, a stop, and answers that cross with a change), `agentLoop.test.ts` (a plan, an action of the running step, a task of a goal), `fleet/group.test.ts`, `toolExecutor.test.ts` (asked anew is still one question), `telegramApprovals.test.ts` (and one wait), `trustLevels.spec.ts` in the running app, with a group chat. One expectation changed on purpose: `trustLevels.test.ts` had the picker of a read-only bot without a word beside it.
 
+## A cancelled QuickBooks sign-in does not outlive the last one (2026-12-28)
+
+**What was wrong.** A sign-in that was cancelled before Intuit had named its company was left alone at Intuit while another connection was signed in with the same keys, because ending it might have ended that one too. When that other one was signed out later, nobody thought of the one left behind: it stayed valid at Intuit although nobody was signed in here. No bot could use it, and nothing here still held its token. The random-order test found it (`quickbooksOrders.test.ts`, "nobody is signed in here, and Intuit still has a sign-in"), in one order out of many and only on a busy machine.
+
+**What it does now.** `connectorSecrets.ts` remembers such a sign-in, at most twenty and in memory only, and tries again each time one ends, in the same turn. What becomes of it is in the activity log. While another sign-in may still need it, it is left alone as before.
+
+**After an independent review.** The first version tried once and then forgot, and the page said "Intuit has ended it" although the one left behind had not been. Now Intuit is asked up to three times, each time a sign-in ends, with the client secret of that moment; the page says when it was not confirmed; with Intuit out of reach a sign-out takes one time limit and not two; giving up the oldest of more than twenty is in the log; and the most ordinary case (signed in again to the same company, cancelled, then signed out) no longer logs that Intuit did not confirm.
+
+**Requirement whose status changed:** none.
+
+**Tests.** `quickbooksSignIn.test.ts`: the other connection signed out, deleted, and deleted with nobody signed in to it any more; and left alone as long as the other one is signed in; and one test for each point of the review. The order that failed was repeated under load: 281 failures in 2,272 rounds before, none in 7,712 rounds over many orders after.
+
 ## Commands that start at the same moment (2026-12-28)
 
 **What was wrong.** On Windows a command could be refused with "The command was not run: the protective container around it could not be set up" when others of the same bot started at the same moment, as they do when a bot works with copies of itself. Nothing ran without its container; work was not done. The helper asked Windows for the container on every start, and Windows' own function for that is not safe against itself: of 176 commands started eight at a time on the CI machine two failed, with 0x8000FFFF and 0x80070003, and in another run three of four.
@@ -1687,7 +1699,7 @@ The owner reported that the levels did not change from the drop-down. In a chat 
 
 **Requirement whose status changed:** none. A failed set-up still ends the start; nothing runs without the container.
 
-**Tests.** `winContainerReal.test.ts`, on the Windows CI machine only: eight commands at once, in ten containers one after the other that are new, in one that is there (in a row and after a pause), and in eight new ones side by side. The first form of it, with five new containers, failed before the change.
+**Tests.** `winContainerReal.test.ts`, on the Windows CI machine only: eight commands at once, in ten containers one after the other that are new, in one that is there (in a row and after a pause), and in eight new ones side by side. The first form of it, with five new containers, failed before the change. So many programs at once keep the CI machine busy, and that made a test of finding by meaning fail that measured real time (`memoryMeaning/search.test.ts`, "a question waits no longer than its time"); it now moves its own clock, as its neighbours do, and checks the limit to ten milliseconds instead of to a second.
 
 **An independent review** found no way for the change to run a command without its container or in the wrong one. It found that one turn for all containers would have let the slow removal of one hold up the commands of every bot, and the container's check when the app starts. Hence a turn for each container.
 
