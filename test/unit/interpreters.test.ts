@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CONTAINED_CWD_EXIT, CONTAINED_SHELL_TROUBLE, MODULE_CHECK_BUDGET_MS, MODULE_CHECK_MAX_FOLDERS, containedCwdMarker, containedDiagnosticLines, containedPowershellDiagnostics, containedPowershellPrelude, createProbe, detectTools, findShell, isStorePlaceholder, isWslLauncher, NOT_REALLY_THERE_EXIT, POWERSHELL_UTF8_PRELUDE, psQuote } from '../../src/agent-host/sandbox/interpreters';
+import { CONTAINED_CWD_EXIT, CONTAINED_SHELL_TROUBLE, MODULE_CHECK_BUDGET_MS, MODULE_CHECK_MAX_FOLDERS, containedCwdMarker, containedDiagnosticLines, containedPowershellDiagnostics, containedPowershellPrelude, createProbe, detectTools, findShell, isStorePlaceholder, isWslLauncher, NOT_REALLY_THERE_EXIT, POWERSHELL_UTF8_PRELUDE, psQuote, findPythonHomes, hostAsk, namesPython, WORK_DRIVE_COMMANDS } from '../../src/agent-host/sandbox/interpreters';
 import type { Probe } from '../../src/agent-host/sandbox/interpreters';
 
 const fakeProbe = (found: Record<string, string>): Probe => (name) => Promise.resolve(found[name] ?? null);
@@ -109,6 +109,72 @@ describe('detectTools', () => {
   });
 });
 
+describe('Python on Windows', () => {
+  it('knows a command that uses it from one that does not', () => {
+    for (const command of ['python main.py', 'py -3 x', 'python3.12 -V', 'C:\\Python313\\python.exe a', '& "C:\\Program Files\\Python\\pythonw.exe"', 'cd sub; pip list', 'pip3 list', 'uv run x', '.\\.venv\\Scripts\\python -m pytest', 'cmd /c run.PY', './tool.pyw', 'echo 1|python -', "Start-Process 'py'"]) {
+      expect(namesPython({ command }), command).toBe(true);
+    }
+    for (const command of ['Get-ChildItem', 'copy happy.txt', 'node pyramid.js', 'type notes-python-x.txt', 'git status', 'echo x.pyc.bak', 'npm run copy', '']) {
+      expect(namesPython({ command }), command).toBe(false);
+    }
+    expect(namesPython({ command: 'cmd', args: ['/c', 'server.py'] })).toBe(true);
+  });
+
+  const rig = (programs: Record<string, string>, says: Record<string, string>, files: string[], changeable: string[] = []) => {
+    const asked: string[][] = [];
+    const homes = findPythonHomes(
+      (name) => Promise.resolve(programs[name] ?? null),
+      (file, args) => {
+        asked.push([file, ...args]);
+        return Promise.resolve(file in says ? { exitCode: 0, stdout: says[file] ?? '' } : { exitCode: 1, stdout: 'C:\\Python313\r\n' });
+      },
+      (path) => Promise.resolve(files.includes(path)),
+      (path) => Promise.resolve(!changeable.some((dir) => path.toLowerCase().startsWith(dir.toLowerCase()))),
+    );
+    return { asked, homes };
+  };
+
+  it('finds the folder behind the launcher, which lies in the Windows folder and says nothing of it', async () => {
+    const r = rig({ py: 'C:\\Windows\\py.exe' }, { 'C:\\Windows\\py.exe': 'C:\\Python313\r\n' }, ['C:\\Python313\\Lib\\os.py']);
+    expect(await r.homes).toEqual(['C:\\Python313']);
+    // Nothing of the owner's or the PC's own settings for Python takes part, and nothing of the site's.
+    expect(r.asked).toEqual([['C:\\Windows\\py.exe', '-X', 'utf8', '-I', '-S', '-c', 'import sys; print(sys.base_prefix)']]);
+  });
+
+  it('names both when two names start two Pythons, and one once', async () => {
+    const programs = { python3: 'C:\\A\\python3.exe', python: 'C:\\A\\python.exe', py: 'C:\\Windows\\py.exe' };
+    const files = ['C:\\A\\Lib\\os.py', 'C:\\B\\Lib\\os.py'];
+    expect(await rig(programs, { [programs.python3]: 'C:\\A', [programs.python]: 'c:\\a\\', [programs.py]: 'C:/B' }, files).homes).toEqual(['C:\\A', 'C:\\B']);
+  });
+
+  it('believes no answer that is not the folder of a Python: it would be opened to the container', async () => {
+    const python = 'C:\\Users\\Sam\\Downloads\\python.exe';
+    const files = ['C:\\Python313\\Lib\\os.py'];
+    for (const says of ['C:\\Users\\Sam\\Downloads', 'relative\\folder', '\\\\server\\share', 'C:', '', 'C:\\Python313\r\nC:\\More']) expect(await rig({ python }, { [python]: says }, files).homes, says).toEqual([]);
+    // One that names a real folder and fails all the same, and a PC without any.
+    expect(await rig({ python }, {}, files).homes).toEqual([]);
+    expect(await rig({}, {}, files).homes).toEqual([]);
+  });
+
+  it('starts no Python that lies where a bot can change files, and believes none that names such a folder', async () => {
+    const python = 'C:\\Work\\project\\.venv\\Scripts\\python.exe';
+    const files = ['C:\\Python313\\Lib\\os.py', 'C:\\Work\\project\\py\\Lib\\os.py'];
+    const planted = rig({ python }, { [python]: 'C:\\Python313' }, files, ['C:\\Work\\project']);
+    expect(await planted.homes).toEqual([]);
+    // It is started outside the container, as the owner: that alone would be too much.
+    expect(planted.asked).toEqual([]);
+    const pointing = rig({ py: 'C:\\Windows\\py.exe' }, { 'C:\\Windows\\py.exe': 'C:\\Work\\project\\py' }, files, ['C:\\Work\\project']);
+    expect(await pointing.homes).toEqual([]);
+  });
+
+  it('asks a program in its own folder, with nothing of the environment but where programs are', async () => {
+    const ask = hostAsk({ PATH: process.env['PATH'], Path: process.env['Path'], SystemRoot: process.env['SystemRoot'], A_SECRET: 'x' });
+    const said = await ask(process.execPath, ['-e', 'console.log(process.cwd() === require("path").dirname(process.execPath), process.env.A_SECRET, process.env.PYTHON_MANAGER_AUTOMATIC_INSTALL)']);
+    // The last one: asking where Python is must not make its install manager install one.
+    expect(said).toEqual({ exitCode: 0, stdout: 'true undefined false\n' });
+  });
+});
+
 describe('PowerShell inside the Windows container', () => {
   it('writes a text as a single-quoted PowerShell string, doubling every character PowerShell takes for a single quote', () => {
     expect(psQuote('C:\\Work\\shop')).toBe("'C:\\Work\\shop'");
@@ -199,6 +265,23 @@ describe('PowerShell inside the Windows container', () => {
     // Read back whole, however long a line is.
     const long = `wb-diag note=${'x'.repeat(50_000)}`;
     expect(containedDiagnosticLines(`noise\r\nwb-diag ps=5.1\r\n${long}\nwb-shell-ok\n`)).toEqual(['wb-diag ps=5.1', long]);
+  });
+
+  it('on the stand-in drive five commands get their path in the form they can use; everywhere else nothing is touched', () => {
+    const prelude = containedPowershellPrelude('C:\\Work\\Sam\u2019s shop\\a', 'C:\\Work\\Sam\u2019s shop\\', '00');
+    const at = prelude.indexOf("if ($wbHow -eq 'drive') { $global:wbRoot = ");
+    // Last of all: PowerShell stands in its folder, or the command was not run.
+    expect(at).toBeGreaterThan(prelude.indexOf(`exit ${String(CONTAINED_CWD_EXIT)}`));
+    const repair = prelude.slice(at);
+    expect(repair).toContain(`$global:wbRoot = ${psQuote('C:\\Work\\Sam\u2019s shop')};`);
+    expect(WORK_DRIVE_COMMANDS).toEqual(['Remove-Item', 'Move-Item', 'Rename-Item', 'Set-Location', 'Push-Location']);
+    for (const name of WORK_DRIVE_COMMANDS) expect(repair).toContain(`'${name}'`);
+    // What a path means is tried in winContainerReal.test.ts, by a real PowerShell. Here only that the guards are there:
+    // a piece of the folder it stands in is no wildcard, and where PowerShell reads a path in another way it is left alone.
+    expect(repair).toContain('$wbT.Add([System.Management.Automation.WildcardPattern]::Escape($wbS))');
+    expect(repair).toContain('if ($wbA.Count -eq 0 -or $wbW.TrimEnd($wbCut) -ne $wbAll) { return $wbV }');
+    // A command that cannot be wrapped stays what it was.
+    expect(repair).toContain("catch { $wbNote = $wbNote + ' | ' + $wbC + ': ' + [string]$_.Exception.Message }");
   });
 
   it('the bot’s own folder as the working folder is the root of the drive, whatever the case or a trailing separator', () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildSystemPrompt, NUL_CLOSED_LINE, sliceMemory } from '../../src/agent-host/context/systemPrompt';
+import { buildSystemPrompt, CONTAINER_HABITS, NUL_CLOSED_LINE, sliceMemory } from '../../src/agent-host/context/systemPrompt';
 import type { SystemPromptInput } from '../../src/agent-host/context/systemPrompt';
 import { defaultBot } from '../../src/shared/bots';
 import type { RunnerCapabilities } from '../../src/shared/sandbox';
@@ -134,6 +134,7 @@ describe('the real execution environment (P-220)', () => {
     const windows: RunnerCapabilities = { ...contained, kind: 'windows-sandbox' };
     const plain = buildSystemPrompt(base({ capabilities: windows, shell: 'powershell' }));
     expect(plain).toContain('Commands run inside a container');
+    expect(plain).toContain(CONTAINER_HABITS);
     expect(plain).not.toContain(NUL_CLOSED_LINE);
     const closed = buildSystemPrompt(base({ capabilities: { ...windows, nulDeviceClosed: true }, shell: 'powershell' }));
     expect(closed).toContain(NUL_CLOSED_LINE);
@@ -143,6 +144,7 @@ describe('the real execution environment (P-220)', () => {
     // Never said of another runner, whatever it reports, nor to a bot without the command tool.
     expect(buildSystemPrompt(base({ capabilities: { ...contained, nulDeviceClosed: true }, shell: 'sh', platform: 'linux' }))).not.toContain(NUL_CLOSED_LINE);
     expect(buildSystemPrompt(base({ capabilities: { ...windows, nulDeviceClosed: true }, toolNames: ['read_file'] }))).not.toContain(NUL_CLOSED_LINE);
+    expect(buildSystemPrompt(base({ capabilities: contained, shell: 'sh', platform: 'linux' }))).not.toContain(CONTAINER_HABITS);
   });
 
   it('says so when commands cannot run at all, and claims nothing with no capabilities given', () => {

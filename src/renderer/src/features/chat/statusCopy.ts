@@ -113,6 +113,7 @@ export const TOOL_COPY = {
   asked: 'What it asked for',
   output: 'What came back',
   badArgs: 'The request was not complete.',
+  fromTheApp: 'From waivebot',
 };
 
 function pathOf(ui: ToolUiPayload | undefined): string | null {

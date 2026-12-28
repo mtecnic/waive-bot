@@ -50,10 +50,17 @@ import { REAL_WIN_TREE_OPS } from './winTree';
  * result is tied to).
  *
  * Known limits (also in SECURITY.md):
- * - A tool installed under the owner's profile runs in here only when its
- *   folder was passed as readable. The app passes the folders of the shell,
- *   Git and Node it found and of the program being started; any other tool
- *   under the profile (a per-user Python among them) is "not found" inside.
+ * - A tool installed outside the Windows folder and Program Files runs in
+ *   here only when its folder was passed as readable. The app passes the
+ *   folders of the shell, Git and Node it found, of the program being
+ *   started, and of Python for a command that names it; any other such tool
+ *   is "not found" inside. A folder whose access list the owner's account
+ *   may not change (an administrator made it) stays closed: the command runs
+ *   without it, and the result says what an administrator can do once.
+ * - Python's `tempfile.mkdtemp` and `TemporaryDirectory` fail inside: from
+ *   3.12.4 on they make a folder that only the user's own account may open,
+ *   and the container is not the user's account. cmd's `del` fails too; why
+ *   is not known (`ren`, `move` and `rd` work, and so does Remove-Item).
  * - Access entries stay on the disk until they are taken off again. What was
  *   asked for is written down before each start (`GrantRegistry`), and
  *   `revoke` removes it.
@@ -98,7 +105,7 @@ import { REAL_WIN_TREE_OPS } from './winTree';
 export const HELPER_EXIT_BASE = 0x7f00;
 export const HELPER_EXIT_LAST = 0x7f3f;
 /** What the helper's self-test must say it is. Raised together with `Program.Version` in the helper. */
-export const HELPER_VERSION = 'waivebot-run 5';
+export const HELPER_VERSION = 'waivebot-run 6';
 const HELPER_EXIT_TIMEOUT = HELPER_EXIT_BASE + 7;
 
 export function isHelperExit(code: number | null): boolean {
@@ -116,6 +123,10 @@ export interface HelperRequest {
   env: Record<string, string>;
   readWrite: string[];
   readOnly: string[];
+  /** Folders of programs, to read. One the owner's account may not open to a container is passed over, not a failure. */
+  readTools: string[];
+  /** Where the helper writes down which of `readTools` stayed closed, one to a line. Nothing is written when none did. */
+  closedFile: string;
   /** Protected places inside a granted folder, closed to the container altogether. */
   sealAll: string[];
   /** Places inside a writable folder that the container may read and not change. */
@@ -302,6 +313,12 @@ export function collectToolDirs(files: readonly string[], folders: WindowsFolder
 export interface GrantPlan {
   readWrite: string[];
   readOnly: string[];
+  /**
+   * The folders of programs (Git, Node, Python, the shell), to read. Kept apart from `readOnly` because opening
+   * one may fail and the command runs all the same: a program that an administrator installed outside Program
+   * Files lies in a folder whose access list the owner's own account cannot change.
+   */
+  readTools: string[];
   /** Protected places inside a granted folder: closed to the container (the helper cuts them off from what the folder hands down). */
   denyAll: string[];
   /** Places inside a writable folder that must stay unchanged: closed in the same way, with reading left open. */
@@ -385,20 +402,43 @@ export function planGrants(input: GrantInput, folders: WindowsFolders, disk: Dis
   // A folder inside another writable one inherits its entry; listing it again would only add noise to the disk.
   const rw = readWrite.filter((path) => !readWrite.some((other) => lower(other) !== lower(path) && isInsideWin(path, other)));
 
-  const readOnly: string[] = [];
-  for (const path of uniqueWin([...more.read, ...written(input.toolDirs)])) {
-    if (isDenied(path) || alreadyReadable(path, folders) || grantRefusal(path, folders) !== null || !disk.exists(path)) continue;
-    if (rw.some((root) => isInsideWin(path, root))) continue;
-    readOnly.push(path);
-  }
-  const ro = readOnly.filter((path) => !readOnly.some((other) => lower(other) !== lower(path) && isInsideWin(path, other)));
+  // Without a folder that lies in one that is opened to be changed, or in another of the list.
+  const wantedFrom = (paths: readonly string[], opened: readonly string[]): string[] =>
+    uniqueWin(paths).filter((path) => !isDenied(path) && !alreadyReadable(path, folders) && grantRefusal(path, folders) === null && disk.exists(path) && !opened.some((root) => isInsideWin(path, root)));
+  const toRead = (paths: readonly string[], opened: readonly string[]): string[] => {
+    const wanted = wantedFrom(paths, opened);
+    return wanted.filter((path) => !wanted.some((other) => lower(other) !== lower(path) && isInsideWin(path, other)));
+  };
+  const ro = toRead(more.read, rw);
+  // A program's folder inside another program's is kept: the outer one may stay closed where the inner one need not.
+  const tools = wantedFrom(written(input.toolDirs), [...rw, ...ro]);
+  const listed = [...rw, ...ro, ...tools];
 
   const strictlyInside = (path: string, roots: readonly string[]): boolean => roots.some((root) => lower(root) !== lower(path) && isInsideWin(path, root));
   // A protected place that holds a listed folder (the data folder around the scratch folder) cannot be refused
   // as a whole without closing the listed folder too; it is not listed, which closes the rest of it.
-  const denyAll = denied.filter((path) => disk.exists(path) && strictlyInside(path, [...rw, ...ro]) && ![...rw, ...ro].some((root) => isInsideWin(root, path)));
+  const denyAll = denied.filter((path) => disk.exists(path) && strictlyInside(path, listed) && !listed.some((root) => isInsideWin(root, path)));
   const denyWrite = uniqueWin(written(input.readOnlyPaths)).filter((path) => disk.exists(path) && strictlyInside(path, rw) && !denyAll.some((hidden) => isInsideWin(path, hidden)));
-  return { ok: true, plan: { readWrite: rw, readOnly: ro, denyAll, denyWrite } };
+  return { ok: true, plan: { readWrite: rw, readOnly: ro, readTools: tools, denyAll, denyWrite } };
+}
+
+/**
+ * The same plan, with the protected places closed that lie in a folder this start does not ask for and that the
+ * container can enter all the same (`open`): one an earlier start had opened, since entries stay on the disk, or
+ * one that every container may read. Without this, a command that does not name Python would have a protected
+ * place in Python's folder opened again as "no longer in need of it" (`unsealedFor`).
+ */
+export function closedInOpenFolders(plan: GrantPlan, deniedPaths: readonly string[], open: readonly string[], disk: DiskLookup): GrantPlan {
+  const listed = [...plan.readWrite, ...plan.readOnly, ...plan.readTools];
+  const denied = uniqueWin(written(deniedPaths)).filter((path) => disk.exists(path) && !listed.some((root) => isInsideWin(root, path)));
+  const others = uniqueWin(written(open)).filter((path) => !listed.some((root) => isInsideWin(path, root)));
+  const closed = [
+    ...denied.filter((path) => others.some((folder) => isInsideWin(path, folder))),
+    // A folder with an entry that lies in a place protected by now.
+    ...others.filter((folder) => disk.exists(folder) && denied.some((path) => isInsideWin(folder, path))),
+  ];
+  const added = uniqueWin(closed).filter((path) => !plan.denyAll.some((other) => lower(other) === lower(path)));
+  return added.length === 0 ? plan : { ...plan, denyAll: [...plan.denyAll, ...added] };
 }
 
 /**
@@ -435,6 +475,8 @@ export interface RequestInput {
   announceReady: boolean;
   /** The folder for the helper's records of closed places (in the app's data folder). */
   sealDir: string;
+  /** The file for the program folders that stayed closed (beside the request file). */
+  closedFile: string;
   /** Places closed for this container earlier that the plan no longer protects (`unsealedFor`). */
   unseal?: readonly string[];
 }
@@ -450,6 +492,8 @@ export function buildHelperRequest(input: RequestInput): HelperRequest {
     env: { ...input.env },
     readWrite: [...input.plan.readWrite],
     readOnly: [...input.plan.readOnly],
+    readTools: [...input.plan.readTools],
+    closedFile: input.closedFile,
     sealAll: [...input.plan.denyAll],
     sealWrite: [...input.plan.denyWrite],
     unseal: [...(input.unseal ?? [])],
@@ -550,7 +594,7 @@ export function reopenedFor(plan: GrantPlan, data: GrantRegistryData, container:
     if (plan.denyWrite.some((kept) => lower(kept) === lower(place))) continue;
     if (strictlyInside(place, plan.denyWrite)) readOnly.push(place);
     else if (strictlyInside(place, plan.readWrite)) readWrite.push(place);
-    else if (strictlyInside(place, plan.readOnly)) readOnly.push(place);
+    else if (strictlyInside(place, [...plan.readOnly, ...plan.readTools])) readOnly.push(place);
   }
   return { readWrite, readOnly };
 }
@@ -811,6 +855,26 @@ export const CONTAINED_MACHINE_ENV_NAMES: readonly string[] = [
 export const NODE_KEEP_LINKS_FLAGS: readonly string[] = ['--preserve-symlinks', '--preserve-symlinks-main'];
 
 /**
+ * Where Git stops looking for a repository, as `GIT_CEILING_DIRECTORIES`: right above the folders the container was
+ * given. Git looks for ".git" in the folder it stands in and then in every folder above. It asks about the next
+ * folder up before it goes there, and inside the container that ends it: "fatal: failed to stat 'C:/…': Permission
+ * denied", naming a folder the bot has nothing to do with, where the truth is that the bot's folder is no
+ * repository. (Seen by the first owner who ran this on a Windows 11 desktop, where NUL is open inside and Git
+ * therefore runs there.)
+ *
+ * The empty entry in front is part of it: it tells Git to take the others as they are written. Without it Git
+ * follows each of them from the drive down first, is refused on the way, and drops it. Taken as written, they must
+ * look the way Git itself writes the folder it stands in: with "/".
+ *
+ * A folder given inside another given one adds no stop: a repository in the outer one may be found.
+ */
+export function gitStopsAbove(given: readonly string[]): string {
+  const roots = uniqueWin(given.map(normalize));
+  const outer = roots.filter((path) => !roots.some((other) => lower(other) !== lower(path) && isInsideWin(path, other)));
+  return ['', ...uniqueWin(outer.map((path) => win32.dirname(path).replace(/\\/g, '/')))].join(';');
+}
+
+/**
  * The environment a program gets inside the container, from the one the app built for it (private home and temp
  * folder, no secrets; env.ts) and the host's own:
  *
@@ -824,10 +888,12 @@ export const NODE_KEEP_LINKS_FLAGS: readonly string[] = ['--preserve-symlinks', 
  *   given ("EPERM: operation not permitted, lstat"), and no script starts. Where the self-test measured that the
  *   folders above cannot be seen, Node is told not to follow links. The price: a folder of packages built from
  *   links (pnpm lays them out so) may not resolve inside the container. Listed with the known limits.
+ * - `given`: the folders the container was opened to. Git is told not to look for a repository above them
+ *   (`gitStopsAbove`).
  *
  * Names are compared without regard to case, as Windows does.
  */
-export function containedEnv(env: Record<string, string>, hostEnv: Record<string, string | undefined>, options: { nodeKeepsLinks: boolean }): Record<string, string> {
+export function containedEnv(env: Record<string, string>, hostEnv: Record<string, string | undefined>, options: { nodeKeepsLinks: boolean; given?: readonly string[] }): Record<string, string> {
   const out: Record<string, string> = {};
   const has = new Set<string>();
   for (const [name, value] of Object.entries(env)) {
@@ -846,6 +912,10 @@ export function containedEnv(env: Record<string, string>, hostEnv: Record<string
     const given = (out[key] ?? '').trim();
     const words = given === '' ? [] : given.split(/\s+/);
     out[key] = [...words, ...NODE_KEEP_LINKS_FLAGS.filter((flag) => !words.includes(flag))].join(' ');
+  }
+  if (options.given !== undefined && options.given.length > 0) {
+    for (const name of Object.keys(out)) if (name.toUpperCase() === 'GIT_CEILING_DIRECTORIES') delete out[name];
+    out['GIT_CEILING_DIRECTORIES'] = gitStopsAbove(options.given);
   }
   return out;
 }
@@ -998,6 +1068,8 @@ export interface ContainedStart {
   cwd: string;
   env: Record<string, string>;
   grants: GrantInput;
+  /** Folders the container may be able to read although this start does not ask for them (Python's, once it was opened to every container). */
+  open?: readonly string[];
   network: SandboxPolicy['network']['mode'];
   /** 0 for a program that keeps running. */
   timeoutMs: number;
@@ -1035,6 +1107,8 @@ export type ContainedLaunch =
       env: Record<string, string>;
       nonce: string;
       container: string;
+      /** The folders of programs that stayed closed to this start. Asked after the helper has started the program, before `dispose`. */
+      closedTools?(): Promise<string[]>;
       /** Removes the request file. Safe to call more than once, and after the helper has gone. */
       dispose(): Promise<void>;
     }
@@ -1059,6 +1133,8 @@ export interface WindowsContainer {
   onChange(listener: (capabilities: RunnerCapabilities) => void): () => void;
   /** Writes the request for one start and records its grants. Starts nothing. */
   prepare(start: ContainedStart, tools: readonly string[]): Promise<ContainedLaunch>;
+  /** The folders that somebody a container was made for can change: of every bot, add-on and coding program that is known here. */
+  botFolders(): Promise<string[]>;
   /** Takes every recorded right of this owner's containers off the disk and deletes their profiles, whatever it may use now. For tests. */
   revokeOwner(owner: string): Promise<void>;
   /**
@@ -1380,11 +1456,14 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
   };
 
   /** Writes the request for one start, and its grants into the record. */
-  const write = async (start: ContainedStart, how: ResolvedSpawn, wanted: GrantPlan, more: MoreFolders, container: string, release: () => void): Promise<ContainedLaunch> => {
+  const write = async (start: ContainedStart, how: ResolvedSpawn, planned: GrantPlan, more: MoreFolders, container: string, release: () => void): Promise<ContainedLaunch> => {
     const nonce = randomBytes(12).toString('hex');
+    const requestDir = join(stateDir, 'requests');
+    const closedFile = join(requestDir, `${nonce}.closed`);
     // A place closed for another container in the same folder, which this one may enter, is named for it.
     await registryQueue;
     const recorded = await readRegistry();
+    const wanted = closedInOpenFolders(planned, start.grants.deniedPaths, [...(recorded.containers[container]?.paths ?? []), ...(start.open ?? [])], disk);
     const reopened = reopenedFor(wanted, recorded, container);
     const plan: GrantPlan = { ...wanted, readWrite: [...wanted.readWrite, ...reopened.readWrite], readOnly: [...wanted.readOnly, ...reopened.readOnly] };
     const request = buildHelperRequest({
@@ -1393,7 +1472,7 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
       how,
       cwd: start.cwd,
       // Until the self-test has said that the folders above can be seen, Node is told not to depend on it.
-      env: containedEnv(start.env, hostEnv, { nodeKeepsLinks: inForce?.aboveVisible !== true }),
+      env: containedEnv(start.env, hostEnv, { nodeKeepsLinks: inForce?.aboveVisible !== true, given: [start.grants.workspaceRoot, start.grants.scratchDir, ...more.write, ...more.read] }),
       plan,
       network: start.network,
       timeoutMs: start.timeoutMs,
@@ -1401,12 +1480,12 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
       announceReady: start.announceReady === true,
       sealDir,
       unseal: unsealedFor(wanted, recorded.containers[container]),
+      closedFile,
     });
     // Written down BEFORE the helper touches the disk: a grant that was made and not recorded could never be
     // taken off again, while a record of a grant that was never made costs nothing to revoke.
     // The same holds for a protected place that is about to be closed: the record is what lets `revoke` put it back.
-    await changeRegistry((data) => recordGrants(data, container, start.owner, start.grants.workspaceRoot, [...plan.readWrite, ...plan.readOnly], [...plan.denyAll, ...plan.denyWrite], more));
-    const requestDir = join(stateDir, 'requests');
+    await changeRegistry((data) => recordGrants(data, container, start.owner, start.grants.workspaceRoot, [...plan.readWrite, ...plan.readOnly, ...plan.readTools], [...plan.denyAll, ...plan.denyWrite], more));
     await mkdir(requestDir, { recursive: true });
     const file = join(requestDir, `${nonce}.json`);
     await writeFile(file, JSON.stringify(request), 'utf8');
@@ -1417,9 +1496,11 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
       env: helperEnv(),
       nonce,
       container,
+      closedTools: async () => (await readFile(closedFile, 'utf8').catch(() => '')).split(/\r?\n/).filter((line) => line !== ''),
       dispose: async () => {
         release();
         await rm(file, { force: true }).catch(() => undefined);
+        await rm(closedFile, { force: true }).catch(() => undefined);
       },
     };
   };
@@ -1783,6 +1864,12 @@ export function createWindowsContainer(options: WindowsContainerOptions, shells:
       };
     },
     prepare,
+    async botFolders() {
+      await registryQueue;
+      const recorded = Object.values((await readRegistry()).containers).flatMap((record) => [record.workspaceRoot, ...(record.more?.write ?? [])]);
+      const now = [...(holds?.known.bots.values() ?? [])].flatMap((grants) => [grants.workspaceRoot, grants.scratchDir, ...grants.writablePaths]);
+      return uniqueWin([...recorded, ...now]);
+    },
     revokeOwner: (owner) => exclusive(() => revokeAll(owner)),
     async reconcile(ask, { unused = false } = {}) {
       // At once, for the starts of now, and again when it is this one's turn: that can take minutes.
