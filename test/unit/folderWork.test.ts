@@ -83,6 +83,8 @@ describe('which commands count as work in the bot\'s own folder', () => {
       'asks',
     );
     all(['mv .git x && rm -rf x', 'ln -s .git x; rm -rf x/hooks', 'rm *a*; rm *b*', "rm -rf .gi$'t'", "rm -rf $'.git'", 'rm -rf docs/..*/*', 'rm -rf docs/.[.]/a*', 'rm -rf a $PWD-rsrc/', 'rm -rf $PWD-- }', 'rm -rf a $x-f'], 'sh', 'asks');
+    // Making a link asks by itself; the delete through it does not count as one of the bot's folder either.
+    for (const line of ['New-Item x -ItemType Junction -Target .git; Remove-Item x\\hooks', 'New-Item x -Type SymbolicLink -Value docs; Remove-Item x\\a', 'New-Item x -ItemType $kind -Target .git; Remove-Item x\\hooks']) expect(classifyCommand(line, 'powershell', WINDOWS_CONTEXT).parts.map((part) => part.folderWork), line).toEqual([undefined, undefined]);
     // What has nothing to do with it goes on without a question.
     all(['Remove-Item dist -Recurse; New-Item dist -ItemType Directory', 'Copy-Item a.txt b.txt; Remove-Item a.txt', 'Remove-Item *.tmp; Remove-Item old.txt'], 'powershell', 'delete');
     all(['cp a b && rm a', 'rm *.tmp; rm old.txt', 'rm docs/.*.swp'], 'sh', 'delete');
