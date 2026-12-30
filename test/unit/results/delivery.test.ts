@@ -966,6 +966,10 @@ describe('a text that waits does not stay', () => {
     await made.run({ summary: 'Yesterday’s \\"news\\", 240 euros.' });
     const whole = await readFile(made.file, 'utf8');
     expect(whole).toContain('news');
+    // Made at random, so either may have "240" in it.
+    const { choices, waiting } = JSON.parse(whole) as { choices: { mark: string }[]; waiting: { id: string }[] };
+    const random = [choices[0]?.mark ?? '', waiting[0]?.id ?? ''];
+    for (const id of random) expect(id).toMatch(/^[0-9a-f-]{36,64}$/);
     // Cut off, a quotation mark lost, bytes overwritten, or simply of another version.
     const middle = whole.indexOf('Yesterday');
     for (const damaged of [whole.slice(0, middle + 20), whole.replace('"messages":["', '"messages":['), `${whole.slice(0, middle)}\u0000\u0000"${whole.slice(middle)}`, whole.replace('"version":1', '"version":2')]) {
@@ -975,7 +979,7 @@ describe('a text that waits does not stay', () => {
     const kept = (await readdir(join(made.file, '..'))).filter((name) => name.includes('.bad-'));
     expect(kept).toHaveLength(4);
     for (const name of kept) {
-      const text = await readFile(join(made.file, '..', name), 'utf8');
+      const text = random.reduce((rest, id) => rest.replaceAll(id, ''), await readFile(join(made.file, '..', name), 'utf8'));
       expect(text).not.toMatch(/Yesterday|news|euros|240|briefing|Assistant/);
       // What went wrong can still be looked for.
       expect(text).toContain('"brief"');
