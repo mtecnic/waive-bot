@@ -21,6 +21,21 @@ export interface Planted {
 /** Spelled as PATHEXT has it: a look along PATH puts names together from that, and the tests compare whole paths. */
 const EXTENSION = WINDOWS ? ((process.env['PATHEXT'] ?? '').split(';').find((ext) => ext.toLowerCase() === '.cmd') ?? '.CMD') : '';
 
+/**
+ * Lines of a `.cmd` file that add `text` to `file`. Of several programs started at the same moment only one can have
+ * the file open for `>>`, and `cmd` goes on without the line of the others: such a start would not be on record. So it
+ * is tried until it is written, and a program that cannot say that it was started fails.
+ */
+const addLine = (label: string, file: string, text: string): string[] => [
+  'set planted_tries=0',
+  `:${label}`,
+  'set /a planted_tries+=1',
+  `>>"${file}" echo ${text}&& goto done_${label}`,
+  `if %planted_tries% lss 2000 goto ${label}`,
+  'exit /b 97',
+  `:done_${label}`,
+];
+
 export function plantedPrograms(record: string): Planted {
   const lines = (file: string): string[] => (existsSync(file) ? readFileSync(file, 'utf8').split(/\r?\n/).filter((line) => line !== '') : []);
   return {
@@ -28,7 +43,7 @@ export function plantedPrograms(record: string): Planted {
       mkdirSync(dir, { recursive: true });
       const file = join(dir, `${name}${EXTENSION}`);
       const script = WINDOWS
-        ? ['@echo off', `>>"${record}" echo ${file}`, `>>"${record}.cwd" echo %cd%`, ...(more.uses !== undefined ? [`call ${more.uses}`] : []), ...(more.then !== undefined ? [`"${more.then}" %*`, 'exit /b %errorlevel%'] : ['exit /b 0'])]
+        ? ['@echo off', ...addLine('planted_file', record, file), ...addLine('planted_cwd', `${record}.cwd`, '%cd%'), ...(more.uses !== undefined ? [`call ${more.uses}`] : []), ...(more.then !== undefined ? [`"${more.then}" %*`, 'exit /b %errorlevel%'] : ['exit /b 0'])]
         : ['#!/bin/sh', `echo '${file}' >> '${record}'`, `pwd >> '${record}.cwd'`, ...(more.uses !== undefined ? [more.uses] : []), more.then !== undefined ? `exec '${more.then}' "$@"` : 'exit 0'];
       writeFileSync(file, `${script.join(WINDOWS ? '\r\n' : '\n')}\n`);
       if (!WINDOWS) chmodSync(file, 0o755);

@@ -1,7 +1,8 @@
 import { realpath as fsRealpath } from 'node:fs/promises';
-import { posix, win32 } from 'node:path';
 import type { CommandRequest, RunnerCapabilities, SandboxPolicy } from '../../../shared/sandbox';
 import type { Settings } from '../../../shared/settings';
+import { botFoldersNow } from '../../sandbox/botFolders';
+import { liesOutside, namedInside } from '../../sandbox/hostProbe';
 import { classifyCommand } from './shellClassifier';
 import type { CommandClassification, CommandPart } from './shellClassifier';
 
@@ -20,9 +21,11 @@ import type { CommandClassification, CommandPart } from './shellClassifier';
  *
  * - a part of the command line whose program is `git` or `git.exe` by its bare name (the shell finds it on the
  *   PATH), in any position: alone, in a pipeline, in a sequence, after `&`, or nested in brackets;
- * - or the same file named by a full path, when that file exists and does not lie in a folder the bot can
- *   write to. A `git.exe` in the bot's own folder is a file the bot may have put there: it is not Git, and it
- *   stays inside the container like any other program.
+ * - or the same file named by a full path, when that file exists and does not lie in a folder a bot can write
+ *   to, this one or any other. A `git.exe` in such a folder is a file a bot may have put there: it is not Git,
+ *   and it stays inside the container like any other program. So does one while it is not known which folders
+ *   those are, and one on another computer: a path that names one is not even looked up, because looking is a
+ *   connection to that computer under the owner's account, before anybody was asked.
  *
  * NOT Git: a relative path (`.\git.exe`), `git.cmd`/`git.bat`, other programs that merely begin with the word
  * (`gitk`, `git-lfs`, `legit`), a file called `git.txt` given to another program, the word inside a quoted
@@ -57,19 +60,15 @@ export function gitMayRunAlone(settings: () => Settings): boolean {
 }
 
 function isFullPath(path: string): boolean {
-  return /^[a-z]:[\\/]/i.test(path) || /^[\\/]{2}[^\\/]/.test(path) || (path.startsWith('/') && !path.startsWith('//'));
+  // On Windows "/tools/git.exe" is on whichever drive the command happens to stand on, which is not known here.
+  return /^[a-z]:[\\/]/i.test(path) || (process.platform !== 'win32' && path.startsWith('/') && !elsewhere(path));
 }
 
-function inside(parent: string, child: string): boolean {
-  // Windows paths compare without case; a path that is not a Windows one is compared as written.
-  const windows = /^[a-z]:[\\/]/i.test(parent) || /^[\\/]{2}/.test(parent);
-  const paths = windows ? win32 : posix;
-  const rel = windows ? paths.relative(parent.toLowerCase(), child.toLowerCase()) : paths.relative(parent, child);
-  return rel === '' || (!rel.startsWith('..') && !paths.isAbsolute(rel));
-}
+/** A place on another computer or a device (`\\host\share`, `//host/share`, `\\?\`). This computer's own folders can be reached that way too, under a name nothing here compares. */
+const elsewhere = (path: string): boolean => /^[\\/]{2}/.test(path);
 
 export interface GitRouteContext {
-  /** Every folder the bot can write to: its workspace, its extra writable folders, its scratch folder. */
+  /** Every folder the asking bot can write to: its workspace, its extra writable folders, its scratch folder. Those of all other bots are asked for here. */
   botWritable: readonly string[];
   /** Swapped in tests. Resolves links and short names; rejects for a file that is not there. */
   realpath?: (path: string) => Promise<string>;
@@ -80,14 +79,6 @@ export function botWritableRoots(policy: Pick<SandboxPolicy, 'workspaceRoot' | '
   return [policy.workspaceRoot, ...policy.writablePaths, policy.scratchDir];
 }
 
-async function resolved(path: string, realpath: (path: string) => Promise<string>): Promise<string | null> {
-  try {
-    return await realpath(path);
-  } catch {
-    return null;
-  }
-}
-
 /** Whether one part of a command line starts Git itself (see the rules at the top of this file). */
 export async function isGitPart(part: Pick<CommandPart, 'program' | 'programPath'>, context: GitRouteContext): Promise<boolean> {
   if (part.program !== GIT) return false;
@@ -96,16 +87,16 @@ export async function isGitPart(part: Pick<CommandPart, 'program' | 'programPath
   const base = (part.programPath.split(/[\\/]/).pop() ?? '').toLowerCase();
   if (base !== 'git' && base !== 'git.exe') return false;
   if (!isFullPath(part.programPath)) return false;
-  const realpath = context.realpath ?? fsRealpath;
-  // The file as it really is on disk: a short name or a link must not make a file in the bot's folder look like one elsewhere.
-  const file = await resolved(part.programPath, realpath);
-  if (file === null) return false;
-  for (const root of context.botWritable) {
-    if (inside(root, file) || inside(root, part.programPath)) return false;
-    const real = await resolved(root, realpath);
-    if (real !== null && inside(real, file)) return false;
-  }
-  return true;
+  const others = await botFoldersNow();
+  if (others === null) return false;
+  const dirs = [...context.botWritable, ...others];
+  const platform = part.programPath.startsWith('/') ? 'linux' : 'win32';
+  // By its name first: in a bot's own folder a link may lead to another computer, and looking it up would go there.
+  if (namedInside(part.programPath, dirs, platform)) return false;
+  // Then as the disk says and not as the path is spelled: a short name, a link or a drive letter must not make a file in a bot's folder look like one elsewhere.
+  const real = await (context.realpath ?? fsRealpath)(part.programPath).catch(() => null);
+  if (real === null || elsewhere(real)) return false;
+  return liesOutside(part.programPath, dirs, platform, context.realpath);
 }
 
 /** Whether any part of the command line starts Git. One is enough: the whole line is then treated as a Git command. */

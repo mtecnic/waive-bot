@@ -11,12 +11,12 @@ import { baseHostEnv, buildChildEnv } from './env';
 import { botFoldersNow, timesUnknown } from './botFolders';
 import { createHostProbe, liesOutside, outsideBotFolders, withoutBotFolders } from './hostProbe';
 import { gitHardeningConfigEnv } from './hostProgram';
-import { containedCwdMarker, containedPowershellPrelude, createPythonFinder, detectTools, findShell, hostAsk, namesPython, POWERSHELL_NAMES, powershellAt } from './interpreters';
+import { containedCwdMarker, containedPowershellPrelude, createPythonFinder, detectTools, findShell, hostAsk, namesPython, POWERSHELL_NAMES, powershellAt, timesCutShort } from './interpreters';
 import type { FoundShell, Probe } from './interpreters';
 import { DEFAULT_MAX_STDERR_BYTES, DEFAULT_MAX_STDOUT_BYTES, HARD_MAX_TIMEOUT_MS, spawnBounded } from './proc';
 import type { SpawnSpec } from './proc';
 import { CmdLineError } from './winCommand';
-import { CONTAINER_CHECKING, CONTAINER_LATE, CONTAINER_NOTES, containedFailure, createWindowsContainer, HELPER_EXIT_BASE, HELPER_EXIT_LAST, isInsideWin, NOT_PREPARED, windowsContainer } from './winContainer';
+import { CONTAINER_CHECKING, CONTAINER_LATE, CONTAINER_NOTES, CONTAINER_UNPROVEN, containedFailure, createWindowsContainer, HELPER_EXIT_BASE, HELPER_EXIT_LAST, isInsideWin, NOT_PREPARED, windowsContainer } from './winContainer';
 import type { ContainedLaunch, GrantInput, WindowsContainer, WindowsContainerOptions } from './winContainer';
 
 export interface CommandRunnerOptions {
@@ -674,12 +674,12 @@ export function createHostWindowsContainer(options: WindowsContainerOptions, nam
     names.map((name) => async () => {
       let file: string | null;
       for (;;) {
-        const before = timesUnknown();
+        const [before, cutBefore] = [timesUnknown(), timesCutShort()];
         file = await probe(name);
-        if (file !== null || timesUnknown() === before) break;
+        if (file !== null) break;
+        if (timesUnknown() === before) return timesCutShort() === cutBefore ? null : 'cut';
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
-      if (file === null) return null;
       const shell = powershellAt(file, CONTAINED_POWERSHELL_FLAGS);
       return { name, file, argsFor: (command, where) => shell.argsFor(containedPowershellPrelude(where.cwd, where.workspaceRoot, where.nonce) + command) };
     }),
@@ -827,7 +827,7 @@ export function windowsSandboxRunner(log: Log, container: WindowsContainer | nul
   if (container === null) return unavailable('windows-sandbox', CONTAINER_NOTES.noHelper);
   const outer = createHost('win32');
   // The shell commands run in is the one that was seen to run inside the container, not merely the newest
-  // installed. Asked every time: it is the container's answer, and that can change once (see `probe`). One that
+  // installed. Asked every time: it is the container's answer, and that can change (see `probe`). One that
   // has come to lie in a bot's folder is not used for another bot's commands either.
   const containedShell = async (): Promise<FoundShell | null> => {
     const found = await container.shell();
@@ -1120,8 +1120,10 @@ export async function prepareServiceLaunch(
   if (options.uncontained === true) return plain();
   if (options.platform === 'win32') {
     const container = options.windowsContainer !== undefined ? options.windowsContainer : windowsContainer();
-    const now = await container?.probe();
+    const now = await container?.decided();
     if (now === CONTAINER_LATE) return { ok: false, message: SERVICE_TEXTS.notYet };
+    // This one names the owner's switch: it can stay so for as long as whatever holds the check back does.
+    if (now === CONTAINER_UNPROVEN) return { ok: false, message: SERVICE_TEXTS.containerFailed };
     if (container === null || now?.available !== true) return plain();
     // The program's own files: a script named by its full path lies in a folder the container cannot read
     // unless it is listed. Only what the owner wrote into the server's settings is looked at.
@@ -1231,8 +1233,9 @@ export async function containProgram(
 ): Promise<ContainedProgramResult | null> {
   const container = options.windowsContainer !== undefined ? options.windowsContainer : windowsContainer();
   if (container === null) return null;
-  const now = await container.probe();
+  const now = await container.decided();
   if (now === CONTAINER_LATE || (!now.available && (await botFoldersNow()) === null)) return { ok: false, reason: 'the container is still being checked, or the folders of the bots are not known yet', later: true };
+  if (now === CONTAINER_UNPROVEN) return { ok: false, reason: 'the check of the container could not be run to its end, and the container has worked on this computer before' };
   if (!now.available) return null;
   try {
     const temp = join(start.scratchDir, 'tmp');

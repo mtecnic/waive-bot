@@ -47,6 +47,8 @@ export interface LaunchOptions {
   server?: MockLlmServerOptions;
   /** A profile and server kept by closeApp(), to start the app a second time on them. */
   reuse?: KeptProfile;
+  /** Pages are opened by Electron's own call instead of being kept for the test. Linux only, with a stand-in for `xdg-open` on PATH: anywhere else it starts a real browser. */
+  opensPages?: true;
   /** Extra command-line switches for Electron. */
   args?: string[];
   /** Shortened timeouts, a forced command runner and the like, handed to the agent host. */
@@ -186,7 +188,7 @@ export async function launch(opts: LaunchOptions = {}): Promise<Harness> {
   // is installed (a hosted runner has several): it loads a real page from the internet, and it outlives the app
   // holding the app's output pipes open, so closing the app then never finishes. The addresses are kept instead;
   // `recordExternalLinks` in helpers.ts reads them.
-  await app.evaluate(({ shell }) => {
+  if (opts.opensPages !== true) await app.evaluate(({ shell }) => {
     const opened: string[] = [];
     (globalThis as unknown as { __opened: string[] }).__opened = opened;
     shell.openExternal = (url: string) => {

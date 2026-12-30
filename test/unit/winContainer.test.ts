@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OfferCtx } from '../../src/agent-host/contracts';
 import { liesOutside } from '../../src/agent-host/sandbox/hostProbe';
 import { closedToolNote, containProgram, createCommandRunner, RUNNER_TEXTS, prepareServiceLaunch, SERVICE_TEXTS, windowsSandboxRunner, withPathDirs } from '../../src/agent-host/sandbox/runner';
@@ -11,6 +12,7 @@ import {
   alreadyReadable,
   buildHelperRequest,
   capabilitiesFromSelfTest,
+  CHECK_AGAIN_MS,
   CHECK_WAIT_MS,
   closedInOpenFolders,
   collectToolDirs,
@@ -19,6 +21,7 @@ import {
   CONTAINER_CHECKING,
   CONTAINER_LATE,
   CONTAINER_NOTES,
+  CONTAINER_UNPROVEN,
   containerNameFor,
   containerOwners,
   containersOf,
@@ -45,14 +48,16 @@ import {
   rememberedText,
   reopenedFor,
   sameAnswer,
+  settles,
   staleContainers,
   surplusContainers,
   toolDirFor,
   unsealedFor,
   windowsCommandLine,
   windowsFoldersFrom,
+  workedOnce,
 } from '../../src/agent-host/sandbox/winContainer';
-import type { CheckIdentity, ContainedLaunch, ContainedStart, ContainerAnswer, CurrentRules, DiskLookup, GrantInput, GrantPlan, GrantRegistryData, HelperRequest, SelfTestFacts, WindowsContainer, WindowsFolders } from '../../src/agent-host/sandbox/winContainer';
+import type { CheckIdentity, ContainedLaunch, ContainedStart, ContainerAnswer, CurrentRules, DiskLookup, GrantInput, GrantPlan, GrantRegistryData, HelperRequest, SelfTestFacts, ShellCandidate, WindowsContainer, WindowsFolders } from '../../src/agent-host/sandbox/winContainer';
 import { runCommandTool } from '../../src/agent-host/tools/builtin/shell';
 import { resolveRequest } from '../../src/main/approvals/rules';
 import type { PolicyEnv } from '../../src/main/policy/protectedPaths';
@@ -400,7 +405,7 @@ describe('capabilities from the self-test', () => {
   it('the check is made on a desktop of the program’s own, and on the person’s only where the container is not to be had otherwise', async () => {
     const works: ContainerAnswer = { capabilities: capabilitiesFromSelfTest(facts()), shell: null, aboveVisible: false, desk: 'own' };
     const fails: ContainerAnswer = { ...works, capabilities: capabilitiesFromSelfTest(facts({ tree: null })) };
-    const result = (answer: ContainerAnswer, complete = true) => ({ answer, complete });
+    const result = (answer: ContainerAnswer, complete = true): { answer: ContainerAnswer; complete: boolean; settled?: boolean } => ({ answer, complete });
     let tried: string[] = [];
     const decide = (own: ReturnType<typeof result>, person: ReturnType<typeof result>) => {
       tried = [];
@@ -417,6 +422,9 @@ describe('capabilities from the self-test', () => {
     expect(tried).toEqual(['own', 'person']);
     // Neither: what is said is what the first found.
     expect(await decide(failed, result({ ...fails, desk: 'person' }))).toBe(failed);
+    // And that is settled only when the second one is: the container may be one that works on the person's desktop alone.
+    expect(await decide({ ...failed, settled: true }, { ...result({ ...fails, desk: 'person' }), settled: false })).toEqual({ ...failed, settled: false });
+    expect(await decide({ ...failed, settled: true }, { ...result({ ...fails, desk: 'person' }), settled: true })).toMatchObject({ settled: true });
     // One that could not be made at all says nothing about the desktop.
     const broken = result(fails, false);
     expect(await decide(broken, person)).toBe(broken);
@@ -619,6 +627,7 @@ function fakeContainer(capabilities: RunnerCapabilities, launch?: (start: Contai
     starts,
     helperPath: 'C:\\app\\resources\\win\\waivebot-run.exe',
     probe: () => Promise.resolve(capabilities),
+    decided: () => Promise.resolve(capabilities),
     peek: () => Promise.resolve(capabilities),
     checked: () => Promise.resolve(capabilities),
     shell: () => Promise.resolve(capabilities.available ? { name: 'pwsh', file: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' } : null),
@@ -1383,15 +1392,197 @@ describe('the check that is remembered between starts', () => {
     });
   });
 
+  it('a remembered "no container" lets nothing start without one before this start’s own check has said so too; commands, which ask, use it at once', { timeout: 60_000 }, async () => {
+    // A helper every system can start: Windows refuses a file that is no program at once, and the check would be over.
+    const rig = { ...containerIn('remembered-no'), helperPath: process.execPath };
+    mkdirSync(join(rig.dir, 'shared'), { recursive: true });
+    writeFileSync(rig.rememberedFile, rememberedText(identityOf(rig), FAILED, '2026-12-07T08:00:00.000Z'));
+    // The check of this start waits for its look for a shell, until the test lets it go on.
+    let goOn: () => void = () => undefined;
+    const held = new Promise<null>((resolve) => (goOn = () => resolve(null)));
+    const make = (trustRemembered?: true, helperPath = rig.helperPath) =>
+      createWindowsContainer({ helperPath, dataDir: join(rig.dir, 'data'), homeDir: join(rig.dir, 'home'), env: { SystemRoot: 'C:\\Windows' }, appVersion: '0.1.0', windowsBuild: '10.0.26100', rememberedFile: rig.rememberedFile, ...(trustRemembered ? { trustRemembered } : {}), log: (message) => void rig.logged.push(message) }, [() => held]);
+    const container = make();
+    const addOn = () => prepareServiceLaunch({ command: 'node', args: [] }, policyIn('remembered-no-add-on'), { platform: 'win32', log, windowsContainer: container });
+    const coding = () => containProgram({ owner: 'engine-codex', file: 'codex', args: [], folder: rig.dir, scratchDir: join(rig.dir, 'work'), env: {}, network: true, timeoutMs: 1000 }, { log, windowsContainer: container });
+    expect(await container.probe()).toEqual(FAILED.capabilities);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const answers: unknown[] = [];
+      for (const start of [addOn, coding]) void start().then((answer) => answers.push(answer));
+      while (answers.length < 2) {
+        await vi.advanceTimersByTimeAsync(CHECK_WAIT_MS);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      expect(answers).toContainEqual({ ok: false, message: SERVICE_TEXTS.notYet });
+      expect(answers).toContainEqual(expect.objectContaining({ ok: false, later: true }));
+    } finally {
+      vi.useRealTimers();
+    }
+    // Commands did not wait for any of that.
+    expect(await container.probe()).toEqual(FAILED.capabilities);
+    // The check ends, and there really is no container here: both start as they always did on such a computer.
+    goOn();
+    expect(await container.checked()).toMatchObject({ available: false });
+    expect(await addOn()).toMatchObject({ ok: true, launch: { file: 'node', contained: false } });
+    expect(await coding()).toBeNull();
+    // The tests' shared result is believed as it stands, and so is a missing helper: there is nothing left to wait for.
+    expect(await make(true).decided()).toEqual(FAILED.capabilities);
+    expect(await make(undefined, join(rig.dir, 'not-there.exe')).decided()).toMatchObject({ available: false, note: CONTAINER_NOTES.noHelper });
+  });
+
+  it('a helper that cannot even be started is no "there is no container" where the container has worked', { timeout: 60_000 }, async () => {
+    const rig = containerIn('not-started');
+    await rememberOk(rig);
+    const container = rig.make();
+    expect(await container.checked()).toMatchObject({ available: false });
+    expect(await container.decided()).toBe(CONTAINER_UNPROVEN);
+    expect(await prepareServiceLaunch({ command: 'node', args: [] }, policyIn('not-started-add-on'), { platform: 'win32', log, windowsContainer: container })).toEqual({ ok: false, message: SERVICE_TEXTS.containerFailed });
+    expect(await containProgram({ owner: 'engine-codex', file: 'codex', args: [], folder: rig.dir, scratchDir: join(rig.dir, 'work'), env: {}, network: true, timeoutMs: 1000 }, { log, windowsContainer: container })).toMatchObject({ ok: false });
+  });
+
+  // The "helper" is a script, which Windows cannot start.
+  describe.skipIf(process.platform === 'win32')('a check that settled nothing, where the container has worked', () => {
+    /** A helper that says what the test tells it to, and counts how often it was asked. Nothing at all: as when a virus scanner holds it back. */
+    const scripted = async (name: string, over: { desk?: ContainerAnswer['desk']; version?: string } = {}) => {
+      const rig = containerIn(name);
+      const [said, tried] = [join(rig.dir, 'said'), join(rig.dir, 'tried.txt')];
+      const says = (text: string, desks: readonly string[] = ['own', 'person']): void => {
+        for (const desk of desks) writeFileSync(`${said}-${desk}`, text);
+      };
+      says('');
+      writeFileSync(tried, '');
+      // Whatever else it is asked to start "runs" and leaves nothing behind: a shell that fails in the container.
+      writeFileSync(rig.helperPath, `#!/bin/sh\n[ "$1" = "--selftest" ] || exit 0\necho x >> '${tried}'\ncase "$*" in *"--desk person"*) cat '${said}-person';; *) cat '${said}-own';; esac\n`, { mode: 0o755 });
+      chmodSync(rig.helperPath, 0o755);
+      await rememberOk(rig, over.desk);
+      if (over.version !== undefined) writeFileSync(rig.rememberedFile, readFileSync(rig.rememberedFile, 'utf8').replace('"0.1.0"', `"${over.version}"`));
+      const starts = (container: WindowsContainer) => ({
+        addOn: () => prepareServiceLaunch({ command: 'node', args: [] }, policyIn(`${name}-add-on`), { platform: 'win32', log, windowsContainer: container }),
+        coding: () => containProgram({ owner: 'engine-codex', file: 'codex', args: [], folder: rig.dir, scratchDir: join(rig.dir, 'work'), env: {}, network: true, timeoutMs: 1000 }, { log, windowsContainer: container }),
+      });
+      const make = (shell: ShellCandidate | null | 'cut' = { name: 'pwsh', file: rig.helperPath, argsFor: () => [] }) =>
+        createWindowsContainer({ helperPath: rig.helperPath, dataDir: join(rig.dir, 'data'), homeDir: join(rig.dir, 'home'), env: { SystemRoot: 'C:\\Windows' }, appVersion: '0.1.0', windowsBuild: '10.0.26100', rememberedFile: rig.rememberedFile, log: (message) => void rig.logged.push(message) }, [() => Promise.resolve(shell)]);
+      return { ...rig, make, starts, says, times: () => readFileSync(tried, 'utf8').split('\n').length - 1 };
+    };
+    const HELD_BACK = { ok: false, message: SERVICE_TEXTS.containerFailed };
+    const LEAKS = without('read-canary', 'selftest:read-canary:fail:read 12 characters\n');
+    /** Every proof holds. The two processes are not there, as after the helper was ended. */
+    const HOLDS = `${ALL_PASS}selftest:pids:99999998:99999999\n`;
+
+    let later = 0;
+    beforeEach(() => {
+      later = 0;
+      const real = performance.now.bind(performance);
+      vi.spyOn(performance, 'now').mockImplementation(() => real() + later);
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('is no "there is no container": nothing starts without it, the owner is told of the switch, and the check is made again, each time after a longer wait', { timeout: 60_000 }, async () => {
+      const rig = await scripted('held-back');
+      const before = readFileSync(rig.rememberedFile, 'utf8');
+      const container = rig.make();
+      const { addOn, coding } = rig.starts(container);
+      expect(await container.checked()).toMatchObject({ available: false });
+      const first = rig.times();
+      expect(first).toBeGreaterThan(0);
+      expect(await addOn()).toEqual(HELD_BACK);
+      const refused = await coding();
+      expect(refused).toMatchObject({ ok: false });
+      expect(refused).not.toHaveProperty('later');
+      // Not made again at every question, and by all who ask at once only one time.
+      expect(rig.times()).toBe(first);
+      later += CHECK_AGAIN_MS + 1000;
+      expect(await Promise.all([addOn(), addOn(), addOn(), coding()])).toEqual([HELD_BACK, HELD_BACK, HELD_BACK, expect.objectContaining({ ok: false })]);
+      expect(rig.times()).toBe(first + 1);
+      later += CHECK_AGAIN_MS + 1000;
+      expect(await addOn()).toEqual(HELD_BACK);
+      expect(rig.times()).toBe(first + 1);
+      expect(readFileSync(rig.rememberedFile, 'utf8')).toBe(before);
+      // Now the helper answers, and what it measured is that the container does not hold here.
+      rig.says(LEAKS);
+      later += CHECK_AGAIN_MS;
+      expect(await addOn()).toMatchObject({ ok: true, launch: { contained: false } });
+      expect(await coding()).toBeNull();
+      expect(workedOnce(readFileSync(rig.rememberedFile, 'utf8'))).toBe(false);
+    });
+
+    it('nor where all its proofs hold and no PowerShell could be tried, or where it worked on the person’s desktop alone and that check was cut off', { timeout: 60_000 }, async () => {
+      const noShell = await scripted('no-shell-tried');
+      noShell.says(HOLDS);
+      const person = await scripted('person-cut-off', { desk: 'person' });
+      person.says(LEAKS, ['own']);
+      for (const [rig, container] of [[noShell, noShell.make('cut')], [noShell, noShell.make(null)], [person, person.make()]] as const) {
+        expect(await container.checked()).toMatchObject({ available: false });
+        expect(await rig.starts(container).addOn()).toEqual(HELD_BACK);
+        expect(workedOnce(readFileSync(rig.rememberedFile, 'utf8'))).toBe(true);
+      }
+    });
+
+    it.each([
+      ['the helper was ended after its first line', '', {}, `selftest:helper:pass:${HELPER_VERSION}\n`],
+      ['the copy inside was ended half-way through', '', {}, `selftest:helper:pass:${HELPER_VERSION}\nselftest:child-exit:fail:exit code 5\nselftest:write-inside-seen:fail:the file is not there\nselftest:write-outside-absent:pass\n`],
+      ['it did not get to what stopping leaves running', '', {}, ALL_PASS],
+      ['the app is a new version since', '', { version: '0.0.9' }, ''],
+      ['the container worked on the desktop of the person at the computer', '', { desk: 'person' as const }, ''],
+      ['the helper is there and cannot be read', 'unreadable', {}, ''],
+    ])('also where %s', { timeout: 60_000 }, async (why, how, over, said) => {
+      const rig = await scripted(`held-back-${String(why.length)}-${String(said.length)}`, over);
+      rig.says(said);
+      if (how === 'unreadable') {
+        rmSync(rig.helperPath);
+        mkdirSync(rig.helperPath);
+      }
+      // The next start of the app knows it too.
+      for (const container of [rig.make(), rig.make()]) {
+        expect(await container.checked()).toMatchObject({ available: false });
+        expect(await rig.starts(container).addOn()).toEqual(HELD_BACK);
+        expect(await rig.starts(container).coding()).toMatchObject({ ok: false });
+        expect(workedOnce(readFileSync(rig.rememberedFile, 'utf8'))).toBe(true);
+      }
+    });
+  });
+
+  it('what settles the question: each proof has its line, and one failed or the rest came to its end too', () => {
+    const settled = (over: Partial<SelfTestFacts>, stdout?: string): boolean => {
+      const found = facts(over, stdout);
+      return settles(found, capabilitiesFromSelfTest(found).available);
+    };
+    expect(settled({})).toBe(true);
+    expect(settled({ shell: null })).toBe(true);
+    expect(settled({ shell: null, shellCut: true })).toBe(false);
+    // None was found, so none was seen to fail.
+    expect(settled({ shell: null, shellsTried: [] })).toBe(false);
+    expect(settled({ tree: null })).toBe(false);
+    expect(settled({ tree: { pids: [4120, 4121], survivors: [4121] }, shell: null, shellCut: true })).toBe(true);
+    expect(settled({ listenerConnections: 1, tree: null })).toBe(true);
+    // A proof that failed is an answer, whatever came after it.
+    expect(settled({ tree: null, shell: null, shellCut: true }, without('read-canary', 'selftest:read-canary:fail:read 12 characters\n'))).toBe(true);
+    for (const name of ['write-inside', 'write-inside-seen', 'write-outside', 'write-outside-absent', 'read-canary', 'loopback']) expect(settled({ tree: null }, without(name)), name).toBe(false);
+    for (const text of ['', 'null', '7', '{"capabilities":{"available":"yes"}}']) expect(workedOnce(text), text).toBe(false);
+  });
+
+  it('a check that could not be run leaves a computer usable on which the container never worked', { timeout: 60_000 }, async () => {
+    const container = containerIn('never-worked').make();
+    expect(await prepareServiceLaunch({ command: 'node', args: [] }, policyIn('never-worked-add-on'), { platform: 'win32', log, windowsContainer: container })).toMatchObject({ ok: true, launch: { contained: false } });
+  });
+
+  it('a start that waits for this start’s check gets the container when the check finds that there is one now', async () => {
+    const container = { ...fakeContainer(WINDOWS_OK), probe: () => Promise.resolve(WINDOWS_FAILED) };
+    await prepareServiceLaunch({ command: 'node', args: [] }, policyIn('there-is-one-now'), { platform: 'win32', log, windowsContainer: container });
+    expect(container.starts).toHaveLength(1);
+  });
+
+  const identityOf = (rig: ReturnType<typeof containerIn>): CheckIdentity => ({ helper: createHash('sha256').update(readFileSync(rig.helperPath)).digest('hex'), helperVersion: HELPER_VERSION, windows: '10.0.26100', arch: process.arch, appVersion: '0.1.0' });
   /** A remembered "in force" for the helper file of `rig`, as an earlier start would have written it. */
   const rememberOk = async (rig: ReturnType<typeof containerIn>, desk: ContainerAnswer['desk'] = 'own'): Promise<ContainerAnswer> => {
-    const { createHash } = await import('node:crypto');
     const shellFile = rig.helperPath;
     const info = statSync(shellFile);
     const answer: ContainerAnswer = { capabilities: OK.capabilities, shell: { name: 'pwsh', file: shellFile, size: info.size, modifiedMs: Math.round(info.mtimeMs) }, aboveVisible: false, desk };
-    const identity: CheckIdentity = { helper: createHash('sha256').update(readFileSync(rig.helperPath)).digest('hex'), helperVersion: HELPER_VERSION, windows: '10.0.26100', arch: process.arch, appVersion: '0.1.0' };
     mkdirSync(join(rig.dir, 'shared'), { recursive: true });
-    writeFileSync(rig.rememberedFile, rememberedText(identity, answer, '2026-12-07T08:00:00.000Z'));
+    writeFileSync(rig.rememberedFile, rememberedText(identityOf(rig), answer, '2026-12-07T08:00:00.000Z'));
     return answer;
   };
 
@@ -1651,6 +1842,7 @@ describe('a runner whose container changes its answer', { timeout: 90_000 }, () 
     return {
       ...fake,
       probe: () => Promise.resolve(now),
+      decided: () => Promise.resolve(now),
       peek: () => Promise.resolve(now),
       checked: () => Promise.resolve(now),
       shell: () => Promise.resolve(now.available ? { name: 'pwsh', file: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' } : null),

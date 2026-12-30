@@ -9,7 +9,7 @@ import { findBot } from '../../shared/settings';
 import { trifectaGate } from '../../shared/trifecta';
 import { isInsidePath, pathApiFor, protectedPaths } from './protectedPaths';
 import type { PolicyEnv } from './protectedPaths';
-import { defaultBotFolder } from './defaultFolder';
+import { defaultBotFolder, homeBotFolder } from './defaultFolder';
 
 /**
  * Command limits: 30 s unless asked otherwise, 120 s for a shell line, never
@@ -120,6 +120,20 @@ export function resolveSandboxPolicy(settings: Settings, botId: string, env: Pol
     limits: { ...COMMAND_LIMITS },
     preset: bot.preset,
   };
+}
+
+/**
+ * The places a bot may write to as its settings name them, without one look at the disk: a folder on a network drive
+ * that does not answer would hold up the whole main process. For whoever only wants to keep away from these places and
+ * looks up where they really are itself (`liesOutside`). A bot that was given no folder may be working in either of the
+ * two default ones, since which of them it is depends on what is there.
+ */
+export function writablePlacesAsWritten(settings: Settings, botId: string, env: PolicyEnv): Pick<SandboxPolicy, 'workspaceRoot' | 'writablePaths' | 'scratchDir'> | null {
+  const policy = resolveSandboxPolicy(settings, botId, { ...env, realpath: (path) => path });
+  if (policy === null) return null;
+  const given = findBot(settings, botId)?.workspaceRoot !== undefined;
+  const inHome = given ? null : homeBotFolder(botId, env);
+  return { workspaceRoot: policy.workspaceRoot, writablePaths: [...policy.writablePaths, ...(inHome !== null ? [inHome] : [])], scratchDir: policy.scratchDir };
 }
 
 function networkGated(settings: Settings, botId: string, env: PolicyEnv): boolean {

@@ -6,7 +6,7 @@ import { createSpillStore } from '../../src/agent-host/context/spillStore';
 import { STANDARD_PROFILE } from '../../src/agent-host/profile';
 import { createWorkspaceAccess, isInsidePath } from '../../src/agent-host/workspace/paths';
 import type { PolicyEnv } from '../../src/main/policy/protectedPaths';
-import { COMMAND_LIMITS, resolveSandboxPolicy } from '../../src/main/policy/sandboxPolicy';
+import { COMMAND_LIMITS, resolveSandboxPolicy, writablePlacesAsWritten } from '../../src/main/policy/sandboxPolicy';
 import { defaultBot } from '../../src/shared/bots';
 import type { BotDefinition } from '../../src/shared/bots';
 import { SandboxPolicy } from '../../src/shared/sandbox';
@@ -275,6 +275,22 @@ describe('resolveSandboxPolicy (Windows path forms; computed here, not checked o
     // What a command is told about this computer: where things are and whose it is, nothing that names the owner's profile.
     expect(policy?.envAllowlist).toEqual(expect.arrayContaining(['SystemDrive', 'windir', 'ProgramFiles', 'ProgramW6432', 'CommonProgramFiles', 'PUBLIC', 'USERNAME', 'COMPUTERNAME', 'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS', 'OS']));
     for (const name of ['USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA', 'PSModulePath', 'OneDrive']) expect(policy?.envAllowlist, name).not.toContain(name);
+  });
+
+  it('names the places a bot may write to without a look at the disk, for a list that must not wait for a network drive', () => {
+    const waits: PolicyEnv = {
+      ...env,
+      realpath: (path) => {
+        throw new Error(`looked up: ${path}`);
+      },
+    };
+    const own = bot({ workspaceRoot: '\\\\gone\\share\\shop', extraFolders: [{ path: 'D:\\More', write: true }, { path: 'D:\\Read', write: false }] });
+    expect(writablePlacesAsWritten(settingsWith(own), 'assistant', waits)).toEqual({ workspaceRoot: '\\\\gone\\share\\shop', writablePaths: ['D:\\More'], scratchDir: resolveSandboxPolicy(Settings.parse({}), 'assistant', env)?.scratchDir });
+    expect(writablePlacesAsWritten(settingsWith(own), 'nobody', waits)).toBeNull();
+    // A bot that was given no folder: which of the two it has depends on the disk, so it is both.
+    const moved: PolicyEnv = { ...waits, documentsDir: 'C:\\Users\\Sam\\OneDrive\\Documents' };
+    const places = writablePlacesAsWritten(Settings.parse({}), 'assistant', moved);
+    expect([places?.workspaceRoot, ...(places?.writablePaths ?? [])]).toEqual(['C:\\Users\\Sam\\OneDrive\\Documents\\waivebot\\assistant', 'C:\\Users\\Sam\\waivebot\\assistant']);
   });
 
   it('gives the same undo folder to the same workspace whatever the letter case', () => {

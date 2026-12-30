@@ -1,4 +1,4 @@
-import { BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
+import { BrowserWindow, clipboard, dialog, ipcMain } from 'electron';
 import type { IpcMainInvokeEvent, MessageBoxOptions, OpenDialogOptions } from 'electron';
 import { randomBytes } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
@@ -177,6 +177,7 @@ import type { Vault } from './vault';
 import { isTrustedFrame } from './window';
 import { homedir } from 'node:os';
 import { existsSync } from 'node:fs';
+import { openWebPage } from './openWebPage';
 import { documentsDir } from './paths';
 import { defaultBotFolder } from './policy/defaultFolder';
 import { syncServiceOf } from '../shared/syncedFolders';
@@ -342,7 +343,7 @@ export function registerIpc(deps: IpcDeps): () => void {
     // The page chooses the URL, so only https pages on the explicit list are opened.
     if (!parsed.success || !isAllowedExternalUrl(parsed.data.url)) return false;
     try {
-      await shell.openExternal(parsed.data.url);
+      await openWebPage(parsed.data.url);
       return true;
     } catch {
       return false;

@@ -70,6 +70,26 @@ describe('engine service: a program that has come to lie in a bot’s folder', (
   }, SLOW);
 });
 
+describe('engine service: stopped before the program was started', () => {
+  it('starts nothing when Stop came while it was found out how the program may start', async () => {
+    const started: string[] = [];
+    const stop = new AbortController();
+    rig = await createRig({}, {
+      startProcess: (spec) => {
+        started.push(spec.file);
+        throw new Error('not in this test');
+      },
+      contain: () => {
+        stop.abort();
+        return Promise.resolve(null);
+      },
+    });
+    rig.setEntry('copilot', { enabled: true, command: plantedPrograms(join(rig.dir, 'started.txt')).plant(join(rig.dir, 'tools'), 'copilot'), mode: 'acp' });
+    expect(await rig.service.run(await planned(rig, 'copilot'), { ...opts(), signal: stop.signal })).toMatchObject({ ok: false, cancelled: true });
+    expect(started).toEqual([]);
+  }, SLOW);
+});
+
 describe('engine service: looking for the programs', () => {
   it('finds a program the owner chose, shows its version as text, and reports the others as not found', async () => {
     rig = await createRig({ 'claude-code': { enabled: true, command: FAKE['claude-code'] } });

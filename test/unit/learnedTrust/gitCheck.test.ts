@@ -3,6 +3,7 @@ import { chmod, mkdir, mkdtemp, readdir, realpath, rename, rm, symlink, writeFil
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { setBotFolders } from '../../../src/agent-host/sandbox/botFolders';
 import { classifyCommand } from '../../../src/agent-host/tools/builtin/shellClassifier';
 import { judgeGitRequest, plainGitWords, REAL_GIT_FS } from '../../../src/main/approvals/gitCheck';
 import type { GitCheckFs, GitJudgement } from '../../../src/main/approvals/gitCheck';
@@ -319,6 +320,26 @@ describe.skipIf(WINDOWS)('a Git command and its repository, as the main process 
     await writeFile(join(repo, '.git', 'config'), `${CONFIG}[remote "origin"]\n\tpushurl = git@push.test:team/site.git\n`);
     expect(await judge('git fetch')).toMatchObject({ ok: true, atom: { kind: 'fetch', remote: ADDRESS } });
     expect(await why('git push')).toBe('git-sends');
+  });
+
+  it('a git named by its path in the folder of any bot is not Git, whichever bot asks; nor is any while those folders are not known', async () => {
+    const other = join(base, 'other');
+    const tools = join(base, 'tools');
+    for (const dir of [other, tools]) {
+      await mkdir(dir);
+      await writeFile(join(dir, 'git'), '');
+    }
+    const [theirs, owners] = [`${join(other, 'git')} status`, `${join(tools, 'git')} status`];
+    try {
+      setBotFolders(() => Promise.resolve([work, scratch, other]));
+      expect(await why(theirs)).toBe('not-git');
+      expect(await why(owners)).toBe('ok:read');
+      setBotFolders(null);
+      expect(await why(owners)).toBe('not-git');
+      expect(await why('git status')).toBe('ok:read');
+    } finally {
+      setBotFolders(() => Promise.resolve([]));
+    }
   });
 
   it('asks for a command line that is more than one Git command, or that the classifier cannot read with certainty', async () => {

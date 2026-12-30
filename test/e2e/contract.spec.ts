@@ -1,7 +1,8 @@
 import { expect, test } from '@playwright/test';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { startMockLlmServer } from '../fixtures/mockLlmServer';
+import { plantedPrograms } from '../fixtures/plantedPrograms';
 import { closeCurrent, launch, onClose } from './harness';
 import { assistantText, BRIDGE_MEMBERS, chatRequests, send } from './helpers';
 
@@ -105,6 +106,20 @@ test('only allowlisted https pages can be opened in the browser', async () => {
 
   const opened = await app.evaluate(() => (globalThis as unknown as { __opened: string[] }).__opened);
   expect(opened).toEqual(['https://discord.com/developers/applications', 'https://platform.openai.com/api-keys']);
+});
+
+test('a page is opened with the owner’s xdg-open, not with a file of that name in a bot’s folder that comes first on PATH', async () => {
+  test.skip(process.platform !== 'linux', 'only there is the program that opens a page looked for on PATH');
+  const [workspaceDir, tools] = [makeTempDir('waivebot-ws-'), makeTempDir('waivebot-tools-')];
+  onClose(() => [workspaceDir, tools].forEach(removeTempDir));
+  const planted = plantedPrograms(join(tools, 'started.txt'));
+  const ofBot = join(workspaceDir, 'node_modules', '.bin');
+  planted.plant(ofBot, 'xdg-open');
+  const owners = planted.plant(tools, 'xdg-open');
+  const { page } = await launch({ workspaceDir, opensPages: true, env: { PATH: [ofBot, tools, process.env['PATH'] ?? ''].join(delimiter) } });
+  await expect(page.getByTestId('chat-input')).toBeVisible();
+  expect(await page.evaluate(`window.waivebot.app.openExternal('https://discord.com/developers/applications')`)).toBe(true);
+  await expect.poll(() => planted.started()).toEqual([owners]);
 });
 
 test('system info, the network scan, the health check and Discord status answer through the bridge', async () => {

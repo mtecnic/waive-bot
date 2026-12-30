@@ -13,6 +13,9 @@ import { isInsideWin } from './winContainer';
  * folder is passed over for the next on PATH.
  */
 
+/** Swapped in tests, and by a caller with a disk of its own. */
+type Realpath = (path: string) => Promise<string>;
+
 /** No system follows more links than this for one path. */
 const MAX_LINKS = 64;
 
@@ -32,7 +35,7 @@ function isWithin(parent: string, child: string, platform: NodeJS.Platform): boo
  * link leads in the end is not enough. One that leads through a bot's folder and out again (the `python` of an
  * environment is a link to the real one) can be turned by the bot between the look and the start.
  */
-async function wayTo(path: string, platform: NodeJS.Platform): Promise<string[] | null> {
+async function wayTo(path: string, platform: NodeJS.Platform, real: Realpath): Promise<string[] | null> {
   const paths = pathsOf(platform);
   const names = (text: string): string[] => text.split(platform === 'win32' ? /[\\/]/ : '/');
   // Windows takes "folder\.." out before it looks at the disk; elsewhere the way really leads through the folder.
@@ -58,7 +61,7 @@ async function wayTo(path: string, platform: NodeJS.Platform): Promise<string[] 
     links += 1;
     if (links > MAX_LINKS) return null;
     // A folder on the way may be written in its short form (Windows: "PROJEC~1").
-    passed.push(paths.join(await realpath(at).catch(() => at), name));
+    passed.push(paths.join(await real(at).catch(() => at), name));
     const { root } = paths.parse(target);
     // "\folder" on Windows is on the same drive; anything else that is absolute names its own root.
     if (paths.isAbsolute(target)) at = root === '\\' || root === '/' ? paths.parse(at).root : root;
@@ -108,11 +111,13 @@ async function placeOf(dir: string): Promise<string | null> {
 }
 
 /** `liesOutside` for many places and the same folders. */
-async function outsideOf(dirs: readonly string[], platform: NodeJS.Platform): Promise<(path: string) => Promise<boolean>> {
-  const all = new Set([...dirs, ...(await Promise.all(dirs.map(placeOf))).filter((place) => place !== null)]);
+async function outsideOf(dirs: readonly string[], platform: NodeJS.Platform, disk?: Realpath): Promise<(path: string) => Promise<boolean>> {
+  const resolve = disk ?? ((path: string) => realpath(path));
+  const place = disk === undefined ? placeOf : (dir: string) => disk(dir).catch(() => null);
+  const all = new Set([...dirs, ...(await Promise.all(dirs.map(place))).filter((real) => real !== null)]);
   return async (path) => {
-    const real = await realpath(path).catch(() => null);
-    const way = real === null || !pathsOf(platform).isAbsolute(path) ? null : await wayTo(path, platform);
+    const real = await resolve(path).catch(() => null);
+    const way = real === null || !pathsOf(platform).isAbsolute(path) ? null : await wayTo(path, platform, resolve);
     if (real === null || way === null) return false;
     const passed = [path, real, ...way];
     return ![...all].some((dir) => passed.some((place) => isWithin(dir, place, platform)));
@@ -123,8 +128,13 @@ async function outsideOf(dirs: readonly string[], platform: NodeJS.Platform): Pr
  * Whether a place lies outside all of these folders: by its name, by where it really is, and by every link on the
  * way there. A place that cannot be looked up is not said to be outside.
  */
-export async function liesOutside(path: string, dirs: readonly string[], platform: NodeJS.Platform = process.platform): Promise<boolean> {
-  return (await outsideOf(dirs, platform))(path);
+export async function liesOutside(path: string, dirs: readonly string[], platform: NodeJS.Platform = process.platform, disk?: Realpath): Promise<boolean> {
+  return (await outsideOf(dirs, platform, disk))(path);
+}
+
+/** Whether the name of a place alone already puts it into one of these folders. Nothing is looked up. */
+export function namedInside(path: string, dirs: readonly string[], platform: NodeJS.Platform): boolean {
+  return dirs.some((dir) => isWithin(dir, path, platform));
 }
 
 /** Whether no bot can change what lies at this place, by the rules as they are now. Not known is no. */

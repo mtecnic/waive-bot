@@ -368,7 +368,7 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}): ToolS
       described.delete(args);
       if (prepared.kind === 'refused') return prepared.output;
       // What was decided about asking was decided for a command held in a container. The container's answer can
-      // change once after the app starts (a remembered check that this start's own check does not confirm). If
+      // change after the app starts (a remembered check that this start's own check does not confirm). If
       // it changed between the decision and now, the command is not run on the weaker runner: it is refused and
       // can be sent again, when it will be judged, and asked about, as an uncontained command.
       if (prepared.outside) {

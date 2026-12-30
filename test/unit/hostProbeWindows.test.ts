@@ -29,6 +29,8 @@ const world = vi.hoisted(() => ({
   files: new Set<string>(),
   /** Every start outside a container: the program, and the PATH it was given. */
   started: [] as { file: string; path: string; env: Record<string, string>; args: readonly string[]; cwd: string }[],
+  /** How each start ends. Null: it was stopped, because it took too long. */
+  exitCode: 0 as number | null,
   shells: [] as (() => Promise<{ file: string } | null>)[],
   /** Folders on a network drive that gives no answer for now. */
   silent: new Set<string>(),
@@ -62,7 +64,7 @@ vi.mock('../../src/agent-host/sandbox/proc', async (original) => ({
   spawnBounded: (spec: { file: string; args: string[]; cwd: string; env: Record<string, string> }) => {
     world.started.push({ file: spec.file, path: spec.env['PATH'] ?? spec.env['Path'] ?? '', env: spec.env, args: spec.args, cwd: spec.cwd });
     const stdout = spec.args.some((arg) => arg.includes('sys.base_prefix')) ? `${PYTHON}\r\n` : '';
-    return Promise.resolve({ exitCode: 0, stdout, stderr: '', truncated: false, timedOut: false, cancelled: false, durationMs: 1 });
+    return Promise.resolve({ exitCode: world.exitCode, stdout, stderr: '', truncated: false, timedOut: world.exitCode === null, cancelled: false, durationMs: 1 });
   },
 }));
 
@@ -86,6 +88,7 @@ function container(shell = `${TOOLS}\\pwsh.exe`): WindowsContainer & { told: str
     starts,
     helperPath: 'C:\\app\\waivebot-run.exe',
     probe: () => Promise.resolve(IN_FORCE),
+    decided: () => Promise.resolve(IN_FORCE),
     peek: () => Promise.resolve(IN_FORCE),
     checked: () => Promise.resolve(IN_FORCE),
     shell: () => Promise.resolve({ name: 'pwsh', file: shell }),
@@ -130,6 +133,7 @@ function policy(): SandboxPolicy {
 beforeEach(() => {
   dir = makeTempDir('wb-host-probe-win-');
   world.started.length = 0;
+  world.exitCode = 0;
   const names = ['pwsh', 'powershell', 'git', 'node', 'python3', 'python', 'py'];
   world.files = new Set([...names.map((name) => `${BOT}\\bin\\${name}.exe`), ...names.filter((name) => name !== 'py').map((name) => `${TOOLS}\\${name}.exe`), `${PYTHON}\\Lib\\os.py`, `${PYTHON}\\python.exe`]);
   world.silent.clear();
@@ -172,6 +176,19 @@ describe('what Windows starts outside the container to find out what works', () 
     expect(startedFiles()).toEqual([`${TOOLS}\\pwsh.exe`]);
   });
 
+  it('a PowerShell that took too long to start is told apart from one that is not there', async () => {
+    const look = (): Promise<unknown> | undefined => {
+      createHostWindowsContainer({ helperPath: 'C:\\app\\waivebot-run.exe', dataDir: dir, homeDir: dir, log }, ['pwsh']);
+      return world.shells[0]?.();
+    };
+    world.exitCode = null;
+    expect(await look()).toBe('cut');
+    expect(startedFiles()).toEqual([`${TOOLS}\\pwsh.exe`]);
+    world.files.delete(`${TOOLS}\\pwsh.exe`);
+    vi.stubEnv('PATHEXT', '.exe;.com');
+    expect(await look()).toBeNull();
+  });
+
   it('an answer that main never gives is no "there is no PowerShell": the look goes on until the folders are known', async () => {
     let asked = 0;
     setBotFolders(() => {
@@ -189,7 +206,7 @@ describe('what Windows starts outside the container to find out what works', () 
   });
 
   it('a program that may not run in the container is not started without it while the folders are not known', async () => {
-    const off = { ...container(), probe: () => Promise.resolve({ ...IN_FORCE, available: false }) };
+    const off = { ...container(), decided: () => Promise.resolve({ ...IN_FORCE, available: false }) };
     const coding = () => containProgram({ owner: 'engine-codex', file: `${TOOLS}\\codex.exe`, args: [], folder: policy().workspaceRoot, scratchDir: join(dir, 'work'), env: {}, network: true, timeoutMs: 1000 }, { log, windowsContainer: off });
     const addOn = () => prepareServiceLaunch({ command: 'node', args: [] }, policy(), { platform: 'win32', log, windowsContainer: off });
     setBotFolders(null);
@@ -197,10 +214,10 @@ describe('what Windows starts outside the container to find out what works', () 
     expect(await addOn()).toEqual({ ok: false, message: SERVICE_TEXTS.notYet });
     bots(BOT);
     // Nor while the check of the container is late: it may still say that there is one.
-    off.probe = () => Promise.resolve(CONTAINER_LATE);
+    off.decided = () => Promise.resolve(CONTAINER_LATE);
     expect(await coding()).toMatchObject({ ok: false, later: true });
     expect(await addOn()).toEqual({ ok: false, message: SERVICE_TEXTS.notYet });
-    off.probe = () => Promise.resolve({ ...IN_FORCE, available: false });
+    off.decided = () => Promise.resolve({ ...IN_FORCE, available: false });
     expect(await coding()).toBeNull();
     // Known again, it starts as before, past the bots' folders. cmd.exe is told not to look where the program stands.
     const service = await addOn();

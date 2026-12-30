@@ -1,4 +1,5 @@
-import { isAbsolute, parse, relative } from 'node:path';
+import { readdir } from 'node:fs/promises';
+import { isAbsolute, join, parse, relative } from 'node:path';
 import type { SandboxPolicy } from '../../shared/sandbox';
 import type { Settings } from '../../shared/settings';
 
@@ -47,17 +48,36 @@ export const SILENT_MS = 10_000;
 const TRIES = 6;
 const PAUSE_MS = 1000;
 
+/** The folders of a policy a bot can put a file into. */
+export type WritablePlaces = Pick<SandboxPolicy, 'workspaceRoot' | 'writablePaths' | 'scratchDir'>;
+
 export interface BotFolderSources {
   settings(): Settings | null;
-  /** A bot's rules as main resolves them now. Null: it can use no folder. Rejects when main did not answer. */
-  policy(botId: string): Promise<SandboxPolicy | null>;
+  /** What a bot's rules, as main resolves them now, let it write to. Null: it can use no folder. Rejects when main did not answer. */
+  policy(botId: string): Promise<WritablePlaces | null>;
   /** The app's own data: the scratch folders of the bots and the working folders of add-ons and coding programs. */
   dataDir: string;
   homeDir: string;
   /** The folders the Windows container has a record of. */
   recorded(): Promise<readonly string[]>;
+  /** Where Windows keeps a folder for each container (see `containerFolders`). By itself the one of this PC, and null anywhere but on Windows. */
+  packagesDir?: string | null;
   now?(): number;
   pause?(ms: number): Promise<void>;
+}
+
+/**
+ * Windows gives every container a folder of its own in the owner's profile, and what runs in the container may write
+ * there whatever rights it was given elsewhere. Those of this app are known by their names (`containerNameFor`).
+ */
+async function containerFolders(packagesDir: string | null): Promise<string[]> {
+  if (packagesDir === null) return [];
+  try {
+    return (await readdir(packagesDir)).filter((name) => /^waivebot\./i.test(name)).map((name) => join(packagesDir, name));
+  } catch (err) {
+    // Not there: no container was ever made. There and not to be read: any of it may be one.
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? [] : [packagesDir];
+  }
 }
 
 /**
@@ -68,6 +88,7 @@ export interface BotFolderSources {
 export function createBotFolders(sources: BotFolderSources): BotFolders {
   const now = sources.now ?? Date.now;
   const pause = sources.pause ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const packagesDir = sources.packagesDir !== undefined ? sources.packagesDir : process.platform === 'win32' ? join(process.env['LOCALAPPDATA'] ?? join(sources.homeDir, 'AppData', 'Local'), 'Packages') : null;
   let known: { of: Settings; at: number; dirs: string[] } | null = null;
   let silent: { of: Settings | null; until: number; err: unknown } | null = null;
   let asking: Promise<string[]> | null = null;
@@ -89,8 +110,11 @@ export function createBotFolders(sources: BotFolderSources): BotFolders {
       try {
         const at = now();
         const rules = await Promise.all(of.bots.map((bot) => sources.policy(bot.id)));
-        // Changed while main was asked: the answers may belong to either.
-        if (sources.settings() !== of) continue;
+        // Changed while main was asked: the answers may belong to either. Not for ever: nothing else would run meanwhile.
+        if (sources.settings() !== of) {
+          if ((left -= 1) > 0) continue;
+          throw new Error('the settings changed at every look');
+        }
         const dirs = of.bots.flatMap((bot, index) => {
           const policy = rules[index];
           return [...named(bot), ...(policy === null || policy === undefined ? [] : [policy.workspaceRoot, ...policy.writablePaths, policy.scratchDir])];
@@ -117,6 +141,6 @@ export function createBotFolders(sources: BotFolderSources): BotFolders {
     asking ??= askMain().finally(() => {
       asking = null;
     });
-    return [...new Set([sources.dataDir, ...(await asking), ...(await sources.recorded())])];
+    return [...new Set([sources.dataDir, ...(await asking), ...(await sources.recorded()), ...(await containerFolders(packagesDir))])];
   };
 }

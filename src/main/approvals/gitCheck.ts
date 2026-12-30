@@ -318,7 +318,8 @@ async function gitPartOf(input: GitCheckInput, command: { command: string; shell
   if (part.programPath !== undefined && elsewhere(part.programPath)) return { why: 'not-git' };
   let git: boolean;
   try {
-    git = await isGitPart(part, { botWritable: botWritableRoots(policy), realpath: (path) => fs.realpath(path) });
+    // On the real disk it looks for itself: it does not wait long for a bot's folder that does not answer.
+    git = await isGitPart(part, { botWritable: botWritableRoots(policy), ...(fs !== REAL_GIT_FS ? { realpath: (path: string) => fs.realpath(path) } : {}) });
   } catch {
     git = false;
   }
